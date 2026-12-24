@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
 
+import { shortenAutomationDefinitionName } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowDefinitionCreateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -24,7 +25,7 @@ import {
 import { randomUUID } from '@/platform/randomUUID';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { createWorkflowDefinition, getWorkflowDefinition, isWorkflowDefinitionConflictError, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { toWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
@@ -49,6 +50,35 @@ export type NewSessionAutomationSubmit = Readonly<{
     pending: boolean;
     submit: (input?: Readonly<{ textOverride?: string; hasStagedAttachments: boolean }>) => Promise<void>;
 }>;
+
+type SavedRevision = Readonly<{ definitionId: string; revision: WorkflowDefinitionCreateResultV1['revision'] }>;
+
+/**
+ * Creates the Workflow and its schedule. When an earlier press saved the Workflow but not the
+ * schedule and the draft changed since, the same Workflow takes the new content, as long as
+ * nobody else has edited it.
+ */
+async function createOrContinueWorkflow(
+    input: Parameters<typeof createWorkflowDefinition>[0],
+    ownUpdate: React.MutableRefObject<SavedRevision | null>,
+): Promise<WorkflowDefinitionCreateResultV1> {
+    try {
+        return await createWorkflowDefinition(input);
+    } catch (error) {
+        // With a recovery the Workflow is current and the Home refused its schedule.
+        if (!isWorkflowDefinitionConflictError(error)
+            || (error instanceof WorkflowActionError && error.actionFailure?.workflowScheduleRecovery)) throw error;
+        const { definitionId, definition, metadata, accountLifetime, signal } = input;
+        const account = accountLifetime === undefined ? {} : { accountLifetime };
+        const { revision } = await getWorkflowDefinition({ definitionId, ...account, ...(signal ? { signal } : {}) });
+        const own = ownUpdate.current?.definitionId === definitionId ? ownUpdate.current.revision : { headerVersion: 1, bodyVersion: 1 };
+        if (revision.headerVersion !== own.headerVersion || revision.bodyVersion !== own.bodyVersion) throw error;
+        const updated = await updateWorkflowDefinition({ definitionId, definition, metadata, expectedRevision: revision,
+            ...account, ...(signal ? { signal } : {}) });
+        ownUpdate.current = { definitionId, revision: updated.revision };
+        return await createWorkflowDefinition(input);
+    }
+}
 
 type CreatedAutomation = Readonly<{
     receipt: WorkflowDefinitionCreateResultV1;
@@ -125,6 +155,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     const [pending, setPending] = React.useState(false);
     const inFlight = React.useRef(false);
     const lastAcceptedId = React.useRef<string | null>(null);
+    const ownUpdate = React.useRef<SavedRevision | null>(null);
     const submit = React.useCallback<NewSessionAutomationSubmit['submit']>(async (input) => {
         const definitionId = draft.pendingAutomationId;
         if (inFlight.current || !definitionId || lastAcceptedId.current === definitionId || missing !== null
@@ -165,15 +196,15 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         inFlight.current = true;
         setPending(true);
         try {
-            const receipt = await createWorkflowDefinition({
+            const receipt = await createOrContinueWorkflow({
                 definitionId,
                 definition: validation.normalizedDefinition,
-                metadata: { title: seed.name || snapshot.text.trim().split('\n')[0] || t('workflows.page.untitled'),
+                metadata: { title: seed.name || shortenAutomationDefinitionName(snapshot.text.trim().split('\n')[0] ?? '') || t('workflows.page.untitled'),
                     ...(seed.description === null ? {} : { description: seed.description }) },
                 schedule: { project, triggers },
                 accountLifetime,
                 signal: scopeSignal,
-            });
+            }, ownUpdate);
             lastAcceptedId.current = receipt.definitionId;
             if (!accountLifetime.isCurrent() || !isComposerCurrent()) return;
             clearAcceptedSnapshot(snapshot);

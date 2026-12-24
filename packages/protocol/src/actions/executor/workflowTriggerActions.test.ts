@@ -158,6 +158,25 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
   }]);
 });
 
+it('schedules a Workflow whose title is longer than an Automation name', async () => {
+  const { deps, rows } = fixture();
+  const actions = createWorkflowTriggerActions(deps);
+  const title = 'Read every new note in the project folder and write a short list of what changed since yesterday '.repeat(3).trim();
+  const definitionId = 'c0cc39e1-a511-4168-a533-ff1f4f28a473';
+  await actions.saveWorkflowSchedule({ definitionId, definition, metadata: { title, description: 'Long '.repeat(500) },
+    project, triggers: [{ triggerId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', trigger }] },
+  { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner' });
+  const [row] = [...rows.values()];
+  expect(row).toMatchObject({ workflowDefinitionId: definitionId, enabled: true });
+  expect(row!.name.length).toBeLessThanOrEqual(128);
+  expect(title.startsWith(`${row!.name} `)).toBe(true);
+  // Our own check of what was asked isn't a Home that failed to answer.
+  const refused = await actions.saveWorkflowSchedule({ definitionId, definition, metadata: { title: ' ' }, project, triggers: [] },
+    { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner' }).catch((error: unknown) => error);
+  expect(normalizeWorkflowActionThrownError(refused, undefined, false, 'workflow.definition.create'))
+    .toMatchObject({ errorCode: 'invalid_input' });
+});
+
 it('saves where a Workflow runs before its first trigger exists', async () => {
   const { deps, rows } = fixture();
   const actions = createWorkflowTriggerActions(deps);

@@ -8,6 +8,7 @@ import type {
   AutomationDefinitionDetailsResponse, AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse,
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
+import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
@@ -1002,7 +1003,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const { machineId: _machineId, ...workspace } = targetProject ?? {};
     const approvalProfileId = input.approvalProfileId === undefined && caller?.approvalProfileId === undefined
       ? undefined : resolveInheritedApprovalProfileIdV1(input.approvalProfileId, caller?.approvalProfileId);
-    return AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(targetProject && { workspace }), executionTarget: input.executionTarget ?? { kind: 'session' },
+    return parseWorkflowActionInput(AutomationStoredWorkflowDefinitionV2Schema, { ...(targetProject && { workspace }), executionTarget: input.executionTarget ?? { kind: 'session' },
       ...(input.display === undefined ? {} : { display: input.display }),
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
       ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }),
@@ -1900,8 +1901,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     ) => {
       const target = { kind: 'workflow' as const, ref: definitionId };
       const targetProject = resolveWorkflowProjectTargetMachineV1(project);
-      const context = triggerContext({ display: { name: metadata.title, description: metadata.description ?? null } },
-        target, targetProject, caller);
+      const display = deriveAutomationDefinitionDisplayV1(metadata);
+      const context = triggerContext({ display }, target, targetProject, caller);
       await assertWrite(target, context, targetProject, caller, undefined, false, false, undefined,
         undefined, triggers, undefined, definition);
       const accountId = caller?.runtimeAccountId ?? deps.nativeAccount?.accountId;
@@ -1909,7 +1910,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // Both owners already admit stable caller-supplied creation identities.
       await createTriggerSet({ automationId: definitionId, workflowDefinitionId: definitionId, scopeSessionId: null,
         // Without a trigger it stays off: nothing may start before the write that adds and confirms its first one.
-        name: metadata.title, description: metadata.description ?? null, enabled: triggers.length > 0,
+        ...display, enabled: triggers.length > 0,
         assignments: projectAssignments(targetProject), triggers }, context, caller);
     },
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller, scope?: AdmittedSessionWrite) => {

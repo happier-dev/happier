@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { AUTOMATION_DEFINITION_NAME_MAX_LENGTH } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
+import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readAccountNotificationPreference } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, boardDigestDefaultMessageV1, ReportsBoardDigestResultV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -213,8 +213,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     patch: { target: write.target, project: write.project, trigger, enabled: true,
                         executionTarget: write.executionTarget, inputs: write.inputs, actionApproval: write.actionApproval } });
             } else {
-                const name = boardName.slice(0, AUTOMATION_DEFINITION_NAME_MAX_LENGTH).trimEnd();
-                await addWorkflowTrigger({ ...write, display: { name, description: null } });
+                await addWorkflowTrigger({ ...write, display: deriveAutomationDefinitionDisplayV1({ title: boardName }) });
             }
             fireAndForget(sync.refreshAutomations());
             onClose();

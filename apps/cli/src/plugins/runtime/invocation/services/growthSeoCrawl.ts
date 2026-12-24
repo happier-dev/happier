@@ -6,6 +6,7 @@ import {
     AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationV3RunDetailSchema,
     type AutomationCloudGrowthTarget,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { sealAutomationStoredActionDefinitionTemplateV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -131,7 +132,7 @@ export async function runGrowthSeoCrawl(
             const encryption = await resolveEncryption();
             const template = sealAutomationStoredActionDefinitionTemplateV1({
                 template: { v: 1, prompt: '', actionInput: { kind: 'literal', value: { siteId } },
-                    display: { name: `Crawl · ${input.displayName}`.slice(0, 128), description: null } },
+                    display: deriveAutomationDefinitionDisplayV1({ title: `Crawl · ${input.displayName}` }) },
                 encryption, randomBytes: getRandomBytes,
             });
             try {
