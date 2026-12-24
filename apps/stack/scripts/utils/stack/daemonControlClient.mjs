@@ -353,6 +353,8 @@ export async function pingDaemon({
       distClosureFingerprint: /^[a-f0-9]{16}$/.test(distClosureFingerprint)
         ? distClosureFingerprint
         : null,
+      // Daemons that predate the field say nothing; null is not "no work".
+      workObserved: typeof ping?.workObserved === 'boolean' ? ping.workObserved : null,
     };
   } catch {
     return { ok: false, reason: 'ping_failed', pid: controlState.pid, recordedStartedAt: controlState.state?.startedAt };

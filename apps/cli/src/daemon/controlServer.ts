@@ -830,6 +830,7 @@ export function createDaemonControlApp({
   externalActionApi,
   runtimeActionExecute,
   readPluginCatalogProjection,
+  hasObservedWork,
   isMachineRoleActive,
   withSessionAccountContext,
   readGuestRuntimeActionAdmission,
@@ -844,6 +845,7 @@ export function createDaemonControlApp({
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
+  hasObservedWork?: () => boolean | undefined;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -1759,6 +1761,7 @@ export function createDaemonControlApp({
           status: z.literal('ok'),
           runtimeId: z.optional(z.string().check(z.minLength(1))),
           distClosureFingerprint: z.optional(DaemonDistClosureFingerprintSchema),
+          workObserved: z.optional(z.boolean()),
         }),
         401: authSchema401,
       }
@@ -1774,6 +1777,7 @@ export function createDaemonControlApp({
       ...(DAEMON_DIST_CLOSURE_FINGERPRINT_PATTERN.test(distClosureFingerprint)
         ? { distClosureFingerprint }
         : {}),
+      workObserved: hasObservedWork?.(),
     };
   });
 
@@ -4894,6 +4898,7 @@ export function startDaemonControlServer({
   externalActionApi,
   runtimeActionExecute,
   readPluginCatalogProjection,
+  hasObservedWork,
   isMachineRoleActive,
   withSessionAccountContext,
   readGuestRuntimeActionAdmission,
@@ -4908,6 +4913,7 @@ export function startDaemonControlServer({
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
+  hasObservedWork?: () => boolean | undefined;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -5108,6 +5114,7 @@ export function startDaemonControlServer({
       externalActionApi,
       runtimeActionExecute,
       readPluginCatalogProjection,
+      hasObservedWork,
       ...(isMachineRoleActive ? { isMachineRoleActive } : {}),
       ...(withSessionAccountContext ? { withSessionAccountContext } : {}),
       ...(readGuestRuntimeActionAdmission ? { readGuestRuntimeActionAdmission } : {}),

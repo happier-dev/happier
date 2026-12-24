@@ -3059,6 +3059,7 @@ export async function startDaemon(
       credentials,
       readPluginCatalogProjection: () => ({ runtimeId,
         contributionRegistryProjectionRevision: pluginRegistryProjectionInvalidation.readRevision() }),
+      hasObservedWork: managedActivity.hasObservedWork,
       createRequesterSessionRuntimeContext: async (bootstrap, options) => {
         await whenRequesterRuntimeCreatable(homeTransportCancellation.signal);
         return await createRequesterRuntime?.(bootstrap, undefined, options) ?? null;

@@ -860,3 +860,23 @@ test('resolveDaemonRestartConfirmTimeoutMs shares the stack daemon readiness bud
     250,
   );
 });
+
+test('the daemon state says who started it and whether it has run work', async t => {
+  const { checkDaemonStatePingAware } = await import('../../daemon.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-work-' });
+  const cliHomeDir = join(fixture.root, 'cli');
+  for (const [reply, workObserved] of [[{ workObserved: false }, false], [{ workObserved: true }, true], [{}, null]]) {
+    await withServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', ...reply }));
+    }, async ({ port }) => {
+      const serverUrl = 'http://127.0.0.1:3010';
+      await writeDaemonState({ cliHomeDir, serverUrl, env: {}, state: {
+        pid: process.pid, httpPort: port, controlToken: 'token', startedAt: Date.now(), startupSource: 'self-restart' } });
+      const state = await checkDaemonStatePingAware(cliHomeDir, { serverUrl, env: {} });
+      assert.equal(state.status, 'running');
+      assert.equal(state.startupSource, 'self-restart');
+      assert.equal(state.workObserved, workObserved);
+    });
+  }
+});

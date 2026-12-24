@@ -45,6 +45,24 @@ describe('managed activity inventory', () => {
             expect(facts[1]).toMatchObject({ coverage: 'complete', items: [expect.objectContaining({ state: 'settled', actionOperationId: 'finite' })] });
         } finally { detach(); inventory.dispose(); }
     });
+    it('remembers that work ran, and does not count a standing assignment or unfinished observation as work', async () => {
+        const owner = producer();
+        const inventory = createManagedActivityInventory({ producers: [owner.source] });
+        const item = (category: LiveWorkItemV1['category'], state: LiveWorkItemV1['state']): LiveWorkItemV1 =>
+            ({ category, state, ownerRef: category, attribution: { kind: 'unknown' } });
+        try {
+            expect(inventory.hasObservedWork()).toBeUndefined();
+            await inventory.read();
+            owner.change([item('automation_assignment', 'active'), item('session', 'unknown')], 'unknown');
+            await inventory.read();
+            expect(inventory.hasObservedWork()).toBe(false);
+            owner.change([item('input', 'active')]);
+            await inventory.read();
+            owner.change([]);
+            await inventory.read();
+            expect(inventory.hasObservedWork()).toBe(true);
+        } finally { inventory.dispose(); }
+    });
     it('reads the accepted decision without starting observations and fails closed while idle is invalidated', async () => {
         let now = 10;
         const scope = { accountId: 'owner', machineId: 'machine' };

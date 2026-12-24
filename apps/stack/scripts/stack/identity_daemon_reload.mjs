@@ -1,9 +1,13 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 import { checkDaemonStatePingAware } from '../daemon.mjs';
 import { applyStackDaemonLifecycleScopeEnv } from '../utils/auth/stable_scope_id.mjs';
+import { getRootDir } from '../utils/paths/paths.mjs';
 import { listStackCliIdentities, resolveCliHomeDirForIdentity } from '../utils/stack/cli_identities.mjs';
 import { readStackRuntimeDaemonDesiredState } from '../utils/stack/runtime_daemon_state.mjs';
+
+/** A daemon only the previous reload started, that ran no work since: nobody uses it. */
+const UNUSED_SINCE_RELOAD = 'unused_since_reload';
 
 function typedReason(value) {
   const candidate = String(value ?? '').trim();
@@ -43,6 +47,9 @@ export async function readRunningStackIdentityDaemons({
         return { identity, kind: 'skip', reason: typedReason(observation.reason) };
       }
       if (observation?.status === 'running') {
+        if (observation.startupSource === 'self-restart' && observation.workObserved === false) {
+          return { identity, kind: 'skip', reason: UNUSED_SINCE_RELOAD };
+        }
         return { identity, kind: 'running' };
       }
       return { identity, kind: 'skip', reason: typedReason(observation?.status ?? 'not_running') };
@@ -61,7 +68,7 @@ export async function readRunningStackIdentityDaemons({
 }
 
 export async function restartStackIdentityDaemons({
-  rootDir,
+  rootDir = dirname(getRootDir(import.meta.url)),
   stackName,
   identities = [],
   skipped = [],
@@ -84,6 +91,13 @@ export async function restartStackIdentityDaemons({
       env,
     });
   },
+  // The ordinary stop records the daemon as stopped, so later reloads leave it off until someone starts it.
+  stopIdentityDaemonImpl = async (identity) => {
+    const { runStackDaemonCommand } = await import('./stack_daemon_command.mjs');
+    return await runStackDaemonCommand({
+      rootDir, stackName, argv: ['stop', `--identity=${identity}`], json: true, emitResult: false, env,
+    });
+  },
 } = {}) {
   const started = [];
   const failures = [];
@@ -92,7 +106,15 @@ export async function restartStackIdentityDaemons({
     ...(value?.code ? { code: typedReason(value.code) } : {}),
     reason: typedReason(value?.reason ?? value?.error ?? value?.code),
   });
-  const outcomes = await Promise.all(identities.map(async (identity) => {
+  const stops = skipped.filter(item => item.reason === UNUSED_SINCE_RELOAD).map(async ({ identity }) => {
+    try {
+      const result = await stopIdentityDaemonImpl(identity);
+      return result?.ok === false ? { identity, kind: 'refused', failure: refusal(identity, result) } : { identity, kind: 'stopped' };
+    } catch (error) {
+      return { identity, kind: 'refused', failure: refusal(identity, error) };
+    }
+  });
+  const outcomes = await Promise.all([...stops, ...identities.map(async (identity) => {
     try {
       const result = await startIdentityDaemonImpl(identity);
       if (result?.ok === false || result?.started === false) {
@@ -105,12 +127,14 @@ export async function restartStackIdentityDaemons({
     } catch (error) {
       return { identity, kind: 'refused', failure: refusal(identity, error) };
     }
-  }));
+  })]);
   for (const item of outcomes) {
     let outcome;
     if (item.kind === 'restored') {
       started.push(item.identity);
       outcome = 'restored';
+    } else if (item.kind === 'stopped') {
+      outcome = 'stopped: nobody used it since the last reload (start it again when needed)';
     } else if (item.kind === 'skipped') {
       skipped.push({ identity: item.identity, reason: item.reason });
       outcome = `skipped (reason=${item.reason})`;

@@ -1287,6 +1287,7 @@ export async function startDaemonSessionControlRuntime(
     /** The daemon composition's canonical runtime controller; runner processes never adopt it. */
     pluginRuntimeController?: import('@/plugins/runtime/reload/controller').PluginReloadController;
     readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
+    hasObservedWork?: () => boolean | undefined;
     credentials: NonNullable<
       Parameters<typeof executeSpawnSessionRequest>[0]['credentials']
     >;
@@ -14086,6 +14087,7 @@ export async function startDaemonSessionControlRuntime(
       runtimeId: params.runtimeId ?? '',
       readDoctorResourceVitals: params.readDoctorResourceVitals,
       ...(params.readPluginCatalogProjection ? { readPluginCatalogProjection: params.readPluginCatalogProjection } : {}),
+      ...(params.hasObservedWork ? { hasObservedWork: params.hasObservedWork } : {}),
       stopSession: (sessionId, intent, signal) => intent === 'explicit_stop'
         ? stopSessionExplicit(sessionId, signal) : stopSession(sessionId),
       spawnSession: spawnSessionFromLocalControl,

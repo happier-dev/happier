@@ -61,6 +61,8 @@ export type ManagedActivityInventory = Readonly<{
     readDecision(): Promise<ActivityDecisionV1>;
     /** Accepted projection only; does not start observations or retain an invalid idle proof. */
     getCurrentDecision(): ActivityDecisionV1;
+    /** Whether work ran since observation started; undefined while nothing has been observed yet. */
+    hasObservedWork(): boolean | undefined;
     /** Aggregate retention decisions, published only when their value changes. */
     subscribe(listener: (decision: ActivityDecisionV1) => void): () => void;
     /** Per-item facts, excluding the aggregate Machine retention anchor. */
@@ -75,6 +77,12 @@ export type MachineMaintenanceAdmission =
     | Readonly<{ kind: 'blocked'; reasons: readonly Exclude<MachineMaintenanceReasonV1, 'coverage_unknown'>[] }>
     | Readonly<{ kind: 'unknown'; reasons: readonly MachineMaintenanceReasonV1[] }>;
 
+/** Standing assignments and resident declared services are not work running now. */
+function isRunningWork(item: LiveWorkItemV1): boolean {
+    return item.state === 'active' && item.category !== 'automation_assignment'
+        && !(item.category === 'service' && item.lifecyclePurpose !== undefined && item.serviceActivity === 'residency');
+}
+
 /** Fresh all-owner confirmation; residency and retention remain facts of the same inventory. */
 export async function readMachineMaintenanceAdmission(
     inventory: Pick<ManagedActivityInventory, 'read'>,
@@ -86,8 +94,7 @@ export async function readMachineMaintenanceAdmission(
         && !(options?.excludeOperationId !== undefined && item.actionOperationId === options.excludeOperationId)
         && !(item.category === 'workflow_run' && options?.excludeWorkflowRunId !== undefined
             && item.ownerRef === options.excludeWorkflowRunId)
-        && !(item.category === 'service' && item.state === 'active'
-            && item.lifecyclePurpose !== undefined && item.serviceActivity === 'residency'));
+        && (item.state !== 'active' || isRunningWork(item)));
     const active = [...new Set(items.filter(item => item.state === 'active').map(item => item.category))];
     if (active.length) return { kind: 'blocked', reasons: active };
     const unknown: MachineMaintenanceReasonV1[] = [...new Set(items
@@ -241,6 +248,7 @@ export function createManagedActivityInventory(params: Readonly<{
     let priorDecision: ActivityDecisionV1 | undefined;
     let disposed = false;
     let ownerEdge = 0;
+    let workObserved = false;
     const producerObservations = new Map<LiveWorkProducerV1, Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>>();
     let inFlight: Readonly<{ ownerEdge: number; allOwners: boolean; result: Promise<LiveWorkInventoryV1> }> | null = null;
     let unsubscribe: Array<() => void> | null = null;
@@ -293,6 +301,7 @@ export function createManagedActivityInventory(params: Readonly<{
                 items.push(...observation.value.items);
                 if (observation.value.coverage === 'unknown') coverage = 'unknown';
             }
+            workObserved ||= items.some(isRunningWork);
             // A retired observation neither blocks its successor nor changes the
             // successor's idle anchor/publication when its transport finally replies.
             if (observedEdge !== ownerEdge || inFlight?.result !== next) return { items, coverage: 'unknown' as const };
@@ -353,6 +362,7 @@ export function createManagedActivityInventory(params: Readonly<{
         readDecision: async () => projectManagedActivityDecision(await read()),
         getCurrentDecision: () => priorDecision === undefined || (priorDecision.kind === 'idle' && idleSince === undefined)
             ? { kind: 'unknown', reasons: ['coverage_unknown'] } : priorDecision,
+        hasObservedWork: () => unsubscribe === null ? undefined : workObserved,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeFacts(listener) {
             factListeners.add(listener);
