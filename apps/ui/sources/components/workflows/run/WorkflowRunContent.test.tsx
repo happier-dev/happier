@@ -6408,6 +6408,24 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
+  it('reads a finished Debate as its rounds, each with its summary and answers', async () => {
+    const round = (text: string, digest: Record<string, Record<string, string>> | null) => ({ context: { throughSeq: 1 }, speakers: [], digest, outcomes: { allPassed: false, hasNext: true,
+      nextParticipants: [], outcomeReferences: [{ runId: 'run-1', invocationRecordId: `answer-${text}`, kind: 'answer', result: text,
+        participant: { kind: 'session', session: { serverId: 'server-1', sessionId: 'one' } } }] } });
+    const screen = await finished({
+      definition: createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'wait', id: 'notes',
+        document: { text: 'Rounds', references: [], attachments: [] } }] }),
+      result: [round('First view.', { 'choose-digest-author': { 'default-digest': 'They disagree.' } }), round('Second view.', null)],
+    });
+    expect(screen.findByTestId('workflow-run-report-fields-round-1-answer-0')).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(text.indexOf('They disagree.')).toBeGreaterThan(-1);
+    expect(text.indexOf('First view.')).toBeGreaterThan(text.indexOf('They disagree.'));
+    expect(text.indexOf('Second view.')).toBeGreaterThan(text.indexOf('First view.'));
+    expect(text).not.toContain('Through Seq');
+    await screen.unmount();
+  });
+
   it('reads a finished round of opinions as each answer under its name', async () => {
     const outcome = (sessionId: string, kind: 'answer' | 'pass' | 'failed', result?: string) => ({
       runId: 'run-1', invocationRecordId: `answer-${sessionId}`, kind, ...(result === undefined ? {} : { result }),
