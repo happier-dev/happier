@@ -27,13 +27,16 @@ import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSes
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import {
   createDiscussionSecondOpinionController,
   type DiscussionSecondOpinionSnapshot,
 } from './discussionSecondOpinionController';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource, type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
-import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
+import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
+import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
+import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
 import { executableParticipantOptionId } from './useExecutableParticipantSections';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useOpenDiscussion } from './useOpenDiscussion';
@@ -190,18 +193,21 @@ function BoundForm(
       void controller.preview();
     }
   }, [controller]);
-  const togglePerson = React.useCallback((participant: Readonly<{ kind: 'account'; accountId: string }>) => {
+  const [chosenPeople, rememberPerson] = useChosenSharePrincipalPresentations(binding.scope, binding);
+  const togglePerson = React.useCallback((participant: Readonly<{ kind: 'account'; accountId: string }>, principal: SharePrincipalPresentation) => {
+    rememberPerson(principal);
     const current = controller.getSnapshot();
     if (current.working || current.submitted) return;
     const chosen = current.draft.participants ?? [];
     const participants = chosen.some(person => person.accountId === participant.accountId)
       ? chosen.filter(person => person.accountId !== participant.accountId) : [...chosen, participant];
     if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
-  }, [controller]);
+  }, [controller, rememberPerson]);
   const people = React.useMemo(() => ({ includeModels: true,
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
-    chosen: (snapshot.draft.participants ?? []).map(ref => presentSharePrincipal({ ref, viewerAccountId: binding.scope.accountId })),
-  }), [binding.scope.accountId, snapshot.draft.participants, togglePerson]);
+    chosen: (snapshot.draft.participants ?? []).map(ref => chosenPeople[sharePrincipalKey(ref)]
+      ?? presentSharePrincipal({ ref, viewerAccountId: binding.scope.accountId })),
+  }), [binding.scope.accountId, chosenPeople, snapshot.draft.participants, togglePerson]);
   const replaceReviewer = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
     const current = controller.getSnapshot();
     if (current.working || current.submitted) return;
@@ -252,7 +258,9 @@ function BoundForm(
   const needsGrant = sourceGrants?.ok === true && sourceGrants.accountIds.length > 0;
   // A reviewer outside the answer's audience is a gap the person can close by sharing the source
   // (the Ask admits its recipients before granting); any other refusal stays one.
-  const blocked = sourceGrants?.ok === false;
+  const asked = snapshot.draft.reviewers.length > 0 || ((snapshot.draft.participants?.length ?? 0) > 0 && question.trim().length > 0);
+  // Without a question only an ordinary Discussion starts, and that shares no source.
+  const blocked = sourceGrants?.ok === false || (needsGrant && !asked);
   const canAsk =
     active && credentialsAvailable &&
     !snapshot.working &&
@@ -293,7 +301,7 @@ function BoundForm(
         onPress={props.onClose}
       />}
       {phoneSheet ? null : <View style={styles.footerSpacer} />}
-      {needsGrant && !blocked && !discuss ? (
+      {needsGrant && !blocked && !discuss && preview?.missingDiscussionSourceAccountIds.length === 0 ? (
         <RoundButton
           testID="second-opinion.quote-only"
           size={phoneSheet ? 'normal' : 'small'}
@@ -312,7 +320,7 @@ function BoundForm(
         disabled={!canAsk}
         loading={snapshot.working && snapshot.submitted}
         title={
-          discuss
+          discuss && !(needsGrant && asked)
             ? t('session.collaboration.discussion.create')
             : needsGrant
               ? t('session.collaboration.discussion.secondOpinion.shareAndAsk')
@@ -323,7 +331,7 @@ function BoundForm(
                 : t('session.collaboration.discussion.secondOpinion.ask')
         }
         action={() =>
-          snapshot.draft.reviewers.length === 0 ? controller.discuss().then(() => undefined) : ask()
+          asked ? ask() : controller.discuss().then(() => undefined)
         }
       />
     </>
@@ -374,6 +382,7 @@ function BoundForm(
         <ReadsSheet
           preview={preview}
           discuss={discuss}
+          people={people.chosen}
           serverId={binding.scope.serverId}
           viewerAccountId={binding.scope.accountId}
           sourceTitle={sourceTitle}
@@ -475,11 +484,13 @@ function ReadsSheet(
   props: Readonly<{
     preview: DiscussionSecondOpinionPreviewV1;
     discuss: boolean;
+    people: readonly SharePrincipalPresentation[];
     serverId: string;
     viewerAccountId: string;
     sourceTitle: string | null;
   }>,
 ) {
+  const { missingDiscussionSourceAccountIds: missing, canGrantSource } = props.preview;
   const others = props.preview.discussionAudienceAccountIds.filter(
     (id) => id !== props.viewerAccountId,
   ).length;
@@ -492,6 +503,9 @@ function ReadsSheet(
             ? t('session.collaboration.discussion.secondOpinion.discussionOnlyYou')
             : t('session.collaboration.discussion.secondOpinion.discussionPeople', { count: others }),
       }
+    : canGrantSource && missing.length > 0
+      ? sourceGrantRow(joinList(props.people.flatMap(person => person.ref.kind === 'account' && missing.includes(person.ref.accountId) ? [person.displayName] : [])),
+          props.sourceTitle, true)
     : {
         icon: 'warning',
         warning: true,
@@ -524,6 +538,18 @@ function ReadsSheet(
   );
 }
 
+/** What sharing the source lets a person or a reviewer read, and until when. */
+function sourceGrantRow(name: string, sourceTitle: string | null, canGrant: boolean): ReadRowModel {
+  return {
+    icon: 'eye',
+    title: t('session.collaboration.discussion.secondOpinion.grantTitle', { name }),
+    body: canGrant
+      ? t('session.collaboration.discussion.secondOpinion.grantBody', { name,
+          session: sourceTitle ?? t('session.collaboration.discussion.secondOpinion.thisSession') })
+      : t('session.collaboration.discussion.secondOpinion.grantUnavailable'),
+  };
+}
+
 /** One reviewer's line, named through the shared participant label owner. */
 function ReviewerReadRow(
   props: Readonly<{
@@ -538,9 +564,6 @@ function ReviewerReadRow(
   const name =
     useExecutableParticipantLabel(reviewer.selection, props.serverId) ??
     t('session.collaboration.discussion.heldParticipant');
-  const session =
-    props.sourceTitle ??
-    t('session.collaboration.discussion.secondOpinion.thisSession');
   const row: ReadRowModel =
     !reviewer.disclosure.ok && !isRepairableSourceGap(reviewer)
       ? {
@@ -556,13 +579,7 @@ function ReviewerReadRow(
             body: t('session.collaboration.discussion.secondOpinion.quoteOnlyBody'),
           }
         : reviewer.missingSourceAccountIds.length > 0
-          ? {
-              icon: 'eye',
-              title: t('session.collaboration.discussion.secondOpinion.grantTitle', { name }),
-              body: reviewer.canGrantSource
-                ? t('session.collaboration.discussion.secondOpinion.grantBody', { name, session })
-                : t('session.collaboration.discussion.secondOpinion.grantUnavailable'),
-            }
+          ? sourceGrantRow(name, props.sourceTitle, reviewer.canGrantSource)
           : {
               icon: 'eye',
               title:

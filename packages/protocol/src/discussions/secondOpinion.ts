@@ -95,8 +95,7 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
     missingSourceAccountIds: preview.missingDiscussionSourceAccountIds, canGrantSource: preview.canGrantSource }, ...preview.reviewers];
   for (const audience of audiences) {
     if ((!audience.disclosure.ok || audience.missingSourceAccountIds.length > 0)
-      // People-only Discuss uses the create Action, which never commits source grants.
-      && (preview.reviewers.length === 0 || !isDiscussionSecondOpinionSourceGrantRepairableV1(audience))) {
+      && !isDiscussionSecondOpinionSourceGrantRepairableV1(audience)) {
       return { ok: false, errorCode: 'discussion_access_forbidden' };
     }
   }

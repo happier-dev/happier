@@ -58,13 +58,17 @@ export function prepareAnchoredDiscussionCreateV1(input: Readonly<{
   });
 }
 
-/** One concrete mention creates the ordinary U2 addressed occurrence. The quote is its exact parent. */
+/** Mentions create the ordinary U2 addressed occurrence for each person and for a single reviewer. The quote is their exact parent. */
 export function prepareSecondOpinionQuestionV1(input: Readonly<{
-  discussionId: string; sessionId: string; question: string; questionLocalId: string; quoteMessageId: string;
+  discussionId: string; sessionId?: string; participants?: DiscussionCreateInputV1['participants'];
+  question: string; questionLocalId: string; quoteMessageId: string;
 }>) {
+  const addressed = [...(input.participants ?? []),
+    ...(input.sessionId ? [{ kind: 'session' as const, sessionId: input.sessionId }] : [])];
   return DiscussionPostInputV1Schema.parse({ discussionId: input.discussionId, localId: input.questionLocalId,
-    content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: input.sessionId } },
-      { t: 'text', text: ` ${input.question}` }] },
+    content: { v: 1, parts: addressed.length === 0 ? [{ t: 'text', text: input.question }]
+      : addressed.flatMap((participant, index) => [{ t: 'mention', participant },
+        { t: 'text', text: index === addressed.length - 1 ? ` ${input.question}` : ' ' }]) },
     replyTarget: { kind: 'message', messageId: input.quoteMessageId },
   });
 }
@@ -234,10 +238,10 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     sessionIds.push(sessionId);
     }
     stage = 'ask';
-    const question = multiple ? DiscussionPostInputV1Schema.parse({ discussionId: discussion.discussionId, localId: request.retry.questionLocalId,
-      content: { v: 1, parts: [{ t: 'text', text: request.question }] }, replyTarget: { kind: 'message', messageId: resource.data.firstMessage.id } })
-      : prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId,
-        sessionId: sessionIds[0]!, question: request.question, questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
+    // Several reviewers answer through Fresh opinions; the people asked beside them are addressed here.
+    const question = prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId, participants: request.participants,
+      ...(multiple ? {} : { sessionId: sessionIds[0] }), question: request.question,
+      questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
     const asked = await child('discussion.post', question, context);
     if (!asked.ok) return pending(asked.errorCode);
     const message = DiscussionPostResultV1Schema.safeParse(asked.result);

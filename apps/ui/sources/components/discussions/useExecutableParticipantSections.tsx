@@ -146,7 +146,8 @@ type ExecutableParticipantSectionsInput = Readonly<{
      * Sessions follow — a model is started only once a Discussion exists to start it in.
      */
     people?: Readonly<{
-      onChoose: (participant: Readonly<{ kind: 'account'; accountId: string }>) => void;
+      /** `principal` is the directory row as it was shown, for a host that names the person elsewhere. */
+      onChoose: (participant: Readonly<{ kind: 'account'; accountId: string }>, principal: SharePrincipalPresentation) => void;
       title: string;
       /** Who is already chosen: listed while nothing is typed, so each can be unchosen. */
       chosen: readonly SharePrincipalPresentation[];
@@ -419,7 +420,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
         disabled: busy,
         onSelect: () => {
           rememberChosen(principal);
-          people.onChoose({ kind: 'account', accountId: ref.accountId });
+          people.onChoose({ kind: 'account', accountId: ref.accountId }, principal);
         } }];
     };
     return {

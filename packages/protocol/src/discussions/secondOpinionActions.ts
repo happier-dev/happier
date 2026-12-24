@@ -41,8 +41,8 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   /** Ordinary Workflow execution placement for a multi-reviewer ask. */
   project: z.optional(WorkflowProjectTargetV1Schema),
 }).check(z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
-  'A reviewer question must contain text'), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0,
-  'Ask requires at least one reviewer'), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
+  'A reviewer question must contain text'), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
+  'Ask requires at least one reviewer or person'), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
   'Ask requires the explicit source-access preview')));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
 

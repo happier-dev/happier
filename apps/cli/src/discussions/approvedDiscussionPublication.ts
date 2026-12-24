@@ -225,7 +225,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     };
     if (actionId === 'discussion.second_opinion.start') {
       const root = DiscussionSecondOpinionStartInputV1Schema.safeParse(actionInput);
-      if (!root.success || root.data.intent !== 'ask' || root.data.reviewers.length !== 1 || !params.executeSourceAction
+      if (!root.success || root.data.intent !== 'ask' || root.data.reviewers.length > 1 || !params.executeSourceAction
         || root.data.publisherSessionId !== undefined && root.data.publisherSessionId !== params.sessionId) return null;
       const sourceContext: ActionExecutorContext = { serverId: params.serverId, surface: origin.surface,
         authority: origin.authority, defaultSessionId: params.sessionId, actionCaller: origin.caller,
@@ -261,9 +261,10 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
           || serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent({ ...first, content: first.content }) })
             !== serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(expectedCreate.firstMessage) })) return null;
         const quoteMessageId = first.id;
-        const selected = root.data.reviewers[0]!;
-        let reviewerSessionId: string;
-        if (selected.selection.kind === 'session') reviewerSessionId = selected.selection.session.sessionId;
+        const selected = root.data.reviewers[0];
+        let reviewerSessionId: string | undefined;
+        if (!selected) reviewerSessionId = undefined;
+        else if (selected.selection.kind === 'session') reviewerSessionId = selected.selection.session.sessionId;
         else {
           const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await reader({ actionId: 'discussion.participants.list',
             input: { discussionId }, context: sourceContext, ...(params.signal ? { signal: params.signal } : {}) }));
@@ -275,7 +276,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
           reviewerSessionId = participant.sessionId;
         }
         actionId = 'discussion.post';
-        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionId: reviewerSessionId, question: root.data.question,
+        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionId: reviewerSessionId, participants: root.data.participants, question: root.data.question,
           questionLocalId: root.data.retry.questionLocalId, quoteMessageId });
       }
     }

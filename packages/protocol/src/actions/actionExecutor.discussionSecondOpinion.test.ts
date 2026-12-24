@@ -505,6 +505,11 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.preview()).toMatchObject({ missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true } });
     expect(f.events.filter(event => event === 'session.access.grant.set')).toHaveLength(1);
     expect(f.creates[0]).toMatchObject({ participants: [{ kind: 'account', accountId: 'bob' }] });
+    // Both of them were asked, so the question addresses both.
+    expect(f.posts[0]).toMatchObject({ content: { parts: [
+      { t: 'mention', participant: { kind: 'account', accountId: 'bob' } }, { t: 'text', text: ' ' },
+      { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` },
+    ] } });
   });
 
   it('refuses an ungrantable prospective audience before any mutation', async () => {
@@ -518,9 +523,24 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.creates).toEqual([]);
   });
 
-  it('does not offer an automatic source grant through people-only Discuss creation', () => {
+  it('asks one person alone: shares the source with them and addresses the question to them', async () => {
     const f = fixture({ needsGrant: true, discussionSourceGap: true, noReviewers: true });
-    expect(resolveDiscussionSecondOpinionSourceGrantsV1(f.preview())).toEqual({ ok: false, errorCode: 'discussion_access_forbidden' });
+    const asked = await f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [], intent: 'ask',
+      participants: [{ kind: 'account', accountId: 'bob' }], confirmedPreview: f.preview() }, f.context);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { status: 'asked', mode: 'ask', grantedAccountIds: ['bob'] } });
+    expect(f.events.filter(event => event === 'session.access.grant.set')).toHaveLength(1);
+    expect(f.creates[0]).toMatchObject({ participants: [{ kind: 'account', accountId: 'bob' }] });
+    expect(f.posts).toEqual([expect.objectContaining({
+      content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: 'bob' } }, { t: 'text', text: ` ${request.question}` }] },
+      replyTarget: { kind: 'message', messageId: 'quote' },
+    })]);
+  });
+
+  it('refuses to ask nobody', async () => {
+    const f = fixture({ noReviewers: true });
+    expect(await f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [], intent: 'ask',
+      confirmedPreview: f.preview() }, f.context)).toMatchObject({ ok: false });
+    expect(f.creates).toEqual([]);
   });
 
   it('admits Ask once and lets the create boundary refuse a grant that did not repair its audience', async () => {

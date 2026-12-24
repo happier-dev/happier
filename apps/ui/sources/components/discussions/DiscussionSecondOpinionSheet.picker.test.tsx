@@ -225,6 +225,37 @@ it.each([false, true])('offers selectable Account people with folded=%s and make
   await screen.unmount();
 });
 
+it('asks one person who cannot read the Session yet: says it is shared with them, shares it and asks them', async () => {
+  const { screen, serverId, previewPath } = await mount({ pane: true });
+  const viewer = boundary.accountId(serverId);
+  const source = { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
+  boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
+    const people = ((input as { participants?: Array<{ accountId: string }> }).participants ?? []).map(person => person.accountId);
+    return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [viewer],
+      sourceContentReady: true, discussionAudienceAccountIds: [viewer, ...people], missingDiscussionSourceAccountIds: people,
+      discussionDisclosure: people.length ? { ok: false, reason: 'destination_audience_broader' } : { ok: true },
+      canGrantSource: true, reviewers: [] }) } };
+  } });
+  boundary.http.answer(serverId, '/v1/user/search', { body: { users: [{
+    id: 'human-reviewer', firstName: 'Ada', lastName: null, username: 'ada', avatar: null, bio: null, status: 'none', publicKey: null,
+  }], nextCursor: null } });
+  await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who:header:input')).not.toBeNull());
+  await act(async () => screen.changeTextByTestId('contextual-start-who:header:input', 'Ada'));
+  await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-person-human-reviewer')).not.toBeNull());
+  await screen.pressByTestIdAsync('discussion-invite-person-human-reviewer');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  const { t } = await import('@/text');
+  const words = screen.getTextContent();
+  expect(words).toContain(t('session.collaboration.discussion.secondOpinion.shareAndAsk'));
+  expect(words).toContain(t('session.collaboration.discussion.secondOpinion.grantTitle', { name: 'Ada' }));
+  // A person reads the Discussion, so "quote only" could not keep the Session from them.
+  expect(screen.findByTestId('second-opinion.quote-only')).toBeNull();
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  await vi.waitFor(() => expect(boundary.http.requestsFor('/v2/sessions/access-grants/set').at(-1)?.input)
+    .toMatchObject({ subject: { kind: 'account', accountId: 'human-reviewer' }, accessLevel: 'view' }));
+  await screen.unmount();
+});
+
 it('quotes the answer as the person read it, without its Markdown syntax', async () => {
   const { screen } = await mount({ sheet: true, sourceText: 'The alert references a **failed rollback** (`rollback_id_7`).' });
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('The alert references a failed rollback (rollback_id_7).'));
@@ -280,7 +311,7 @@ it('replaces its start destination immediately with the accepted Discussion and 
     === '/v1/discussions/committed-thread/messages').map(request => {
       const query = new URL(request.path, 'https://home.invalid').searchParams;
       return { messageId: query.get('messageId'), afterSeq: query.get('afterSeq') };
-    })).toEqual([{ messageId: 'committed-root', afterSeq: null }, { messageId: null, afterSeq: null }]);
+    })).toEqual([{ messageId: null, afterSeq: null }, { messageId: null, afterSeq: '1' }]);
   expect(boundary.http.requests.filter(request => /^\/v1\/discussions\/[^/]+\/messages$/.test(request.path.split('?')[0]!))
     .every(request => request.path.split('?')[0] === '/v1/discussions/committed-thread/messages')).toBe(true);
   await screen.unmount();
