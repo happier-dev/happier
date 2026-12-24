@@ -156,7 +156,8 @@ export function collectWorkspaceTabIntents(before: WorkspaceState, after: Worksp
         const prior = previous.tabsById[id];
         if (!prior) intents.push({ type: 'open', tab });
         else if (!same(prior, tab)) intents.push({ type: 'patch', tabId: id,
-            ...(same(prior.target, tab.target) ? {} : { target: tab.target }),
+            // Pinning keeps the page on screen, which may not be the page this tab was shared with.
+            ...(same(prior.target, tab.target) && !(action?.type === 'setPinned' && action.pinned) ? {} : { target: tab.target }),
             ...(prior.pinned === tab.pinned ? {} : { pinned: tab.pinned }),
         });
     }

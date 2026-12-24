@@ -197,6 +197,16 @@ describe('workspace synced tab intent owner', () => {
         expect(collectWorkspaceTabIntents(next, reduceWorkspaceState(next, { type: 'setFallbackTitle', tabId: 'b', title: 'Private name' }))).toEqual([]);
     });
 
+    it('shares the page a tab shows when it is pinned, not the page it began with', () => {
+        const page = { kind: 'settings', params: { pageId: 'appearance' } };
+        const started = createWorkspaceState(tab('a'));
+        const setTarget = { type: 'setTarget', tabId: 'a', target: page } as const;
+        const moved = reduceWorkspaceState(started, setTarget);
+        expect(collectWorkspaceTabIntents(started, moved, setTarget)).toEqual([]);
+        const pin = { type: 'setPinned', tabId: 'a', pinned: true } as const;
+        const shared = applyWorkspaceTabIntents(record('a'), collectWorkspaceTabIntents(moved, reduceWorkspaceState(moved, pin), pin));
+        expect(shared.tabsById.a).toMatchObject({ target: page, pinned: true });
+    });
     it('shares an empty tab once it shows a page, so another tab can be opened beside it', () => {
         const blank = (id: string) => ({ id, target: { kind: 'newTab', params: {} }, pinned: false, preview: false });
         const shared = record('a');
