@@ -6,6 +6,7 @@ import { dispatchReviewDispatch2 } from './executor/review/dispatch.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import { WorkflowRunStartRequestV1Schema } from '../workflows/actionsV1.js';
 import { resolveWorkflowActionFieldBinding } from '../../../../apps/cli/src/daemon/workflows/input.js';
 import { readWorkflowActionFieldTextEncodingV1 } from '../workflows/workflowActionTextV1.js';
@@ -15,7 +16,7 @@ const OTHER = 'agent:happier.agent.claude/claude';
 const modelSelection = { agentTargetKey: OWN, providerConnectionId: 'session-provider', modelId: 'session-model' };
 const connectedServices = { v: 2 as const, bindingsByServiceId: {
   'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'session-account' } } };
-const setup = { agentTargetKey: OWN, selection: { status: 'applied' as const, backendTarget: OWN, modelId: 'session-model',
+const setup = { agentTargetKey: OWN, roleIds: [], selection: { status: 'applied' as const, backendTarget: OWN, modelId: 'session-model',
   modelSelection, connectedServices, reasoningEffort: { optionId: 'reasoning_effort', value: 'high' } } };
 type SessionSetup = Awaited<ReturnType<NonNullable<ActionExecutorDeps['readReviewSessionSetup']>>>;
 const filled = { modelSelection, connectedServices,
@@ -30,7 +31,7 @@ const byHand: ActionExecutorContext = { surface: 'ui', actionCaller: { kind: 'ho
 async function startReview(input: Readonly<Record<string, unknown>>, context: ActionExecutorContext, session: SessionSetup) {
   const records = createInMemoryReviewRecordPortV1();
   const rounds = vi.spyOn(records, 'start');
-  const readReviewSessionSetup = vi.fn(async (_args: Readonly<{ sessionId: string; agentTargetKeys: readonly string[] }>) => session);
+  const readReviewSessionSetup = vi.fn(async (_args: Readonly<{ sessionId: string }>) => session);
   const runs: Record<string, unknown>[] = [];
   const workflows: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>[] = [];
   const deps: ActionExecutorDeps = { reviewRecords: () => records, readReviewSessionSetup,
@@ -112,7 +113,7 @@ describe('a reviewer that is the Session\'s own Agent', () => {
   });
 
   it('keeps the reviewer on the Agent\'s own model when that is what the Session runs on', async () => {
-    const started = await startReview({ reviewers: [own, own] }, byHand, { agentTargetKey: OWN, selection: {
+    const started = await startReview({ reviewers: [own, own] }, byHand, { agentTargetKey: OWN, roleIds: [], selection: {
       status: 'applied', backendTarget: OWN, modelId: null, connectedServices: null } });
     const native = { ...own, modelSelection: null, connectedServices: null };
     expect(reviewersOf(started)).toEqual([native, native]);
@@ -128,6 +129,33 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     expect(reviewersOf(started)).toEqual([reviewer, reviewer]);
     expect(started.readReviewSessionSetup).not.toHaveBeenCalled();
   });
+
+  it('runs a Role without an engine of its own like the Session, and leaves a Role with one alone', async () => {
+    const follows = { ...own, roleId: 'follows' };
+    const names = { ...own, roleId: 'names' };
+    const started = await startReview({ reviewers: [follows, names] }, byHand, { ...setup, roleIds: ['follows'] });
+    expect(reviewersOf(started)).toMatchObject([{ ...follows, ...filled }, names]);
+    expect(reviewersOf(started)[1]).toEqual(names);
+  });
+
+  it.each([[undefined, undefined, filled], [modelSelection.modelId, undefined, filled], ['role-model', undefined, null],
+    [modelSelection.modelId, modelSelection.providerConnectionId, filled], [modelSelection.modelId, 'role-provider', null]])(
+    'asks the Roles its admission holds when the Session\'s Agent starts the Review (Role model: %s, Provider: %s)', async (modelId, providerConnectionId, taken) => {
+      const reviewer = { ...own, roleId: 'builder' };
+      const role: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: [], enabled: true,
+        workspaceWrites: 'allow', secondOpinion: 'off', runsAs: { kind: 'background_run', intent: 'review' },
+        ...(modelId ? { engine: { agentTargetKey: OWN, modelId, ...(providerConnectionId ? { providerConnectionId } : {}) } } : {}) };
+      const started = await startReview({ reviewers: [reviewer, reviewer] }, { surface: 'agent',
+        actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+        externalActionTarget: byHand.externalActionTarget,
+        agentStartContext: { caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+          baseline: { machineId: 'machine', directory: '/repo', appliedReasoningEffort: { optionId: 'reasoning_effort', value: 'high' },
+            configuration: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              permissionMode: 'default', modelSelection, connectedServices } },
+          ledSubtreeSessionIds: [], roles: { builder: role }, workDepthLimit: 4, callerPermissionCeiling: 'default' } }, null);
+      if (taken) expect(reviewersOf(started)).toMatchObject([{ ...reviewer, ...taken }, { ...reviewer, ...taken }]);
+      else expect(reviewersOf(started)).toEqual([reviewer, reviewer]);
+    });
 
   it('stays unchanged when the host has no Session setup for this start', async () => {
     // Another Agent, another person's start or another person's Session.
@@ -152,7 +180,7 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     ['uses an account that cannot be passed on', { status: 'unavailable' as const, reason: 'direct_custody' as const },
       'execution_run_child_choice_required'],
   ])('starts nothing when the Session\'s setup %s', async (_name, selection, errorCode) => {
-    const started = await startReview({ reviewers: [own, own] }, byHand, { agentTargetKey: OWN, selection });
+    const started = await startReview({ reviewers: [own, own] }, byHand, { agentTargetKey: OWN, roleIds: [], selection });
     expect(started.result).toMatchObject({ ok: false, errorCode, error: expect.stringMatching(/reviewer/i) });
     expect(started.rounds).not.toHaveBeenCalled();
   });

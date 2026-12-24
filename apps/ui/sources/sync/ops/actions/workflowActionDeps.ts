@@ -193,7 +193,7 @@ type WorkflowStartConfirmation = Readonly<{ reviewDigest?: string }>;
 /** Compose Account content owners and the existing exact-Machine effect relay. */
 export async function readUiWorkflowRoleSelection(
     account: LazyActionAccountContext,
-    roleId: string,
+    roleIds: readonly string[],
     signal?: AbortSignal,
     readRoleSources = createRoleSourceReaderV1({
         accountId: account.accountId,
@@ -203,7 +203,7 @@ export async function readUiWorkflowRoleSelection(
     }),
 ) {
     const [roleSourceInventory, projection] = await Promise.all([
-        readRoleSources(signal, { roleIds: [roleId] }),
+        readRoleSources(signal, { roleIds }),
         readPromptLibraryCatalogProjectionInContext(account, signal),
     ]);
     account.assertCurrent();
@@ -717,7 +717,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     account.assertCurrent();
                     return result;
                 }),
-                readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
+                readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, [roleId], signal, readRoleSources),
                 readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
                 ...(params.resolveDefaultAgentTarget ? { readDefaultSessionAgentTarget: machine => params.resolveDefaultAgentTarget!(machine.machineId) } : {}),
                 ...(params.homeDomainAction ? { readScheduledRoleManagedDefaults: (project, machine) =>

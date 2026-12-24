@@ -2389,7 +2389,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionHandoffPrepareTargetResume,
     resolveAgentStartContext,
     readReviewSessionSetup: createCliReviewSessionSetupReader(params, { callSessionRpcForTransport,
-      readTransportSessionOwnerMetadata, resolveTransportForSession, resumeInactiveSessionTransport }),
+      readTransportSessionOwnerMetadata, resolveTransportForSession, resumeInactiveSessionTransport, readRoleSources, readReadyAccountRoleOverrides }),
     readPersonSessionCrewStart: async (sessionId, context) => {
       const serverId = context.serverId ?? projectHomeId;
       const denied = await admitAccountStorage(serverId, context);

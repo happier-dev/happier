@@ -17,6 +17,13 @@ import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/cata
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ProviderConnectionV1Schema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -133,6 +140,68 @@ describe('exact-machine workflow materialization effects', () => {
     expect(selection('origin-machine')).toMatchObject({ profileId: 'parent-launch', connectedServices });
     expect(selection('other-machine').profileId).toBeUndefined();
     expect(selection('other-machine').connectedServices).toBeUndefined();
+  });
+
+  it('gives a Role that names no engine the model of its Session together with the account it belongs to', () => {
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'test.agent', localId: 'agent' } };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const reviewer = (engine?: { agentTargetKey: string; modelId: string }) => ({ name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review.'),
+      runsAs: { kind: 'background_run' as const, intent: 'review' as const }, enabled: true, workspaceWrites: 'allow' as const,
+      secondOpinion: 'off' as const, ...(engine ? { engine } : {}) });
+    const select = (runtimeSnapshot: NonNullable<Parameters<typeof projectWorkflowConversationRoleSelection>[0]['runtimeSnapshot']>, machineId: string, roleId: string) =>
+      resolveWorkflowStepSelectionV1({ defaults: {}, step: { roleId }, roleSelection: {
+        settingsRoles: { plain: reviewer(), named: reviewer({ agentTargetKey, modelId: 'role-model' }) },
+        ...projectWorkflowConversationRoleSelection({ sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget, runtimeSnapshot }, machineId),
+      } }).selection.modelSelection;
+    const modelSelection = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('session-provider'), modelId: 'session-model' };
+    const personal = { permissionMode: null, teamModelSelection: null, modelSelection: { source: 'metadata' as const, updatedAt: 1, value: modelSelection } };
+    // The Session's copy of a Role that names none holds the Session's Agent and model without the account.
+    const copied = projectWorkflowConversationRoleSelection({ sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget, runtimeSnapshot: personal,
+      sessionRoles: { overrides: {}, notes: '', sessionRoles: {
+        plain: { ...reviewer({ agentTargetKey, modelId: 'session-model' }), roleId: 'plain' }, named: { ...reviewer({ agentTargetKey, modelId: 'role-model' }), roleId: 'named' } } } }, 'origin-machine');
+    expect(['plain', 'named'].map(roleId => resolveWorkflowStepSelectionV1({ defaults: {}, step: { roleId }, roleSelection: copied }).selection.modelSelection?.ref))
+      .toEqual([modelSelection, { agentTargetKey, providerConnectionId: null, modelId: 'role-model' }]);
+    for (const machineId of ['origin-machine', 'other-machine']) {
+      expect(select(personal, machineId, 'plain')?.ref).toEqual(modelSelection);
+      expect(select(personal, machineId, 'named')?.ref).toEqual({ agentTargetKey, providerConnectionId: null, modelId: 'role-model' });
+    }
+    const team = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 2, agentTargetKey, modelId: 'team-model', deliveryMode: 'brokered' as const } };
+    const shared = { permissionMode: null, teamModelSelection: team,
+      modelSelection: { source: 'metadata' as const, updatedAt: 1, value: { agentTargetKey, providerConnectionId: null, modelId: 'team-model' } } };
+    expect(select(shared, 'origin-machine', 'plain')).toEqual(team);
+    // A Team credential stays with the Session's computer, so its model doesn't go elsewhere without it.
+    expect(select(shared, 'other-machine', 'plain')).toBeUndefined();
+  });
+
+  it.each([
+    ['enabled everywhere', 'account', true], ['enabled on that computer', 'step-machine', true], ['enabled only on another computer', 'origin-machine', false],
+  ] as const)("runs a step on another computer on the Session's Provider only where the Account enabled it: %s", async (_name, enabledOn, keeps) => {
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'test.agent', localId: 'agent' } };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_session', role: 'named', displayName: 'Session', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: { v: 1, name: 'Session',
+        endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://provider.example/v1',
+          capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' } } } });
+    const connectionId = connection.id;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const grant = { v: 1 as const, connectionId, connectionSecurityFingerprint: 'sha256:' + 'a'.repeat(64), confirmedAt: 1 };
+    const snapshot = { source: 'network' as const, scopeKey: runWithServerHttpBaseUrl('http://127.0.0.1:41371', () => resolveAccountSettingsScopeKeyForToken(token)),
+      settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      providerConnectionsCatalog: { status: 'ready', catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+        accountGrants: enabledOn === 'account' ? [grant] : [],
+        machineGrants: enabledOn === 'account' ? [] : [{ ...grant, machineId: enabledOn, endpointSetFingerprint: 'sha256:' + 'b'.repeat(64) }] } } };
+    // The Account's opened settings and the step's computer are the boundaries.
+    const resolve = createCredentialedWorkflowMaterializationHostV1({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'http://127.0.0.1:41371',
+      savedSecretOperationContext: { credentials: { token, encryption: null }, serverHttpBaseUrl: 'http://127.0.0.1:41371',
+        readSnapshot: () => snapshot, isCurrent: async () => true } as unknown as SavedSecretOperationContextV1,
+      readWorkflowDefinition: async () => null, callMachineAction: async () => null });
+    const modelSelection = { agentTargetKey, providerConnectionId: connectionId, modelId: 'session-model' };
+    const materialization = await resolve({ machineId: 'step-machine', directory: '/repo', roleSelection: projectWorkflowConversationRoleSelection({
+      sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
+      runtimeSnapshot: { permissionMode: null, teamModelSelection: null, modelSelection: { source: 'metadata', updatedAt: 1, value: modelSelection } } }, 'step-machine') });
+    expect(materialization.roleSelection?.defaultEngine).toEqual({ agentTargetKey, modelId: 'session-model', ...(keeps ? { providerConnectionId: connectionId } : {}) });
   });
 
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });

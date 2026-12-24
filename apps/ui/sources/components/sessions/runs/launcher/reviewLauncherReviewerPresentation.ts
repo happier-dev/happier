@@ -22,14 +22,16 @@ export type ReviewLauncherInheritedModel = Readonly<{
     label: string | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
-    /** A composed Review starts a Role's reviewer on the Role's own setup, not the Session's. */
+    /** The Roles that name an engine of their own, with its label. Any other Role runs on the Session's. */
+    engineRoles?: ReadonlyMap<string, string | undefined>;
+    /** A composed Review starts such a Role without the Session's account too. */
     rolesStartApart?: boolean;
 }>;
 
 /** Only a reviewer that chooses nothing takes the Session's route. */
 function inheritsSessionRoute(reviewer: ReviewEngineReviewerSelectionV1, inherited: ReviewLauncherInheritedModel | undefined): boolean {
     return reviewer.connectedServices === undefined && reviewer.childSelection !== 'agentDefault'
-        && !(inherited?.rolesStartApart && reviewer.roleId);
+        && !(inherited?.rolesStartApart && reviewer.roleId && inherited.engineRoles?.has(reviewer.roleId));
 }
 
 /** Whether the reviewer runs on an account (its own, a pool's or a Team's) or on the Agent's own sign-in. */
@@ -110,15 +112,16 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
             ? t('settings.connectedAccounts') : t('connectedServices.authModal.nativeAuthTitle')) };
     }
     const target = reviewer.runnerAgentTarget ?? agent?.backendTarget;
-    const inherited = inheritedModel?.selection && target && reviewer.childSelection !== 'agentDefault'
-        && !(inheritedModel.rolesStartApart && reviewer.roleId)
-        && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined
+    const namesNoModel = reviewer.childSelection !== 'agentDefault'
+        && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined;
+    const roleNamesEngine = namesNoModel && reviewer.roleId !== undefined && inheritedModel?.engineRoles?.has(reviewer.roleId) === true;
+    const inherited = inheritedModel?.selection && target && namesNoModel && !roleNamesEngine
         && backendTargetKeysMatch(inheritedModel.selection.agentTargetKey, target) ? inheritedModel : null;
     const modelSelection = reviewer.modelSelection ?? inherited?.selection;
     const modelId = reviewer.teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
     const model = modelId ? inherited?.label ?? resolveModelDisplayName({ id: modelId, name: resolveRunNativeModelLabel(target, undefined, {
             modelSelection: modelSelection ?? null, teamCredentialModel: reviewer.teamCredentialModel ?? null,
-        })(modelId) ?? undefined }, []) : t('agentInput.model.useCliSettings');
+        })(modelId) ?? undefined }, []) : (roleNamesEngine && inheritedModel?.engineRoles?.get(reviewer.roleId!)) || t('agentInput.model.useCliSettings');
     // A missing sign-in still leaves the chosen model in force, so the row keeps naming it after the reason.
     return { label, subtitle: choice.unavailableReason ?? [reason ?? runnerTitle, model].filter(Boolean).join(' · ') };
 }

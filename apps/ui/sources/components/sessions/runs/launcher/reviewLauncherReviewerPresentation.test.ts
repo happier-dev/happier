@@ -72,11 +72,16 @@ it('says the Machine sign-in is missing only while the reviewer starts on the en
     const session = { selection: { agentTargetKey: target, providerConnectionId: null, modelId: 'gpt-5.5' }, label: 'GPT-5.5' };
     expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], codex!, session).subtitle).toBe(`${signIn} · GPT-5.5`);
     expect(says(reviewer, codex, { ...session, connectedServices: codexAccount })).toBe(false);
-    // In a Review of several reviewers a Role brings its own setup; a reviewer that names nothing keeps the Session's.
-    const composed = { ...session, connectedServices: codexAccount, rolesStartApart: true };
-    expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], codex!, composed).subtitle).toBe('Codex · GPT-5.5');
-    expect(presentReviewLauncherReviewer({ ...reviewer, roleId: 'reviewer' }, 0, [reviewer], codex!, composed).subtitle)
-        .toBe(`${signIn} · ${t('agentInput.model.useCliSettings')}`);
+    // A Role that names an engine reviews on it; one that names none runs on the Session's, as a reviewer without a Role does.
+    const engineRoles = new Map([['named', 'GPT-6 · High']]);
+    for (const rolesStartApart of [false, true]) {
+        const route = { ...session, connectedServices: codexAccount, engineRoles, rolesStartApart };
+        const shown = (roleId?: string) => presentReviewLauncherReviewer({ ...reviewer, ...(roleId ? { roleId } : {}) }, 0, [reviewer], codex!, route).subtitle;
+        expect(shown()).toBe('Codex · GPT-5.5');
+        expect(shown('unnamed')).toBe('Codex · GPT-5.5');
+        // Only a Review of several reviewers starts it apart from the Session's account.
+        expect(shown('named')).toBe(`${rolesStartApart ? signIn : 'Codex'} · GPT-6 · High`);
+    }
     // The Agent's own default does not borrow the Session's account.
     expect(says({ ...reviewer, childSelection: 'agentDefault' }, codex,
         { ...session, connectedServices: codexAccount })).toBe(true);

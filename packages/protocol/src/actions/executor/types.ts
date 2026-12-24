@@ -2661,8 +2661,11 @@ export type ActionExecutorDeps = Readonly<{
    * What the reviewed Session runs on now, for a person's or a Workflow's Review start with a reviewer that names no
    * setup. Null when none of the named Agents is the Session's, and for another person's start or Session.
    */
-  readReviewSessionSetup?: (args: Readonly<{ sessionId: string; serverId?: string | null; agentTargetKeys: readonly string[] }>,
+  readReviewSessionSetup?: (args: Readonly<{ sessionId: string; serverId?: string | null;
+    reviewers: readonly import('../../sessions/agentStartSelectionV1.js').SessionSetupReviewerV1[] }>,
     context: ActionExecutorContext) => Promise<Readonly<{ agentTargetKey: string;
+      /** The named Roles that run like the Session; a Role with an engine of its own is not one of them. */
+      roleIds: readonly string[];
       selection: import('../../sessions/agentStartSelectionV1.js').SessionAgentStartSelectionV1 }> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;

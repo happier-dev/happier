@@ -71,6 +71,31 @@ describe('host agent-start snapshots', () => {
     expect(inherited, JSON.stringify(inherited)).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'accepted' } });
   });
 
+  it.each([
+    ['the Role names no engine', {}],
+    ['the Session wrote its own Agent and model into the Role', { engine: { agentTargetKey: buildBackendTargetKeyV2(backendTarget), modelId: 'session-model' } }],
+  ])("starts another person's single reviewer on the model of their Session and the account it belongs to: %s", async (_name, frozen) => {
+    const { engine: _engine, ...reviewer } = resolveRolesSnapshotV1({ roleSourceInventory: input.roleSourceInventory, settingsOverrides: {} }).reviewer!;
+    const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+      providerConnectionId: ProviderConnectionIdSchema.parse('requester-account'), modelId: 'session-model' };
+    const runs: unknown[] = [];
+    // The Run host is the boundary; the person who owns the Session isn't the Account of its computer.
+    const executor = createActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine' }),
+      executionRunStart: async (_sessionId, request) => {
+      runs.push(request);
+      return { runId: 'reviewer-run', callId: 'call', sidechainId: 'sidechain' };
+    } });
+    const agentStartContext = requireContext({ ...input, attachedReviewRoleId: undefined,
+      metadata: { work: { sessionRolesV1: { overrides: {}, notes: '', sessionRoles: { reviewer: { ...reviewer, ...frozen } } } } },
+      appliedChildSelection: { status: 'applied', backendTarget, modelId: modelSelection.modelId, modelSelection, connectedServices: null } });
+    const result = await executor.execute('execution.run.start', { sessionId: input.sessionId, intent: 'review', roleId: 'reviewer',
+      backendTarget, instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' },
+    { surface: 'rpc', authority: 'present_user', defaultSessionId: input.sessionId, agentStartContext,
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'use' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(runs).toMatchObject([{ modelSelection }]);
+  });
+
   it('preserves applied native authentication in the Session baseline instead of reopening Account defaults', () => {
     const context = requireContext({ ...input, metadata: { connectedServices: {
       v: 2, bindingsByServiceId: { 'example.accounts/service': { source: 'connected', profileId: 'pending' } },

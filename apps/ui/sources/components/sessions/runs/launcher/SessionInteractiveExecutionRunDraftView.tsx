@@ -1254,8 +1254,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         selection: inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
         connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
     } : undefined, [inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
-    const reviewInheritedModel = React.useMemo(() => intent === 'review' && reviewSessionRoute
-        ? { ...reviewSessionRoute, rolesStartApart: reviewLauncherRolesStartApart(actionInput) } : undefined, [actionInput, intent, reviewSessionRoute]);
+    const reviewInheritedModel = React.useMemo(() => intent === 'review'
+        ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput),
+            engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
+    [actionInput, intent, reviewSessionRoute, roles]);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,

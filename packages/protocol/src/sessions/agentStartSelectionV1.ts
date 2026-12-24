@@ -1,4 +1,4 @@
-import { AgentStartSessionCallerV1Schema } from '../account/settings/agentStartSessionCallerV1.js';
+import { AgentStartCallerLimitsV1Schema, AgentStartSessionCallerV1Schema } from '../account/settings/agentStartSessionCallerV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import { BackendTargetRefV2Schema, buildBackendTargetKeyV2, PersistedAgentTargetRefV1Schema } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
@@ -41,7 +41,7 @@ export const SessionAgentStartSelectionRequestV1Schema = lazyZodSchema(() => z.s
 export const SessionAgentStartSelectionResponseV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: AgentStartSessionCallerV1Schema.shape.sessionId, turnId: turnIdSchema, selection: SessionAgentStartSelectionV1Schema,
   /** Present exactly when the asked Run is held here: what it may not do. */
-  runLimits: z.optional(z.strictObject({ workspaceWrites: z.optional(z.literal('deny')), onlyTools: z.optional(z.array(z.string())) })),
+  runLimits: z.optional(AgentStartCallerLimitsV1Schema),
 }));
 
 /** The Session host's answer to exactly this question, or null. */
@@ -49,6 +49,19 @@ export function readSessionAgentStartSelectionResponseV1(response: unknown, aske
   Readonly<z.infer<typeof SessionAgentStartSelectionResponseV1Schema>> | null {
   const parsed = SessionAgentStartSelectionResponseV1Schema.safeParse(response);
   return parsed.success && parsed.data.sessionId === asked.sessionId && parsed.data.turnId === asked.turnId ? parsed.data : null;
+}
+
+/** A reviewer that names no setup itself: the Agent it runs on and the Role it takes. */
+export type SessionSetupReviewerV1 = Readonly<{ agentTargetKey: string; roleId?: string }>;
+
+/** The Roles on this Agent that run like the Session. Null when none of its reviewers does. */
+export async function readRolesOnSessionSetupV1(reviewers: readonly SessionSetupReviewerV1[], agentTargetKey: string,
+  readRoles: (roleIds: readonly string[]) => Promise<(roleId: string) => boolean>): Promise<readonly string[] | null> {
+  const own = reviewers.filter(reviewer => reviewer.agentTargetKey === agentTargetKey);
+  const named = [...new Set(own.flatMap(reviewer => reviewer.roleId ?? []))];
+  const namesOwnEngine = named.length > 0 ? await readRoles(named) : undefined;
+  const roleIds = named.filter(roleId => !namesOwnEngine?.(roleId));
+  return own.some(({ roleId }) => roleId === undefined || roleIds.includes(roleId)) ? roleIds : null;
 }
 
 /** A selection stands only for the Agent the Session's own record names. */

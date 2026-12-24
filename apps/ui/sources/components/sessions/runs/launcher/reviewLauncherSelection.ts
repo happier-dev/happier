@@ -202,7 +202,7 @@ export function compileReviewLauncherInput(input: Record<string, unknown>, instr
     };
 }
 
-/** A composed Review starts a Role's reviewer on the Role's own setup; every other start hands it the Session's route. */
+/** A composed Review starts a Role that names an engine on that alone; every other start hands it the Session's account. */
 export function reviewLauncherRolesStartApart(input: Record<string, unknown>): boolean {
     return requiresReviewWorkflowCompositionV1(compileReviewLauncherInput(input, '', null));
 }

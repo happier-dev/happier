@@ -3,9 +3,10 @@ import { withExecutionRunStartFailureDetails } from '../../../execution/runs/res
 import { tryNormalizeExecutionBackendOptionValue } from '../../../inputs/inputOptions.js';
 import { projectSessionModelRefToExecutionModelSelection } from '../../../providers/selection/v2.js';
 import { ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import type { SessionAgentStartSelectionV1 } from '../../../sessions/agentStartSelectionV1.js';
+import { readRolesOnSessionSetupV1, type SessionAgentStartSelectionV1, type SessionSetupReviewerV1 } from '../../../sessions/agentStartSelectionV1.js';
 import type { ActionExecuteFailure } from '../../actionExecutionResult.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from '../agentStartBaselineSelectionV1.js';
+import { isCallerEngineV1 } from '../agentStartAdmission.js';
 import { readCapturedSessionModel } from '../sessionSpawn.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 
@@ -13,15 +14,22 @@ type SessionSetup = NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDep
 
 /** Any of these is a setup of the reviewer's own, on the reviewer or as the Review's default for all. */
 const OWN_SETUP_FIELDS = ['runnerAgentTarget', 'modelId', 'modelSelection', 'teamCredentialModel', 'connectedServices',
-  'connectedServicesByBackendTargetKey', 'connectedServicesDefaultServiceIds', 'childSelection', 'launchProfileId', 'profileId', 'roleId'];
+  'connectedServicesByBackendTargetKey', 'connectedServicesDefaultServiceIds', 'childSelection', 'launchProfileId', 'profileId'];
 
 /** The Session's own Agent brings the setup its admission read; no second read. */
-function readCallerSetup(context: ActionExecutorContext): SessionSetup | null {
+async function readCallerSetup(context: ActionExecutorContext, reviewers: readonly SessionSetupReviewerV1[]): Promise<SessionSetup | null> {
   const baseline = context.agentStartContext?.baseline;
   if (!baseline?.configuration?.agentTarget) return null;
   const { configuration, configuration: { agentTarget } } = baseline;
+  const agentTargetKey = resolveBackendTargetKeyV2(agentTarget);
+  const roles = context.agentStartContext?.roles;
+  const roleIds = await readRolesOnSessionSetupV1(reviewers, agentTargetKey, async () => roleId => {
+    const role = roles?.[roleId];
+    return !role || role.engine !== undefined && !isCallerEngineV1(role.engine, baseline);
+  });
+  if (!roleIds) return null;
   const model = baseline.appliedTeamModelSelection ?? readCapturedSessionModel({ baseline });
-  return { agentTargetKey: resolveBackendTargetKeyV2(agentTarget), selection: {
+  return { agentTargetKey, roleIds, selection: {
     status: 'applied', backendTarget: agentTarget, modelId: model?.ref.modelId ?? null,
     ...(model ? projectSessionModelRefToExecutionModelSelection(model.ref) : {}),
     connectedServices: configuration.connectedServices ?? null,
@@ -30,13 +38,13 @@ function readCallerSetup(context: ActionExecutorContext): SessionSetup | null {
 }
 
 async function readSetup(input: Readonly<{ deps: ActionExecutorDeps; context: ActionExecutorContext; sessionId: string;
-  serverId?: string | null; agentTargetKeys: readonly string[] }>): Promise<SessionSetup | null> {
+  serverId?: string | null; reviewers: readonly SessionSetupReviewerV1[] }>): Promise<SessionSetup | null> {
   const caller = input.context.actionCaller;
-  if (caller?.kind === 'session') return caller.sessionId === input.sessionId ? readCallerSetup(input.context) : null;
+  if (caller?.kind === 'session') return caller.sessionId === input.sessionId ? await readCallerSetup(input.context, input.reviewers) : null;
   // A person's start and a Workflow's; other callers keep the start they have.
   if (caller !== undefined && caller.kind !== 'host' && caller.kind !== 'workflowRun') return null;
   return await input.deps.readReviewSessionSetup?.({ sessionId: input.sessionId, serverId: input.serverId,
-    agentTargetKeys: input.agentTargetKeys }, input.context) ?? null;
+    reviewers: input.reviewers }, input.context) ?? null;
 }
 
 function refuse(errorCode: string, error: string, selection?: Extract<SessionAgentStartSelectionV1, { status: 'unavailable' }>): ActionExecuteFailure {
@@ -46,21 +54,23 @@ function refuse(errorCode: string, error: string, selection?: Extract<SessionAge
 
 /**
  * A reviewer that is the Session's own Agent and names nothing runs like the Session: on its Provider, model and
- * accounts. Its Run starts apart from the Session, so the start names that setup, once, and every later round keeps it.
+ * accounts. A Role that names no engine is no setup either. Its Run starts apart from the Session, so the start names that setup, once, and every later round keeps it.
  */
 export async function takeReviewSessionSetupV1(input: Readonly<{ reviewInput: ReviewStartInput; deps: ActionExecutorDeps;
   context: ActionExecutorContext; sessionId: string; serverId?: string | null }>): Promise<Readonly<{ ok: true; reviewInput: ReviewStartInput }> | ActionExecuteFailure> {
   const { reviewInput } = input;
-  const readTargetKey = (reviewer: ReviewReviewerSelectionV1): string | null => {
+  const readOpenReviewer = (reviewer: ReviewReviewerSelectionV1): SessionSetupReviewerV1 | null => {
     const named: Readonly<Record<string, unknown>> = { ...reviewInput, ...reviewer };
-    return reviewer.kind !== 'engine' || OWN_SETUP_FIELDS.some(field => named[field] !== undefined) ? null
-      : tryNormalizeExecutionBackendOptionValue(reviewer.engineId);
+    if (reviewer.kind !== 'engine' || OWN_SETUP_FIELDS.some(field => named[field] !== undefined)) return null;
+    const agentTargetKey = tryNormalizeExecutionBackendOptionValue(reviewer.engineId);
+    const roleId = reviewer.roleId ?? reviewInput.roleId;
+    return agentTargetKey ? { agentTargetKey, ...(roleId ? { roleId } : {}) } : null;
   };
-  const agentTargetKeys = [...new Set((reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers)
-    .flatMap(reviewer => readTargetKey(reviewer) ?? []))];
-  const setup = agentTargetKeys.length > 0 ? await readSetup({ ...input, agentTargetKeys }) : null;
-  if (!setup || !agentTargetKeys.includes(setup.agentTargetKey)) return { ok: true, reviewInput };
-  const { agentTargetKey, selection } = setup;
+  const reviewers = (reviewInput.steps?.flatMap(step => step.reviewers) ?? reviewInput.reviewers)
+    .flatMap(reviewer => readOpenReviewer(reviewer) ?? []);
+  const setup = reviewers.length > 0 ? await readSetup({ ...input, reviewers }) : null;
+  if (!setup) return { ok: true, reviewInput };
+  const { agentTargetKey, roleIds, selection } = setup;
   let connectedServices: ReturnType<typeof resolveAgentStartBaselineSelectionV1>['connectedServices'];
   try {
     ({ connectedServices } = resolveAgentStartBaselineSelectionV1({ targetKey: agentTargetKey, profileId: undefined, connectedServices: undefined },
@@ -75,7 +85,8 @@ export async function takeReviewSessionSetupV1(input: Readonly<{ reviewInput: Re
     'The Session can’t confirm which model it is running with, so the reviewer can’t use the same one. Choose a model or an account for the reviewer, or send the Session a message and start the Review again.', selection);
   const { modelSelection, teamCredentialModel, reasoningEffort } = selection;
   const take = (reviewer: ReviewReviewerSelectionV1): ReviewReviewerSelectionV1 => {
-    if (reviewer.kind !== 'engine' || readTargetKey(reviewer) !== agentTargetKey) return reviewer;
+    const open = readOpenReviewer(reviewer);
+    if (reviewer.kind !== 'engine' || open?.agentTargetKey !== agentTargetKey || open.roleId && !roleIds.includes(open.roleId)) return reviewer;
     const options = reviewer.sessionConfigOptionOverrides;
     return ReviewReviewerSelectionV1Schema.parse({ ...reviewer,
       // A Session on its Agent's own unnamed model keeps the reviewer there too, not on the Account's default Provider.

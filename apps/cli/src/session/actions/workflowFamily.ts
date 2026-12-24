@@ -815,7 +815,7 @@ export function createCliWorkflowFamily(
                     sessionRoles: readSessionRolesV1(metadata) ?? undefined,
                     profileId: configuration?.profileId || undefined,
                     connectedServices: configuration?.connectedServices,
-                    modelId: model && ('ref' in model ? model.ref.modelId : model.modelId),
+                    model: model && ('ref' in model ? model.ref : model),
                     teamModelSelection: baseline?.appliedTeamModelSelection,
                   }, target.machineId);
                 },

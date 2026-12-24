@@ -119,6 +119,15 @@ export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): Res
   return { ok: true, selection: parsed.data };
 }
 
+/** Whether a Role runs on an engine it names itself. One that names none runs like the work it is given to. */
+export function roleNamesOwnEngineV1(input: Omit<ResolveRoleSelectionV1Input, 'defaultEngine'>): boolean {
+  const { sessionRoles } = input;
+  // A Session writes its own Agent and model into its copy of a Role that names none, so that copy can't tell.
+  const role = resolveRoleDefinitionV1({ ...input, ...(sessionRoles ? { sessionRoles: { ...sessionRoles, sessionRoles: {} } } : {}) });
+  // An unreadable Role is left as it is; its own admission says why it can't start.
+  return !role.ok || role.selection.engine !== undefined;
+}
+
 /** Execution admission keeps disabled definitions and unavailable targets out of live selections. */
 export function resolveRoleSelectionV1(input: ResolveRoleSelectionV1Input): ResolveRoleSelectionV1Result {
   const resolved = resolveRoleDefinitionV1(input);

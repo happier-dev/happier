@@ -52,7 +52,7 @@ describe('readUiWorkflowRoleSelection', () => {
 
         const pending = readUiWorkflowRoleSelection(
             account,
-            'role-1',
+            ['role-1'],
             controller.signal,
             readRoleSources as never,
         );

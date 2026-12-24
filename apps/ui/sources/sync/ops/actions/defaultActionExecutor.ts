@@ -573,7 +573,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registr
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { completeSessionForkNavigation } from '@/sync/domains/sessionFork/completeSessionForkNavigation';
 import { readMachineControlTargetForSession, readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
-import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks } from './workflowActionDeps';
+import { createUiTriggerSessionResolver, createUiWorkflowAction, deferUiWorkflowActionAutomationChecks, readUiWorkflowRoleSelection } from './workflowActionDeps';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
@@ -3110,6 +3110,7 @@ function deferActionPort<T>(create: () => T): () => T {
     readReviewSessionSetup: accountContext ? createReviewSessionSetupReader({
       readTarget: (sessionId, signal) => readAccountSessionControlTarget(accountContext, sessionId, signal),
       startStoppedSession: (stopped, context) => startStoppedSession(accountContext, stopped, context),
+      readRoleSelection: (roleIds, signal) => readUiWorkflowRoleSelection(accountContext, roleIds, signal),
       callSession: request => actionSessionRpc({ ...request, serverId: accountContext.serverId }, accountContext.accountLifetime.scope),
     }) : undefined,
     readPersonSessionCrewStart: accountContext ? async (sessionId, context) => {

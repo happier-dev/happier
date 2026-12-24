@@ -1,6 +1,7 @@
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
@@ -21,7 +22,10 @@ import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStep
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
-type MachineTarget = WorkflowMaterializationMachineTargetV1 & Readonly<{
+/** What an origin Session hands on; its Provider still has to be one the step's own computer may use. */
+type OriginRoleSelection = RoleSelection & Readonly<{ engineFromOtherMachine?: true }>;
+type MachineTarget = Omit<WorkflowMaterializationMachineTargetV1, 'roleSelection'> & Readonly<{
+  roleSelection?: OriginRoleSelection | (() => Promise<OriginRoleSelection>);
   caller?: ActionExecutorContext;
   requireAccountAuthorship?: true;
   minSettingsVersion?: number | null;
@@ -39,27 +43,33 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
   sessionRoles?: RoleSelection['sessionRoles'];
   profileId?: string | null;
   connectedServices?: RoleSelection['defaultConnectedServices'];
-  modelId?: string;
+  model?: Parameters<typeof roleEngineModelFieldsV1>[0];
   teamModelSelection?: AgentStartContextV1['baseline']['appliedTeamModelSelection'] | null;
-}>, machineId: string): RoleSelection {
+}>, machineId: string): OriginRoleSelection {
   const sameMachine = origin.machineId === machineId;
+  // The model goes with the account it belongs to. A Team credential stays on the Session's computer.
   const teamModelSelection = sameMachine ? origin.teamModelSelection : undefined;
-  const modelId = teamModelSelection?.ref.modelId ?? origin.modelId;
+  const model = origin.teamModelSelection ? teamModelSelection?.ref : origin.model;
+  const agentTargetKey = origin.agentTarget && buildBackendTargetKeyV2(origin.agentTarget);
+  const engine = agentTargetKey ? { agentTargetKey, ...roleEngineModelFieldsV1(model) } : undefined;
   return {
-    sessionRoles: origin.sessionRoles,
+    // A Session writes its own Agent and model into its copy of a Role that names none; such a copy names none here either.
+    sessionRoles: origin.sessionRoles && { ...origin.sessionRoles, sessionRoles: Object.fromEntries(
+      Object.entries(origin.sessionRoles.sessionRoles).map(([roleId, { engine: own, ...role }]) => [roleId,
+        !own || own.agentTargetKey === agentTargetKey && own.modelId === origin.model?.modelId
+          && own.providerConnectionId === undefined && own.effort === undefined ? role : { ...role, engine: own }])) },
     ...(sameMachine && typeof origin.profileId === 'string' ? { defaultProfileId: origin.profileId } : {}),
     defaultConnectedServices: sameMachine ? origin.connectedServices : undefined,
     ...(teamModelSelection ? { defaultModelSelection: teamModelSelection } : {}),
-    ...(origin.agentTarget ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(origin.agentTarget),
-      ...(modelId ? { modelId } : {}) } } : {}),
+    ...(engine ? { defaultEngine: engine, ...(!sameMachine && engine.providerConnectionId ? { engineFromOtherMachine: true as const } : {}) } : {}),
   };
 }
 
-export function projectWorkflowConversationRoleSelection(origin: WorkflowSessionConversation, machineId: string): RoleSelection {
+export function projectWorkflowConversationRoleSelection(origin: WorkflowSessionConversation, machineId: string): OriginRoleSelection {
   return projectWorkflowOriginRoleSelection({
     machineId: origin.machineId, agentTarget: origin.agentTarget ?? undefined, sessionRoles: origin.sessionRoles,
     profileId: origin.runtimeSelection?.profileId, connectedServices: origin.runtimeSelection?.connectedServices,
-    modelId: origin.runtimeSnapshot?.modelSelection?.value?.modelId,
+    model: origin.runtimeSnapshot?.modelSelection?.value,
     teamModelSelection: origin.runtimeSnapshot?.teamModelSelection,
   }, machineId);
 }
@@ -273,6 +283,19 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
         const matching = (await launchProfiles).visibleProfiles.filter((candidate) => candidate.id === profileId);
         return matching.length === 1 && matching[0]!.enabled !== false ? matching[0]! : null;
       };
+      const originRoleSelection = target.roleSelection;
+      /** The Account enables a Provider everywhere or on single computers. Where it isn't enabled, the step keeps the Agent's own sign-in. */
+      const settleRoleSelection = async ({ engineFromOtherMachine, ...selected }: OriginRoleSelection): Promise<RoleSelection> => {
+        if (!engineFromOtherMachine || !selected.defaultEngine) return selected;
+        const { providerConnectionId, ...agentOnly } = selected.defaultEngine;
+        const { prepareProviderSettingsForCli } = await import('@/providers/settings/hydrate');
+        const providers = await prepareProviderSettingsForCli({ readSnapshot, credentials: params.credentials,
+          ...(operation ? { operationContext: operation } : {}), ...(target.signal ? { signal: target.signal } : {}) });
+        await assertCurrent(target.signal);
+        const enabled = providers?.accountGrants.some(grant => grant.connectionId === providerConnectionId)
+          || providers?.machineGrants.some(grant => grant.connectionId === providerConnectionId && grant.machineId === target.machineId);
+        return enabled ? selected : { ...selected, defaultEngine: agentOnly };
+      };
       const materialization = await createWorkflowMaterializationHostV1({ ...params,
         acpCatalogSnapshot: readSnapshot()?.acpCatalog,
         readAcpCatalog: async (signal) => {
@@ -356,7 +379,8 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
           await assertCurrent(machine.signal);
           return readDefaultSessionAgentTarget();
         },
-      })(target);
+      })({ ...target, roleSelection: typeof originRoleSelection === 'function'
+        ? async () => await settleRoleSelection(await originRoleSelection()) : originRoleSelection && await settleRoleSelection(originRoleSelection) });
       return { ...materialization, agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(current.settings) };
     };
     const { runWithServerHttpBaseUrl } = await import("@/api/client/serverHttpBaseUrl");
