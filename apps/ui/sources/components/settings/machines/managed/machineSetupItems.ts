@@ -1,5 +1,5 @@
 import { isSameActionInputOptionValue } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { InputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { listMachineSetupAdaptersV1, type BuiltinNativeToolchainAdapterV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
@@ -143,6 +143,12 @@ export function machineSetupItemPresentation(
 
 const itemIdentity = (item: MachinePresetItemV1) => item.kind === 'app'
   ? readMachineSetupAppIdentityV1(item) : item.kind === 'agent' ? `agent:${item.agentId}` : readMachineSetupRecipeIdentityV1(item.selection.ref);
+
+/** Whether the preset already sets up this catalog App, whichever version it pins: listings may not name one. */
+export function containsMachineSetupCatalogApp(setup: MachineSetupV1 | undefined, app: Readonly<{ sourceId: string; itemId: string }>): boolean {
+  const identity = readMachineSetupCatalogAppIdentityV1(app);
+  return (setup?.items ?? []).some(entry => itemIdentity(entry) === identity);
+}
 
 /** Recipes, Agents and App pins retain one identity in the preset's single item list. */
 export function containsMachineSetupItem(setup: MachineSetupV1 | undefined, item: MachinePresetItemV1): boolean {

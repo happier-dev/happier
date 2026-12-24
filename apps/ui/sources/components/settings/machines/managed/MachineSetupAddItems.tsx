@@ -18,7 +18,7 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
-import { addMachineSetupItem, addMachineSetupSoftware, containsMachineSetupItem, type MachineSetupAgentOffer } from './machineSetupItems';
+import { addMachineSetupItem, addMachineSetupSoftware, containsMachineSetupCatalogApp, containsMachineSetupItem, type MachineSetupAgentOffer } from './machineSetupItems';
 
 const TEST_ID = 'machine-setup.add';
 
@@ -53,12 +53,9 @@ const mark = (offer: Offer, size: number) => <StoreItemMark size={size} facts={o
   : { kind: 'software', title: offer.option.label,
     bundledPluginId: offer.ref.pluginId, iconToken: offer.option.icon ?? null }} />;
 
-function offeredItem(offer: Offer): MachinePresetItemV1 | null {
+function offeredItem(offer: Exclude<Offer, { kind: 'app' }>): MachinePresetItemV1 {
   if (offer.kind === 'agent') return { kind: 'agent', agentId: offer.option.agentId };
-  if (offer.kind !== 'app') return { kind: offer.kind === 'software' ? 'softwareRecipe' : 'setupRecipe',
-    selection: { ref: offer.ref, inputs: {} } };
-  const { sourceId, itemId, version } = offer.summary;
-  return version ? storeAppPresetItem(offer.summary.title, { sourceId, itemId, version }) : null;
+  return { kind: offer.kind === 'software' ? 'softwareRecipe' : 'setupRecipe', selection: { ref: offer.ref, inputs: {} } };
 }
 
 export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Readonly<{ params: Params }>) {
@@ -94,10 +91,8 @@ export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Read
       && (!needle || `${title(offer)} ${description(offer) ?? ''}`.toLocaleLowerCase().includes(needle))),
       ...(appsDemanded ? apps.items.map((summary): Offer => ({ kind: 'app', summary })) : [])];
   }, [offers, agentsDemanded, agents.offers, query, mode, appsDemanded, apps.items]);
-  const contains = (offer: Offer) => {
-    const item = offeredItem(offer);
-    return item !== null && containsMachineSetupItem(setup, item);
-  };
+  const contains = (offer: Offer) => offer.kind === 'app'
+    ? containsMachineSetupCatalogApp(setup, offer.summary) : containsMachineSetupItem(setup, offeredItem(offer));
   const anatomy = buildCapabilityCollectionAnatomy<Offer>({
     title, description: offer => description(offer) ?? null,
     whereSummary: offer => contains(offer) ? t('machinePresets.setup.alreadyInPreset') : null,
@@ -142,7 +137,7 @@ export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Read
         : offer.kind === 'app' && offer.summary.problem?.code === 'needs_review'
           ? { disabledReason: t('capabilities.store.appPage.needsReviewHint') } : {}),
       onPress: async () => {
-        let item = offeredItem(offer);
+        let item: MachinePresetItemV1;
         if (offer.kind === 'app') {
           // One explicit selected read, through the captured Account's existing Action owner; never prefetch each row.
           const value = await execution.executeValue(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind: 'app',
@@ -152,8 +147,7 @@ export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Read
           const templateRef = readStoreAppTemplateRef(read.item);
           if (!templateRef) throw new Error(t('capabilities.store.appPage.needsReviewHint'));
           item = storeAppPresetItem(offer.summary.title, templateRef);
-        }
-        if (!item) return null;
+        } else item = offeredItem(offer);
         const next = offer.kind === 'software' ? addMachineSetupSoftware(setup, offer.ref) : addMachineSetupItem(setup, item);
         if (!next.ok) return null;
         setSetup(next.setup);
