@@ -33,7 +33,7 @@ describe('project definition Actions', () => {
     expect(update.inputSchema.safeParse({ workspace, expectedBasis: { kind: 'absent' }, bytes: '{}', bypass: true }).success).toBe(false);
   });
 
-  it('exposes inspection on every surface and defaults edits to configurable Ask first', () => {
+  it('exposes inspection on every surface and saves the person’s own edit directly and asks for everybody else’s', () => {
     const inspect = getActionSpec('projects.inspect');
     const update = getActionSpec('projects.manifest.update');
     expect(inspect.surfaces).toMatchObject({ ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true });
@@ -42,11 +42,13 @@ describe('project definition Actions', () => {
     expect(update.safety).toBe('danger');
     expect(isApprovalRequiredByActionsSettings('projects.manifest.update', { v: 1, actions: {} }, { surface: 'agent' })).toBe(true);
     const ownPress = { actionId: update.id, spec: update, context: { surface: 'ui', authority: 'present_user' } } as const;
-    expect(resolveActionApprovalRouting({ ...ownPress, settings: { v: 1, actions: {} } }))
+    const saved = resolveActionApprovalRouting({ ...ownPress, settings: { v: 1, actions: {} } });
+    expect(saved.required).toBe(false);
+    expect(saved.uiConfirmationRequired).toBeUndefined();
+    expect(resolveActionApprovalRouting({ ...ownPress,
+      settings: { v: 1, actions: { [update.id]: { approvalRequiredSurfaces: ['ui'] } } } }))
       .toMatchObject({ required: false, uiConfirmationRequired: true });
-    const waived = resolveActionApprovalRouting({ ...ownPress,
-      settings: { v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.manifest.update': ['ui'] } } });
-    expect(waived.required).toBe(false);
-    expect(waived.uiConfirmationRequired).toBeUndefined();
+    expect(resolveActionApprovalRouting({ ...ownPress, settings: { v: 1, actions: {} },
+      context: { ...ownPress.context, actionCaller: { kind: 'plugin', pluginId: 'acme.tools' } } }).required).toBe(true);
   });
 });

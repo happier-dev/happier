@@ -1847,6 +1847,10 @@ create, apply and pop, fetch, pull, push) declare `approvalPolicy.uiConfirmation
 `scmGitActionSpecs.ts` and have no dialog of their own. The shared direct app-press
 rule also covers irreversible writes (discard, merge, rebase, skipping a rebase
 step, aborting a merge or rebase, stash drop, worktree removal and pruning).
+Pressing Stop on a running operation (`action.operations.cancel`) and Save in the Project file
+editor (`projects.manifest.update`) are direct in the same way: the person chose the exact
+operation or sees the exact change. Agents, the CLI, Voice and a plugin's call keep their approval,
+and an Ask saved for the app still asks.
 Approval requests from automation use the Action's plain title and `approvalPresentation`
 summary. UI callers must not add a second dialog in front of the Action.
 

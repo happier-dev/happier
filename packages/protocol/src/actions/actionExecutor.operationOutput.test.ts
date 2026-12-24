@@ -86,14 +86,14 @@ describe('operation and retained output Actions', () => {
       expect(approvalsCreate).not.toHaveBeenCalled();
     },
   );
-  it('admits operation observation directly while retaining product confirmation and surface-specific cancellation approval', () => {
+  it('takes the person’s own Stop press directly while every other caller keeps its cancellation approval', () => {
     for (const actionId of ACTION_OPERATION_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
       const consequence = spec.sideEffectClass === 'write';
       const decision = resolveActionApprovalRouting({ actionId, spec, context });
       expect(decision.required, actionId).toBe(false);
-      expect(decision.uiConfirmationRequired === true, actionId).toBe(actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1);
+      expect(decision.uiConfirmationRequired === true, actionId).toBe(false);
       for (const surface of ['agent', 'api', 'cli', 'mcp', 'voice'] as const) {
         const externalStop = actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && (surface === 'api' || surface === 'mcp');
         expect(resolveActionApprovalRouting({ actionId, spec,
@@ -101,6 +101,8 @@ describe('operation and retained output Actions', () => {
       }
       if (actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1) {
         expect(isAgentInitiatedApprovalRequiredByDefault(actionId)).toBe(true);
+        expect(resolveActionApprovalRouting({ actionId, spec, context: { surface: 'ui', authority: 'present_user',
+          actionCaller: { kind: 'plugin', pluginId: 'acme.tools' } } }).required).toBe(true);
         expect(resolveActionApprovalRouting({ actionId, spec, context: { authority: 'account_automation' } }).required).toBe(true);
         expect(resolveActionApprovalRouting({ actionId, spec, context: { ...context, surface: 'cli',
           presentUserConfirmation: { actionId } } }).required).toBe(false);
@@ -210,18 +212,6 @@ describe('operation and retained output Actions', () => {
       serverId: 'bound-home', machineId: 'machine', operationId: 'operation',
     }, { surface: 'cli', serverId: 'bound-home' }))
       .toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN' });
-  });
-  it('requires default present-user Stop confirmation but respects the canonical waiver', () => {
-    const actionId = 'action.operations.cancel' as const;
-    const spec = getActionSpec(actionId);
-    const context = { surface: 'ui', authority: 'present_user' } as const;
-    expect(resolveActionApprovalRouting({ actionId, spec, context })).toMatchObject({ required: false, uiConfirmationRequired: true });
-    const settings = setActionApprovalOverride({
-      settings: normalizeActionsSettingsV1(null), actionId, surface: 'ui', approvalRequired: false,
-    });
-    const waived = resolveActionApprovalRouting({ actionId, spec, context, settings });
-    expect(waived.required).toBe(false);
-    expect(waived.uiConfirmationRequired).toBeUndefined();
   });
   it('declares exact-Home safe observation and configurable consequential cancellation', () => {
     const read = getActionSpec(ActionIdSchema.parse('projects.execution.output.read'));

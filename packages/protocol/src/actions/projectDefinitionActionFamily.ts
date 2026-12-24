@@ -98,7 +98,7 @@ function createProjectDefinitionActionSpecs() {
     inputHints: { description: 'See Project declarations, detected scripts and setup readiness without running Project code.', fields: [{ path: 'workspace', title: 'Qualified checkout', prompt: 'Which workspace?', widget: 'json', required: true }] },
   },
   {
-    id: 'projects.manifest.update', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Update project file', description: 'Save reviewed project file bytes against the expected absence or content hash. Form, raw and imports share this writer.',
+    id: 'projects.manifest.update', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Update project file', description: 'Save reviewed project file bytes against the expected absence or content hash. Form, raw and imports share this writer.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     // The requester's own Project definition; Home admits the signed Action with Use and the daemon

@@ -79,6 +79,8 @@ beforeEach(async () => {
     currentAccount: true,
   });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+  // Saving is direct unless the person asked to be asked.
+  await homes.requireUiApproval(serverId, actionId);
 });
 afterEach(async () => {
   standardCleanup();
