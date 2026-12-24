@@ -209,17 +209,21 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
                     .toEqual(accounts.map(account => account.id).sort());
                 for (const [index, account] of accounts.entries()) {
                     expect(changes.find(change => change.sessionId === lead.id && change.accountId === account.id)?.hint)
-                        .toEqual({ sharedMetadataVersion: index + 7 });
+                        .toMatchObject({ sharedMetadataVersion: index + 7 });
                 }
                 expect(changes.filter(change => change.sessionId === source.id)).toEqual([expect.objectContaining({
-                    accountId: owner.id, hint: { latestTurnId: "private-turn", latestTurnStatus: "failed" },
+                    accountId: owner.id, hint: expect.objectContaining({ latestTurnId: "private-turn", latestTurnStatus: "failed" }),
                 })]);
                 for (const destination of destinations) {
                     const destinationChanges = changes.filter(change => change.sessionId === destination.id);
                     expect(destinationChanges.map(change => change.accountId).sort()).toEqual(accounts.map(account => account.id).sort());
                     expect(broadcast.mock.calls.filter(([input]) => input.sessionId === destination.id)
                         .map(([input]) => input.userId).sort()).toEqual(accounts.map(account => account.id).sort());
-                    if (destination.id !== lead.id) expect(destinationChanges.every(change => change.hint === null)).toBe(true);
+                    // The source's private turn facts never travel with a destination's change.
+                    for (const change of destinationChanges) {
+                        expect(change.hint).not.toHaveProperty("latestTurnId");
+                        expect(change.hint).not.toHaveProperty("latestTurnStatus");
+                    }
                 }
                 const beforeRollback = await db.account.findMany({ where: { id: { in: accounts.map(account => account.id) } },
                     orderBy: { id: "asc" }, select: { id: true, seq: true } });

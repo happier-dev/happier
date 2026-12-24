@@ -93,9 +93,8 @@ describe("Selected Session access principals (SQLite HTTP integration)", () => {
                 subjects: [{ kind: "team", teamId: team.id }, { kind: "group", teamId: team.id, groupId: group.id }],
             });
             expect(resolved.principals).toHaveLength(2);
-            // The actor membership and active-owner set are distinct facts;
-            // neither fact needs another acquisition for Team/Group grantability.
-            expect(membershipReads).toHaveBeenCalledTimes(2);
+            // One membership read answers for every Team and Group asked about.
+            expect(membershipReads).toHaveBeenCalledTimes(1);
         });
         const unauthorized = await app.inject({ method: "POST", url: "/v1/session-access/principals/resolve", payload: { v: 1, subjects: [] } });
         expect(unauthorized.statusCode).toBe(401);

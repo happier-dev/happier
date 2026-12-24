@@ -7,6 +7,7 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { withSqliteReadSnapshot } from "@/storage/prisma";
+import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { SessionHumanPresenceSnapshotV1Schema, type SessionHumanPresenceSnapshotV1 } from "@happier-dev/protocol/sessions";
 import { inTx } from "@/storage/inTx";
@@ -55,46 +56,27 @@ function installDiscussionPresenceReadBarrier(input: Readonly<{
     const firstRead = deferred();
     const releaseFirst = deferred();
     const nextProjectionRead = deferred();
-    const originalDelegate = db.discussion;
-    const originalFindUnique = originalDelegate.findUnique;
-    const accountDelegate = db.account;
-    const originalFindMany = accountDelegate.findMany;
     let paused = false;
-    let restored = false;
-
-    // Intercept the real model method rather than replacing Prisma's computed
-    // model property (the generated client can ignore a replacement delegate).
-    Reflect.set(originalDelegate, "findUnique", async (...args: Parameters<typeof originalFindUnique>) => {
-        const result = await Reflect.apply(originalFindUnique, originalDelegate, args);
-        const candidate = args[0] as Readonly<{ where?: Readonly<{ id?: unknown }> }> | undefined;
-        if (paused && candidate?.where?.id === input.discussionId && result === null) nextProjectionRead.resolve();
-        return result;
-    });
-    Reflect.set(accountDelegate, "findMany", async (...args: Parameters<typeof originalFindMany>) => {
-        const result = await Reflect.apply(originalFindMany, accountDelegate, args);
-        const candidate = args[0] as Readonly<{
-            where?: Readonly<{ id?: Readonly<{ in?: readonly string[] }> }>;
-            select?: Readonly<{ name?: unknown }>;
-        }> | undefined;
-        if (!paused && candidate?.where?.id?.in?.includes(input.accountId) && candidate.select?.name === true) {
-            paused = true;
-            firstRead.resolve();
-            await releaseFirst.promise;
+    let deleted = false;
+    // Hold the member read of the first projection at the driver, after its rows are taken.
+    const stop = observeSqliteRequests({ after: async request => {
+        if (request.model === "Discussion") {
+            if (request.action.startsWith("delete")) deleted = true;
+            else if (deleted && JSON.stringify(request.args).includes(input.discussionId)) nextProjectionRead.resolve();
+            return;
         }
-        return result;
-    });
+        if (paused || request.model !== "Account" || !selectsField(request, "name")
+            || !JSON.stringify(request.args).includes(input.accountId)) return;
+        paused = true;
+        firstRead.resolve();
+        await releaseFirst.promise;
+    } });
 
     return {
         firstRead: firstRead.promise,
         nextProjectionRead: nextProjectionRead.promise,
         releaseFirst: () => releaseFirst.resolve(),
-        restore: () => {
-            if (restored) return;
-            restored = true;
-            releaseFirst.resolve();
-            Reflect.set(originalDelegate, "findUnique", originalFindUnique);
-            Reflect.set(accountDelegate, "findMany", originalFindMany);
-        },
+        restore: () => { releaseFirst.resolve(); stop(); },
     };
 }
 

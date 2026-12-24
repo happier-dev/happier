@@ -290,13 +290,14 @@ describe('Account Run Follow source to personal delivery (SQLite + HTTP)', () =>
             try {
                 // An Execution Run without an occurrence is a healthy empty
                 // range. The seeded Workflow revision is already an original.
-                // Both settle one read without progress; the later terminal
+                // The empty range needs no route read, the revision settles
+                // one; neither makes progress; the later terminal
                 // hint/range must still deliver its new original.
                 const before = await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } });
                 await dispatcher.dispatchAccountSourceRange(kind === 'execution_run'
                     ? { sourceSessionId: parent.id } : { workflowRunIds: [run.id] });
                 expect(failures).toEqual([]);
-                expect(routeReads).toEqual([kind === 'execution_run' ? 204 : 200]);
+                expect(routeReads).toEqual(kind === 'execution_run' ? [] : [200]);
                 expect(pushes).toHaveLength(0);
                 expect(await db.accountSessionFollow.findFirstOrThrow({ where: { accountId: account.id } })).toEqual(before);
                 terminal = true;

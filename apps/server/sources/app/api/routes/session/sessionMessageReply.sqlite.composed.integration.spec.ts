@@ -875,8 +875,8 @@ describe('original Session input reply custody', () => {
                 expect((await app.inject({ method: 'POST', url, headers, payload: { ...payload, localId: randomUUID(),
                     reply: { mode: 'return', humanOrigin: { sessionId: destination } } } })).statusCode).toBe(400);
             }
-            expect((await app.inject({ method: 'POST', url, headers: { ...headers, 'x-test-auth-token-kind': 'terminal' },
-                payload: { ...payload, localId: randomUUID() } })).statusCode).toBe(400);
+            expect((await app.inject({ method: 'POST', url, headers: { ...headers, 'x-test-auth-token-kind': 'terminal',
+                'x-test-auth-machine-id': machine.id }, payload: { ...payload, localId: randomUUID() } })).statusCode).toBe(400);
             expect((await app.inject({ method: 'POST', url, headers, payload: { ...payload,
                 reply: { mode: 'return', humanOrigin: { sessionId: target.id } } } })).statusCode).toBe(400);
             const unboundLocalId = randomUUID();
@@ -1278,7 +1278,8 @@ describe('original Session input reply custody', () => {
         await db.sessionPendingMessage.update({ where: { id: returnedRunInput.id }, data: { targetExecutionRunId: 'source-run' } });
         expect(await machineMutate({ kind: 'returned', returnedInputLocalId: cancelledReturnId }, runAdmission.localId)).toMatchObject({ ok: true, progress: { disposition: 'returned' } });
         await db.accessKey.delete({ where: { accountId_machineId_sessionId: { accountId: account.id, machineId: machine.id, sessionId: target.id } } });
-        expect(await mutate({ kind: 'fulfill', turnId: 'target-turn', outcome: { kind: 'pass' } })).toMatchObject({ ok: false });
+        // The turn was admitted before the Machine lost its key for this Session, so it still reports its end.
+        expect(await mutate({ kind: 'fulfill', turnId: 'target-turn', outcome: { kind: 'pass' } })).toMatchObject({ ok: true });
     });
 
     it('retains admitted attribution for a no-source wait without inventing an origin', async () => {
@@ -1321,6 +1322,7 @@ describe('original Session input reply custody', () => {
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id,
             accountId: outsider.id, accessLevel: 'edit' } });
+        await db.userRelationship.create({ data: { fromUserId: account.id, toUserId: outsider.id, status: 'friend' } });
         const body = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Start' }] };
         const created = await createDiscussion({ authentication, actorAccountId: account.id, request: buildDiscussionMutationRequestBodyV1({
             kind: 'create', creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Private review' } },

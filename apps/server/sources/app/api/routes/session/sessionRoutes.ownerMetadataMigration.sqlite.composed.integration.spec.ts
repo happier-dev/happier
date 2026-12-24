@@ -305,7 +305,7 @@ describe("session owner metadata migration route (SQLite integration)", () => {
         } });
         const before = await db.session.findUniqueOrThrow({ where: { id: session.id } });
         const changesBefore = await db.accountChange.count({ where: { accountId: owner.id } });
-        await db.$executeRawUnsafe(`CREATE TRIGGER reject_metadata_patch BEFORE UPDATE OF metadata ON Session
+        await db.$executeRawUnsafe(`CREATE TRIGGER reject_metadata_patch BEFORE UPDATE OF metadata, metadataBytes, metadataVersion ON Session
             BEGIN SELECT RAISE(ABORT, 'test metadata write failure'); END`);
         try {
             await withAuthenticatedTestApp(app => sessionRoutes(app), async (app: FastifyInstance) => {

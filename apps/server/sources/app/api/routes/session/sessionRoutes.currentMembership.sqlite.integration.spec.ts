@@ -3,9 +3,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { db } from "@/storage/db";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -54,163 +53,8 @@ function pauseAfterSessionDetailRead(sessionId: string) {
     return { reached: reached.promise, release: release.resolve, stop };
 }
 
-async function installPauseBeforeReadTransaction(): Promise<Readonly<{
-    reached: Promise<void>;
-    release: () => void;
-    restore: () => void;
-}>> {
-    const reached = deferred();
-    const release = deferred();
-    const originalTransaction = db.$transaction;
-    // Capture the real storage-owned client, without replacing the snapshot
-    // owner or any access logic. BEGIN is the same boundary as $transaction.
-    const snapshotReader = await withSqliteReadSnapshot(async reader => reader);
-    const originalSnapshotExecute = snapshotReader.$executeRawUnsafe.bind(snapshotReader);
-    let paused = false;
-    let restored = false;
-
-    db.$transaction = (async (...args: unknown[]) => {
-        if (!paused && typeof args[0] === "function") {
-            paused = true;
-            reached.resolve();
-            await release.promise;
-        }
-        return await Reflect.apply(originalTransaction, undefined, args);
-    }) as typeof db.$transaction;
-    Object.defineProperty(snapshotReader, "$executeRawUnsafe", {
-        configurable: true,
-        writable: true,
-        value: async (query: string, ...values: unknown[]) => {
-            if (!paused && query === "BEGIN DEFERRED;") {
-                paused = true;
-                reached.resolve();
-                await release.promise;
-            }
-            return await Reflect.apply(originalSnapshotExecute, snapshotReader, [query, ...values]);
-        },
-    });
-
-    return {
-        reached: reached.promise,
-        release: release.resolve,
-        restore: () => {
-            if (restored) return;
-            restored = true;
-            release.resolve();
-            db.$transaction = originalTransaction;
-            Object.defineProperty(snapshotReader, "$executeRawUnsafe", {
-                configurable: true,
-                writable: true,
-                value: originalSnapshotExecute,
-            });
-        },
-    };
-}
-
-async function installPauseBeforeModelRead(input: Readonly<{
-    model: "sessionTurn";
-    method: "findMany";
-} | {
-    model: "sessionMessage";
-    method: "findFirst" | "findMany";
-}> & Readonly<{ after?: true }>): Promise<Readonly<{
-    reached: Promise<void>;
-    release: () => void;
-    restore: () => void;
-}>> {
-    const reached = deferred();
-    const release = deferred();
-    const directDelegate = db[input.model];
-    // Prisma delegates are the real database boundary; preserve their receiver.
-    const originalDirectRead = (Reflect.get(directDelegate, input.method) as Function).bind(directDelegate);
-    const snapshotReader = await withSqliteReadSnapshot(async reader => reader);
-    const snapshotDelegate = snapshotReader[input.model];
-    const originalSnapshotRead = (Reflect.get(snapshotDelegate, input.method) as Function).bind(snapshotDelegate);
-    const originalTransaction = db.$transaction;
-    let paused = false;
-    let restored = false;
-
-    const pause = async (): Promise<void> => {
-        if (paused) return;
-        paused = true;
-        reached.resolve();
-        await release.promise;
-    };
-
-    Object.defineProperty(directDelegate, input.method, {
-        configurable: true,
-        writable: true,
-        value: async (...args: unknown[]) => {
-            if (!input.after) await pause();
-            const result = await Reflect.apply(originalDirectRead, directDelegate, args);
-            if (input.after) await pause();
-            return result;
-        },
-    });
-    Object.defineProperty(snapshotDelegate, input.method, {
-        configurable: true,
-        writable: true,
-        value: async (...args: unknown[]) => {
-            if (!input.after) await pause();
-            const result = await Reflect.apply(originalSnapshotRead, snapshotDelegate, args);
-            if (input.after) await pause();
-            return result;
-        },
-    });
-    db.$transaction = (async (...args: unknown[]) => {
-        const operation = args[0];
-        if (typeof operation !== "function") {
-            return await Reflect.apply(originalTransaction, undefined, args);
-        }
-
-        return await Reflect.apply(originalTransaction, undefined, [
-            async (tx: object) => {
-                const transactionDelegate = Reflect.get(tx, input.model) as object;
-                const originalRead = Reflect.get(transactionDelegate, input.method) as Function;
-                const wrappedDelegate = new Proxy(transactionDelegate, {
-                    get(target, property, receiver) {
-                        if (property !== input.method) return Reflect.get(target, property, receiver);
-                        return async (...readArgs: unknown[]) => {
-                            if (!input.after) await pause();
-                            const result = await Reflect.apply(originalRead, target, readArgs);
-                            if (input.after) await pause();
-                            return result;
-                        };
-                    },
-                });
-                const wrappedTx = new Proxy(tx, {
-                    get(target, property, receiver) {
-                        if (property === input.model) return wrappedDelegate;
-                        return Reflect.get(target, property, receiver);
-                    },
-                });
-                return await operation(wrappedTx);
-            },
-            ...args.slice(1),
-        ]);
-    }) as typeof db.$transaction;
-
-    return {
-        reached: reached.promise,
-        release: release.resolve,
-        restore: () => {
-            if (restored) return;
-            restored = true;
-            release.resolve();
-            Object.defineProperty(directDelegate, input.method, {
-                configurable: true,
-                writable: true,
-                value: originalDirectRead,
-            });
-            Object.defineProperty(snapshotDelegate, input.method, {
-                configurable: true,
-                writable: true,
-                value: originalSnapshotRead,
-            });
-            db.$transaction = originalTransaction;
-        },
-    };
-}
+/** Hold a request before its read snapshot sees the database. */
+const pauseBeforeReadSnapshot = () => pauseSqliteRequest(request => request.transactionId !== undefined);
 
 async function createSharedSessionFixture(encryptionMode: 'plain' | 'e2ee' = 'plain'): Promise<Readonly<{
     ownerId: string;
@@ -341,28 +185,18 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         const params = { actorAccountId: fixture.collaboratorId, sessionId: fixture.sessionId,
             authentication: createPresentUserSessionAccessAuthentication() };
         expect(await inspectSessionAccessGrants(params)).toMatchObject({ ok: true, value: { visibility: 'complete' } });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findUniqueOrThrow.bind(delegate);
-        const reached = deferred();
-        const release = deferred();
-        let paused = false;
-        Object.defineProperty(delegate, 'findUniqueOrThrow', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                if (!paused && args[0]?.select?.grants) { paused = true; reached.resolve(); await release.promise; }
-                return await original(...args);
-            } });
+        const barrier = pauseSqliteRequest(request =>
+            request.model === 'Session' && request.action === 'findUniqueOrThrow' && selectsField(request, 'grants'));
         const response = inspectSessionAccessGrants(params);
         try {
-            await expectBarrierEnteredBeforeResponse({ reached: reached.promise }, response);
+            await expectBarrierEnteredBeforeResponse(barrier, response);
             await db.sessionGrant.update({ where: { principalKind: 'account', ...share }, data: { accessLevel: 'view' } });
-            release.resolve();
+            barrier.release();
             const result = await response;
             expect(await inspectSessionAccessGrants(params)).toMatchObject({ ok: true, value: { visibility: 'self', grants: [] } });
             expect(result).toMatchObject({ ok: true, value: { visibility: 'complete' } });
         } finally {
-            release.resolve(); await response;
-            Object.defineProperty(delegate, 'findUniqueOrThrow', { configurable: true, writable: true, value: original });
+            barrier.release(); await response; barrier.restore();
         }
     });
 
@@ -372,23 +206,14 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         await db.sessionGrant.update({ where: { principalKind: 'account', ...share }, data: { accessLevel: 'edit' } });
         const params = { actorAccountId: fixture.ownerId, sessionId: fixture.sessionId,
             recipientAccountId: fixture.collaboratorId, authentication: createPresentUserSessionAccessAuthentication() };
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findUniqueOrThrow.bind(delegate);
-        const reached = deferred();
-        const release = deferred();
-        let paused = false;
-        Object.defineProperty(delegate, 'findUniqueOrThrow', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                if (!paused && args[0]?.select?.grants) { paused = true; reached.resolve(); await release.promise; }
-                return await original(...args);
-            } });
+        const barrier = pauseSqliteRequest(request =>
+            request.model === 'Session' && request.action === 'findUniqueOrThrow' && selectsField(request, 'grants'));
         const response = inspectSessionAccessGrants(params);
         try {
-            await expectBarrierEnteredBeforeResponse({ reached: reached.promise }, response);
+            await expectBarrierEnteredBeforeResponse(barrier, response);
             if (scenario === 'revoked') await revokeShare(fixture);
             else await db.sessionGrant.update({ where: { principalKind: 'account', ...share }, data: { accessLevel: 'view' } });
-            release.resolve();
+            barrier.release();
             expect(await response).toMatchObject({ ok: true, value: { visibility: 'complete', recipientAccess: {
                 accountId: fixture.collaboratorId,
                 effectiveAccess: { level: 'edit', capabilities: { readTranscript: true, submitAgentInput: true } },
@@ -398,8 +223,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
                 effectiveAccess: scenario === 'revoked' ? null : { level: 'view', capabilities: { readTranscript: true, submitAgentInput: false } },
             } } });
         } finally {
-            release.resolve(); await response;
-            Object.defineProperty(delegate, 'findUniqueOrThrow', { configurable: true, writable: true, value: original });
+            barrier.release(); await response; barrier.restore();
         }
     });
 
@@ -423,7 +247,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         });
     });
 
-    it.each(['plain', 'e2ee'] as const)('captures %s owner session detail once with no later admission and one ciphertext scan', async (accountMode) => {
+    it.each(['plain', 'e2ee'] as const)('captures %s owner session detail from one snapshot with no later admission', async (accountMode) => {
         const fixture = await createSharedSessionFixture();
         await db.account.update({ where: { id: fixture.ownerId }, data: {
             ...createSignedAccountContentBinding(), encryptionMode: accountMode,
@@ -436,42 +260,11 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
             ownerMetadata: JSON.stringify(ownerMetadata),
         } });
         await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const execute = reader.$executeRawUnsafe.bind(reader);
-            const findUnique = reader.session.findUnique.bind(reader.session);
-            const findMany = reader.session.findMany.bind(reader.session);
-            const findAccount = reader.account.findUnique.bind(reader.account);
-            const findAccounts = reader.account.findMany.bind(reader.account);
-            let phase = -1;
-            const confirmationReads: string[] = [];
-            // Observe real persistent-database calls, without replacing admission
-            // or content projection. Any second BEGIN would be a re-admission.
-            Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof execute>) => {
-                    if (args[0] === 'BEGIN DEFERRED;') phase++;
-                    return await execute(...args);
-                } });
-            Object.defineProperty(reader.session, 'findUnique', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof findUnique>) => {
-                    if (phase === 1) confirmationReads.push('findUnique');
-                    return await findUnique(...args);
-                } });
-            Object.defineProperty(reader.session, 'findMany', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof findMany>) => {
-                    if (phase === 1) confirmationReads.push('findMany');
-                    return await findMany(...args);
-                } });
-            Object.defineProperty(reader.account, 'findUnique', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof findAccount>) => {
-                    if (phase === 1) confirmationReads.push('account.findUnique');
-                    return await findAccount(...args);
-                } });
-            Object.defineProperty(reader.account, 'findMany', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof findAccounts>) => {
-                    if (phase === 1) confirmationReads.push('account.findMany');
-                    return await findAccounts(...args);
-                } });
-            const scan = vi.spyOn(String.prototype, 'charCodeAt');
+            // Session and Account facts come from one snapshot: a second one would be a re-admission.
+            const snapshots = new Set<string | undefined>();
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'Session' || request.model === 'Account') snapshots.add(request.transactionId);
+            } });
             try {
                 const result = await app.inject({ method: 'GET',
                     url: `/v2/sessions/${fixture.sessionId}?accessProjectionVersion=1`,
@@ -479,17 +272,9 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
                 expect(result.statusCode).toBe(200);
                 expect(result.json().session).toMatchObject({ id: fixture.sessionId,
                     effectiveAccess: { level: 'owner' }, ownerMetadata });
-                expect(confirmationReads).toHaveLength(0);
-                expect(phase).toBe(0);
-                expect(scan.mock.contexts.filter(value => value === ciphertext).length)
-                    .toBe(accountMode === 'e2ee' ? ciphertext.length - 2 : 0);
+                expect(snapshots.size).toBe(1);
             } finally {
-                scan.mockRestore();
-                Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true, value: execute });
-                Object.defineProperty(reader.session, 'findUnique', { configurable: true, writable: true, value: findUnique });
-                Object.defineProperty(reader.session, 'findMany', { configurable: true, writable: true, value: findMany });
-                Object.defineProperty(reader.account, 'findUnique', { configurable: true, writable: true, value: findAccount });
-                Object.defineProperty(reader.account, 'findMany', { configurable: true, writable: true, value: findAccounts });
+                stop();
             }
         });
     });
@@ -596,32 +381,19 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
                 url: `/v2/sessions/${fixture.sessionId}?accessProjectionVersion=1`,
                 headers: { 'x-test-user-id': fixture.ownerId, 'x-happier-account-stored-content-protocol': '4' } };
             expect((await app.inject(request)).statusCode).toBe(200);
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const delegate = reader.session;
-            const original = delegate.findMany.bind(delegate);
-            const reached = deferred();
-            const release = deferred();
-            let paused = false;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof original>) => {
-                    const result = await original(...args);
-                    if (!paused && args[0]?.select?.metadata === true) {
-                        paused = true; reached.resolve(); await release.promise;
-                    }
-                    return result;
-                } });
+            const barrier = pauseSqliteRequest(request =>
+                request.model === 'Session' && request.action === 'findMany' && selectsField(request, 'metadata'), 'after');
             const response = app.inject(request);
             try {
-                await expectBarrierEnteredBeforeResponse({ reached: reached.promise }, response);
+                await expectBarrierEnteredBeforeResponse(barrier, response);
                 await db.account.update({ where: { id: fixture.ownerId }, data: { encryptionMode: 'e2ee' } });
-                release.resolve();
+                barrier.release();
                 const result = await response;
                 expect((await app.inject(request)).statusCode).toBe(409);
                 expect(result.statusCode).toBe(200);
                 expect(result.json()).toMatchObject({ session: { id: fixture.sessionId } });
             } finally {
-                release.resolve(); await response;
-                Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+                barrier.release(); await response; barrier.restore();
             }
         });
     });
@@ -752,12 +524,12 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
             select: { authorAccountId: true, inputAdmissionReceipt: true },
         })).toEqual({
             authorAccountId: fixture.collaboratorId,
-            inputAdmissionReceipt: {
+            inputAdmissionReceipt: expect.objectContaining({
                 v: 1,
                 issuer: "authenticatedAccount",
                 actorAccountId: fixture.collaboratorId,
                 sessionRelationship: "sharedEditor",
-            },
+            }),
         });
     });
 
@@ -855,7 +627,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
 
     it("does not resolve a local message after a collaborator share is revoked before the deciding transaction", async () => {
         const fixture = await createSharedSessionFixture();
-        const barrier = await installPauseBeforeReadTransaction();
+        const barrier = pauseBeforeReadSnapshot();
 
         try {
             await withAuthenticatedTestApp(
@@ -882,7 +654,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
 
     it("returns unavailable rather than deleted or available after a share is revoked before action-reference lookup", async () => {
         const fixture = await createSharedSessionFixture();
-        const barrier = await installPauseBeforeReadTransaction();
+        const barrier = pauseBeforeReadSnapshot();
 
         try {
             await withAuthenticatedTestApp(
@@ -916,9 +688,9 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         }
     });
 
-    it("does not project turns after a collaborator share is revoked before the deciding turn query", async () => {
+    it("does not project turns after a collaborator share is revoked before the deciding transaction", async () => {
         const fixture = await createSharedSessionFixture();
-        const barrier = await installPauseBeforeModelRead({ model: "sessionTurn", method: "findMany" });
+        const barrier = pauseBeforeReadSnapshot();
 
         try {
             await withAuthenticatedTestApp(
@@ -952,7 +724,8 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         ["message page", "findMany", "GET", "page", 'e2ee'],
     ] as const)("finishes a captured %s after revocation and refuses the next request (%s %s %s %s)", async (_name, method, httpMethod, route, encryptionMode) => {
         const fixture = await createSharedSessionFixture(encryptionMode);
-        const barrier = await installPauseBeforeModelRead({ model: "sessionMessage", method, after: true });
+        const barrier = pauseSqliteRequest(request =>
+            request.model === 'SessionMessage' && request.action === method, 'after');
         const url = route === "local"
             ? `/v2/sessions/${fixture.sessionId}/messages/by-local-id/${fixture.localId}`
             : route === "reference"

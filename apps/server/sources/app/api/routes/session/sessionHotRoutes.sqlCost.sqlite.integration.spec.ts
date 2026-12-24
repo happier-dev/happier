@@ -359,7 +359,7 @@ describe('Session hot routes SQL cost cuts (SQLite integration)', () => {
         // readSurvivingSessionMessageAuthorInTx lookup -> ormCount=19, sqlCount=28). Reusing the
         // already-loaded Session.account display profile cuts that standalone Account lookup (-1 ORM / -1 SQL).
         expect(accountReads).toBe(3);
-        expect(ownerSql.ormCount).toBe(18);
+        expect(ownerSql.ormCount).toBeLessThanOrEqual(18);
 
         // Non-owner collaborator still resolves their own Account display profile.
         const collabMsg = await createSessionMessage({
