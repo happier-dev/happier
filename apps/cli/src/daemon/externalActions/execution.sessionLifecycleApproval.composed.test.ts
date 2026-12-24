@@ -7,6 +7,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -38,8 +39,10 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { encodeRequesterCredentials, updateSettings } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { logger } from '@/ui/logger';
+import { executeExternalAction } from './executeExternalAction';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -71,10 +74,14 @@ function accountCredentials(accountId: string, person = false) {
 }
 
 it.each([
-  { actionId: 'session.stop', placement: 'another Account’s Machine', custodianId: 'custodian' },
-  { actionId: 'session.archive', placement: 'another Account’s Machine', custodianId: 'custodian' },
-  { actionId: 'session.stop', placement: 'the person’s own Machine', custodianId: 'requester' },
-] as const)('replays approved Agent $actionId on $placement', async ({ actionId, custodianId }) => {
+  { actionId: 'session.stop', asked: 'by calling it', placement: 'another Account’s Machine', custodianId: 'custodian' },
+  { actionId: 'session.archive', asked: 'by calling it', placement: 'another Account’s Machine', custodianId: 'custodian' },
+  { actionId: 'session.stop', asked: 'by calling it', placement: 'the person’s own Machine', custodianId: 'requester' },
+  { actionId: 'session.stop', asked: 'with its own approval request', placement: 'another Account’s Machine', custodianId: 'custodian' },
+  { actionId: 'session.stop', asked: 'with its own approval request', placement: 'the person’s own Machine', custodianId: 'requester' },
+] as const)('replays approved Agent $actionId, asked $asked, on $placement', async ({ actionId, asked, custodianId }) => {
+  const deliversToAnotherPerson = asked !== 'by calling it' && custodianId !== 'requester';
+  const askedActionId = asked === 'by calling it' ? actionId : 'approval.request.create';
   onTestFinished(() => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; resetServerFeaturesClientForTests();
   });
@@ -161,7 +168,10 @@ it.each([
     const root = headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER);
     const effect = headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER);
     stopWrites.push({ root, effect });
-    if (root !== `${actionId}-root` || effect !== 'session.stop') return { status: 403, data: { error: 'access_denied' } };
+    // What an Agent proposes reaches Home as the asking Account's automation, never as the person who allowed it.
+    const admitted = asked === 'by calling it' ? root === `${actionId}-root` && effect === 'session.stop'
+      : ownsArtifact(headers.get('Authorization')) && headers.get(AUTHORITY_CEILING_HEADER_V1) === 'account_automation';
+    if (!admitted) return { status: 403, data: { error: 'access_denied' } };
     const patch = SessionMetadataTuplePatchV1Schema.parse(body);
     if (patch.mode !== 'owner') throw new Error('Expected owner metadata');
     session.metadata = patch.sharedMetadata.ciphertext;
@@ -197,8 +207,9 @@ it.each([
   let personDecisionRoot: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
   let personDecisionDelivery: typeof personDecisionRoot;
   const archiveAttempts: boolean[] = [];
-  const ownsArtifact = (authorization: unknown) =>
-    authorization === `Bearer ${requester.token}` || authorization === `Bearer ${person.token}`;
+  // On another person's Machine the requester's sign-in is one limited to that Machine.
+  const ownsArtifact = (authorization: unknown) => typeof authorization === 'string'
+    && readAccountIdFromToken(authorization.slice('Bearer '.length)) === 'requester';
   const forwardArtifact = async (method: 'GET' | 'POST', url: string, authorization: unknown, body?: unknown) => {
     const { pathname, search } = new URL(url);
     if (!ownsArtifact(authorization)) {
@@ -249,6 +260,16 @@ it.each([
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       if (request.executionAuthorization?.binding.accountId === 'requester') {
         personDecisionDelivery = request.executionAuthorization;
+        // Another person's Machine records the requester's Allow itself, so this one arrives.
+        if (deliversToAnotherPerson) {
+          const answered = await executeExternalAction({ ...owner, actionId: 'approval.request.decide', envelope: request.envelope,
+            executionAuthorization: request.executionAuthorization,
+            principal: { accountId: 'requester', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 0 } },
+            currentMachineId: 'machine', currentAccountId: custodianId, currentInstallationId: h.f.installation.installationId,
+            verifyExecutionAuthorization: async () => true, signal: h.signal });
+          if (answered.kind !== 'response') throw new Error(`The Machine refused the Allow: ${JSON.stringify(answered)}`);
+          return { status: 200, data: answered.response };
+        }
       }
       // The requester has recorded consent. Interrupt its delivery so the
       // real installed recovery RPC consumes that exact approved Artifact.
@@ -307,20 +328,21 @@ it.each([
     return await callExactMachineRpc(request);
   });
 
-  const proposal = await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId,
+  const proposal = await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: askedActionId,
     requestId: h.operationBase().requestId, toolCallId: 'tool-lifecycle',
-    input: { sessionId: targetId },
+    input: asked === 'by calling it' ? { sessionId: targetId } : { actionId, actionArgs: { sessionId: targetId },
+      summary: 'Stop this Session', createdBy: { surface: 'session_agent', sessionId: h.sessionId } },
     witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' } });
   expect(proposal, JSON.stringify({ proposal, rootActions })).toMatchObject({
-    ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created' } } },
+    ok: true, result: { outcome: { ok: true, ...(asked === 'by calling it' ? { result: { kind: 'approval_request_created' } } : {}) } },
   });
   if (!artifactId) throw new Error('Agent request did not persist an approval');
   const admittedApprovalId = artifactId;
   const store = createCliApprovalsArtifactStore({ credentials: requester, serverHttpBaseUrl: url });
   const readApproval = async () => ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: admittedApprovalId }));
   expect(await readApproval()).toMatchObject({ status: 'open', executionOriginV1: { externalActionExecutionAuthorization: {
-    binding: { actionId, accountId: 'requester', custodianAccountId: custodianId,
+    binding: { actionId: askedActionId, accountId: 'requester', custodianAccountId: custodianId,
       sessionActionOrigin: { caller: { kind: 'session', sessionId: h.sessionId } } },
   } } });
   const decide = (credentials: typeof person) => createCliActionExecutorFromCredentials({ credentials, serverId,
@@ -336,6 +358,14 @@ it.each([
   const decided = await decide(person);
   const consent = await readApproval();
   expect(consent.decision?.kind, JSON.stringify({ decided, rootActions })).toBe('approve');
+  if (deliversToAnotherPerson) {
+    expect({ status: consent.status, execution: consent.execution }, JSON.stringify({ decided, rootActions, stopWrites }))
+      .toMatchObject({ status: 'executed', execution: { ok: true } });
+    await exit;
+    expect(active()).toBe(false);
+    expect(stopWrites.length).toBeGreaterThan(0);
+    return;
+  }
   // Model delivery of already recorded consent when its first response did
   // not reach the caller. Home supplies an admission and the same receiver
   // opens private custody from the original Agent Session authorization.
@@ -395,7 +425,7 @@ it.each([
   if (actionId === 'session.stop') expect(hold).toMatchObject({ requestId: (await readApproval()).executionOriginV1
     ?.externalActionExecutionAuthorization?.binding.requestId });
   else expect(hold).toBeNull();
-  expect(rootActions.filter(root => root.actionId === actionId)).toEqual([{ actionId, accountId: 'requester' }]);
+  expect(rootActions.filter(root => root.actionId === askedActionId)).toEqual([{ actionId: askedActionId, accountId: 'requester' }]);
   expect(archiveAttempts).toEqual(actionId === 'session.archive' ? [true, false] : []);
   expect(archivedAt).toBe(actionId === 'session.archive' ? 1234 : null);
 });
