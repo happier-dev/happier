@@ -647,7 +647,8 @@ function journey(live, fixture) {
                 const figure = new Intl.NumberFormat('en-US').format(tokens);
                 await expect(async () => {
                     await card.scrollIntoViewIfNeeded({ timeout: 10_000 });
-                    await expect(card).toContainText(new RegExp(`(^|[^0-9,.])${figure}([^0-9,.]|$)`, 'u'), { timeout: 10_000 });
+                    // The figure is a text of its own; the card's joined text runs it into the next line's number.
+                    await expect(card.getByText(figure, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
                 }).toPass({ timeout: 90_000 });
             };
 
@@ -853,6 +854,10 @@ function journey(live, fixture) {
             await reaches(usage.total + 7, 'measured append');
             emit('append_counted', { ms: Math.round(performance.now() - appendedAt) });
             await measure('after_append');
+            // Limits always says something, read or not: never a title over nothing.
+            const limits = page.locator(`[data-testid^="${widget('overview', 'usage_capacity')}.body"]`).first();
+            await limits.scrollIntoViewIfNeeded();
+            await expect(limits).toHaveText(/\S/u, { timeout: minute });
             await live.capture(page, 'overview-data');
             await openUsage('sources');
             await live.capture(page, 'sources');
