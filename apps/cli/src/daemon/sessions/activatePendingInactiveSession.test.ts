@@ -395,7 +395,7 @@ describe('activatePendingInactiveSession', () => {
       // The restarted runner still carries the notice of the stop it recovers from.
       const happySessionMetadataFromLocalWebhook = { path: '/repo', host: 'host', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
         happyLibDir: '/opt/happier', happyToolsDir: '/home/test/.happier/tools',
-        sessionGuardStateV1: { v: 1, kind: 'stopped', at: now, rule: 'idle_sessions' } };
+        sessionGuardStateV1: { v: 1, kind: 'stopped', at: now, rule: 'idle_sessions' } as const };
       await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon',
         requesterWorkAttributionV1: { ...attribution, accountId: 'other' } });
       expect((await activity.read('guard-stop'))?.undoneAt).toBeUndefined();
