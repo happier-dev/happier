@@ -33,8 +33,8 @@ it('keeps the GitHub watcher brokers inside the guest CLI dist closure', async (
   const payload = await mkdtemp(join(tmpdir(), 'happier-github-watcher-bundle-'));
   try {
     // The native guest builder emits the plugin as a separate entry outside
-    // package-dist. A broker import of that entry compiles to an escaping edge.
-    const { metafile } = await esbuild.build({
+    // package-dist. The closure may link to it only as a declared workspace package.
+    await esbuild.build({
       absWorkingDir: repoDir,
       entryPoints: {
         [daemonOutput]: daemonEntry!,
@@ -43,19 +43,17 @@ it('keeps the GitHub watcher brokers inside the guest CLI dist closure', async (
       },
       outdir: payload,
       chunkNames: 'package-dist/chunks/[name]-[hash]',
-      bundle: true, splitting: true, metafile: true, format: 'esm', platform: 'node', target: 'node20',
+      bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node20',
       ...SOURCE_RUNTIME_OUTPUT_OPTIONS,
       conditions: [SOURCE_CONDITION],
       logLevel: 'silent',
       plugins: [createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoDir), requireFromProject })],
     });
-    const daemonImports = Object.entries(metafile.outputs)
-      .flatMap(([from, output]) => output.imports
-        .filter(({ path }) => path.endsWith(`/${daemonOutput}.js`))
-        .map(({ path, kind }) => ({ from, path, kind })));
-    expect(daemonImports).toEqual([]);
     const entrypoint = join(payload, 'package-dist/watcher.js');
-    cliDistBuildManifest.writeCliDistBuildManifest(entrypoint);
+    cliDistBuildManifest.writeCliDistBuildManifest(entrypoint, {
+      workspaceRuntimeIdentity: 'a'.repeat(64),
+      workspaceRuntimePackages: ['@happier-dev/plugins-scm-github'],
+    });
     expect(cliDistBuildManifest.readCliDistBuildManifest(entrypoint).ok).toBe(true);
   } finally {
     await rm(payload, { recursive: true, force: true });
