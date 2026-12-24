@@ -513,7 +513,8 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     throw new Error('The provider runner did not receive admitted Embed input', { cause });
                 });
                 expect(input).toMatchObject({ message: { text, localId, actionRequestAttributionV1: {
-                    requester: { accountId, serverId: serverIdentityId }, persona: { sessionId: current, serverId: serverIdentityId },
+                    // An Embed's visitor is another person, whom the Home can't name.
+                    requester: null, fromAnotherPerson: true, persona: { sessionId: current, serverId: serverIdentityId },
                 } } });
                 const key = { sessionId_localId: { sessionId: current, localId } };
                 const stored = await db.sessionMessage.findUniqueOrThrow({ where: key });

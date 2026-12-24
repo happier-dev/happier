@@ -432,6 +432,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
                 requesterAccountId: account.id,
                 presetId,
                 revision: admitted.run.revision,
+                errorCode: null,
             },
         ]);
 

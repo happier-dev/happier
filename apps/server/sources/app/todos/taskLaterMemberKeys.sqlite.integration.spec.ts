@@ -113,6 +113,7 @@ describe('Task keys for later Team members', () => {
       },
       crypto: {
         randomBytes: tweetnacl.randomBytes,
+        readOwnXWingPublicKey: async () => account.currentRecipient.publicKey,
         openAccount: async (ciphertext) => ({
           value: unbox(ciphertext, accountBoxKey),
         }),

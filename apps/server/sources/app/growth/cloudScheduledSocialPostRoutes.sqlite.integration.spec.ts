@@ -147,8 +147,10 @@ it('serves signed terminal Social metadata without returning the draft or anothe
                 expect.soft(response.statusCode).toBe(400);
                 expect.soft(response.json()).toMatchObject({ error: 'invalid-params' });
             }
-            expect.soft(oversizedAction.statusCode).toBe(400);
-            expect.soft(oversizedAction.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+            expect.soft(oversizedAction.statusCode).toBe(200);
+            expect.soft(oversizedAction.json()).toMatchObject({ execution: {
+                ok: false, errorCode: 'invalid_parameters', details: { issues: [{ code: 'too_big', path: ['take'] }] },
+            } });
 
             reads.length = 0;
             const cappedBody = await bodyList(take);

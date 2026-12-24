@@ -1104,7 +1104,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
     }, 120_000);
 
     it.each(["machine_only", "server_partial", "snapshot_complete"] as const)(
-        "rejects ordinary and Pending transcript writes while %s owns transcript storage",
+        "writes no ordinary or Pending transcript row while %s owns transcript storage",
         async (currentStorageState) => {
             const account = await db.account.create({
                 data: { publicKey: `c1-storage-authority-${currentStorageState}-${randomUUID()}` },
@@ -1164,6 +1164,10 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 code: "session_storage_authority_mismatch",
             });
 
+            // A Session whose conversation stays outside the Home is delivered from the queue, without a row here.
+            const pendingAnswer = currentStorageState === "machine_only"
+                ? { ok: true, didWrite: false, didUpdate: false }
+                : { ok: false, error: "storage-mode-conflict", code: "session_storage_authority_mismatch" };
             await expect(inTx(async (tx) => await createSessionMessageFromPending(tx, {
                 sessionId: session.id,
                 sessionEncryptionMode: "plain",
@@ -1171,11 +1175,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 localId: `pending:${currentStorageState}`,
                 messageRole: "agent",
                 content: { t: "plain", v: { text: "pending" } },
-            }))).resolves.toEqual({
-                ok: false,
-                error: "storage-mode-conflict",
-                code: "session_storage_authority_mismatch",
-            });
+            }))).resolves.toEqual(pendingAnswer);
             await expect(inTx(async (tx) => await createSessionMessageFromPending(tx, {
                 sessionId: session.id,
                 sessionEncryptionMode: "plain",
@@ -1183,11 +1183,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 localId: `existing:${currentStorageState}`,
                 messageRole: "agent",
                 content: baselineContent,
-            }))).resolves.toEqual({
-                ok: false,
-                error: "storage-mode-conflict",
-                code: "session_storage_authority_mismatch",
-            });
+            }))).resolves.toEqual(pendingAnswer);
 
             await expect(db.session.findUniqueOrThrow({
                 where: { id: session.id },
