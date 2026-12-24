@@ -741,6 +741,45 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(await db.sessionFollowEdge.count({ where: { relation: 'manager' } })).toBe(0);
     });
 
+    it("starts without the lead when people read the lead who cannot read the new Session", async () => {
+        const owner = await createPlainAccount("pk-shared-lead-owner");
+        const guest = await createPlainAccount("pk-shared-lead-guest");
+        const lead = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
+            prepared({ accountId: owner.id, tag: "shared-lead" })));
+        if (lead.kind !== "created") throw new Error("Lead fixture was not created");
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId: lead.session.id,
+            createdByAccountId: owner.id, accountId: guest.id, accessLevel: "edit" } });
+        for (const starter of [owner, guest]) {
+            const tag = `under-shared-lead-${starter.id}`;
+            const child = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared({
+                accountId: starter.id, tag, originKind: "session", originSessionId: lead.session.id,
+                workDepth: 1, manager: { sessionId: lead.session.id },
+            })));
+            if (child.kind !== "created") throw new Error(`Child was not created: ${child.kind}`);
+            expect(child.session).toMatchObject({ accountId: starter.id, originSessionId: lead.session.id, workDepth: 1 });
+            expect(await db.sessionGrant.count({ where: { sessionId: child.session.id } })).toBe(0);
+            const rejoined = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx, prepared({
+                accountId: starter.id, tag, manager: { sessionId: lead.session.id },
+            })));
+            expect(rejoined).toMatchObject({ kind: "rejoined", session: { id: child.session.id } });
+        }
+        expect(await db.sessionFollowEdge.count({ where: { relation: "manager" } })).toBe(0);
+    });
+
+    it("refuses a lead the creator may read but not write to", async () => {
+        const owner = await createPlainAccount("pk-view-lead-owner");
+        const viewer = await createPlainAccount("pk-view-lead-viewer");
+        const lead = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
+            prepared({ accountId: owner.id, tag: "view-lead" })));
+        if (lead.kind !== "created") throw new Error("Lead fixture was not created");
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId: lead.session.id,
+            createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" } });
+        await expect(inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
+            prepared({ accountId: viewer.id, tag: "under-view-lead", manager: { sessionId: lead.session.id } }))))
+            .rejects.toMatchObject({ name: "SessionCreationManagerError", result: { error: "manager_forbidden", reason: "input" } });
+        expect(await db.session.count({ where: { accountId: viewer.id } })).toBe(0);
+    });
+
     it("persists host-stamped origin and depth and keeps the first values on rejoin", async () => {
         const owner = await createPlainAccount("pk-origin-rejoin");
         const origin = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,

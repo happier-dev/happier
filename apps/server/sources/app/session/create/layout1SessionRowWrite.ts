@@ -462,7 +462,9 @@ export async function insertLayout1SessionRowInTx(
             accountId: prepared.accountId, sessionId: session.id,
             managerSessionId: prepared.manager.sessionId, authentication: params.authentication,
         });
-        if (!relation.ok) throw new SessionCreationManagerError(relation);
+        // People who read the lead but not this Session keep it from reporting there; it still starts, without the lead.
+        const startsWithoutLead = !relation.ok && relation.error === "manager_forbidden" && relation.reason === "pairwise";
+        if (!relation.ok && !startsWithoutLead) throw new SessionCreationManagerError(relation);
     }
     if (accessResult.directShares.length > 0) {
         const sharedByUser = await tx.account.findUnique({

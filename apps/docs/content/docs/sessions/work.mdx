@@ -71,6 +71,10 @@ The operation checks the expected current lead, access, Home and cycles.
 It does not move files, change session origin, share content or grant the
 lead permission to approve a worker's tools.
 
+A session or workflow step started from a shared session gets that session as
+its lead only when everyone who can read the lead can also read the new session.
+Otherwise it starts on its own and stays private to the person who started it.
+
 ## Roles, notes and triggers
 
 The **Role** row opens the role popover, including **Hands-off**. Work's

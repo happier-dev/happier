@@ -795,6 +795,10 @@ describe('Action failure presentation', () => {
         }
     });
 
+    it('says that a Session cannot be set as lead instead of showing the refusal code', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'manager_forbidden', error: 'manager_forbidden' }, 'fallback'))
+            .toBe(t('sessionWork.putUnder.errors.forbidden'));
+    });
     it.each(['credential_scope_denied', 'action_forbidden'])('uses the existing permission denial for %s refusals', (errorCode) => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, error: errorCode }, 'Fallback'))
             .toBe(t('errors.permissionDenied'));

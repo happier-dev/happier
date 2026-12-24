@@ -183,6 +183,7 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
         || code === RPC_ERROR_CODES.FORBIDDEN) {
         return { message: t('errors.permissionDenied'), recovery: 'access' };
     }
+    if (code === 'manager_forbidden') return { message: t('sessionWork.putUnder.errors.forbidden'), recovery: 'access' };
     return null;
 }
 
