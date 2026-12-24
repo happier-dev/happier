@@ -1225,6 +1225,7 @@ async function main() {
     descriptors: reloadDescriptors,
     executors: reloadExecutors,
     debounceMs: 500,
+    gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 120_000 : 0,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
     ...(committedWorktree ? {

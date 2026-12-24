@@ -333,6 +333,9 @@ export function startDevReloadCoordinator(
     descriptors,
     executors,
     debounceMs = 500,
+    /** How long after a restart the next edits are gathered, so that a checkout many people edit
+     * at once does not keep its Home away. The first edit after that time is live at once. */
+    gatherMs = 0,
     pollIntervalMs = 0,
     persistent = true,
     observeChanges = true,
@@ -349,6 +352,7 @@ export function startDevReloadCoordinator(
     watchDebouncedImpl = watchDebounced,
     setTimeoutImpl = setTimeout,
     clearTimeoutImpl = clearTimeout,
+    now = Date.now,
   } = {},
 ) {
   if (!enabled) return null;
@@ -405,6 +409,8 @@ export function startDevReloadCoordinator(
   const pendingNamedChangeTargets = new Set();
   let cycle = 0;
   let servingServerRevision = servingRevision?.initial.server;
+  let restartedAt = -Infinity;
+  let gatherTimer = null;
   let retryTimer = null;
   let retryTimerGeneration = 0;
   let retryEpisodeSignature = null;
@@ -860,6 +866,7 @@ export function startDevReloadCoordinator(
             }
             throw backoffError;
           }
+          if (executor?.restart && result?.skipped !== true) restartedAt = now();
           if (target === 'server' && tracksServingRef(target) && result?.restarted !== false) {
             servingServerRevision = requestedServingRevision;
           }
@@ -908,6 +915,21 @@ export function startDevReloadCoordinator(
     && !(event?.eventType === 'poll' && event?.signature === admittedSignature)
   );
 
+  // Requests, crashes and retries name their target and never wait.
+  const gather = (eventType) => {
+    const waitMs = restartedAt + gatherMs - now();
+    if (waitMs <= 0 || forcedTargets.size || eventType === 'retry') return false;
+    if (!gatherTimer) {
+      gatherTimer = setTimeoutImpl(() => {
+        gatherTimer = null;
+        return onChange({ eventType: 'gathered', filename: null });
+      }, waitMs);
+      gatherTimer?.unref?.();
+      logger.log?.(`[local] watch: gathering changes for ${Math.ceil(waitMs / 1000)}s before the next restart.`);
+    }
+    return true;
+  };
+
   const onChange = (event) => {
     if (closed || isShuttingDown?.()) return;
     if (!shouldObserve(event)) return;
@@ -920,6 +942,7 @@ export function startDevReloadCoordinator(
       else if (event?.observationHandled !== true && recordNamedChangeObservation(event)) pending = true;
       return;
     }
+    if (gather(event?.eventType)) return;
 
     inFlight = true;
     inFlightPromise = (async () => {
@@ -929,7 +952,7 @@ export function startDevReloadCoordinator(
           pendingNamedChangeTargets.clear();
           try { await runCycle(); }
           finally { if (activeRefresh) await projectActiveRefresh(null); }
-        } while (pending && !closed && !isShuttingDown?.());
+        } while (pending && !closed && !isShuttingDown?.() && !gather());
       } catch (error) {
         logger.error?.('[local] watch: unexpected reload coordinator error (continuing):');
         logger.error?.(formatError(error));
@@ -1025,6 +1048,7 @@ export function startDevReloadCoordinator(
       if (closed) return await inFlightPromise;
       closed = true;
       clearScheduledRetry();
+      if (gatherTimer) clearTimeoutImpl(gatherTimer);
       forcedTargets.clear();
       for (const executor of executorsByTarget.values()) executor?.setUnexpectedExitHandler?.(null);
       retryEpisodeSignature = null;

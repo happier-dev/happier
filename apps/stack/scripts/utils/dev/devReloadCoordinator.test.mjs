@@ -1171,6 +1171,41 @@ function startCoordinator({ descriptors, executors, calls, logger = { error() {}
   return onChange;
 }
 
+test('edits soon after a restart are gathered into one restart; a request does not wait', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-gathered-reload-' });
+  const source = fixture.path('server.ts');
+  await fs.writeFile(source, 'first');
+  let watcher;
+  let now = 1_000_000;
+  let restarts = 0;
+  const timers = [];
+  const coordinator = startDevReloadCoordinator({ gatherMs: 120_000,
+    descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
+    executors: [{ target: 'server', async build() {}, async restart() { restarts += 1; } }],
+    logger: { log() {}, warn() {}, error() {} },
+  }, { watchDebouncedImpl(options) { watcher = options; return { close() {} }; }, now: () => now,
+    setTimeoutImpl(run, delay) { timers.push({ run, delay }); return timers.length; }, clearTimeoutImpl() {} });
+  t.after(() => coordinator.close());
+  const edit = async text => {
+    await fs.writeFile(source, text);
+    await watcher.onChange({ eventType: 'change', watchPath: source, filename: 'server.ts' });
+  };
+  await edit('second edit');
+  assert.equal(restarts, 1, 'after a quiet time an edit is live at once');
+  now += 20_000;
+  await edit('third, longer edit');
+  now += 20_000;
+  await edit('fourth, even longer edit');
+  assert.equal(restarts, 1);
+  assert.deepEqual(timers.map(({ delay }) => delay), [100_000]);
+  now += 80_000;
+  await timers[0].run();
+  assert.equal(restarts, 2, 'both edits came with one restart');
+  now += 1_000;
+  await coordinator.requestReload('server');
+  assert.equal(restarts, 3);
+});
+
 test('explicit startup reconciliation rebuilds one requested target without a filesystem edit', async () => {
   const calls = [];
   const daemon = descriptor({ id: 'daemon:cli', target: 'daemon' });
