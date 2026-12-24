@@ -2091,7 +2091,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             const purpose = { kind: 'machine_rpc' as const, method: childMethod, params,
               recipient: { machineId: workerRef.machineId, installationId: installation.installationId } };
             const sealed = await projected.requesterAccountProjection!.sealRequesterAccountContext!({ authorization: projected,
-              purpose, installationPublicKey: publicKey });
+              purpose, installationPublicKey: publicKey, destinationCustodianAccountId: admission.custodianAccountId });
             if (!sealed) throw new Error('Missing destination requester custody');
             const method = `${workerRef.machineId}:${childMethod}`;
             const execution = createExternalActionSourceMachineRpcExecution({ authorization: sealed,
