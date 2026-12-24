@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2aaf97781d2cdb34, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_4eaa2f8c900a5821, ActionDtoShape_50e29c3fc3ec535f, ActionDtoShape_623a6d401dd6b435, ActionDtoShape_671c104ae894c7b3, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_945bcd99afe89436, ActionDtoShape_97f5ae18ccfa0409, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_b096c57da1710da6, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_bc97deaba32aec09, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_d682c12c647c73f3, ActionDtoShape_ed0758c5c2f05338, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0812ae71a217b97a, ActionDtoShape_09f37c5c79ff72ba, ActionDtoShape_0bb4e311ac3b0b4a, ActionDtoShape_10fab732fb908174, ActionDtoShape_14d50a2d324f7ad6, ActionDtoShape_16fb9acc9411fc89, ActionDtoShape_1e00cda677c8e326, ActionDtoShape_1eafb77fe1af6783, ActionDtoShape_203f9f5493740f9c, ActionDtoShape_2983a694706de750, ActionDtoShape_2aaf97781d2cdb34, ActionDtoShape_2be191103b117fe3, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_4eaa2f8c900a5821, ActionDtoShape_623a6d401dd6b435, ActionDtoShape_671c104ae894c7b3, ActionDtoShape_67a511c17c683b6d, ActionDtoShape_6b88f77fbe370482, ActionDtoShape_867615f406d9aa68, ActionDtoShape_86847a7011a05f99, ActionDtoShape_86a72727ea6bcd5e, ActionDtoShape_945bcd99afe89436, ActionDtoShape_97f5ae18ccfa0409, ActionDtoShape_a54f914c5d980d2a, ActionDtoShape_a963c71d25ef0f59, ActionDtoShape_b096c57da1710da6, ActionDtoShape_baebcdda3c2ee712, ActionDtoShape_bc97deaba32aec09, ActionDtoShape_ca15d2ccdd1fb1e4, ActionDtoShape_d4eae54b9b1320d0, ActionDtoShape_d682c12c647c73f3, ActionDtoShape_ed0758c5c2f05338, ActionDtoShape_fdb9a9e112dcfd08 } from './pluginActionDtoShapes.generated.js';
 
 export type MachineConnectionActionInputById = {
     readonly "machines.terminal.open": {
@@ -292,7 +292,7 @@ export type MachineConnectionActionInputById = {
     };
 };
 export type MachineConnectionActionResultById = {
-    readonly "machines.terminal.open": ActionDtoShape_50e29c3fc3ec535f;
+    readonly "machines.terminal.open": ActionDtoShape_a963c71d25ef0f59;
     readonly "machines.terminal.list": null | {
         ok: false;
         errorCode: 'agent_cli_missing' | 'agent_login_unsupported' | 'effect_in_progress' | 'service_admission_unavailable' | 'service_generation_changed' | 'service_unavailable' | 'terminal_busy' | 'terminal_cwd_denied' | 'terminal_disabled' | 'terminal_forbidden' | 'terminal_invalid_request' | 'terminal_not_found' | 'terminal_resize_unavailable' | 'terminal_spawn_failed' | 'terminal_unavailable';
@@ -315,7 +315,7 @@ export type MachineConnectionActionResultById = {
         [x: string]: unknown;
         ok: true;
     } | ActionDtoShape_2aaf97781d2cdb34;
-    readonly "machines.terminal.restart": ActionDtoShape_50e29c3fc3ec535f;
+    readonly "machines.terminal.restart": ActionDtoShape_a963c71d25ef0f59;
     readonly "machines.security.inspect": ActionDtoShape_97f5ae18ccfa0409;
     readonly "machines.doctor.snapshot": {
         capturedAt: string;

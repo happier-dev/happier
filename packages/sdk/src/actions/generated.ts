@@ -364,6 +364,12 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "home.billing.reset.grant",
   "home.billing.reset.token.issue",
   "home.billing.resync",
+  "home.compute.access.set",
+  "home.compute.machines.stop",
+  "home.compute.providers.connect",
+  "home.compute.providers.key.replace",
+  "home.compute.providers.remove",
+  "home.compute.providers.set",
   "home.economics.fixedCosts.apply",
   "home.economics.rates.apply",
   "home.governance.claim",
@@ -1096,6 +1102,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "teams.seatRequests.decide",
   "teams.setup.run",
   "teams.update",
+  "teams.usage.sharing.set",
   "template.draft",
   "template.follow.stop",
   "template.instantiate",
@@ -2284,6 +2291,24 @@ export type GeneratedActions = Readonly<{
         }> ;
       }> ;
       readonly resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.resync">>;
+    }> ;
+    readonly compute: Readonly<{
+      readonly access: Readonly<{
+        readonly set: (input: PublicActionInputById["home.compute.access.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.access.set">>;
+      }> ;
+      readonly get: (input: PublicActionInputById["home.compute.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.get">>;
+      readonly machines: Readonly<{
+        readonly list: (input: PublicActionInputById["home.compute.machines.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.machines.list">>;
+        readonly stop: (input: PublicActionInputById["home.compute.machines.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.machines.stop">>;
+      }> ;
+      readonly providers: Readonly<{
+        readonly connect: (input: PublicActionInputById["home.compute.providers.connect"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.providers.connect">>;
+        readonly key: Readonly<{
+          readonly replace: (input: PublicActionInputById["home.compute.providers.key.replace"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.providers.key.replace">>;
+        }> ;
+        readonly remove: (input: PublicActionInputById["home.compute.providers.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.providers.remove">>;
+        readonly set: (input: PublicActionInputById["home.compute.providers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.compute.providers.set">>;
+      }> ;
     }> ;
     readonly economics: Readonly<{
       readonly analysis: Readonly<{
@@ -4429,6 +4454,13 @@ export type GeneratedActions = Readonly<{
     readonly update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.update">>;
     readonly usage: Readonly<{
       readonly get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.usage.get">>;
+      readonly shared: Readonly<{
+        readonly get: (input: PublicActionInputById["teams.usage.shared.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.usage.shared.get">>;
+      }> ;
+      readonly sharing: Readonly<{
+        readonly get: (input: PublicActionInputById["teams.usage.sharing.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.usage.sharing.get">>;
+        readonly set: (input: PublicActionInputById["teams.usage.sharing.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"teams.usage.sharing.set">>;
+      }> ;
     }> ;
   }> ;
   readonly template: Readonly<{
@@ -5955,6 +5987,24 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             },
           },
           resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
+        },
+        compute: {
+          access: {
+            set: (input: PublicActionInputById["home.compute.access.set"], options?: ActionExecutionOptions) => execute("home.compute.access.set", input, options),
+          },
+          get: (input: PublicActionInputById["home.compute.get"], options?: ActionExecutionOptions) => execute("home.compute.get", input, options),
+          machines: {
+            list: (input: PublicActionInputById["home.compute.machines.list"], options?: ActionExecutionOptions) => execute("home.compute.machines.list", input, options),
+            stop: (input: PublicActionInputById["home.compute.machines.stop"], options?: ActionExecutionOptions) => execute("home.compute.machines.stop", input, options),
+          },
+          providers: {
+            connect: (input: PublicActionInputById["home.compute.providers.connect"], options?: ActionExecutionOptions) => execute("home.compute.providers.connect", input, options),
+            key: {
+              replace: (input: PublicActionInputById["home.compute.providers.key.replace"], options?: ActionExecutionOptions) => execute("home.compute.providers.key.replace", input, options),
+            },
+            remove: (input: PublicActionInputById["home.compute.providers.remove"], options?: ActionExecutionOptions) => execute("home.compute.providers.remove", input, options),
+            set: (input: PublicActionInputById["home.compute.providers.set"], options?: ActionExecutionOptions) => execute("home.compute.providers.set", input, options),
+          },
         },
         economics: {
           analysis: {
@@ -8198,6 +8248,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         update: (input: PublicActionInputById["teams.update"], options?: ActionExecutionOptions) => execute("teams.update", input, options),
         usage: {
           get: (input: PublicActionInputById["teams.usage.get"], options?: ActionExecutionOptions) => execute("teams.usage.get", input, options),
+          shared: {
+            get: (input: PublicActionInputById["teams.usage.shared.get"], options?: ActionExecutionOptions) => execute("teams.usage.shared.get", input, options),
+          },
+          sharing: {
+            get: (input: PublicActionInputById["teams.usage.sharing.get"], options?: ActionExecutionOptions) => execute("teams.usage.sharing.get", input, options),
+            set: (input: PublicActionInputById["teams.usage.sharing.set"], options?: ActionExecutionOptions) => execute("teams.usage.sharing.set", input, options),
+          },
         },
       }) as GeneratedActions["teams"];
     },

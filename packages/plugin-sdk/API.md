@@ -5201,6 +5201,7 @@
 | `./voice/client` | `VoiceTranscriptLadderObservation` | type | client |
 | `./voice/client` | `VoiceTurnControlAction` | type | client |
 | `./voice/client` | `buildVoiceClientToolAgentPrompt` | value | client |
+| `./voice/client` | `createOpenAiHostTextPlayback` | value | client |
 | `./voice/client` | `createOpenAiRealtimeTurnMapper` | value | client |
 | `./voice/client` | `createOpenAiRealtimeWebSocketDriver` | value | client |
 | `./voice/client` | `createVoiceTranscriptLadderMapper` | value | client |

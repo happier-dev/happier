@@ -2559,6 +2559,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "billing",
       "economics",
       "plans",
+      "compute",
       "policy",
       "settings",
       "mail-delivery",

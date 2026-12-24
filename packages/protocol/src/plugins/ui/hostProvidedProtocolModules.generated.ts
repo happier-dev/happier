@@ -1543,6 +1543,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/home/governance/audit': () => import('../../home/governance/audit.js'),
     '@happier-dev/protocol/home/governance/capabilities': () => import('../../home/governance/capabilities.js'),
     '@happier-dev/protocol/home/governance/claim': () => import('../../home/governance/claim.js'),
+    '@happier-dev/protocol/home/governance/compute': () => import('../../home/governance/compute.js'),
     '@happier-dev/protocol/home/governance/errors': () => import('../../home/governance/errors.js'),
     '@happier-dev/protocol/home/governance/index': () => import('../../home/governance/index.js'),
     '@happier-dev/protocol/home/governance/plansEditor': () => import('../../home/governance/plansEditor.js'),

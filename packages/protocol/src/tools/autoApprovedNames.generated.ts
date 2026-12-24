@@ -765,6 +765,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "teams_sharedResources_summary",
   "teams_update",
   "teams_usage_get",
+  "teams_usage_shared_get",
+  "teams_usage_sharing_get",
   "template_draft",
   "template_export_file",
   "template_follow_stop",
