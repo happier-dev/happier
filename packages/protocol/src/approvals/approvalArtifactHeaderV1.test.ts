@@ -122,6 +122,26 @@ describe('approval Artifact header correspondence', () => {
     expect(approvalArtifactBodyMatchesHeaderV1(header, JSON.stringify(settled))).toBeNull();
   });
 
+  it.each([
+    ['machines.terminal.open', { serverId: 'profile-1', machineId: 'machine-1', terminalKey: 'pane', cwd: '/private-folder' },
+      { terminalMemberDigest: expect.any(String) }],
+    ['localServices.launcher.start', { machineId: 'machine-1', targetId: 'declared:web',
+      declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Private web' } } },
+      { serviceStart: { machineId: 'machine-1', targetId: 'declared:web', name: 'Private web' } }],
+  ] as const)('keeps what a finished %s was for in the private body, not in the header its Home can read', (actionId, actionArgs, facts) => {
+    const request = ApprovalRequestV2Schema.parse({ ...builtIn, actionId, actionArgs,
+      executionOriginV1: { ...builtIn.executionOriginV1, actionId } });
+    const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'executed',
+      updatedAtMs: 3, execution: { executedAtMs: 3, ok: true, result: null } });
+    expect(receipt.settledReceiptV1).toEqual(facts);
+    expect(JSON.stringify(receipt)).not.toContain('/private-folder');
+    const header = JSON.stringify(buildApprovalRequestArtifactHeaderV1(receipt));
+    for (const secret of ['terminalMemberDigest', 'serviceStart', 'declared:web', 'Private web',
+      receipt.settledReceiptV1?.terminalMemberDigest]) {
+      if (secret) expect(header).not.toContain(secret);
+    }
+  });
+
   it('indexes Workflow Run custody separately from Automation run ids and admits older headers', () => {
     const request = ApprovalRequestV2Schema.parse({ ...builtIn, status: 'open', decision: undefined,
       executionOriginV1: { ...builtIn.executionOriginV1, caller: { kind: 'workflowRun', runId: 'workflow-a',

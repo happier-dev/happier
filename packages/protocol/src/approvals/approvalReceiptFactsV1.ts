@@ -21,6 +21,11 @@ export const ApprovalReceiptFactsV1Schema = lazyZodSchema(() => z.strictObject({
   discussionReply: z.optional(z.strictObject({ localId: id(), messageId: id() })),
   /** The Home of an approved computer that starts an Agent; its asking Session follows that start. */
   managedAgentStartHomeId: z.optional(id()),
+  /** Which terminal an approved open or restart was for. Its pane compares; the command and folder are not kept.
+   *  Keep it in the body: a Home that reads the header could guess a folder from it. */
+  terminalMemberDigest: z.optional(ApprovalReceiptDigestV1Schema),
+  /** Which Service was started, to explain a failed start. How it is started is not kept. */
+  serviceStart: z.optional(z.strictObject({ machineId: id(), targetId: id(), name: z.optional(id()) })),
   pluginObligationKey: z.optional(id()),
   pluginInstall: z.optional(z.strictObject({
     pendingChangeId: id(),
@@ -46,6 +51,12 @@ export function digestApprovalReceiptValueV1(domain: string, value: unknown): st
   return computeCanonicalDomainSeparatedDigest(domain, [
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(value)),
   ]);
+}
+
+/** A pane may return at another size, and the Home is bound by the request's origin. */
+export function digestMachineTerminalMemberV1(input: Readonly<Record<string, unknown>>): string {
+  const { cols: _cols, rows: _rows, serverId: _serverId, ...member } = input;
+  return digestApprovalReceiptValueV1('happier.approval.machine-terminal-member.v1', member);
 }
 
 export function digestApprovalTranscriptToolInputV1(input: unknown): string | undefined {

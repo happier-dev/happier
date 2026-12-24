@@ -10176,7 +10176,10 @@ presentation field changes neither terminal RPCs nor approval authority. The
 clean moving predecessor at `f18aba940c5c56e5b24454e176c836c171098a2d`
 has no `terminal/workspace.ts` member producer; its absent workspace continues
 through the existing default-member reader. No reverse 0.3-to-0.2 layout writer
-or migration is added.
+or migration is added. An approved open or restart keeps `terminalMemberDigest` in
+its `settledReceiptV1`: the returning pane, or an explicit close, compares its own
+target, folder and launch operands with it, at any size. The input itself is not kept.
+A receipt settled without the digest cannot be matched and stays a binding mismatch.
 
 Borrowed `terminal_view` members in current 0.3 development can retain the
 actual accepted `workspace` address separately from the process `cwd`. Project

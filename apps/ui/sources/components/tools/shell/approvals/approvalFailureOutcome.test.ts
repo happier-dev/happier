@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { t } from '@/text';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -91,12 +92,16 @@ const response = DaemonLocalServiceLauncherStartResponseV1Schema.parse({
 });
 
 function approval(result: unknown = response) {
-    return ApprovalRequestV1Schema.parse({ v: 1, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+    // A stored receipt has passed the settlement owner, which drops the approved input.
+    return ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
         createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'home', serverIdentityId: 'srv_home', sessionId: 'session',
+            actionId: 'localServices.launcher.start', requestId: 'request' },
         actionId: 'localServices.launcher.start', actionArgs: { machineId: 'machine', targetId: 'declared:lumen',
             declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Lumen web' } } },
-        summary: 'Start Lumen web', decision: { kind: 'approve', decidedAtMs: 2 },
-        execution: { executedAtMs: 3, ok: true, result } });
+        summary: 'Start Lumen web', decision: { kind: 'approve', decidedAtMs: 2 } })),
+        status: 'executed', execution: { executedAtMs: 3, ok: true, result } });
 }
 
 describe('approval failure outcome', () => {
@@ -257,7 +262,8 @@ describe('approval failure outcome', () => {
 
     it('retains a document proposal posting refusal as readable cause and typed technical detail', () => {
         const errorCode = 'discussion_post_denied';
-        const request = ApprovalRequestV1Schema.parse({ ...approval(), status: 'failed', actionId: 'doc.edit.propose',
+        const { executionOriginV1: _origin, settledReceiptV1: _facts, ...started } = approval();
+        const request = ApprovalRequestV1Schema.parse({ ...started, v: 1, status: 'failed', actionId: 'doc.edit.propose',
             execution: { executedAtMs: 3, ok: false, errorCode, error: errorCode } });
         const failure = readApprovalExecutionFailure(request);
         expect(failure).not.toBeNull();

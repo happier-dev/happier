@@ -1,8 +1,7 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { digestMachineTerminalMemberV1 } from '@happier-dev/protocol/approvals/approvalReceiptFactsV1';
 import type { DaemonTerminalEnsureRequest } from '@happier-dev/protocol/daemon/terminal';
 import type { SessionTerminalPendingActionApprovalV1 } from '@happier-dev/protocol/terminal/workspace';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -26,17 +25,16 @@ export function inspectMachineTerminalMemberApproval(input: Readonly<{
     if (request.actionId !== pending.actionId || origin.actionId !== pending.actionId
         || origin.accountId !== pending.scope.accountId
         || !areServerProfileIdentifiersEquivalent(originHomeId, pending.scope.serverId)) return null;
+    // Resize is presentation-owned and can differ when the same member remounts.
+    // All launch/root/Session operands still have to match the immutable Artifact.
+    const member = digestMachineTerminalMemberV1({ ...input.request, machineId: input.machineId });
+    // A settled receipt no longer holds the input, only which terminal it was for.
+    if (request.settledReceiptV1) return request.settledReceiptV1.terminalMemberDigest === member ? request : null;
     const parsed = getActionSpec(pending.actionId).inputSchema.safeParse(request.actionArgs);
     if (!parsed.success || !isRecord(parsed.data)) return null;
     const args = parsed.data;
     if (args.machineId !== input.machineId || typeof args.serverId !== 'string'
         || (args.serverId !== origin.serverId
             && !areServerProfileIdentifiersEquivalent(args.serverId, pending.scope.serverId))) return null;
-    // Resize is presentation-owned and can differ when the same member remounts.
-    // All launch/root/Session operands still have to match the immutable Artifact.
-    const { cols: originalCols, rows: originalRows, ...original } = args;
-    const { cols: currentCols, rows: currentRows, ...current } = input.request;
-    if (createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ ...original, serverId: pending.scope.serverId }))
-        !== createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ ...current, serverId: pending.scope.serverId, machineId: input.machineId }))) return null;
-    return request;
+    return digestMachineTerminalMemberV1(args) === member ? request : null;
 }

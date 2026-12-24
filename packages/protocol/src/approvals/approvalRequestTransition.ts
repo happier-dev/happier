@@ -16,12 +16,15 @@ import { isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js
 import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
-import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1,
+import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1, digestMachineTerminalMemberV1,
   digestPluginInstallApprovalReviewV1, digestPluginInstallDevelopmentIdentityV1 } from './approvalReceiptFactsV1.js';
 import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema } from '../storage/storageV1.js';
 import { DiscussionReplyInputV1Schema } from '../discussions/actions.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { ManagedAcquireInputV1Schema } from '../machines/managed/actionsV1.js';
+import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
+import { readLocalServiceDeclarationName } from '../actions/specs/localServices.js';
+import { DaemonLocalServiceLauncherStartRequestV1Schema } from '../local/services/launcher/v1.js';
 import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
 import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
 export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
@@ -185,6 +188,11 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
   const reply = request.actionId === 'discussion.reply' && request.executionOriginV1.discussionReplyReturn
     ? DiscussionReplyInputV1Schema.safeParse(request.actionArgs) : null;
   const acquire = request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? ManagedAcquireInputV1Schema.safeParse(request.actionArgs) : null;
+  const terminal = isMachineTerminalOpenOrRestartActionIdV1(request.actionId)
+    ? getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs) : null;
+  const service = request.actionId === 'localServices.launcher.start'
+    ? DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(request.actionArgs) : null;
+  const serviceName = service?.success ? readLocalServiceDeclarationName(service.data.declaration) : null;
   const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
   const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
   const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
@@ -197,6 +205,9 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
     ...(reply?.success && reply.data.localId && reply.data.replyTarget.kind === 'message'
       ? { discussionReply: { localId: reply.data.localId, messageId: reply.data.replyTarget.messageId } } : {}),
     ...(acquire?.success && acquire.data.agentStart ? { managedAgentStartHomeId: acquire.data.selection.homeId } : {}),
+    ...(terminal?.success ? { terminalMemberDigest: digestMachineTerminalMemberV1(terminal.data as Record<string, unknown>) } : {}),
+    ...(service?.success ? { serviceStart: { machineId: service.data.machineId, targetId: service.data.targetId,
+      ...(serviceName ? { name: serviceName } : {}) } } : {}),
     ...(pluginObligationKey ? { pluginObligationKey } : {}),
     ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
       ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),

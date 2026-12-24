@@ -5,8 +5,7 @@ import { readDeploymentConnectionPermissionRemedy, readDeploymentRefusalRecovery
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { readLocalServiceDeclarationName } from '@happier-dev/protocol/actions/specs/localServices';
-import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema,
+import { DaemonLocalServiceLauncherStartResponseV1Schema,
     type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema,
@@ -234,23 +233,21 @@ export type ApprovalServiceStartFailure = Readonly<{
     recovery: LocalServiceOutputRecovery | null;
 }>;
 
-let storedLauncherStartRequestSchema: ReturnType<typeof createStoredReadSchema<typeof DaemonLocalServiceLauncherStartRequestV1Schema>> | null = null;
 let storedLauncherStartResponseSchema: ReturnType<typeof createStoredReadSchema<typeof DaemonLocalServiceLauncherStartResponseV1Schema>> | null = null;
 
 /** Read the native receipt, never a current feed that could describe a later retry. */
 function readServiceStartFailure(approval: ApprovalRequest, failure: ActionExecuteFailure): ApprovalServiceStartFailure | null {
     if (approval.actionId !== 'localServices.launcher.start' || failure.errorCode !== 'plugin_managed_service_establishment_failed') return null;
-    storedLauncherStartRequestSchema ??= createStoredReadSchema(DaemonLocalServiceLauncherStartRequestV1Schema);
     storedLauncherStartResponseSchema ??= createStoredReadSchema(DaemonLocalServiceLauncherStartResponseV1Schema);
-    const request = storedLauncherStartRequestSchema.safeParse(approval.actionArgs);
+    const started = approval.v === 2 ? approval.settledReceiptV1?.serviceStart : undefined;
     const response = storedLauncherStartResponseSchema.safeParse(approval.execution?.result);
-    if (!request.success || !response.success || response.data.status === 'succeeded'
-        || response.data.reasonCode !== failure.errorCode || response.data.machineId !== request.data.machineId
-        || response.data.targetId !== request.data.targetId) return null;
+    if (!started || !response.success || response.data.status === 'succeeded'
+        || response.data.reasonCode !== failure.errorCode || response.data.machineId !== started.machineId
+        || response.data.targetId !== started.targetId) return null;
     const target = response.data.snapshot.targets.find(entry => entry.id === response.data.targetId) ?? null;
     return {
         reasonCode: failure.errorCode,
-        serviceName: target?.title ?? readLocalServiceDeclarationName(request.data.declaration),
+        serviceName: target?.title ?? started.name ?? null,
         ...(response.data.establishmentFailure ? { establishmentFailure: response.data.establishmentFailure } : {}),
         recovery: resolveLocalServiceOutput(target, response.data.establishmentFailure),
     };
