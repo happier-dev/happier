@@ -395,15 +395,20 @@ describe('Project terminal admission through canonical Machine Actions', () => {
         } finally { await home.dispose(); }
     });
     it('clears active requester bytes and stops attachment when the applied Home retires', async () => {
-        const home = await serveBobActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-terminal-retire.test', accountId: 'bob' }], route: () => undefined });
+        const home = await serveBobActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-terminal-retire.test', accountId: 'bob', currentAccount: true }],
+            route: serveBobMachine });
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             const workspace = { serverId: home.homes.project!.id, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
             const terminalKey = 'bob-private-terminal';
-            replaceTerminalSurfaceState(terminalKey, { ...createEmptyTerminalSurfaceState(), terminalId: 'pty', output: 'private requester output' });
+            applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: workspace.workspaceId, serverId: workspace.serverId,
+                machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 }] });
+            replaceTerminalSurfaceState(terminalKey, { ...createEmptyTerminalSurfaceState(),
+                scope: { serverId: workspace.serverId, accountId: 'bob' }, terminalId: 'pty', output: 'private requester output' });
             const read = createDeferred<unknown>();
             rpc.mockReset(); rpc.mockImplementation(() => read.promise);
-            const renderer = { write: vi.fn(), clear: vi.fn() };
+            // The renderer still shows these bytes, so attaching again does not start their replay over.
+            const renderer = { write: vi.fn(), clear: vi.fn(), hasRetainedOutput: () => true };
             const terminalRef = { current: renderer };
             const hook = await renderHook(() => useMachineTerminalSession({ terminalKey, workspace,
                 machineId: workspace.machineId, serverId: workspace.serverId, cwd: workspace.rootPath,
