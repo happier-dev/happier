@@ -31,6 +31,8 @@ const id = () => z.string().check(z.trim(), z.minLength(1));
 const revision = () => z.number().check(z.int(), z.nonnegative());
 export const ManagedPresetSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('preset'), homeId: id(), id: id(), revision: revision(),
+  /** The requester's Machine Pool this start belongs to; admission applies that Pool's maximum. */
+  poolId: z.optional(id()),
 }));
 
 export function createManagedOneOffSelectionV1Schema<Choices extends z.core.$ZodType>(choices: Choices) {
@@ -72,6 +74,24 @@ export type ProviderPriceFactV1 = z.infer<typeof ProviderPriceV1Schema>;
 export type ManagedConfigurationFactsV1 = z.infer<typeof ManagedConfigurationFactsV1Schema>;
 
 /** Call the sole category-policy owner once, then snapshot its concrete output. */
+/**
+ * Whether a settled options answer speaks for this launch. A launch can carry fields the provider's options question has
+ * no place for (what happens at a timeout, the size an image is built at); the answer says nothing about those, and the
+ * native create still checks them. A reviewed effect binds the exact launch.
+ */
+export function managedOptionProjectionCoversLaunchV1(projection: MachineProvisionerSelectionProjectionV1,
+  launch: unknown): projection is Extract<MachineProvisionerSelectionProjectionV1, { kind: 'ready' }> {
+  if (projection.kind !== 'ready') return false;
+  if (pluginJsonValuesEqual(projection.launch, launch)) return true;
+  const answered = projection.launch;
+  if (projection.effectReview || !isRecord(answered) || !isRecord(launch)) return false;
+  return Object.keys(answered).every(key => Object.hasOwn(launch, key) && pluginJsonValuesEqual(answered[key], launch[key]));
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function buildManagedConfigurationFactsV1<Choices extends z.core.$ZodType>(input: Readonly<{
   choicesSchema: Choices;
   launch: z.infer<ReturnType<typeof createValidatedLaunchSnapshotV1Schema<Choices>>> & { choices: z.output<Choices> };
@@ -88,7 +108,7 @@ export function buildManagedConfigurationFactsV1<Choices extends z.core.$ZodType
   machineOverride?: MachineRetentionOverrideV1; categoryPreferences?: MachineRetentionDefaultsV1;
 }>): ManagedConfigurationFactsV1 & z.infer<ReturnType<typeof createManagedConfigurationFactsV1Schema<Choices>>> {
   const projection = input.optionProjection;
-  const selected = projection?.kind === 'ready' && pluginJsonValuesEqual(projection.launch, input.launch.choices) ? projection : undefined;
+  const selected = projection && managedOptionProjectionCoversLaunchV1(projection, input.launch.choices) ? projection : undefined;
   const billing = selected?.billing ?? input.billing;
   const retentionCapabilities = selected?.retention ?? input.retentionCapabilities;
   const prices = selected ? selected.prices.length ? selected.prices : undefined : input.prices;

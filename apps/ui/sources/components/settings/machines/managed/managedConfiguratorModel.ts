@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ValidatedLaunchSnapshotV1Schema, createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ValidatedLaunchSnapshotV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { buildManagedConfigurationFactsV1, managedOptionProjectionCoversLaunchV1, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -343,9 +343,10 @@ export function refreshManagedConfiguratorOptions(draft: ManagedConfiguratorDraf
     const next = { ...draft, options, dimensionSelection: selection, optionStatus: 'current' as const };
     selection = managedConfiguratorDimensionSelection(next);
     const projection = managedConfiguratorProjection(next, selection);
-    const sameLaunch = projection?.kind === 'ready' && draft.selected && pluginJsonValuesEqual(projection.launch, draft.selected.launch);
-    const selected = projection?.kind === 'ready' && (!draft.selected || sameLaunch || draft.optionsSelectorsEdited === true)
-        ? selectedProjection(next, projection) : draft.selected;
+    const savedLaunch = projection && draft.selected && managedOptionProjectionCoversLaunchV1(projection, draft.selected.launch)
+        ? { launch: draft.selected.launch as typeof draft.selected.launch } : null;
+    const selected = projection?.kind === 'ready' && (!draft.selected || savedLaunch || draft.optionsSelectorsEdited === true)
+        ? { ...selectedProjection(next, projection), ...savedLaunch } : draft.selected;
     return refreshEnrollmentDefault({ ...next, dimensionSelection: selection, selected,
         optionsSelectorsEdited: projection?.kind === 'ready' ? undefined : draft.optionsSelectorsEdited });
 }

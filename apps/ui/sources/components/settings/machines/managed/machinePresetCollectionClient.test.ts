@@ -1136,6 +1136,49 @@ describe('preset collection and history through Actions', () => {
             await waitForHomeGovernance(() => expect(rendered.getCurrent().error).toBeNull());
         } finally { await rendered.unmount(); }
     });
+    it('reads a saved preset as launchable with a size and timeout behavior its options answer has no word for', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history-launch.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { useMachinePresetConfiguration } = await import('./useMachinePresets');
+        const { createManagedProvisionerClient } = await import('./managedProvisionerClient');
+        const { MachineProvisionerContributionV1Schema } = await import('@happier-dev/protocol/plugins/contributions/machineProvisioners');
+        const { defineProtocolObject, defineProtocolString } = await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema');
+        const text = () => defineProtocolString({ minLength: 1 });
+        const provisioner = { contribution: preset.launch.provider, occurrenceId: 'launch-occurrence', acquireExecutionTarget: 'daemon' as const,
+            descriptor: MachineProvisionerContributionV1Schema.parse({ id: 'native', title: 'Native', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
+                launchSchema: defineProtocolObject({ templateId: text(), size: text().optional(), onTimeout: text().optional() }, { policy: 'closed' }).jsonSchema,
+                resourceSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema, platforms: ['linux'], prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['start', 'stop', 'delete'] },
+                actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' } }) };
+        const optionsInput = { kind: 'ready', schema: defineProtocolObject({ templateId: text() }, { policy: 'closed' }).jsonSchema,
+            action: { pluginId: provisioner.contribution.pluginId, id: 'options', occurrenceId: provisioner.occurrenceId } } as const;
+        for (const actionId of ['machines.provisioners.check', 'machines.provisioners.options'] as const) {
+            await answerExternalActionAccountForHome(harness, serverId, {
+                ...preset.controller, tokenEpoch: 0, actionId,
+                execute: async () => actionId === 'machines.provisioners.check' ? { available: true }
+                    : { base: { launch: { templateId: 'base' } }, dimensions: { size: [], image: [], location: [], network: [], duration: [] } },
+                failure: value => {
+                    const failure = ActionExecuteFailureSchema.safeParse(value);
+                    return failure.success ? failure.data : null;
+                },
+            });
+        }
+        const choices = { templateId: 'base', size: 'small', onTimeout: 'pause' };
+        const openedPreset = createPlainManagedMachinePresetFixture({ ...preset, launch: { ...preset.launch, choices } }).opened;
+        const onApprovalPending = () => {};
+        const rendered = await renderHook(() => {
+            const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+            const client = React.useMemo(() => binding ? createManagedProvisionerClient(binding.scope, 'srv_history') : null, [binding]);
+            return useMachinePresetConfiguration({ binding, resolution, client, homeId: 'srv_history',
+                preset: openedPreset, provisioner, optionsInput, onApprovalPending });
+        });
+        try {
+            await waitForHomeGovernance(() => expect(rendered.getCurrent().facts?.optionStatus).not.toBe('loading'));
+            await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({ error: null, loading: false, unavailable: false,
+                facts: { optionStatus: 'current', launch: { choices } } }));
+        } finally { await rendered.unmount(); }
+    });
     it('keeps setup-only configuration independent of a retained creation provisioner', async () => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });

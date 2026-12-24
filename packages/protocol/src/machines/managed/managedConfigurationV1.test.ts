@@ -96,6 +96,19 @@ describe('managed preset executable selection', () => {
       image: { title: 'Ubuntu Linux' }, size: { cpuCores: 4, memoryBytes: 4 * 2 ** 30 },
     } });
   });
+  it('reads an answer that has no word for a launch field as current, and one that answers another launch as unavailable', () => {
+    const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1,
+      name: 'Guest', choices: { image: 'base', onTimeout: 'pause' } };
+    const status = (answered: object, effectReview?: object) => protocol.buildManagedConfigurationFactsV1({
+      choicesSchema: z.strictObject({ image: z.string(), onTimeout: z.string() }), launch,
+      optionProjection: { kind: 'ready', launch: answered, prices: [], nativeFacts: {}, ...(effectReview ? { effectReview } : {}) } as never,
+      optionStatus: 'current', prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'not-billed' },
+      retentionCapabilities: { supportedIntents: ['delete'] } });
+    expect(status({ image: 'base' })).toMatchObject({ optionStatus: 'current', launch });
+    expect(status({ image: 'other' }).optionStatus).toBe('unavailable');
+    expect(status({ image: 'base', region: 'eu' }).optionStatus).toBe('unavailable');
+    expect(status({ image: 'base' }, { kind: 'devcontainer', reviewedEffectDigest: 'a'.repeat(64), effects: [] }).optionStatus).toBe('unavailable');
+  });
   it('admits controller-free one-off and preset reviews without confusing their policy carriers', () => {
     const enrollmentIdentity = { kind: 'existingUser', role: 'adopted' } as const;
     const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} };

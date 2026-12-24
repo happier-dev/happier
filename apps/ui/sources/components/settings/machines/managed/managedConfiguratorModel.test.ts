@@ -600,6 +600,23 @@ describe('managed configurator draft owner', () => {
         expect(managedConfiguratorAcquireInput(unavailable, 'home')).toBeNull();
     });
 
+    it('keeps a saved E2B preset usable with the timeout and size its options answer has no word for', async () => {
+        const { PLUGIN: E2B_PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/index');
+        const provider = await createPluginTestkit({ manifest: E2B_PLUGIN.manifest, module: E2B_PLUGIN });
+        onTestFinished(() => provider.dispose());
+        const descriptor = MachineProvisionerContributionV1Schema.parse(E2B_PLUGIN.manifest.contributes.machineProvisioners?.[0]);
+        const action = PluginActionContributionV2Schema.parse(E2B_PLUGIN.manifest.contributes.actions?.find(entry => entry.id === descriptor.actions.options));
+        const launch = { templateId: 'base', timeoutSeconds: 300, onTimeout: 'pause', size: 'small' };
+        const saved: ManagedConfiguratorDraft = { ...createManagedConfiguratorDraft({ name: 'Saved', preset: { id: 'saved', revision: 0 },
+            provisioner: { contribution: { pluginId: E2B_PLUGIN.manifest.id, localId: descriptor.id }, occurrenceId: 'e2b', acquireExecutionTarget: 'daemon' as const, descriptor } }),
+            selected: { id: 'preset:saved', title: 'Saved', launch } };
+        const answer = MachineProvisionerOptionsResultV1Schema.parse(
+            await provider.invokeAction(action.id, managedConfiguratorOptionsSelectors(saved, action.inputSchema!)));
+        const answered = refreshManagedConfiguratorOptions(saved, answer);
+        expect(managedConfiguratorFacts(answered)).toMatchObject({ optionStatus: 'current', launch: { choices: launch } });
+        expect(managedConfiguratorFacts(refreshManagedConfiguratorOptions(answered, answer))).toMatchObject({ optionStatus: 'current', launch: { choices: launch } });
+    });
+
     it('revalidates saved sizing through only the declared same-path options schema', () => {
         const schema = { type: 'object', properties: { imageId: { type: 'string' }, size: { type: 'object', properties: {
             cpu: { type: 'integer', minimum: 1 } }, required: ['cpu'], additionalProperties: false } }, additionalProperties: false } satisfies PluginJsonSchemaV2;
