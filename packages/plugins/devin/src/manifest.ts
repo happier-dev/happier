@@ -69,7 +69,7 @@ export const DEVIN_PLUGIN = definePlugin({
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'token',
           modes: [{
-            id: 'token', kind: 'manual', title: 'Organization service-user key',
+            id: 'token', kind: 'manual', title: { key: 'plugins.devin.text.organizationServiceUserKey', fallback: 'Organization service-user key' },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none', browserReachability: 'unreachable', secretCredentialKeys: ['token'],
             credentialFieldKeys: { token: 'token' },
@@ -78,7 +78,7 @@ export const DEVIN_PLUGIN = definePlugin({
               checklist: ['Create a service-user API key for the organization where Devin should work.'],
               createKeyTitle: 'Read Devin API authentication instructions',
             },
-            fields: [{ id: 'token', title: 'Service-user API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: 'token', title: { key: 'plugins.devin.text.serviceUserApiKey', fallback: 'Service-user API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }],
         },
       },
@@ -103,12 +103,12 @@ export const DEVIN_PLUGIN = definePlugin({
           native: { systemTool: DEVIN_ACP_COMMAND.toolId },
           defaultModeId: 'browser-session',
           modes: [{
-            id: 'browser-session', kind: 'oauthAuthorizationCode', title: 'Sign in with Devin',
+            id: 'browser-session', kind: 'oauthAuthorizationCode', title: { key: 'plugins.devin.text.signInWithDevin', fallback: 'Sign in with Devin' },
             callbackUrl: 'https://app.happier.dev/oauth/mcp/callback',
             scopes: [], pkce: 'required', allowRawAuthorizationCode: true, outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
           }, {
-            id: 'enterprise-seat', kind: 'manual', title: 'Enterprise seat credential', outcomeReconciliation: 'none',
+            id: 'enterprise-seat', kind: 'manual', title: { key: 'plugins.devin.text.enterpriseSeatCredential', fallback: 'Enterprise seat credential' }, outcomeReconciliation: 'none',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             setup: {
@@ -117,11 +117,11 @@ export const DEVIN_PLUGIN = definePlugin({
               createKeyTitle: 'Read enterprise sign-in instructions',
             },
             fields: [
-              { id: 'seatToken', title: 'Enterprise seat credential', secret: true, schema: { type: 'string', minLength: 1 } },
-              { id: 'apiServerUrl', title: 'API server URL', secret: false, schema: { type: 'string', minLength: 1 } },
+              { id: 'seatToken', title: { key: 'plugins.devin.text.enterpriseSeatCredential', fallback: 'Enterprise seat credential' }, secret: true, schema: { type: 'string', minLength: 1 } },
+              { id: 'apiServerUrl', title: { key: 'plugins.devin.text.apiServerUrl', fallback: 'API server URL' }, secret: false, schema: { type: 'string', minLength: 1 } },
             ],
           }, {
-            id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, kind: 'manual', title: 'Personal access token', outcomeReconciliation: 'none',
+            id: DEVIN_PERSONAL_ACCESS_TOKEN_MODE, kind: 'manual', title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, outcomeReconciliation: 'none',
             // Devin /v3/self returns HTTP 400 without allow-origin on browser preflight (2026-12-18 zero-Machine web QA).
             browserReachability: 'unreachable',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -132,13 +132,13 @@ export const DEVIN_PLUGIN = definePlugin({
               checklist: ['Create a personal access token in Devin under Settings → Devin API → PATs.'],
               createKeyTitle: 'Read personal access token instructions',
             },
-            fields: [{ id: DEVIN_PERSONAL_ACCESS_TOKEN_KEY, title: 'Personal access token', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: DEVIN_PERSONAL_ACCESS_TOKEN_KEY, title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import native login', credentialOrigin: 'native_import',
+            id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' }, credentialOrigin: 'native_import',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
-            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native',
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native',
               schema: { type: 'string', enum: ['native'] } }],
           }],
         },

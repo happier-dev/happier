@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Al momento non è possibile salvare la nota: resta qui. Se stai modificando un messaggio in attesa, termina prima.",
   "plugins.appContext.annotation.unavailable": "Questa annotazione non è disponibile.",
   "plugin.appContext.name": "Contesto dell’app",
-  "plugin.appContext.description": "Allega a un messaggio per un agente il contesto acquisito e le annotazioni della trascrizione."
+  "plugin.appContext.description": "Allega a un messaggio per un agente il contesto acquisito e le annotazioni della trascrizione.",
+  "plugins.appContext.text.selectedEvidence": "Elementi selezionati",
+  "plugins.appContext.text.currentScreen": "Schermata attuale"
 }

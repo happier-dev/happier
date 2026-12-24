@@ -1,3 +1,17 @@
 {
-  "plugins.agent.cursor.actions.cloud-environments": "Llista els entorns de Cursor Cloud"
+  "plugins.agent.cursor.actions.cloud-environments": "Llista els entorns de Cursor Cloud",
+  "plugins.cursor.text.cursorCloudEnvironment": "Entorn de Cursor Cloud",
+  "plugins.cursor.text.cursorBinaryPath": "Camí del binari de Cursor",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr": "Camí absolut opcional cap a cursor-agent o agent.",
+  "plugins.cursor.text.allowAgentFallback": "Permet el fallback a agent",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent": "Fes servir l’ordre agent quan cursor-agent no estigui disponible.",
+  "plugins.cursor.text.cursorApiEndpoint": "Punt d’accés de l’API de Cursor",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride": "Punt d’accés alternatiu opcional de l’API de Cursor Agent.",
+  "plugins.cursor.text.cursorCli": "CLI de Cursor",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto": "Fes servir un binari específic de Cursor quan la detecció automàtica no sigui suficient. Happier prefereix cursor-agent i pot tornar a agent quan està activat.",
+  "plugins.cursor.text.cursorApiKey": "Clau d’API de Cursor",
+  "plugins.cursor.text.signInWithCursor": "Inicia la sessió amb Cursor",
+  "plugins.cursor.text.importCursorLogin": "Importa l’inici de sessió de Cursor",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Requereix la màquina on vas iniciar la sessió a Cursor Agent.",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sense recurs a l’agent heretat"
 }

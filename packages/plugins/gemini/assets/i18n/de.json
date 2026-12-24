@@ -1,3 +1,7 @@
 {
-  "agentInput.connectedServiceLabel.gemini": "Google Gemini"
+  "agentInput.connectedServiceLabel.gemini": "Google Gemini",
+  "plugins.gemini.text.geminiApiKey": "Gemini-API-Schlüssel",
+  "plugins.gemini.text.googleServiceAccount": "Google-Dienstkonto",
+  "plugins.gemini.text.serviceAccountJson": "JSON des Dienstkontos",
+  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "Füge das JSON ein oder lege die Datei hier ab"
 }

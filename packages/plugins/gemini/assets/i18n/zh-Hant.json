@@ -1,3 +1,7 @@
 {
-  "agentInput.connectedServiceLabel.gemini": "Google Gemini"
+  "agentInput.connectedServiceLabel.gemini": "Google Gemini",
+  "plugins.gemini.text.geminiApiKey": "Gemini API 金鑰",
+  "plugins.gemini.text.googleServiceAccount": "Google 服務帳戶",
+  "plugins.gemini.text.serviceAccountJson": "服務帳戶 JSON",
+  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "貼上 JSON，或將檔案拖放到此處"
 }

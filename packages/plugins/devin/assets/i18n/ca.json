@@ -4,5 +4,10 @@
   "sessionInfo.devinSessionId": "ID de sessió de Devin",
   "sessionInfo.devinSessionIdCopied": "S’ha copiat l’ID de sessió de Devin",
   "settingsAgents.plugins.devin.title": "Devin",
-  "connectedServices.accountStatusConsent.devinNoticeBody": "Envia la credencial d’inici de sessió de la CLI de Devin al servei de comptes de Devin per llegir els límits d’ús."
+  "connectedServices.accountStatusConsent.devinNoticeBody": "Envia la credencial d’inici de sessió de la CLI de Devin al servei de comptes de Devin per llegir els límits d’ús.",
+  "plugins.devin.text.organizationServiceUserKey": "Clau d’usuari de servei de l’organització",
+  "plugins.devin.text.serviceUserApiKey": "Clau d’API d’usuari de servei",
+  "plugins.devin.text.signInWithDevin": "Inicia la sessió amb Devin",
+  "plugins.devin.text.enterpriseSeatCredential": "Credencial de seient Enterprise",
+  "plugins.devin.text.apiServerUrl": "URL del servidor de l’API"
 }

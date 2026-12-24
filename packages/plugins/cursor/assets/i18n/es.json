@@ -1,3 +1,17 @@
 {
-  "plugins.agent.cursor.actions.cloud-environments": "Listar entornos de Cursor Cloud"
+  "plugins.agent.cursor.actions.cloud-environments": "Listar entornos de Cursor Cloud",
+  "plugins.cursor.text.cursorCloudEnvironment": "Entorno de Cursor Cloud",
+  "plugins.cursor.text.cursorBinaryPath": "Ruta del binario de Cursor",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr": "Ruta absoluta opcional a cursor-agent o agent.",
+  "plugins.cursor.text.allowAgentFallback": "Permitir alternativa agent",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent": "Usa el comando agent cuando cursor-agent no esté disponible.",
+  "plugins.cursor.text.cursorApiEndpoint": "Punto de acceso de la API de Cursor",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride": "Punto de acceso alternativo opcional de la API de Cursor Agent.",
+  "plugins.cursor.text.cursorCli": "CLI de Cursor",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto": "Usa un binario de Cursor específico cuando la detección automática no sea suficiente. Happier prefiere cursor-agent y puede recurrir a agent si lo habilitas.",
+  "plugins.cursor.text.cursorApiKey": "Clave de API de Cursor",
+  "plugins.cursor.text.signInWithCursor": "Iniciar sesión con Cursor",
+  "plugins.cursor.text.importCursorLogin": "Importar inicio de sesión de Cursor",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Requiere la máquina en la que iniciaste sesión en Cursor Agent.",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sin recurso al agente heredado"
 }

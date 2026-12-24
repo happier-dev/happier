@@ -2,5 +2,7 @@
   "agentInput.agent.grok": "Grok",
   "profiles.aiBackend.grokSubtitleExperimental": "Grok Build CLI（実験的）",
   "sessionInfo.grokSessionId": "Grok セッション ID",
-  "sessionInfo.grokSessionIdCopied": "Grok セッション ID をコピーしました"
+  "sessionInfo.grokSessionIdCopied": "Grok セッション ID をコピーしました",
+  "plugins.grok.text.signInWithGrok": "Grokでサインイン",
+  "plugins.grok.text.importGrokLogin": "Grokのログインをインポート"
 }

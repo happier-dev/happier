@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Nie można teraz zapisać tej notatki — zostaje tutaj. Jeśli edytujesz oczekującą wiadomość, najpierw ją zakończ.",
   "plugins.appContext.annotation.unavailable": "Ta adnotacja jest niedostępna.",
   "plugin.appContext.name": "Kontekst aplikacji",
-  "plugin.appContext.description": "Dołącza do wiadomości dla agenta przechwycony kontekst i adnotacje z transkrypcji."
+  "plugin.appContext.description": "Dołącza do wiadomości dla agenta przechwycony kontekst i adnotacje z transkrypcji.",
+  "plugins.appContext.text.selectedEvidence": "Wybrane dowody",
+  "plugins.appContext.text.currentScreen": "Bieżący ekran"
 }

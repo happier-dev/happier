@@ -45,12 +45,12 @@ export const KIRO_PLUGIN = definePlugin({
           native: { systemTool: KIRO_ACP_COMMAND.toolId },
           defaultModeId: KIRO_NATIVE_IMPORT_MODE,
           modes: [{
-            id: KIRO_NATIVE_IMPORT_MODE, kind: 'manual', title: 'Import Kiro CLI sign-in',
+            id: KIRO_NATIVE_IMPORT_MODE, kind: 'manual', title: { key: 'bundledPlugins.kiro.text.importKiroCliSignIn', fallback: 'Import Kiro CLI sign-in' },
             // The CLI keeps the only refresh grant; a lent copy is the access token, its end and the profile it targets.
             accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: 'accessToken',
               expiresAtMsKey: KIRO_EXPIRES_AT_MS_KEY, metadataKeys: ['expiresAt', 'profileArn', 'provider'] },
             credentialKind: 'oauth', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
-            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],
         },
       },

@@ -2,5 +2,8 @@
   "agentInput.agent.kimi": "Kimi",
   "profiles.aiBackend.kimiSubtitleExperimental": "Kimi CLI (экспериментально)",
   "sessionInfo.kimiSessionId": "Идентификатор сессии Kimi",
-  "sessionInfo.kimiSessionIdCopied": "Идентификатор сессии Kimi скопирован"
+  "sessionInfo.kimiSessionIdCopied": "Идентификатор сессии Kimi скопирован",
+  "plugins.kimi.text.kimiRegion": "Регион Kimi",
+  "plugins.kimi.text.signInWithKimi": "Войти через Kimi",
+  "plugins.kimi.text.importKimiLogin": "Импортировать вход Kimi"
 }

@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "This note can’t be saved right now — it’s kept here. If you’re editing a queued message, finish that first.",
   "plugins.appContext.annotation.unavailable": "This annotation is unavailable.",
   "plugin.appContext.name": "App context",
-  "plugin.appContext.description": "Attach captured app context and transcript annotations to an Agent message."
+  "plugin.appContext.description": "Attach captured app context and transcript annotations to an Agent message.",
+  "plugins.appContext.text.selectedEvidence": "Selected evidence",
+  "plugins.appContext.text.currentScreen": "Current screen"
 }

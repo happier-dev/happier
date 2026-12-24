@@ -116,7 +116,7 @@ export const CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION = {
       destination: gatewayBearer,
       additionalCredentials: [{
         slotId: 'anthropicApiKey',
-        label: 'Anthropic API key',
+        label: { key: 'bundledPlugins.shared.anthropicApiKey', fallback: 'Anthropic API key' },
         destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' },
       }],
     }, {
@@ -267,7 +267,7 @@ export const CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION = {
       destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' },
       additionalCredentials: [{
         slotId: 'gatewayToken',
-        label: 'Cloudflare AI Gateway Run token',
+        label: { key: 'bundledPlugins.cloudflareAiGateway.text.cloudflareAiGatewayRunToken', fallback: 'Cloudflare AI Gateway Run token' },
         destination: gatewayBearer,
       }],
     }],

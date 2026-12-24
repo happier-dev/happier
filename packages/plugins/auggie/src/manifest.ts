@@ -96,7 +96,7 @@ export const AUGGIE_PLUGIN = definePlugin({
   },
   systemTools: {
     'auggie-cli': {
-      title: 'Auggie CLI',
+      title: { key: 'bundledPlugins.auggie.text.auggieCli', fallback: 'Auggie CLI' },
       executableNames: ['auggie'],
     },
   },

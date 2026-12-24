@@ -4,5 +4,10 @@
   "sessionInfo.devinSessionId": "Devin セッション ID",
   "sessionInfo.devinSessionIdCopied": "Devin セッション ID をコピーしました",
   "settingsAgents.plugins.devin.title": "Devin",
-  "connectedServices.accountStatusConsent.devinNoticeBody": "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。"
+  "connectedServices.accountStatusConsent.devinNoticeBody": "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。",
+  "plugins.devin.text.organizationServiceUserKey": "組織のサービスユーザーキー",
+  "plugins.devin.text.serviceUserApiKey": "サービスユーザーのAPIキー",
+  "plugins.devin.text.signInWithDevin": "Devinでサインイン",
+  "plugins.devin.text.enterpriseSeatCredential": "Enterpriseシートの認証情報",
+  "plugins.devin.text.apiServerUrl": "APIサーバーURL"
 }

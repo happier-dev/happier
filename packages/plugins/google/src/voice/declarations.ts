@@ -9,7 +9,7 @@ const GOOGLE_API_KEY_VOICE_CREDENTIAL_SLOT_ID = VoiceCredentialSlotIdSchema.pars
 export const GOOGLE_GEMINI_STT_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDeclaration & {
   limits: { transcribe: { maxInputBytes: number } };
 } = {
-  title: 'Google Gemini Speech-to-Text',
+  title: { key: 'plugins.google.text.googleGeminiSpeechToText', fallback: 'Google Gemini Speech-to-Text' },
   kind: 'speech',
   roles: ['dictation_stt', 'conversation_stt'],
   platforms: ['web', 'ios', 'android'],
@@ -17,7 +17,7 @@ export const GOOGLE_GEMINI_STT_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDe
     slot: {
       id: GOOGLE_API_KEY_VOICE_CREDENTIAL_SLOT_ID,
       purpose: 'voice.speech.transcribe',
-      title: 'Google Gemini API key',
+      title: { key: 'plugins.google.text.googleGeminiApiKey', fallback: 'Google Gemini API key' },
     },
     requirement: { kind: 'always' },
     sources: [{
@@ -48,14 +48,14 @@ export const GOOGLE_GEMINI_STT_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDe
     fields: [
       {
         id: 'model',
-        title: 'Model',
+        title: { key: 'bundledPlugins.shared.model', fallback: 'Model' },
         schema: { type: 'string', minLength: 1, maxLength: 256 },
         default: 'gemini-2.5-flash',
         presentation: { control: 'select' },
       },
       {
         id: 'language',
-        title: 'Language',
+        title: { key: 'bundledPlugins.shared.language', fallback: 'Language' },
         schema: { type: 'string', maxLength: 64 },
         default: '',
         presentation: { control: 'text' },
@@ -69,7 +69,7 @@ export const GOOGLE_GEMINI_STT_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDe
 export const GOOGLE_CLOUD_TTS_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDeclaration & {
   limits: { synthesize: { maxInputUtf8Bytes: number; maxOutputBytes: number } };
 } = {
-  title: 'Google Cloud Text-to-Speech',
+  title: { key: 'plugins.google.text.googleCloudTextToSpeech', fallback: 'Google Cloud Text-to-Speech' },
   kind: 'speech',
   roles: ['conversation_tts'],
   platforms: ['web', 'ios', 'android'],
@@ -77,7 +77,7 @@ export const GOOGLE_CLOUD_TTS_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDec
     slot: {
       id: GOOGLE_API_KEY_VOICE_CREDENTIAL_SLOT_ID,
       purpose: 'voice.speech.synthesize',
-      title: 'Google Cloud API key',
+      title: { key: 'plugins.google.text.googleCloudApiKey', fallback: 'Google Cloud API key' },
     },
     requirement: { kind: 'always' },
     sources: [{
@@ -108,21 +108,21 @@ export const GOOGLE_CLOUD_TTS_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDec
     fields: [
       {
         id: 'voiceName',
-        title: 'Voice',
+        title: { key: 'bundledPlugins.shared.voice', fallback: 'Voice' },
         schema: { type: 'string', maxLength: 256 },
         default: '',
         presentation: { control: 'select' },
       },
       {
         id: 'languageCode',
-        title: 'Language',
+        title: { key: 'bundledPlugins.shared.language', fallback: 'Language' },
         schema: { type: 'string', maxLength: 64 },
         default: '',
         presentation: { control: 'text' },
       },
       {
         id: 'format',
-        title: 'Audio format',
+        title: { key: 'bundledPlugins.shared.audioFormat', fallback: 'Audio format' },
         schema: { type: 'string', enum: ['mp3', 'wav'] },
         default: 'mp3',
         presentation: {
@@ -135,14 +135,14 @@ export const GOOGLE_CLOUD_TTS_VOICE_PROVIDER_DECLARATION: SpeechVoiceProviderDec
       },
       {
         id: 'speakingRate',
-        title: 'Speaking rate',
+        title: { key: 'plugins.google.text.speakingRate', fallback: 'Speaking rate' },
         schema: { type: 'number', minimum: 0.25, maximum: 4 },
         default: 1,
         presentation: { control: 'number', step: 0.05 },
       },
       {
         id: 'pitch',
-        title: 'Pitch',
+        title: { key: 'plugins.google.text.pitch', fallback: 'Pitch' },
         schema: { type: 'number', minimum: -20, maximum: 20 },
         default: 0,
         presentation: { control: 'number', step: 0.5 },

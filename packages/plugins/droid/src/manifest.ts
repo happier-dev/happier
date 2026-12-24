@@ -34,7 +34,7 @@ export const DROID_PLUGIN = definePlugin({
       runtime: { kind: 'custom', cloud: true },
       connectedAccounts: [
         ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
-        { purpose: FACTORY_NATIVE_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, title: 'Factory API key', credentialKinds: ['token'], materializationKinds: ['environment'], required: false },
+        { purpose: FACTORY_NATIVE_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, title: { key: 'plugins.droid.text.factoryApiKey', fallback: 'Factory API key' }, credentialKinds: ['token'], materializationKinds: ['environment'], required: false },
         { purpose: FACTORY_CLOUD_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, sessionSource: 'cloud', credentialKinds: ['token'], materializationKinds: ['httpHeaders'] },
       ],
       cli: {

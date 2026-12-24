@@ -95,7 +95,7 @@ export const CURSOR_PLUGIN = definePlugin({
           defaultModeId: 'subscription',
           modes: [{
             // api2.cursor.sh/auth/poll omits browser CORS permission; native apps keep Account execution.
-            id: 'subscription', kind: 'oauthDeviceCode', title: 'Sign in with Cursor', scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
+            id: 'subscription', kind: 'oauthDeviceCode', title: { key: 'plugins.cursor.text.signInWithCursor', fallback: 'Sign in with Cursor' }, scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
@@ -107,9 +107,9 @@ export const CURSOR_PLUGIN = definePlugin({
             accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
-            fields: [{ id: 'token', title: 'Cursor API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+            fields: [{ id: 'token', title: { key: 'plugins.cursor.text.cursorApiKey', fallback: 'Cursor API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import Cursor login', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
+            id: 'native-import', kind: 'manual', title: { key: 'plugins.cursor.text.importCursorLogin', fallback: 'Import Cursor login' }, credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             setup: {
               url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
@@ -119,7 +119,7 @@ export const CURSOR_PLUGIN = definePlugin({
               ],
               createKeyTitle: 'About Cursor CLI file storage',
             },
-            fields: [{ id: 'source', title: 'Source', description: 'Requires the Machine where you signed in to Cursor Agent.', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, description: { key: 'plugins.cursor.text.requiresTheMachineWhereYouSignedIn', fallback: 'Requires the Machine where you signed in to Cursor Agent.' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],
         },
       },
@@ -274,7 +274,7 @@ export const CURSOR_PLUGIN = definePlugin({
       executableNames: ['cursor-agent', 'agent'],
     },
     'cursor-agent-no-fallback': {
-      title: 'Cursor Agent CLI without legacy agent fallback',
+      title: { key: 'plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback', fallback: 'Cursor Agent CLI without legacy agent fallback' },
       executableNames: ['cursor-agent'],
     },
   },

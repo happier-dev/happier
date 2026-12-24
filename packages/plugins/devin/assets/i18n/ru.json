@@ -4,5 +4,10 @@
   "sessionInfo.devinSessionId": "Идентификатор сессии Devin",
   "sessionInfo.devinSessionIdCopied": "Идентификатор сессии Devin скопирован",
   "settingsAgents.plugins.devin.title": "Devin",
-  "connectedServices.accountStatusConsent.devinNoticeBody": "Отправляет учётные данные Devin CLI в службу аккаунтов Devin для получения лимитов использования."
+  "connectedServices.accountStatusConsent.devinNoticeBody": "Отправляет учётные данные Devin CLI в службу аккаунтов Devin для получения лимитов использования.",
+  "plugins.devin.text.organizationServiceUserKey": "Ключ служебного пользователя организации",
+  "plugins.devin.text.serviceUserApiKey": "Ключ API служебного пользователя",
+  "plugins.devin.text.signInWithDevin": "Войти через Devin",
+  "plugins.devin.text.enterpriseSeatCredential": "Учётные данные места Enterprise",
+  "plugins.devin.text.apiServerUrl": "URL сервера API"
 }

@@ -42,7 +42,7 @@ export const kiloCloudAccountDescriptor: PluginConnectedAccountDefinition = {
         outcomeReconciliation: 'none',
         secretCredentialKeys: ['token'],
         credentialFieldKeys: { token: 'token' },
-        fields: [{ id: 'token', title: 'Kilo API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.kilo.text.kiloApiKey', fallback: 'Kilo API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
       }],
     },
   },

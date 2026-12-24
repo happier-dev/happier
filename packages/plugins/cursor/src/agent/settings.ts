@@ -60,8 +60,8 @@ export const CURSOR_AGENT_SETTINGS_CONTRIBUTION = {
   scope: 'daemon',
   fields: [{
     id: CURSOR_BINARY_PATH_SETTING_ID,
-    title: 'Cursor binary path',
-    description: 'Optional absolute path to cursor-agent or agent.',
+    title: { key: 'plugins.cursor.text.cursorBinaryPath', fallback: 'Cursor binary path' },
+    description: { key: 'plugins.cursor.text.optionalAbsolutePathToCursorAgentOr', fallback: 'Optional absolute path to cursor-agent or agent.' },
     schema: { type: 'string' },
     default: '',
     presentation: { control: 'text', order: 1 },
@@ -72,8 +72,8 @@ export const CURSOR_AGENT_SETTINGS_CONTRIBUTION = {
     },
   }, {
     id: CURSOR_AGENT_FALLBACK_SETTING_ID,
-    title: 'Allow agent fallback',
-    description: 'Use the agent command when cursor-agent is unavailable.',
+    title: { key: 'plugins.cursor.text.allowAgentFallback', fallback: 'Allow agent fallback' },
+    description: { key: 'plugins.cursor.text.useTheAgentCommandWhenCursorAgent', fallback: 'Use the agent command when cursor-agent is unavailable.' },
     schema: { type: 'boolean' },
     default: true,
     presentation: { control: 'switch', order: 2 },
@@ -86,8 +86,8 @@ export const CURSOR_AGENT_SETTINGS_CONTRIBUTION = {
     },
   }, {
     id: CURSOR_API_ENDPOINT_SETTING_ID,
-    title: 'Cursor API endpoint',
-    description: 'Optional Cursor Agent API endpoint override.',
+    title: { key: 'plugins.cursor.text.cursorApiEndpoint', fallback: 'Cursor API endpoint' },
+    description: { key: 'plugins.cursor.text.optionalCursorAgentApiEndpointOverride', fallback: 'Optional Cursor Agent API endpoint override.' },
     schema: { type: 'string' },
     default: '',
     presentation: { control: 'text', order: 3 },
@@ -104,8 +104,8 @@ export const CURSOR_AGENT_SETTINGS_CONTRIBUTION = {
     },
     sections: [{
       id: 'cursor-cli',
-      title: 'Cursor CLI',
-      description: 'Use a specific Cursor binary when auto-detection is not enough. Happier prefers cursor-agent and can fall back to agent when enabled.',
+      title: { key: 'plugins.cursor.text.cursorCli', fallback: 'Cursor CLI' },
+      description: { key: 'plugins.cursor.text.useASpecificCursorBinaryWhenAuto', fallback: 'Use a specific Cursor binary when auto-detection is not enough. Happier prefers cursor-agent and can fall back to agent when enabled.' },
       fields: [
         CURSOR_BINARY_PATH_SETTING_ID,
         CURSOR_AGENT_FALLBACK_SETTING_ID,

@@ -2,5 +2,11 @@
   "settingsVoice.realtimeProviders.google.sttPrivacyDisclosure": "Audio, das zur Transkription gesendet wird, verarbeitet Google Gemini. Happier sendet diese Anfragen über den gewählten Ausführungsrechner mit dem Google-API-Zugangsschlüssel dieses Rechners. Google kann empfangene Daten gemäß den Einstellungen des gewählten Google-Kontos und den Bedingungen von Google aufbewahren.",
   "settingsVoice.realtimeProviders.google.ttsPrivacyDisclosure": "Text, der zur Sprachausgabe gesendet wird, verarbeitet Google Cloud Text-to-Speech. Happier sendet diese Anfragen über den gewählten Ausführungsrechner mit dem Google-API-Zugangsschlüssel dieses Rechners. Google kann empfangene Daten gemäß den Einstellungen des gewählten Google-Kontos und den Bedingungen von Google aufbewahren.",
   "plugin.google.name": "Google Voice",
-  "plugin.google.description": "Spracherkennung mit Google Gemini und Sprachausgabe mit Google Cloud."
+  "plugin.google.description": "Spracherkennung mit Google Gemini und Sprachausgabe mit Google Cloud.",
+  "plugins.google.text.googleGeminiSpeechToText": "Google Gemini Spracherkennung",
+  "plugins.google.text.googleGeminiApiKey": "Google-Gemini-API-Schlüssel",
+  "plugins.google.text.googleCloudTextToSpeech": "Google Cloud Sprachausgabe",
+  "plugins.google.text.googleCloudApiKey": "Google-Cloud-API-Schlüssel",
+  "plugins.google.text.speakingRate": "Sprechtempo",
+  "plugins.google.text.pitch": "Tonhöhe"
 }

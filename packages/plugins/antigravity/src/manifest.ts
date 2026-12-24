@@ -75,12 +75,12 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth-personal',
           modes: [{
-            id: 'oauth-personal', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', title: 'Sign in with Google',
+            id: 'oauth-personal', browserReachability: 'unreachable', kind: 'oauthAuthorizationCode', title: { key: 'bundledPlugins.shared.signInWithGoogle', fallback: 'Sign in with Google' },
             callbackUrl: ANTIGRAVITY_OAUTH_PROFILE.callbackUrl,
             scopes: [...ANTIGRAVITY_OAUTH_PROFILE.scopes], pkce: 'required', outcomeReconciliation: 'none',
             allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode,
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import native login', outcomeReconciliation: 'none',
+            id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' }, outcomeReconciliation: 'none',
             setup: {
               url: 'https://antigravity.google/docs/cli/install/',
               checklist: ['Sign in to Antigravity on the computer you will import from.', 'Choose the matching native login source and that computer in Happier.'],
@@ -88,13 +88,13 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             },
             credentialOrigin: 'native_import',
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },
-            fields: [{ id: 'source', title: 'Native login source', secret: false,
-              description: 'Importing shares this login with Happier. The native app may ask you to sign in again when Happier renews it. For an earlier Happier sign-in, choose a profile from the selected computer.',
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.nativeLoginSource', fallback: 'Native login source' }, secret: false,
+              description: { key: 'plugins.antigravity.text.importingSharesThisLoginWithHappierThe', fallback: 'Importing shares this login with Happier. The native app may ask you to sign in again when Happier renews it. For an earlier Happier sign-in, choose a profile from the selected computer.' },
               schema: { type: 'string', enum: ['acp', 'cli', 'cli-file'] }, default: 'cli',
               presentation: { control: 'select', options: [
-                { value: 'cli', title: 'Antigravity CLI (macOS and Linux)' },
-                { value: 'cli-file', title: 'Antigravity CLI credential file' },
-                { value: 'acp', title: 'Earlier Happier Antigravity sign-in' },
+                { value: 'cli', title: { key: 'plugins.antigravity.text.antigravityCliMacosAndLinux', fallback: 'Antigravity CLI (macOS and Linux)' } },
+                { value: 'cli-file', title: { key: 'plugins.antigravity.text.antigravityCliCredentialFile', fallback: 'Antigravity CLI credential file' } },
+                { value: 'acp', title: { key: 'plugins.antigravity.text.earlierHappierAntigravitySignIn', fallback: 'Earlier Happier Antigravity sign-in' } },
               ] },
             }],
           }],

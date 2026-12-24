@@ -34,7 +34,7 @@ export const LANG_TYPESCRIPT_PLUGIN = definePlugin({
   },
   managedDependencies: {
     'typescript-native': {
-      title: 'TypeScript language server', executable: 'tsc',
+      title: { key: 'bundledPlugins.langTypescript.text.typescriptLanguageServer', fallback: 'TypeScript language server' }, executable: 'tsc',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
       sources: [{ kind: 'pinnedArchive', installId: 'dep.typescript-native', version: '7.1.0-beta', assetsByPlatform: {
         'linux-x64': {

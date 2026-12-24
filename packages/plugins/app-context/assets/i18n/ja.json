@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "今はこのメモを保存できません。内容はここに残っています。保留中のメッセージを編集中の場合は、先に編集を終えてください。",
   "plugins.appContext.annotation.unavailable": "この注釈は利用できません。",
   "plugin.appContext.name": "アプリのコンテキスト",
-  "plugin.appContext.description": "取得したアプリのコンテキストやトランスクリプトの注釈を、エージェントへのメッセージに添付します。"
+  "plugin.appContext.description": "取得したアプリのコンテキストやトランスクリプトの注釈を、エージェントへのメッセージに添付します。",
+  "plugins.appContext.text.selectedEvidence": "選択した根拠",
+  "plugins.appContext.text.currentScreen": "現在の画面"
 }

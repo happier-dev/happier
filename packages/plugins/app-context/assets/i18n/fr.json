@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Cette note ne peut pas être enregistrée pour l’instant — elle est conservée ici. Si vous modifiez un message en attente, terminez d’abord.",
   "plugins.appContext.annotation.unavailable": "Cette annotation est indisponible.",
   "plugin.appContext.name": "Contexte de l’app",
-  "plugin.appContext.description": "Joint à un message pour un agent le contexte capturé et les annotations de la transcription."
+  "plugin.appContext.description": "Joint à un message pour un agent le contexte capturé et les annotations de la transcription.",
+  "plugins.appContext.text.selectedEvidence": "Éléments sélectionnés",
+  "plugins.appContext.text.currentScreen": "Écran actuel"
 }

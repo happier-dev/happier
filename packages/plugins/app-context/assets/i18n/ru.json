@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Сейчас не удаётся сохранить заметку — она остаётся здесь. Если вы редактируете ожидающее сообщение, сначала завершите это.",
   "plugins.appContext.annotation.unavailable": "Эта аннотация недоступна.",
   "plugin.appContext.name": "Контекст приложения",
-  "plugin.appContext.description": "Прикрепляет к сообщению для агента захваченный контекст и пометки из расшифровки."
+  "plugin.appContext.description": "Прикрепляет к сообщению для агента захваченный контекст и пометки из расшифровки.",
+  "plugins.appContext.text.selectedEvidence": "Выбранные свидетельства",
+  "plugins.appContext.text.currentScreen": "Текущий экран"
 }

@@ -4,5 +4,10 @@
   "sessionInfo.devinSessionId": "Devin 会话 ID",
   "sessionInfo.devinSessionIdCopied": "已复制 Devin 会话 ID",
   "settingsAgents.plugins.devin.title": "Devin",
-  "connectedServices.accountStatusConsent.devinNoticeBody": "将 Devin CLI 登录凭据发送到 Devin 账户服务，以读取用量限额。"
+  "connectedServices.accountStatusConsent.devinNoticeBody": "将 Devin CLI 登录凭据发送到 Devin 账户服务，以读取用量限额。",
+  "plugins.devin.text.organizationServiceUserKey": "组织服务用户密钥",
+  "plugins.devin.text.serviceUserApiKey": "服务用户 API 密钥",
+  "plugins.devin.text.signInWithDevin": "使用 Devin 登录",
+  "plugins.devin.text.enterpriseSeatCredential": "Enterprise 席位凭据",
+  "plugins.devin.text.apiServerUrl": "API 服务器 URL"
 }

@@ -15,7 +15,7 @@ function encodeContextText(text: string): string {
 const annotationLocales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja'] as const;
 
 const descriptiveEvidence = defineComposerAttachment({
-  title: 'Selected evidence', icon: 'file', cardinality: 'many', display: { kind: 'badge' },
+  title: { key: 'plugins.appContext.text.selectedEvidence', fallback: 'Selected evidence' }, icon: 'file', cardinality: 'many', display: { kind: 'badge' },
   value: SessionInputForgeEvidenceAttachmentValueV1Schema,
   runtime: {
     async prepareForSend(request) {
@@ -34,7 +34,7 @@ const descriptiveEvidence = defineComposerAttachment({
 });
 
 const currentScreen = defineComposerAttachment({
-  title: 'Current screen', icon: 'file', cardinality: 'one', display: { kind: 'badge' },
+  title: { key: 'plugins.appContext.text.currentScreen', fallback: 'Current screen' }, icon: 'file', cardinality: 'one', display: { kind: 'badge' },
   value: ProtocolCurrentUiContextSnapshotV1Schema,
   runtime: {
     async resolveForDispatch(request) {

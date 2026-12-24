@@ -1,3 +1,7 @@
 {
-  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "從 Google 帳戶服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。"
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "從 Google 帳戶服務讀取用量。Google 並未正式支援第三方存取這些服務；是否啟用由你自行決定。",
+  "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "匯入後，此登入資訊會與 Happier 共用。Happier 更新時，原生應用程式可能會要求你重新登入。若要使用先前的 Happier 登入，請從所選電腦中選擇一個設定檔。",
+  "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI（macOS 和 Linux）",
+  "plugins.antigravity.text.antigravityCliCredentialFile": "Antigravity CLI 憑證檔案",
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "先前的 Happier Antigravity 登入"
 }

@@ -13,5 +13,6 @@
   "newSession.factoryCloud.open": "開啟 Factory",
   "newSession.factoryCloud.waiting": "Factory 正在等待輸入",
   "newSession.factoryCloud.paused": "重新整理以查看更新，或開啟 Factory",
-  "newSession.factoryCloud.connect": "連接 Factory API 金鑰"
+  "newSession.factoryCloud.connect": "連接 Factory API 金鑰",
+  "plugins.droid.text.factoryApiKey": "Factory API 金鑰"
 }

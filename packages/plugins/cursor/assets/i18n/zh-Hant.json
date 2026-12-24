@@ -1,3 +1,17 @@
 {
-  "plugins.agent.cursor.actions.cloud-environments": "列出 Cursor Cloud 環境"
+  "plugins.agent.cursor.actions.cloud-environments": "列出 Cursor Cloud 環境",
+  "plugins.cursor.text.cursorCloudEnvironment": "Cursor Cloud 環境",
+  "plugins.cursor.text.cursorBinaryPath": "Cursor 二進位路徑",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr": "可選的 cursor-agent 或 agent 絕對路徑。",
+  "plugins.cursor.text.allowAgentFallback": "允許 agent 回退",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent": "當 cursor-agent 無法使用時使用 agent 命令。",
+  "plugins.cursor.text.cursorApiEndpoint": "Cursor API 端點",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride": "選用：覆寫 Cursor Agent 的 API 端點。",
+  "plugins.cursor.text.cursorCli": "Cursor 命令列",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto": "當自動偵測不足時，使用指定的 Cursor 二進位檔。Happier 優先使用 cursor-agent，並可在啟用時回退到 agent。",
+  "plugins.cursor.text.cursorApiKey": "Cursor API 金鑰",
+  "plugins.cursor.text.signInWithCursor": "使用 Cursor 登入",
+  "plugins.cursor.text.importCursorLogin": "匯入 Cursor 登入",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "需要你登入過 Cursor Agent 的那台機器。",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "不含舊版代理回退的 Cursor Agent CLI"
 }

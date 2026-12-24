@@ -1,3 +1,7 @@
 {
-  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ сторонних приложений к этим сервисам; включать это или нет — решать вам."
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Считывает использование из сервиса аккаунтов Google. Google официально не поддерживает доступ сторонних приложений к этим сервисам; включать это или нет — решать вам.",
+  "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "Импорт передаёт этот вход в Happier. Нативное приложение может снова попросить вас войти, когда Happier его обновит. Чтобы использовать прежний вход Happier, выберите профиль на выбранном компьютере.",
+  "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI (macOS и Linux)",
+  "plugins.antigravity.text.antigravityCliCredentialFile": "Файл с учётными данными Antigravity CLI",
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Прежний вход Happier в Antigravity"
 }

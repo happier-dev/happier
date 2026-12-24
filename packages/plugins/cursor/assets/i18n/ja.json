@@ -1,3 +1,17 @@
 {
-  "plugins.agent.cursor.actions.cloud-environments": "Cursor Cloud の環境一覧を表示"
+  "plugins.agent.cursor.actions.cloud-environments": "Cursor Cloud の環境一覧を表示",
+  "plugins.cursor.text.cursorCloudEnvironment": "Cursor Cloudの環境",
+  "plugins.cursor.text.cursorBinaryPath": "Cursor の実行ファイルパス",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr": "cursor-agent または agent の絶対パス（任意）。",
+  "plugins.cursor.text.allowAgentFallback": "agent へのフォールバックを許可",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent": "cursor-agent を利用できない場合は agent コマンドを使用します。",
+  "plugins.cursor.text.cursorApiEndpoint": "CursorのAPIエンドポイント",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride": "Cursor AgentのAPIエンドポイントを上書きします（任意）。",
+  "plugins.cursor.text.cursorCli": "Cursor CLI",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto": "自動検出だけでは対応できない場合は、Cursor の実行ファイルを指定してください。Happier は cursor-agent を優先し、有効な場合は agent にフォールバックします。",
+  "plugins.cursor.text.cursorApiKey": "Cursor APIキー",
+  "plugins.cursor.text.signInWithCursor": "Cursorでサインイン",
+  "plugins.cursor.text.importCursorLogin": "Cursorのログインをインポート",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Cursor Agentにサインインしたマシンが必要です。",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "従来のエージェントへのフォールバックなしのCursor Agent CLI"
 }

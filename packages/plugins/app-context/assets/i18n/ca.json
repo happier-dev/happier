@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Ara no es pot desar aquesta nota; es conserva aquí. Si estàs editant un missatge pendent, acaba primer.",
   "plugins.appContext.annotation.unavailable": "Aquesta anotació no està disponible.",
   "plugin.appContext.name": "Context de l’app",
-  "plugin.appContext.description": "Adjunta a un missatge per a un agent el context capturat i les anotacions de la transcripció."
+  "plugin.appContext.description": "Adjunta a un missatge per a un agent el context capturat i les anotacions de la transcripció.",
+  "plugins.appContext.text.selectedEvidence": "Evidències seleccionades",
+  "plugins.appContext.text.currentScreen": "Pantalla actual"
 }

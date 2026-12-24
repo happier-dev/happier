@@ -67,7 +67,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           native: { systemTool: 'grok-cli' },
           defaultModeId: 'device',
           modes: [{
-            id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Grok',
+            id: 'device', kind: 'oauthDeviceCode', title: { key: 'plugins.grok.text.signInWithGrok', fallback: 'Sign in with Grok' },
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             scopes: [...XAI_DEVICE_SCOPES],
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
@@ -75,13 +75,13 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             id: 'api-key', kind: 'manual', apiKey: true, title: 'xAI API key',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
-            fields: [{ id: 'apiKey', title: 'xAI API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: 'apiKey', title: { key: 'bundledPlugins.shared.xaiApiKey', fallback: 'xAI API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import Grok login',
+            id: 'native-import', kind: 'manual', title: { key: 'plugins.grok.text.importGrokLogin', fallback: 'Import Grok login' },
             // Only the access projection, whatever kind was recorded: an imported login may carry a refresh token.
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             credentialOrigin: 'native_import', outcomeReconciliation: 'none',
-            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],
         },
       },

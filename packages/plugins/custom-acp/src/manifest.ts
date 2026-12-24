@@ -21,7 +21,7 @@ export const CUSTOM_ACP_PLUGIN = definePlugin({
   agents: {
     'custom-acp': {
       declaration: {
-        title: 'Custom ACP Agent',
+        title: { key: 'bundledPlugins.customAcp.text.customAcpAgent', fallback: 'Custom ACP Agent' },
         connectedAccounts: [],
         runtime: { kind: 'custom' },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,

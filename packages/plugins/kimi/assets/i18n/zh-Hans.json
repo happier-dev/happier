@@ -2,5 +2,8 @@
   "agentInput.agent.kimi": "Kimi",
   "profiles.aiBackend.kimiSubtitleExperimental": "Kimi 命令行（实验）",
   "sessionInfo.kimiSessionId": "Kimi 会话 ID",
-  "sessionInfo.kimiSessionIdCopied": "已复制 Kimi 会话 ID"
+  "sessionInfo.kimiSessionIdCopied": "已复制 Kimi 会话 ID",
+  "plugins.kimi.text.kimiRegion": "Kimi 区域",
+  "plugins.kimi.text.signInWithKimi": "使用 Kimi 登录",
+  "plugins.kimi.text.importKimiLogin": "导入 Kimi 登录"
 }

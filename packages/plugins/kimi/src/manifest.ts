@@ -23,7 +23,7 @@ const KIMI_CODE_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey({ plu
 
 const regionConfiguration = {
   scope: 'account', changeBehavior: 'reconnect', fields: [{
-    id: 'region', title: 'Kimi region', secret: false, required: true, default: 'cn',
+    id: 'region', title: { key: 'plugins.kimi.text.kimiRegion', fallback: 'Kimi region' }, secret: false, required: true, default: 'cn',
     schema: { type: 'string', enum: ['cn', 'global'] },
   }],
 } as const;
@@ -72,7 +72,7 @@ export const KIMI_PLUGIN = definePlugin({
           native: { systemTool: KIMI_ACP_COMMAND.toolId },
           defaultModeId: 'device',
           modes: [{
-            id: 'device', kind: 'oauthDeviceCode', title: 'Sign in with Kimi',
+            id: 'device', kind: 'oauthDeviceCode', title: { key: 'plugins.kimi.text.signInWithKimi', fallback: 'Sign in with Kimi' },
             accessOnlyExport: KIMI_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable', outcomeReconciliation: 'none', scopes: [],
             configuration: regionConfiguration,
@@ -80,16 +80,16 @@ export const KIMI_PLUGIN = definePlugin({
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication',
-            fields: [{ id: 'token', title: 'API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
             configuration: { ...regionConfiguration, fields: [...regionConfiguration.fields, {
               id: 'apiKind', title: 'API', secret: false, required: true, default: 'code',
               schema: { type: 'string', enum: ['code', 'platform'] },
             }] },
           }, {
-            id: 'native-import', kind: 'manual', title: 'Import Kimi login',
+            id: 'native-import', kind: 'manual', title: { key: 'plugins.kimi.text.importKimiLogin', fallback: 'Import Kimi login' },
             accessOnlyExport: KIMI_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable', credentialOrigin: 'native_import', outcomeReconciliation: 'none',
-            fields: [{ id: 'source', title: 'Source', secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
+            fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],
         },
       },
@@ -101,7 +101,7 @@ export const KIMI_PLUGIN = definePlugin({
     kimi: {
       declaration: {
         title: { key: 'agentInput.agent.kimi', fallback: 'Kimi' },
-        description: { key: 'profiles.aiBackend.kimiSubtitleExperimental', fallback: 'Kimi coding agent (experimental)' },
+        description: { key: 'profiles.aiBackend.kimiSubtitleExperimental', fallback: 'Kimi CLI (experimental)' },
         runtime: { kind: 'custom', permissionModeMapping: KIMI_PERMISSION_MODE_MAPPING },
         providerRequirements: {
           acceptsProtocols: ['openai-chat', 'openai-responses', 'anthropic'],

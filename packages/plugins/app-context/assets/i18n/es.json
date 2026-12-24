@@ -6,5 +6,7 @@
   "plugins.appContext.annotation.refused": "Ahora no se puede guardar esta nota; se conserva aquí. Si estás editando un mensaje pendiente, termina primero.",
   "plugins.appContext.annotation.unavailable": "Esta anotación no está disponible.",
   "plugin.appContext.name": "Contexto de la app",
-  "plugin.appContext.description": "Adjunta a un mensaje para un agente el contexto capturado y las anotaciones de la transcripción."
+  "plugin.appContext.description": "Adjunta a un mensaje para un agente el contexto capturado y las anotaciones de la transcripción.",
+  "plugins.appContext.text.selectedEvidence": "Evidencia seleccionada",
+  "plugins.appContext.text.currentScreen": "Pantalla actual"
 }

@@ -31,7 +31,7 @@ export const factoryCloudAccountDescriptor: PluginConnectedAccountDefinition = {
         browserReachability: 'unreachable',
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         secretCredentialKeys: ['token'], credentialFieldKeys: { token: 'token' },
-        fields: [{ id: 'token', title: 'Factory API key', secret: true, schema: { type: 'string', minLength: 1 } }],
+        fields: [{ id: 'token', title: { key: 'plugins.droid.text.factoryApiKey', fallback: 'Factory API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
       }],
     },
   },

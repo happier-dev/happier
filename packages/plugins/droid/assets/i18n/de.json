@@ -13,5 +13,6 @@
   "newSession.factoryCloud.open": "Factory öffnen",
   "newSession.factoryCloud.waiting": "Factory wartet auf eine Eingabe",
   "newSession.factoryCloud.paused": "Aktualisiere die Ansicht oder öffne Factory",
-  "newSession.factoryCloud.connect": "Factory-API-Schlüssel verbinden"
+  "newSession.factoryCloud.connect": "Factory-API-Schlüssel verbinden",
+  "plugins.droid.text.factoryApiKey": "Factory-API-Schlüssel"
 }

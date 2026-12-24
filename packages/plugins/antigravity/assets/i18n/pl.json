@@ -1,3 +1,7 @@
 {
-  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Odczytuje użycie z usługi kont Google. Google oficjalnie nie obsługuje dostępu firm trzecich do tych usług; włączenie tej opcji pozostaje Twoją decyzją."
+  "connectedServices.accountStatusConsent.googleAccountServiceNotice": "Odczytuje użycie z usługi kont Google. Google oficjalnie nie obsługuje dostępu firm trzecich do tych usług; włączenie tej opcji pozostaje Twoją decyzją.",
+  "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "Import udostępnia to logowanie Happier. Aplikacja natywna może poprosić o ponowne zalogowanie, gdy Happier je odnowi. Aby użyć wcześniejszego logowania Happier, wybierz profil z wybranego komputera.",
+  "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI (macOS i Linux)",
+  "plugins.antigravity.text.antigravityCliCredentialFile": "Plik z danymi logowania Antigravity CLI",
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Wcześniejsze logowanie Happier do Antigravity"
 }

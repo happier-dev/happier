@@ -4,5 +4,10 @@
   "sessionInfo.devinSessionId": "Devin 工作階段 ID",
   "sessionInfo.devinSessionIdCopied": "已複製 Devin 工作階段 ID",
   "settingsAgents.plugins.devin.title": "Devin",
-  "connectedServices.accountStatusConsent.devinNoticeBody": "將 Devin CLI 登入憑證傳送至 Devin 帳戶服務，以讀取用量上限。"
+  "connectedServices.accountStatusConsent.devinNoticeBody": "將 Devin CLI 登入憑證傳送至 Devin 帳戶服務，以讀取用量上限。",
+  "plugins.devin.text.organizationServiceUserKey": "組織服務使用者金鑰",
+  "plugins.devin.text.serviceUserApiKey": "服務使用者 API 金鑰",
+  "plugins.devin.text.signInWithDevin": "使用 Devin 登入",
+  "plugins.devin.text.enterpriseSeatCredential": "Enterprise 席位憑證",
+  "plugins.devin.text.apiServerUrl": "API 伺服器 URL"
 }

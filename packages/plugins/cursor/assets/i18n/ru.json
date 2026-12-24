@@ -1,3 +1,17 @@
 {
-  "plugins.agent.cursor.actions.cloud-environments": "Показать среды Cursor Cloud"
+  "plugins.agent.cursor.actions.cloud-environments": "Показать среды Cursor Cloud",
+  "plugins.cursor.text.cursorCloudEnvironment": "Окружение Cursor Cloud",
+  "plugins.cursor.text.cursorBinaryPath": "Путь к исполняемому файлу Cursor",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr": "Необязательный абсолютный путь к cursor-agent или agent.",
+  "plugins.cursor.text.allowAgentFallback": "Разрешить резервную команду agent",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent": "Использовать команду agent, если cursor-agent недоступен.",
+  "plugins.cursor.text.cursorApiEndpoint": "Адрес API Cursor",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride": "Необязательная замена адреса API Cursor Agent.",
+  "plugins.cursor.text.cursorCli": "CLI Cursor",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto": "Укажите исполняемый файл Cursor, если автоматического обнаружения недостаточно. Happier предпочитает cursor-agent и может использовать agent, если это разрешено.",
+  "plugins.cursor.text.cursorApiKey": "Ключ API Cursor",
+  "plugins.cursor.text.signInWithCursor": "Войти через Cursor",
+  "plugins.cursor.text.importCursorLogin": "Импортировать вход Cursor",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Нужна машина, на которой вы входили в Cursor Agent.",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI без отката на прежнего агента"
 }

@@ -113,7 +113,7 @@ export const cursorCloudEnvironmentActions = {
     inputSchema: inputs,
     resultSchema: output,
     inputHints: { fields: [{
-      path: fieldPath, title: 'Saved environment', widget: 'select',
+      path: fieldPath, title: { key: 'bundledPlugins.shared.savedEnvironment', fallback: 'Saved environment' }, widget: 'select',
       inputType: { pluginId, localId: 'cloud-environment' },
     }] },
     run,
@@ -134,6 +134,6 @@ export const cursorCloudEnvironmentResources = {
 } satisfies NonNullable<DefinePluginInput['resources']>;
 
 export const cursorCloudEnvironmentInputTypes = {
-  'cloud-environment': { title: 'Cursor Cloud environment', semantic: 'cursorCloudEnvironment',
+  'cloud-environment': { title: { key: 'plugins.cursor.text.cursorCloudEnvironment', fallback: 'Cursor Cloud environment' }, semantic: 'cursorCloudEnvironment',
     valueSchema: row.jsonSchema, options: { resource: optionsResourceId } },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;

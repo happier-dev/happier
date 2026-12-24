@@ -2,5 +2,7 @@
   "agentInput.agent.grok": "Grok",
   "profiles.aiBackend.grokSubtitleExperimental": "Grok Build CLI (eksperymentalne)",
   "sessionInfo.grokSessionId": "Identyfikator sesji Grok",
-  "sessionInfo.grokSessionIdCopied": "Skopiowano identyfikator sesji Grok"
+  "sessionInfo.grokSessionIdCopied": "Skopiowano identyfikator sesji Grok",
+  "plugins.grok.text.signInWithGrok": "Zaloguj się przez Grok",
+  "plugins.grok.text.importGrokLogin": "Importuj logowanie Grok"
 }
