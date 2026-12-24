@@ -79,6 +79,9 @@ export function SimulatorStreamView(props: Readonly<{
     controls: SimulatorStreamViewControls;
     /** Reopen the stream; offered on a failed or stopped stream, never on a capture setup problem. */
     onRetry?: () => void;
+    /** Switch the device on; given only while it is switched off. */
+    onStart?: () => void;
+    starting?: boolean;
     /** Where the device's picture sits in the stage; the whole stage until its shape is known. */
     pictureStyle?: StyleProp<ViewStyle>;
     /** The device picture's own size, from the video as it is decoded. */
@@ -103,6 +106,21 @@ export function SimulatorStreamView(props: Readonly<{
     useCurrentUiContextLocalCommands(retry ? [{ key: 'simulator.stream.retry', title: retry.label,
         invoke: retry.onPress }] : [], { contextKey: props.resource.simulatorId });
 
+    if (props.onStart) {
+        return (
+            <StateStage testID={props.testID}>
+                <SurfaceStateCard
+                    testID={`${props.testID}-off`}
+                    kind={props.starting ? 'loading' : 'unavailable'}
+                    iconName="device-mobile"
+                    title={props.starting
+                        ? t('simulatorPreview.viewer.opening', { device: props.resource.displayName })
+                        : t('simulatorPreview.device.stopped')}
+                    action={props.starting ? undefined : { label: t('simulatorPreview.device.start'), onPress: props.onStart }}
+                />
+            </StateStage>
+        );
+    }
     if (stage === 'unavailable' || videoUnsupportedReason) {
         const reasonCode = videoUnsupportedReason ?? (captureUnavailable
             ? resolveCaptureReason(props.resource)

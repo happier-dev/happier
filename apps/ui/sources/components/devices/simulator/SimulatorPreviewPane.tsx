@@ -115,6 +115,7 @@ export function SimulatorPreviewPane(props: Readonly<{
         }
     }, [refreshDevices, runOperation, selectDevice]);
     const selectedSimulatorId = viewModel.selectedSimulatorId;
+    const selectedDevice = viewModel.devices.find((device) => device.simulatorId === selectedSimulatorId);
     const powerOff = React.useCallback(async () => {
         if (!selectedSimulatorId) return;
         const result = await runOperation('power_off', selectedSimulatorId, { operation: 'power_off' });
@@ -178,6 +179,9 @@ export function SimulatorPreviewPane(props: Readonly<{
                                     playerState={viewModel.stream}
                                     resource={resource}
                                     onRetry={stacked && toolsShown ? undefined : retry}
+                                    onStart={selectedDevice?.state === 'stopped' && selectedDevice.canBoot
+                                        ? () => { void startDevice(selectedDevice.simulatorId); } : undefined}
+                                    starting={operations.pending === `boot:${selectedDevice?.simulatorId}`}
                                     pictureStyle={pictureBox.style}
                                     onPictureSize={pictureBox.onPictureSize}
                                     testID={`${props.testID}-stream`}

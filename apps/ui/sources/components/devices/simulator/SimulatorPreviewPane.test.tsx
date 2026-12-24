@@ -263,6 +263,22 @@ describe('SimulatorPreviewPane', () => {
         expect(refreshDevices).toHaveBeenCalledTimes(1);
     });
 
+    it('offers Start on the device that is open and switched off, and opens it once it boots', async () => {
+        const selectDevice = vi.fn();
+        const runDeviceOperation = vi.fn(async () => ({ ok: true as const, device: { ...selectedViewModel().resource!, simulatorId: 'sim_3' } }));
+        const base = selectedViewModel();
+        const screen = await renderPane(selectedViewModel({
+            devices: [base.devices[2]!], selectedSimulatorId: 'avd_3',
+            resource: { ...base.resource!, simulatorId: 'avd_3', state: 'stopped', supportedDeviceOperations: ['boot'],
+                capture: { status: 'unavailable', sourceId: 'source_1', reasonCode: 'android_emulator_unavailable' } },
+            controls: { ...base.controls, canWatch: false, canControl: false },
+        }), { selectDevice, runDeviceOperation });
+        expect(screen.findByTestId('simulator-preview-stream-unavailable')).toBeNull();
+        await screen.pressByTestIdAsync('simulator-preview-stream-off-action');
+        expect(runDeviceOperation).toHaveBeenCalledWith('avd_3', { operation: 'boot' });
+        expect(selectDevice).toHaveBeenCalledWith('sim_3');
+    });
+
     it('shows a typed screenshot refusal without displaying native diagnostic text', async () => {
         const { Modal, ModalProvider } = await import('@/modal');
         const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');

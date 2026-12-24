@@ -8,7 +8,7 @@ import {
 } from './AvccWebCodecsRenderer.shared';
 
 type CanvasProps = React.CanvasHTMLAttributes<HTMLCanvasElement> & React.RefAttributes<HTMLCanvasElement> & Readonly<{
-    testID: string;
+    'data-testid': string;
 }>;
 
 export type { AvccWebCodecsRendererProps };
@@ -32,7 +32,7 @@ export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.
             width: '100%',
             height: '100%',
         },
-        testID: `${props.testID}-webcodecs-canvas`,
+        'data-testid': `${props.testID}-webcodecs-canvas`,
     };
 
     return (
