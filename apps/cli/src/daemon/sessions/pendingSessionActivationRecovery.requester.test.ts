@@ -201,6 +201,7 @@ describe('requester pending reconnect through protected custody and the Home net
         serverId: attribution.serverId, machineId: attribution.machineId, installationId: attribution.installationId }),
       resolveRequesterSessionRuntimeContext: resolveRuntime,
       releaseRequesterSessionRuntimeContext: async context => { await context.dispose(); },
+      onActivationRejected: async event => { defaultRejected.push(event); },
       loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
       directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
       connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
@@ -249,8 +250,9 @@ describe('requester pending reconnect through protected custody and the Home net
       releaseRequesterSessionRuntimeContext: async context => { await context.dispose(); },
       resolveCurrentMachineExecutionOriginContext, spawnSessionForInternalResume: activation.spawnSessionForInternalResume,
       onActivationRejected: async event => { rejected.push(event); } });
-    const refuseOnce = () => { sessionStatus = 403; nextSessionRead = () => { sessionStatus = 200; }; };
+    const refuseOnce = (status = 403) => { sessionStatus = status; nextSessionRead = () => { sessionStatus = 200; }; };
     refuseOnce();
+    await settle();
     await settle();
     expect(reports).toEqual([{ requestId: 'input-1', requestedAt: 12, failureCode: 'runtime_start_failed' }]);
     expect(spawned).toHaveLength(1);
@@ -259,7 +261,9 @@ describe('requester pending reconnect through protected custody and the Home net
     expect(defaultRefusedSessions).toEqual(reconnectDefaultRefusals);
     reports.length = 0; acceptFailureReport = true;
     await seedCustody();
-    refuseOnce();
+    refuseOnce(401);
+    await settle();
+    // The refusal retired the saved sign-in, so a later wake has nothing left to report.
     await settle();
     expect(reports).toHaveLength(1);
     expect(rejected).toEqual([{ sessionId: target.sessionId, reason: 'identity-unavailable', requester: attribution }]);

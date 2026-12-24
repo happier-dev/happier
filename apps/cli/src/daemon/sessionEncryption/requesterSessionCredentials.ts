@@ -1393,7 +1393,7 @@ async function readRequesterSessionCredentialBinding(
       catch (error) {
         diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
         if (phase === 'session') {
-          if (diagnostic.errorCode === 'not_authenticated') sessionReadRefused = true;
+          if (classifyServerEndpointError(error).kind === 'auth_failed') sessionReadRefused = true;
           if (!input.signal?.aborted) recordRequesterCurrentnessRefusal('requester_session_custody_record_read_failed');
         }
         throw error;
