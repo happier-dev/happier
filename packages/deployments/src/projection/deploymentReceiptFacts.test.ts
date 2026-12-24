@@ -375,7 +375,21 @@ describe('receipt facts', () => {
         expect(selectDeploymentReceiptRetainedHistoryV1(input)).toMatchObject(placement === 'platform'
             ? { retainedPreviousCount: null, previousVersion: { deploymentId: 'previous', revision },
                 retainedRollbackTarget: { deploymentId: 'previous', revision } }
-            : { retainedPreviousCount: 0, previousVersion: null, retainedRollbackTarget: null });
+            : { retainedPreviousCount: 0, previousVersion: { deploymentId: 'previous', revision }, retainedRollbackTarget: null });
+    });
+    it('names the version an older receipt replaced after retention let go of it', () => {
+        const revision = (letter: string) => ({ kind: 'repository' as const, sha: letter.repeat(40) });
+        const row = (id: string, atMs: number, letter: string) => ({ ...createDeploymentReceiptHeaderV1({ id, requestedAtMs: atMs,
+            startedAtMs: atMs + 1, settledAtMs: atMs + 2 }), source: revision(letter) });
+        const first = row('first', 1000, 'a');
+        const second = row('second', 2000, 'b');
+        const third = row('third', 3000, 'b');
+        const runtime = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: third.id });
+        const facts = (receipt: typeof first) => selectDeploymentReceiptRetainedHistoryV1({ receipt, items: [third, second, first],
+            complete: true, runtime, targetLinks: [runtime], retainPreviousDeployments: 1, placement: 'machine' });
+        // One version is kept, the second receipt's own; its page still says what it replaced and that one is kept.
+        expect(facts(second)).toMatchObject({ previousVersion: { deploymentId: 'first', revision: first.source }, retainedPreviousCount: 1 });
+        expect(facts(first)).toMatchObject({ previousVersion: null, releasePruned: true });
     });
     it('names a history attempt by its revision and carries its recorded failure as a fact, never a title word', () => {
         const base = createDeploymentReceiptDetailV1();

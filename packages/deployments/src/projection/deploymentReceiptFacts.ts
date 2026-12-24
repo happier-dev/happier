@@ -56,13 +56,14 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
     const entries = input.items.filter(row => row.environmentId === input.receipt.environmentId && lineage.has(row.targetLinkId));
     const retained = selectDeploymentRetainedPreviousV1(entries, input.runtime.activeDeploymentId,
         input.placement === 'machine' ? input.retainPreviousDeployments : undefined);
-    const predecessors = retained.filter(row => row.id !== input.receipt.id
-        && (row.requestedAtMs < input.receipt.requestedAtMs
-            || row.requestedAtMs === input.receipt.requestedAtMs && row.id.localeCompare(input.receipt.id) < 0));
-    const previous = predecessors[0];
+    const isOlder = (row: DeploymentReceiptHeaderV1) => row.requestedAtMs < input.receipt.requestedAtMs
+        || row.requestedAtMs === input.receipt.requestedAtMs && row.id.localeCompare(input.receipt.id) < 0;
+    const previous = retained.find(isOlder);
+    // What this release replaced is history: retention decides what can be rolled back to, never what came before.
+    const replaced = previous ?? selectDeploymentRetainedPreviousV1(entries, input.runtime.activeDeploymentId, undefined).find(isOlder);
     const released = isDeploymentRollbackSourceEligibleV1(input.receipt.state);
     const previousVersion = !released ? undefined
-        : previous ? previous.source ? { deploymentId: previous.id, revision: previous.source } : undefined
+        : replaced ? replaced.source ? { deploymentId: replaced.id, revision: replaced.source } : undefined
             : input.complete ? null : undefined;
     const active = entries.find(row => row.id === input.runtime.activeDeploymentId);
     const failed = input.receipt.state === 'failed' || input.receipt.state === 'outcome_unknown';
@@ -88,7 +89,7 @@ export function projectDeploymentReceiptRetainedHistoryV1(input: DeploymentRecei
         || (input.placement === 'machine' ? retained.length < input.retainPreviousDeployments
             : (released && !previous) || (!!active && !candidate)));
     return { needsOlderPages, facts: { previousVersion,
-        retainedPreviousCount: completeMachineHistory ? predecessors.length : null,
+        retainedPreviousCount: completeMachineHistory ? retained.length : null,
         retainedRollbackTarget: distinct && available ? { deploymentId: distinct.candidate.id, revision: distinct.source } : null,
         ...(releasePruned ? { releasePruned: true } : {}),
         ...(servingVersion ? { servingVersion } : {}),
