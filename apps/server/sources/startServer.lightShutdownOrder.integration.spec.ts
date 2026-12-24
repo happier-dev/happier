@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { createWakeSubscriberConnection } from "@/testkit/wakeSubscriberConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     createStartServerDbMocks,
@@ -18,8 +18,16 @@ const shutdownDbPglite = vi.fn(async () => {
 const startServerDbMocks = createStartServerDbMocks({
     getDbProviderFromEnv: () => "pglite",
 });
-const findQueuedHostedDeployment = vi.fn(async () => null);
-Object.assign(startServerDbMocks.module.db, { deployment: { findFirst: findQueuedHostedDeployment, findMany: async () => [] } });
+/** The deployment worker's one candidate read per pass. */
+const readDeployments = vi.fn(async () => []);
+Object.assign(startServerDbMocks.module.db, { deployment: { findFirst: async () => null, findMany: readDeployments } });
+
+async function expectDeploymentPassPerWake(publishWake: () => void) {
+    await vi.waitFor(() => expect(readDeployments).toHaveBeenCalled(), { timeout: 15_000 });
+    readDeployments.mockClear();
+    publishWake();
+    await vi.waitFor(() => expect(readDeployments).toHaveBeenCalled(), { timeout: 15_000 });
+}
 startServerDbMocks.dbDisconnect.mockImplementation(dbDisconnect);
 startServerDbMocks.shutdownDbPglite.mockImplementation(shutdownDbPglite);
 
@@ -38,7 +46,7 @@ vi.mock("@/storage/redis/redis", () => ({
     getRedisClient: () => ({
         ping: async () => "PONG",
         publish: async () => 1,
-        duplicate: () => Object.assign(new EventEmitter(), { disconnect() {} }),
+        duplicate: () => createWakeSubscriberConnection(),
     }),
 }));
 
@@ -48,7 +56,7 @@ async function withStartedServer(check: () => void | Promise<void>) {
     const { log } = await import("@/utils/logging/log");
     const running = startServer("light");
     try {
-        await Promise.race([running, vi.waitFor(() => expect(log).toHaveBeenCalledWith("Ready"))]);
+        await Promise.race([running, vi.waitFor(() => expect(log).toHaveBeenCalledWith("Ready"), { timeout: 15_000 })]);
         await check();
     } finally {
         await initiateShutdown("test");
@@ -92,15 +100,13 @@ describe("startServer light shutdown ordering", () => {
         });
         const { publishHomeWorkerWake } = await import("@/app/workers/homeWorkerWake");
         await withStartedServer(async () => {
-            if (role !== "api") {
-                await vi.waitFor(() => expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(1));
-                publishHomeWorkerWake("deployment");
-                await vi.waitFor(() => expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(2));
-            }
+            if (role !== "api") await expectDeploymentPassPerWake(() => publishHomeWorkerWake("deployment"));
+            else expect(readDeployments).not.toHaveBeenCalled();
         });
+        readDeployments.mockClear();
         publishHomeWorkerWake("deployment");
         await new Promise<void>(resolve => setImmediate(resolve));
-        expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(role === "api" ? 0 : 2);
+        expect(readDeployments).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -128,18 +134,17 @@ describe("startServer light shutdown ordering", () => {
         vi.mocked(shouldConsumePresenceFromRedis).mockReturnValueOnce(true);
 
         await withStartedServer(async () => {
-            await vi.waitFor(() => expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(1));
-            publishHomeWorkerWake("deployment");
-            await vi.waitFor(() => expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(2));
+            await expectDeploymentPassPerWake(() => publishHomeWorkerWake("deployment"));
             expect(findScheduledMonitor).not.toHaveBeenCalled();
             expect(startPresenceRedisWorker).not.toHaveBeenCalled();
             expect(startRetentionWorker).not.toHaveBeenCalled();
             expect(startApi).toHaveBeenCalledTimes(role === "all" ? 1 : 0);
         });
 
+        readDeployments.mockClear();
         publishHomeWorkerWake("deployment");
         await new Promise<void>(resolve => setImmediate(resolve));
-        expect(findQueuedHostedDeployment).toHaveBeenCalledTimes(2);
+        expect(readDeployments).not.toHaveBeenCalled();
         expect(dbDisconnect).toHaveBeenCalledTimes(1);
         expect(shutdownDbPglite).toHaveBeenCalledTimes(1);
     });

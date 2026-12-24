@@ -1,3 +1,4 @@
+import { createWakeSubscriberConnection } from "@/testkit/wakeSubscriberConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -38,7 +39,10 @@ vi.mock("@/app/iroh/homeIrohEndpoint", async () => {
 
 const ping = vi.fn(async () => "PONG");
 vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({ ping }),
+    getRedisClient: () => ({
+        ping,
+        duplicate: () => createWakeSubscriberConnection(),
+    }),
 }));
 vi.mock("@/app/events/createRedisStreamsRoomEmitter", () => ({
     createRedisStreamsRoomEmitter: vi.fn(() => ({})),
@@ -52,6 +56,7 @@ const startServerDbMocks = createStartServerDbMocks({
     getDbProviderFromEnv: () => "pglite",
 });
 
+Object.assign(startServerDbMocks.module.db, { deployment: { findFirst: async () => null, findMany: async () => [] } });
 installStartServerDbModuleMock(startServerDbMocks);
 
 

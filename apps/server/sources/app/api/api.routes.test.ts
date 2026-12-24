@@ -54,6 +54,9 @@ describe("registerApiRoutes", () => {
     });
 
     it("mounts review comment routes on the API app", async ({ onTestFinished }) => {
+        // Only a Home that sells plans mounts its billing routes, which the census below includes.
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-polar-token");
+        vi.stubEnv("POLAR_WEBHOOK_SECRET", "test-polar-webhook-secret");
         vi.stubEnv("HAPPIER_MANAGED_RELAY_PURPOSE", PERSONAL_HOME_RUNTIME_PURPOSE);
         vi.stubEnv("HAPPIER_FEATURE_SEARCH__ENABLED", "1");
         const searchRoot = await mkdtemp(join(tmpdir(), "happier-api-route-census-"));
@@ -337,6 +340,7 @@ describe("registerApiRoutes", () => {
         onTestFinished(() => { txQueryRawUnsafe.mockImplementation(queryRaw); });
         const uiDir = await mkdtemp(join(tmpdir(), "happier-api-route-shadow-"));
         vi.stubEnv("HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED", "1");
         vi.stubEnv("HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN", "preview.example.test");
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://app.happier.test");
         vi.stubEnv("HANDY_MASTER_SECRET", "master-secret");
@@ -381,6 +385,7 @@ describe("registerApiRoutes", () => {
 
             expect(registration.statusCode, registration.body).toBe(201);
             const registered = registration.json<{ accessUrl: string }>();
+            expect(registered.accessUrl, registration.body).toEqual(expect.any(String));
             const previewHost = new URL(registered.accessUrl).host;
 
             const response = await app.inject({

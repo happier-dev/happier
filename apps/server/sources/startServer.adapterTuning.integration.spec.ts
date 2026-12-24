@@ -1,3 +1,4 @@
+import { createWakeSubscriberConnection } from "@/testkit/wakeSubscriberConnection";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -8,7 +9,10 @@ import { createStartServerHarness } from "@/testkit/startServerHarness";
 
 const ping = vi.fn(async () => "PONG");
 vi.mock("@/storage/redis/redis", () => ({
-    getRedisClient: () => ({ ping }),
+    getRedisClient: () => ({
+        ping,
+        duplicate: () => createWakeSubscriberConnection(),
+    }),
 }));
 
 const createRedisStreamsRoomEmitter = vi.fn((_params?: unknown) => ({
