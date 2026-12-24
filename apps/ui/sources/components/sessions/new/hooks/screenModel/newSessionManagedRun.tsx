@@ -144,8 +144,7 @@ export function presentNewSessionManagedRun(
   if (!run) return null;
   const stopping = progress.kind === 'acquiring' && progress.stopping === true;
   // The Start goes out as it was first sent, so the person sees that their edits are not in it.
-  const editsNote = stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
-    : (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
+  const editsNote = !stopping && (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
     const retryAction = selectManagedMachineCreationRetryAction(progress);

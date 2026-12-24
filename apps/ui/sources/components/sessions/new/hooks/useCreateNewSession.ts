@@ -1091,9 +1091,9 @@ export function useCreateNewSession(params: Readonly<{
             keepsEditedDraft = askedAgain !== null && askedAgain.requestId === managedAcquisitionRef.current?.requestId
                 && askedAgain.signature !== signature
                 && managedAcquisitionRef.current.managedId !== undefined && opts.managedMachineStartAgain === true;
-            if ((managedProgressRef.current.kind === 'failed' || keepsEditedDraft) && !opts.managedMachineSetupRecovery) {
+            if (deletesManagedMachine || (managedProgressRef.current.kind === 'failed' || keepsEditedDraft) && !opts.managedMachineSetupRecovery) {
                 const managedId = managedAcquisitionRef.current?.managedId;
-                progress({ kind: 'acquiring', ...(managedId ? { managedId } : {}) });
+                progress({ kind: 'acquiring', ...(deletesManagedMachine ? { stopping: true as const } : {}), ...(managedId ? { managedId } : {}) });
             }
             try {
                 account = await captureLazyActionAccountContext(scope.serverId, cancellation.signal);

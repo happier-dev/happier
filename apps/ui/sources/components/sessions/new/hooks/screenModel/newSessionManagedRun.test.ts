@@ -284,7 +284,19 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     }
     expect(cancel).toHaveBeenCalledTimes(3);
     const stopping = presentNewSessionManagedRun(draft({ cancel, progress: { kind: 'acquiring', stopping: true } }));
-    expect(stopping).toMatchObject({ busy: true, note: { text: t('managedMachines.creation.stopping') } });
+    expect(stopping).toMatchObject({ busy: true, title: t('managedMachines.creation.stopping') });
+  });
+
+  it.each(['cancelled', 'failed'] as const)('still says that it is stopping once its work ended as %s, until the person answered', (state) => {
+    const operation: ActionOperationSnapshotV1 = { version: 1, operationId: 'creation', revision: 2, actionId: 'machines.managed.acquire', state,
+      scope: { accountId: 'owner', machineId: 'controller' }, title: 'Create Guest', createdAt: 1, cancellation: 'supported',
+      ...(state === 'failed' ? { error: { errorCode: 'installation_failed', error: 'installation_failed' } } : {}) };
+    const run = presentNewSessionManagedRun(draft({ changeMachine: vi.fn(), retryCreation: 'send', cancel: vi.fn(),
+      progress: { kind: 'acquiring', stopping: true, managedId: row.id, operation } }));
+    expect(run).toMatchObject({ kind: 'run', busy: true, failure: null, title: t('managedMachines.creation.stopping') });
+    expect(run).not.toHaveProperty('retrySends');
+    expect(run).not.toHaveProperty('onChooseAnother');
+    expect(stepStates(run)?.map(([, step]) => step)).not.toContain('failed');
   });
 
   it('keeps the owner diagnostic behind the card\'s Technical details, not in the cause', () => {

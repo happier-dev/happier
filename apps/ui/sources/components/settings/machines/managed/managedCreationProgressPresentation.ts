@@ -74,7 +74,9 @@ export function describeManagedCreationProgress(
           : undefined) ?? 'available',
       )
     : null;
-  const failed = progress.kind === 'failed' || operation?.state === 'failed' || operation?.state === 'cancelled';
+  // Work that ended because the person stops it is no failure: the stop goes on until they answered or it is gone.
+  const stopping = progress.kind === 'acquiring' && progress.stopping === true;
+  const failed = progress.kind === 'failed' || !stopping && (operation?.state === 'failed' || operation?.state === 'cancelled');
   const failureMessage = operation?.error && (progress.kind !== 'failed' || progress.code === operation.error.errorCode)
     ? describeCreationOperationFailure(machineName, operation)
     : progress.kind === 'failed'
@@ -134,7 +136,7 @@ export function describeManagedCreationProgress(
         (observedStatus && observedStatus.tone !== 'active')
       ? 'neutral'
       : 'active';
-  return { setup, operation, observedStatus, failed, failureMessage, label, tone, steps, operationStage };
+  return { setup, operation, observedStatus, failed, stopping, failureMessage, label, tone, steps, operationStage };
 }
 
 /** Each creation stage's title (lab machine-pick-1204: "Create machine · Install Happier · Copying project files · Set up · Ready"). */
@@ -233,12 +235,14 @@ export function presentManagedCreationRun(
   return {
     title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
+      : described.stopping ? t('managedMachines.creation.stopping')
       : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
     failure: described.failed && cause ? { cause, ...(code && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: code } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
+      : described.stopping ? t('managedMachines.creation.stopping')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
       : t('managedMachines.creation.starting', { name: machineName }),
   };

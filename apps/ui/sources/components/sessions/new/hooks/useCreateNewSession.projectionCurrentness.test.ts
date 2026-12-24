@@ -1705,11 +1705,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
             // Declining the Delete review keeps the failed draft and its machine: nothing is replaced or removed.
             vi.mocked(Modal.confirm).mockClear();
-            vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+            const answer = createDeferred<boolean>();
+            vi.mocked(Modal.confirm).mockReturnValueOnce(answer.promise);
             const declined = vi.fn();
             let releasing: Promise<void> | undefined;
             await act(async () => { releasing = hook.getCurrent().releaseFailedCreationThen(declined); });
             await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            // Behind the question the card no longer offers the failed try's Retry.
+            expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', stopping: true, managedId: 'replace-paid' });
+            answer.resolve(false);
             await act(async () => { await releasing; });
             expect(declined).not.toHaveBeenCalled();
             expect(deletes()).toEqual([]);
