@@ -1,4 +1,6 @@
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   buildProviderAccountUsageRecordId,
@@ -8,9 +10,10 @@ import {
   type QualifiedConnectedAccountServiceRef,
   type QualifiedConnectedServiceUsageSourceV4,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import {
   readQualifiedProviderAccountUsageRecordV4,
   resolveQualifiedProviderAccountUsageSourceV4,
@@ -326,17 +329,19 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
         currentPeriodEndAtMs: 1_800_000_000_000,
       },
     };
-    const encryption = {
-      type: 'dataKey' as const,
-      publicKey: new Uint8Array(32).fill(8),
-      machineKey: new Uint8Array(32).fill(7),
-    };
+    // After a replacement Home names the new content root and serves the earlier key only as signed history.
+    const scope = { homeId: 'srv_usage_hydration', accountId: 'usage-hydration-account' };
+    const replaced = rotation === 'after' ? await createTwiceReplacedRecoveryAccount(scope) : null;
+    const home = replaced ? await startReplacedRecoveryHome({ ...scope, account: replaced }) : null;
+    if (home) onTestFinished(() => home.close());
+    const machineKey = replaced?.legacyContentKey ?? new Uint8Array(32).fill(7);
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
     const rotated = rotation === 'root_only';
     const contentRoot = new Uint8Array(32).fill(19);
-    const credentials = { token: 'token', encryption: rotation === 'before' ? encryption : rotated
-      ? { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(10) }
-      : { type: 'legacy' as const, secret: new Uint8Array(32).fill(9), recoveryLocator: new Uint8Array(32).fill(10),
-          legacyContentKey: encryption.machineKey } };
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.sig`;
+    const credentials = { token, encryption: replaced
+      ? { type: 'legacy' as const, secret: replaced.current, recoveryLocator: replaced.locator, legacyContentKey: machineKey }
+      : rotated ? { type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(10) } : encryption };
     const selected = rotated ? createSnapshot() : snapshot;
     const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const sealed = rotated ? { ciphertext: sealAccountScopedBlobCiphertext({ kind: 'provider_account_usage_snapshot',
@@ -355,9 +360,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
       return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 2, signingKeyFingerprint: null, settingsVersion: 1,
         contentKeyFingerprint: fingerprint, rotatedContentKeyFingerprint: fingerprint, accountScopedWriteV2At: 1 } };
-    } : createAccountEncryptionCurrentnessRequestFixture(credentials);
+    } : replaced ? async () => ({ status: 200, data: replaced.currentness })
+      : createAccountEncryptionCurrentnessRequestFixture(credentials);
 
-    const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
+    const hydrate = () => hydrateProviderAccountUsageStoreFromCurrentSources({
       sources: [v4HydrationSource()],
       resolveRecordIdForSource: async (source) => ({
         source,
@@ -382,7 +388,9 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
       store,
       nowMs: snapshot.fetchedAtMs + 1,
     });
+    const result = home ? await runWithServerHttpBaseUrl(home.origin, hydrate) : await hydrate();
 
+    expect(home?.state.historyReads ?? 0).toBe(home ? 1 : 0);
     expect(result.hydratedRecordIds).toEqual([snapshot.recordId]);
     expect(store.resolveBySource(localGroupSource)?.recordId).toBe(snapshot.recordId);
     expect(store.resolveBySource(localGroupSource)?.subscription).toEqual(selected.subscription);
