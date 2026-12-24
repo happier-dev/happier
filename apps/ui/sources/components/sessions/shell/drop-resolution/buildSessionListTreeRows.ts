@@ -355,7 +355,8 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
                 depth: depth + 1,
                 workspace: folderWorkspace,
                 serverId,
-                destinationKind: root.destinationKind === 'project' ? 'project' : 'section',
+                ...(root.destinationKind === 'project'
+                    ? { destinationKind: 'project' as const, projectKey: root.projectKey } : { destinationKind: 'section' as const }),
             };
             folderContainersByDepth.length = depth;
             folderContainersByDepth.push(sectionContainer);

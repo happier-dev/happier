@@ -19,7 +19,7 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Sc
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 import { type AxiosResponse } from 'axios';
 import { createHash, randomUUID } from 'node:crypto';
-import { executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { decidesSessionSectionProjectV1, executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
 import { readSessionPresentationContent } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -2177,8 +2177,13 @@ export function createAccountServerActionDeps(input: Readonly<{
           readWorkspaceRefs: async () => {
             const authorization = actionContext.externalActionExecutionAuthorization;
             if (authorization) {
-              if (actionId !== 'session.folders.reorder') return [];
-              const homeId = authorization.binding.serverIdentityId;
+              const { binding } = authorization;
+              // A key for named targets, or a custodian's Machine, may not list the requester's checkouts: stamps alone then decide.
+              const listsOwnCheckouts = authorization.requesterAccountProjection && binding.custodianAccountId === binding.accountId
+                && ('authentication' in binding || binding.grant.targets === null);
+              if (!decidesSessionSectionProjectV1(actionId)
+                || actionId !== 'session.folders.reorder' && !listsOwnCheckouts) return [];
+              const homeId = binding.serverIdentityId;
               const observation = await readProjectAccountRowsObservation({
                 authorization, effectActionId: actionId, serverId: homeId, signal,
                 selection: { kinds: ['workspace-ref'], serverId: homeId },

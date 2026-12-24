@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { createSessionFolderWorkspaceIdentityV1, readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -11,6 +11,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { buildProjectGroupDisplayIndex, readSessionListProjectDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { SessionOrganizationProjection } from '@/sync/domains/session/organization/types';
+import { resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { buildSessionOrganizationListViewState, type SessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
@@ -80,16 +82,19 @@ export function useSessionOrganizationEditors({ target, sourceLabel, projection,
     const currentSectionTitle = currentFolderId ? sectionLabels.get(currentFolderId) ?? t('common.unavailable') : null;
     const moveToFolder = React.useCallback(async () => {
         if (!foldersEnabled) return;
-        const project = readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
-            metadata: readSessionOwnerMetadataView(target.session) });
         const state = getStorage().getState();
         const rows = readCurrentProjectAccountRows(state);
-        const refs = readProjectAccountWorkspaceRefs(state);
-        const projectTitle = project.projectKey && rows && refs && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId)
+        const refs = rows && areServerProfileIdentifiersEquivalent(rows.scope.serverId, serverId) ? readProjectAccountWorkspaceRefs(state) : undefined;
+        const facts = readSessionFolderProjectFactsV1({ serverId, projectKey: target.session.projectKey,
+            metadata: readSessionOwnerMetadataView(target.session) });
+        // The Session keeps its checkout's own Project; the Account's checkouts say which Project that is now.
+        const project = { ...facts, projectKey: facts.projectKey && refs
+            ? createSessionFolderWorkspaceIdentityV1(refs, workspaceRefResolutionContextV1())(serverId, facts.projectKey).projectKey : facts.projectKey };
+        const projectTitle = project.projectKey && rows && refs
             ? readSessionListProjectDisplay({ projectKey: project.projectKey }, buildProjectGroupDisplayIndex(refs, rows.organizations))?.title
             : null;
         const selected = await openSessionFolderSelection({
-            sourceLabel, serverId, sections: listView.sections,
+            sourceLabel, serverId, sections: resolveSessionSectionProjects(listView.sections, refs),
             project, projectTitle,
             value: currentFolderId ? { serverId, sectionId: currentFolderId } : null,
             onCreate: () => createSessionFolderWithPrompt(async (name) => {

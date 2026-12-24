@@ -1396,7 +1396,8 @@ export async function executeSpawnSessionRequest(
                 const folderRefusal = birthFolderId ? await admitBirthFolderPlacement({
                     credentials: params.credentials, folderId: birthFolderId, machineId: projectLookupMachineId,
                     directory, directoryKind: prepared.directoryKind === 'managed' ? 'managed' : 'path',
-                    readProjectAssociation: async () => await launchProject?.readAssociation(directory), signal: params.signal,
+                    readProjectAssociation: async () => await launchProject?.readAssociation(directory),
+                    readWorkspaceRefs: async () => await launchProject?.readWorkspaceRefs(directory), signal: params.signal,
                 }) : null;
                 if (folderRefusal) {
                     // The same no-effect refusal the Home returns for a Folder it will not accept.

@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { admitSessionFolderPlacementV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { captureSessionOrganizationDisplayHost } from '@/api/sessionOrganizationDisplayHost';
 import { configuration } from '@/configuration';
@@ -20,6 +21,7 @@ export async function admitBirthFolderPlacement(input: Readonly<{
   directory: string;
   directoryKind: 'path' | 'managed';
   readProjectAssociation: () => Promise<SessionProjectKeyResolution | undefined>;
+  readWorkspaceRefs: () => Promise<readonly WorkspaceRefV1[] | undefined>;
   signal?: AbortSignal;
 }>): ReturnType<typeof admitSessionFolderPlacementV1> {
   const { credentials, signal, directoryKind } = input;
@@ -44,5 +46,5 @@ export async function admitBirthFolderPlacement(input: Readonly<{
       metadata: { machineId: input.machineId, path,
         ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) },
     })];
-  });
+  }, directoryKind === 'managed' ? {} : { readWorkspaceRefs: async () => await input.readWorkspaceRefs() ?? [] });
 }

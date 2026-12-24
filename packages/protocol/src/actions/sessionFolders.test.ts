@@ -90,6 +90,36 @@ describe('Session section Actions', () => {
     expect(setAssignments).not.toHaveBeenCalled();
   });
 
+  it('files a Session of a checkout that joined the Project after the Session began, and still refuses another Project', async () => {
+    const workspaceRefs = [['checkout-a', '/repo/a', 'checkout-a'], ['checkout-b', '/repo/b', 'checkout-a'], ['checkout-c', '/repo/c', 'checkout-c']]
+      .map(([id, rootPath, projectKey]) => ({ id: id!, serverId: 'home', machineId: 'machine', rootPath: rootPath!, projectKey: projectKey!, createdAtMs: 1 }));
+    const folder = (folderId: string, workspace: unknown): SessionSectionFolderV1 => {
+      const value = { name: folderId, workspace };
+      return { folderId, folderKey: folderId, parentFolderId: null, parentFolderKey: null, sortKey: null,
+        display: { t: 'plain', v: value }, displayState: { status: 'available', value }, archivedAt: null, createdAt: 1, updatedAt: 1 };
+    };
+    const folders = [folder('by-project', { t: 'workspaceRef', serverId: 'home', workspaceRefId: 'checkout-a' }),
+      folder('by-checkout', { t: 'workspaceScope', serverId: 'home', machineId: 'machine', rootPath: '/repo/a' })];
+    const stamp = (projectKey: string) => ({ serverId: 'home', projectKey: { serverId: 'home', projectKey } });
+    const readWorkspaceRefs = vi.fn(async () => workspaceRefs);
+    const port: SessionSectionActionPortV1 = {
+      assertCurrent: () => {}, allocateFolderId: () => 'unused', readSnapshot: async () => ({ folders, folderAssignments: [] }),
+      readWorkspaceRefs,
+      readSessionProjects: async () => new Map([['own', stamp('checkout-a')], ['joined', stamp('checkout-b')], ['foreign', stamp('checkout-c')]]),
+      upsertFolder: async () => { throw new Error('unexpected_definition_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async (sessionIds, folderId) => ({
+        results: sessionIds.map(sessionId => ({ sessionId, ok: true as const, result: { sessionId, folderId } })) }),
+    };
+    const file = (folderId: string, ...sessionIds: string[]) =>
+      executeSessionSectionActionV1('session.folder.set', { sessionIds, folderId }, port);
+    expect(await file('by-project', 'own')).toMatchObject({ results: [{ ok: true }] });
+    expect(readWorkspaceRefs).not.toHaveBeenCalled();
+    expect.soft(await file('by-project', 'own', 'joined')).toMatchObject({ results: [{ ok: true }, { ok: true }] });
+    expect.soft(await file('by-checkout', 'joined')).toMatchObject({ results: [{ ok: true }] });
+    expect(await file('by-project', 'joined', 'foreign')).toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
+  });
+
   it('creates a child under its stored parent and projects its parent id', async () => {
     const parent: SessionSectionFolderV1 = {
       folderId: 'parent', folderKey: 'stored-parent-key', parentFolderId: null, parentFolderKey: null,

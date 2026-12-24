@@ -597,7 +597,7 @@ describe('resolveSessionListInstruction', () => {
         expect(result.sessionListBlockReason).toBe('folder_project_mismatch');
     });
 
-    it('honors a retained checkout-scoped folder inside a shared Project group', () => {
+    it('takes a Session from another checkout into a folder shown under the same Project', () => {
         const projectKey = { serverId: 'server-a', projectKey: 'shared-project' };
         const target = treeRowId.folder('server-a', 'checkout-a');
         const tree = buildSessionListTreeRows({
@@ -618,8 +618,7 @@ describe('resolveSessionListInstruction', () => {
             source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'checkout-b') }),
             pointer: pointer(60), foldersFeatureEnabled: true });
 
-        expect(result.instruction.kind).toBe('blocked');
-        expect(result.sessionListBlockReason).toBe('folder_project_mismatch');
+        expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: target });
     });
 
     it('resolves a session drop into a sibling folder as a nest instruction', () => {

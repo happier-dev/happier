@@ -8,6 +8,7 @@ import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1 } from '@
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import { resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { buildSessionOrganizationTagLabelById } from '@/sync/domains/session/organization/tagLabels';
 import { type SectionAddress, type SessionSection } from '@/sync/domains/session/organization';
@@ -128,7 +129,7 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
             ? projectRows.sessionProjectKeyResolver?.(metadata, serverId)
                 ?? resolveSessionProjectKeyV1(metadata, serverId, projectRows.workspaceRefs, workspaceRefResolutionContextV1())
             : null;
-        return projectSessionFolderSelectionTargets(sections, serverId, {
+        return projectSessionFolderSelectionTargets(resolveSessionSectionProjects(sections, projectRows?.workspaceRefs), serverId, {
             projectKey: project?.kind === 'resolved' ? project.projectKey : null,
             workspaceId: project?.kind === 'resolved' ? project.ref?.id : null,
             workspace: normalizeSessionFolderWorkspaceRef(params.directoryKind === 'managed'

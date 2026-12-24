@@ -204,7 +204,7 @@ import { readDaemonTerminalPtyConfig } from '../../../../../../cli/src/terminal/
 import { prepareWorkspaceSyncBetween } from '../../../../../../cli/src/workspaces/sync/workspaceSyncPreparation';
 import { createWorkspaceSyncHandoffAdapter } from '../../../../../../cli/src/workspaces/sync/workspaceSyncHandoffAdapter';
 import { readProjectAccountRows } from '../../../../../../cli/src/workspaces/projectAccountRows';
-import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext, type RequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareApiTokenDeploymentAccountProjection, prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext, type RequesterAccountActionContext } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '../../../../../../cli/src/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '../../../../../../cli/src/rpc/handlers/registerActionSpecRpcHandlers';
 import { registerSessionLifecycleRpcHandlers } from '../../../../../../cli/src/rpc/handlers/sessionLifecycle';
@@ -8829,6 +8829,90 @@ describe("external Action execution authorization", () => {
                 expect(await db.sessionOrganizationFolder.count({ where: { accountId: fixture.account.id } })).toBe(beforeCancel);
                 expect(await execute('session.folders.delete', { folderId: section.folderId }))
                     .toMatchObject({ ok: true, result: { folderId: section.folderId, removed: true } });
+            });
+        } finally { restoreHttp(); await app.close(); }
+    });
+
+    it('files a Session and moves a folder by the Project their checkouts belong to now, on a signed request', async () => {
+        const fixture = await createFixture({ qualifiedPat: true });
+        const accountId = fixture.account.id;
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const targeted = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, 'One computer'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [fixture.machine.id] } } });
+        const homeId = await getOrCreateServerIdentityId();
+        const checkouts = [['shop', '/work/shop', 'shop'], ['shop-copy', '/work/shop-copy', 'shop'], ['other', '/work/other', 'other']] as const;
+        // The Session began before its checkout joined the shop Project, so it keeps that checkout's own stamp.
+        const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: false, projectKey: 'shop-copy', projectKeyNone: false } });
+        const projectRowReads: unknown[] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerSessionOrganizationRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+            routes.addHook('preValidation', async request => {
+                if (request.url === '/v1/account/project-rows/list') projectRowReads.push(request.body);
+            });
+        });
+        const serverHttpBaseUrl = 'https://folder-project.test';
+        const plainRow = (key: unknown, value: unknown) => ({ key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value } } });
+        const seeded = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate', headers: { authorization: `Bearer ${token}` },
+            payload: ProjectAccountRowMutationRequestV1Schema.parse({ expectedRefs: [], topologyChange: true, mutations: [
+                ...checkouts.map(([id, rootPath, projectKey], index) => plainRow({ kind: 'workspace-ref', serverId: homeId, id },
+                    { id, serverId: homeId, machineId: fixture.machine.id, rootPath, projectKey, createdAtMs: index + 1 })),
+                plainRow({ kind: 'relationship-graph' }, { relationships: [] }),
+            ] }) });
+        expect(seeded.json(), seeded.body).toMatchObject({ status: 'updated' });
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+        try {
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const params = { token, credentials: { token, encryption: null } as const, sessionId: '', mode: 'plain' as const, ctx: null,
+                    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                    externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    externalActionMachineInstallationId: fixture.machine.installationId! };
+                const executor = createActionExecutor({ ...createCliActionDeps(params), ...createAccountServerActionDeps(params) });
+                const execute = async (actionId: SessionSectionActionIdV1, input: unknown, pat = fixture.pat.token) => {
+                    const root = await mint(app, fixture, actionId, { ...fixture.envelope, requestId: crypto.randomUUID(), input }, pat);
+                    // The daemon projects the key's own Account this way before it runs any Action.
+                    const http = await projectExternalActionRequesterHttpAuthorization({ authorization: root, serverId: homeId, serverIdentityId: homeId,
+                        serverHttpBaseUrl, target: root.binding.target, installationId: fixture.machine.installationId!,
+                        privateKey: fixture.keyPair.secretKey, isCurrent: async () => true });
+                    if (!http) throw new Error('Expected the signed HTTP projection');
+                    const authorization = Object.defineProperties({ ...http }, Object.getOwnPropertyDescriptors(http));
+                    const account = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true });
+                    if (!account) throw new Error('Expected the requester Account');
+                    try {
+                        return await executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation',
+                            serverId: homeId, runtimeAccountId: accountId, actionRequestId: root.binding.requestId,
+                            externalActionExecutionAuthorization: authorization, externalActionTarget: root.binding.target });
+                    } finally { account.dispose(); }
+                };
+                const createFolder = async (name: string, project: unknown) => {
+                    const created = await execute('session.folders.create', { name, project });
+                    if (!created.ok || !created.result || typeof created.result !== 'object' || !('folder' in created.result)) {
+                        throw new Error(JSON.stringify(created));
+                    }
+                    return SessionFolderActionProjectionV1Schema.parse(created.result.folder).folderId;
+                };
+                const shop = await createFolder('Launch', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop' });
+                const copy = await createFolder('Fixes', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'shop-copy' });
+                const other = await createFolder('Other', { t: 'workspaceRef', serverId: homeId, workspaceRefId: 'other' });
+                const file = (folderId: string, pat = fixture.pat.token) => execute('session.folder.set', { sessionIds: [session.id], folderId }, pat);
+
+                projectRowReads.length = 0;
+                expect(await file(copy)).toMatchObject({ ok: true, result: { results: [{ sessionId: session.id, ok: true, folderId: copy }] } });
+                expect(projectRowReads).toEqual([]);
+                expect.soft(await file(shop)).toMatchObject({ ok: true, result: { results: [{ sessionId: session.id, ok: true, folderId: shop }] } });
+                expect(await file(other)).toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
+                expect.soft(await execute('session.folders.update', { folderId: copy, parentId: shop }))
+                    .toMatchObject({ ok: true, result: { folder: { folderId: copy, parentId: shop } } });
+                expect(await execute('session.folders.update', { folderId: shop, parentId: other }))
+                    .toMatchObject({ ok: false, errorCode: 'folder_project_mismatch' });
+                for (const body of projectRowReads) expect(body).toEqual({ kinds: ['workspace-ref'], serverId: homeId });
+
+                // A key for one computer never lists the Account's checkouts: it keeps deciding by the stamps alone.
+                projectRowReads.length = 0;
+                expect(await file(shop, targeted.token)).toMatchObject({ ok: false });
+                expect(projectRowReads).toEqual([]);
             });
         } finally { restoreHttp(); await app.close(); }
     });

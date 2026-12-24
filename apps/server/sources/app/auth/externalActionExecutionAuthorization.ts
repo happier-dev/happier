@@ -328,7 +328,7 @@ import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/
 import { isSessionFollowActionIdV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { isSessionFollowActionHttpRequestV1, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { SessionOrganizationPinSetInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
-import { isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
+import { decidesSessionSectionProjectV1, isSessionSectionActionIdV1, isSessionSectionArchiveEffectV1, isSessionStopChildV1,
     readSessionSectionActionHttpPurposeV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { SessionArchiveHttpBodyV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { isSessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
@@ -6767,7 +6767,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             || isSessionOrganizationTagDisplayActionIdV1(verified.effectActionId))
         && proof.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && isAccountEncryptionCurrentnessHttpRead(proof)) {
         // The display codec reads the admitted requester's Account mode and write floor.
-    } else if (verified.binding.actionId === 'session.folders.reorder' && verified.effectActionId === verified.binding.actionId
+    } else if (decidesSessionSectionProjectV1(verified.binding.actionId) && verified.effectActionId === verified.binding.actionId
         && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
         // Resolve retained checkout tuples inside the requester's encrypted workspace refs.
         const { binding } = verified;

@@ -10805,7 +10805,8 @@ each folder's `folderId`, `parentId` and effective `project`. Create takes
 move the folder and its descendants. Reorder operates among siblings. A root
 without a Project is a Section and can hold Sessions from different Projects
 and Machines. A Project folder refuses a Session from another Project with
-`folder_project_mismatch`. The generated Action reference owns the exact schemas.
+`folder_project_mismatch`. The folder belongs to the Project, not to the checkout
+it was made in: a checkout that joined the Project later counts too. The generated Action reference owns the exact schemas.
 
 Names and icons remain private display content. The host seals `{name,icon}` for
 the persisted Account encryption mode and opens it for authorized reads. Retained

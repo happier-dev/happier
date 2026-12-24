@@ -14,7 +14,8 @@ import { listSessionListEntityDropDestinations, readSessionListFolderAssignmentD
     readSessionListSpaceMembershipDestination, resolveSessionListSpaceMembershipDrop, resolveSessionListEntityDrop } from './resolveSessionListEntityDrop';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders';
-import { buildSessionSectionGroupKey } from '@/sync/domains/session/organization/sections';
+import { buildSessionSectionGroupKey, resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectSessionListIndexForLayout } from '@/sync/domains/session/listing/sessionListLayout';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
 import { resolvePutUnderEligibility } from '@/components/sessions/work/putUnderCandidates';
@@ -304,7 +305,7 @@ describe('Account section destinations', () => {
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
     });
 
-    it('preserves the Project folder refusal for a staged tree move and a folder picker selection', () => {
+    it('files into every folder shown under a Project, and into no other Project, by dragging and from the menu', () => {
         const scope = { serverId: 'server-a', accountId: 'account' };
         const projectKey = { serverId: scope.serverId, projectKey: 'accepted-project' };
         const folderId = 'retained-checkout';
@@ -317,14 +318,40 @@ describe('Account section destinations', () => {
                 { ...sessionItem(sessionId, projectGroupKey, null, 0), projectKey, workspace: otherProject.workspace }],
             sessionSections: [{ address: { serverId: scope.serverId, sectionId: folderId }, project: workspaceA,
                 display: { status: 'available', value: { name: 'Retained checkout', icon: null } }, sortKey: null }] });
+        // The folder was made in a checkout that belongs to the Project now.
+        const checkout: WorkspaceRefV1 = { id: 'checkout', serverId: scope.serverId, machineId: 'machine-a', rootPath: '/repo/a',
+            projectKey: 'accepted-project', createdAtMs: 1 };
+        const inProject = { ...context, sessionSections: resolveSessionSectionProjects(context.sessionSections ?? [], [checkout]) };
+        const elsewhere = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: context.latestItems.map(candidate => candidate.type === 'session'
+                ? { ...candidate, projectKey: { ...projectKey, projectKey: 'other-project' }, groupKey: 'other-project' } : candidate),
+            sessionSections: inProject.sessionSections }).context;
         const preview = () => ({ verb: 'Move', target: 'Retained checkout' });
         const reason = (code: string) => ({ code, message: code });
+        const intent = { ...sectionIntent(sessionId), targetRowId, containerId: targetRowId, parentRowId: targetRowId };
+        const filed = { status: 'allowed', effect: { actionId: 'session.folder.set', input: { sessionIds: [sessionId], folderId } } };
         const refusal = { status: 'refused', reason: { code: 'folder_project_mismatch' } };
 
-        expect(resolveSessionListEntityDrop({ item, context, preview, reason, intent: {
-            ...sectionIntent(sessionId), targetRowId, containerId: targetRowId, parentRowId: targetRowId,
-        } })).toMatchObject(refusal);
-        expect(resolveSessionListFolderAssignmentDrop({ item, folderId, context, preview, reason })).toMatchObject(refusal);
+        expect.soft(resolveSessionListEntityDrop({ item, context: inProject, preview, reason, intent })).toMatchObject(filed);
+        expect.soft(resolveSessionListFolderAssignmentDrop({ item, folderId, context: inProject, preview, reason })).toMatchObject(filed);
+        expect(resolveSessionListEntityDrop({ item, context: elsewhere, preview, reason, intent })).toMatchObject(refusal);
+        expect(resolveSessionListFolderAssignmentDrop({ item, folderId, context: elsewhere, preview, reason })).toMatchObject(refusal);
+    });
+
+    it('moves a folder made in a joined checkout under another folder of the same Project', () => {
+        const scope = { serverId: 'server-a', accountId: 'account' };
+        const projectKey = { serverId: scope.serverId, projectKey: 'accepted-project' };
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true, latestItems: [
+            { ...projectHeader(), projectKey },
+            folderHeader('own', folderAGroupKey, 0),
+            { ...folderHeader('joined', folderBGroupKey, 0), folderWorkspace: { t: 'workspaceRef', serverId: scope.serverId, workspaceRefId: 'checkout' } },
+        ] });
+        const targetRowId = treeRowId.folder(scope.serverId, 'own');
+        expect(resolveSessionListEntityDrop({ item: { kind: 'session-folder', scope, folderId: 'joined' }, context,
+            preview: () => ({ verb: 'Move', target: 'own' }), reason: code => ({ code, message: code }),
+            intent: { ...sectionIntent(), sourceRowId: treeRowId.folder(scope.serverId, 'joined'), sourceKind: 'container',
+                targetRowId, containerId: targetRowId, parentRowId: targetRowId } }))
+            .toMatchObject({ status: 'allowed', effect: { actionId: 'session.folders.update', input: { folderId: 'joined', parentId: 'own' } } });
     });
 
     it('orders section records without writing a mixed session/folder order', async () => {

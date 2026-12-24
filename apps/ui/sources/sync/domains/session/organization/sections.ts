@@ -1,4 +1,5 @@
 import {
+    createSessionFolderWorkspaceIdentityV1,
     projectSessionOrganizationFolderTreeV1,
     sessionFolderProjectAcceptsSessionV1,
     compareSessionSectionOrderV1,
@@ -9,6 +10,9 @@ import {
     QualifiedSessionSectionV1Schema,
 } from '@happier-dev/protocol/sessions/organization/folders';
 
+import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+
+import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { buildSessionOrganizationServerKey, buildSessionOrganizationSessionKey } from './keys';
 import type { SessionOrganizationProjection } from './types';
 import type { SessionFolderWorkspaceRefV1 } from '../folders/types';
@@ -22,6 +26,8 @@ export type SessionSection = Readonly<{
     sortKey: string | null;
     parentId?: string | null;
     project?: SessionFolderWorkspaceRefV1 | null;
+    /** The Project `project` belongs to now, once the Account's checkouts are read (`resolveSessionSectionProjects`). */
+    projectKey?: QualifiedProjectKeyV1;
     projectLockedReason?: SessionOrganizationLockedReasonV1;
 }>;
 
@@ -131,6 +137,19 @@ export type SessionFolderPickerRow = Readonly<{
     projectAvailable: boolean;
 }>;
 
+/** A folder keeps the checkout it was made in; which Project that checkout belongs to can change. */
+export function resolveSessionSectionProjects(
+    sections: readonly SessionSection[],
+    workspaceRefs: readonly WorkspaceRefV1[] | undefined,
+): readonly SessionSection[] {
+    if (!workspaceRefs?.length || !sections.some(section => section.project)) return sections;
+    const identity = createSessionFolderWorkspaceIdentityV1(workspaceRefs, workspaceRefResolutionContextV1());
+    return sections.map(section => {
+        const projectKey = section.project ? identity(section.address.serverId, section.project).projectKey : undefined;
+        return projectKey ? { ...section, projectKey } : section;
+    });
+}
+
 /** Ordered filing destinations for one Home. A Project branch is offered only in that Project. */
 export function projectSessionFolderPickerRows(
     sections: readonly SessionSection[],
@@ -141,7 +160,7 @@ export function projectSessionFolderPickerRows(
     const folders = sections.flatMap(section => {
         if (section.address.serverId !== serverId || (!options.includeLocked && section.projectLockedReason)) return [];
         const workspace = section.project ?? null;
-        const projectAvailable = options.includeAllProjects || sessionFolderProjectAcceptsSessionV1(workspace, project);
+        const projectAvailable = options.includeAllProjects || sessionFolderProjectAcceptsSessionV1(workspace, project, section.projectKey);
         if (!projectAvailable && !options.includeUnavailableProjects) return [];
         return [{ section, projectAvailable, id: section.address.sectionId, name: resolveSessionSectionDisplayTitle(section.display),
             parentId: section.parentId ?? null, workspace, sortKey: section.sortKey ?? undefined }];

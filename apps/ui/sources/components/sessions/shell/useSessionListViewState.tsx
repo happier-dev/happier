@@ -176,7 +176,7 @@ import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
-import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership } from '@/sync/domains/session/organization/sections';
+import { buildSessionSectionGroupKey, projectSessionFolderSubtreeMembership, resolveSessionSectionProjects } from '@/sync/domains/session/organization/sections';
 import { isSessionListQueryHomeCoverageComplete } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
 import {
@@ -734,6 +734,8 @@ export function useSessionListViewStateFromPaneState(
     const attentionStanding = useSessionAttentionStandingInputs(
         organizationListViewState.attentionStandingOverridesBySessionKey,
     );
+    const sessionSections = React.useMemo(() => resolveSessionSectionProjects(organizationListViewState.sections, sessionListPaneState.workspaceRefs),
+        [organizationListViewState.sections, sessionListPaneState.workspaceRefs]);
     const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1 as string[];
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1 as Record<string, string[]>;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1 as Record<string, string[]>;
@@ -1479,7 +1481,7 @@ export function useSessionListViewStateFromPaneState(
         ]),
         folderActionsEnabled: Boolean(folderActionsEnabled),
         isFolderActionsEnabledForServerId,
-        sessionSections: organizationListViewState.sections,
+        sessionSections,
         workspaceRefs: sessionListPaneState.workspaceRefs,
         spaceMembershipSourceSpaceId: filterController.activeSpace?.id,
         spaceMembershipTargets: filterController.spacesEnabled && filterController.spaceSettingsScope
@@ -1851,7 +1853,7 @@ export function useSessionListViewStateFromPaneState(
         const folder = folderId ? sources.sections.find(candidate => candidate.address.serverId === serverId
             && candidate.address.sectionId === folderId) : null;
         const runtime = rowInteractions.entityDragDrop.runtime;
-        const projectKey = readSessionListItemProjectKey(item);
+        const projectKey = readSessionListItemProjectKey(item) ?? folder?.projectKey;
         const folderWorkspace = folder?.project ?? null;
         await openMoveSheet({
             sourceLabel: resolveSessionTitleForTreeRow(sourceRowId) ?? sourceLabel,
@@ -2142,7 +2144,7 @@ export function useSessionListViewStateFromPaneState(
         projectHeaderViewModelByGroupKey,
         projectDisplayByKey,
     } = renderModels.projectHeaderViewModelState;
-    sectionMoveSourcesRef.current = { sections: organizationListViewState.sections, projectDisplayByKey };
+    sectionMoveSourcesRef.current = { sections: sessionSections, projectDisplayByKey };
     const handleRequestBulkMoveToFolder = React.useCallback(async (targets: readonly SessionBulkActionTarget[]) => {
         if (!folderActionsEnabled || targets.length === 0) return null;
         const firstMovableItem = targets
@@ -2170,7 +2172,7 @@ export function useSessionListViewStateFromPaneState(
         const selected = await openSessionFolderSelection({
             sourceLabel: t('sessionsList.selectionMoveSheetSourceLabel', { count: targets.length }),
             sourceLabelKind: 'selection',
-            serverId: destinationServerId, sections: organizationListViewState.sections,
+            serverId: destinationServerId, sections: sessionSections,
             value: null, currentSectionIds: currentFolderIds,
             ...(shared ? {
                 projectTitle: readSessionListProjectDisplay(shared, projectDisplayByKey)?.title ?? null,
@@ -2202,7 +2204,7 @@ export function useSessionListViewStateFromPaneState(
             },
         };
     }, [folderActionsEnabled, getAvailableOrganizationMutationScope, isFolderActionsEnabledForServerId,
-        organizationListViewState.sections, projectDisplayByKey, requestNewSection, sessionListItemBySelectionKey]);
+        sessionSections, projectDisplayByKey, requestNewSection, sessionListItemBySelectionKey]);
 
     useSessionListWorkspaceLabelMigration({
         workspaceLabels: normalizedShellState.workspaceLabels,

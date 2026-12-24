@@ -108,10 +108,12 @@ export function resolveSessionListContainerMove(
     }
     if (container.destinationKind === 'pinned') return source.rootId === container.rootId ? 'allowed' : mismatch;
     if (container.destinationKind === 'project') {
+        // A folder stays inside the Project it is listed in, whichever of that Project's checkouts it was made in.
+        if (isFolder && source.rootId === container.rootId) return 'allowed';
         const workspace = source.item.type === 'session' ? source.item.workspace : source.workspace;
         if (sessionFolderProjectAcceptsSessionV1(container.workspace, {
             projectKey: readSessionListItemProjectKey(source.item), workspace,
-        }, container.folderId === null ? container.projectKey : null)) return 'allowed';
+        }, container.projectKey)) return 'allowed';
         return isFolder ? 'folder_scope_mismatch' : 'folder_project_mismatch';
     }
     return source.rootId === container.rootId

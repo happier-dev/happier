@@ -47,6 +47,7 @@ export function useSessionFolderProjectDisplay(serverId: string | null, enabled:
 
 function readProjectGroup(
     workspace: NonNullable<SessionFolderPickerRow['section']['project']>,
+    admitted: SessionFolderPickerRow['section']['projectKey'],
     serverId: string,
     key: string,
     projects?: ProjectDisplay,
@@ -59,9 +60,9 @@ function readProjectGroup(
     const scoped = workspace.t === 'workspaceScope'
         ? projects?.resolveProject({ machineId: workspace.machineId, path: workspace.rootPath }, serverId)
         : undefined;
-    const projectKey = ref ? projectWorkspaceRefV1(ref)
+    const projectKey = admitted ?? (ref ? projectWorkspaceRefV1(ref)
         : scoped?.kind === 'resolved' ? scoped.projectKey
-            : workspace.t === 'workspaceRef' ? { serverId, projectKey: workspace.workspaceRefId } : null;
+            : workspace.t === 'workspaceRef' ? { serverId, projectKey: workspace.workspaceRefId } : null);
     const admittedTitle = projectKey && projects ? readSessionListProjectDisplay({ projectKey }, projects.byKey)?.title : null;
     const path = workspace.t === 'workspaceScope' ? workspace.rootPath : ref?.rootPath;
     return {
@@ -91,7 +92,7 @@ export function projectSessionFolderSelectionTargets(
         const key = buildSessionFolderWorkspaceRefKey({ ...workspace, serverId: home });
         let group = byWorkspace.get(key);
         if (!group) {
-            group = readProjectGroup(workspace, home, key, projects, row.projectAvailable ? projectTitle : undefined);
+            group = readProjectGroup(workspace, row.section.projectKey, home, key, projects, row.projectAvailable ? projectTitle : undefined);
             byWorkspace.set(key, group);
         }
         return { ...row, group };

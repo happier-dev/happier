@@ -121,6 +121,10 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
       }
       return result.association;
     },
+    /** The checkouts the association was decided from; no second read. */
+    async readWorkspaceRefs(directory: string) {
+      return (await read(directory)).observation?.snapshot.workspaceRefs;
+    },
     async readPlacement(directory: string, inspect = inspectWorkspaceLocationOutcome): Promise<SessionBirthProjectPlacement | undefined> {
       const { operationContext, credentials, signal, machineId } = input;
       const scope = credentials.requesterSessionCredentialScope;

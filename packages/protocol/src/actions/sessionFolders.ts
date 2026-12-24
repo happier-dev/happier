@@ -2,7 +2,7 @@ import { generateKeyBetween, generateNKeysBetween } from 'fractional-indexing';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { collectSessionOrganizationFolderSubtreeIds, readSessionOrganizationFolderProject, projectSessionOrganizationFolderTreeV1,
-  createSessionFolderSiblingIdentityV1,
+  createSessionFolderSiblingIdentityV1, createSessionFolderWorkspaceIdentityV1,
   projectSessionSectionV1, compareSessionSectionOrderV1, resolveSessionSectionCreatePlacementV1, sessionFolderProjectAcceptsSessionV1,
   SessionSectionV1Schema, SessionSectionDisplayV1Schema, type SessionSectionV1, type SessionFolderProjectFactsV1,
   type SessionFolderAssignment, type SessionOrganizationFolder, type SessionOrganizationOpenedDisplayStateV1 } from '../sessions/organization/folders.js';
@@ -177,20 +177,30 @@ function nextFolderSortKey(folders: readonly SessionSectionFolderV1[]): string {
 
 /**
  * The one Folder eligibility decision for filing existing Sessions and for a
- * Session's birth placement. Session facts are read only for a Project Folder.
+ * Session's birth placement. Session facts are read only for a Project Folder,
+ * and the Account's checkouts only when a stamp alone would refuse: a Session keeps
+ * the stamp of the checkout it began in after that checkout joins another Project.
  */
 export async function admitSessionFolderPlacementV1(
   folders: readonly SessionSectionFolderV1[],
   folderId: string,
   readSessions: () => Promise<readonly SessionFolderProjectFactsV1[] | ActionExecuteFailure>,
+  checkouts: Pick<SessionSectionActionPortV1, 'readWorkspaceRefs' | 'workspaceRefResolutionContext'>,
 ): Promise<ActionExecuteFailure | null> {
   const folder = projectSessionOrganizationFolderTreeV1(folders).get(folderId);
   if (!folder) return fail('folder_not_found');
   if (folder.projectLockedReason) return fail(folder.projectLockedReason);
-  if (!folder.project) return null;
+  const { project } = folder;
+  if (!project) return null;
   const sessions = await readSessions();
   if ('ok' in sessions) return sessions;
-  return sessions.every(session => sessionFolderProjectAcceptsSessionV1(folder.project, session)) ? null : fail('folder_project_mismatch');
+  const unmatched = sessions.filter(session => !sessionFolderProjectAcceptsSessionV1(project, session));
+  if (!unmatched.length) return null;
+  const identity = createSessionFolderWorkspaceIdentityV1(await checkouts.readWorkspaceRefs?.(), checkouts.workspaceRefResolutionContext);
+  return unmatched.every(({ serverId = null, projectKey, workspace }) => {
+    const scope = projectKey ?? workspace;
+    return scope && identity(serverId, scope).key === identity(serverId, project).key;
+  }) ? null : fail('folder_project_mismatch');
 }
 
 /** One semantic owner for UI, CLI and plugin callers; physical DTO names stay at this seam. */
@@ -220,7 +230,7 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
         if (!port.readSessionProjects) return fail('unsupported_action');
         const projects = await port.readSessionProjects(sessionIds);
         return 'ok' in projects ? projects : sessionIds.map(sessionId => projects.get(sessionId) ?? {});
-      });
+      }, port);
       if (refusal) return refusal;
     }
     // This is the admitted snapshot's captured inverse, not a transactional rollback.

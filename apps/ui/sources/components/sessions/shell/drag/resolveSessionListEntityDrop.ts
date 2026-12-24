@@ -148,7 +148,7 @@ function admitSessionToFolder(source: SessionListSessionItem, serverId: string, 
     if (folder.display.status !== 'available') return { refusal: 'unavailable' };
     if (!sessionFolderProjectAcceptsSessionV1(folder.project ?? null, {
         projectKey: readSessionListItemProjectKey(source), workspace: source.workspace,
-    })) return { refusal: 'folder_project_mismatch' };
+    }, folder.projectKey)) return { refusal: 'folder_project_mismatch' };
     return { folderTitle: resolveSessionSectionDisplayTitle(folder.display) };
 }
 
