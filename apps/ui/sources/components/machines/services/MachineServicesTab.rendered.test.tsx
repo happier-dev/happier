@@ -1054,6 +1054,17 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(localServiceReads().length).toBeGreaterThan(0));
     });
 
+    it('offers no Open for a service a deploy started: its published port has no private preview', async () => {
+        // Live 2026-12-24: Open on a deployed container vanished when pressed, without opening anything.
+        const row = service('Web', { port: 32942, authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'environment-1' });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-restart')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('32942');
+        expect(screen.findHostByTestId('machine-service-open')).toBeNull();
+    });
+
     it('renders degraded rows without presenting an unknown generation as stopped or controllable', async () => {
         const rows = [service('Broken', { state: 'failed' }), service('Unanswered', { state: 'unknown', generation: null,
             unavailableReason: 'unavailable' })];

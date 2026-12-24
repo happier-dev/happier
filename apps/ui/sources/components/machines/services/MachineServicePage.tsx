@@ -223,7 +223,8 @@ function MachineServicePresent(props: Readonly<{
     state: t(`machineServices.state.${healthSince === undefined ? 'running' : service.state}`),
     since: formatWithCachedDateTimeFormatter(sinceMs, undefined, SINCE_FORMAT),
   });
-  const portOpen = useServicePortOpen(props.offline ? null : service.port ?? null);
+  // A deployed service has no private preview: it opens at the address its Environment page shows.
+  const portOpen = useServicePortOpen(props.offline || service.environmentId ? null : service.port ?? null);
   // A watched Compose project leads with adopting it (lab `services/adopt`); a Machine that isn't answering can't capture it.
   const adoptable = canAdoptMachineService(service);
   const adopt = adoptable && !props.offline;
