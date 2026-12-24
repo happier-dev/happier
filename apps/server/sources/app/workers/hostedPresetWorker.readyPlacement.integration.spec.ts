@@ -158,7 +158,7 @@ const hostedSandboxLaunch = {
 };
 
 async function createHostedPreset(
-    accountId: string, presetId: string, effect: 'stop' | 'delete' = 'stop',
+    accountId: string, presetId: string, effect: 'stop' | 'delete' | 'keep' = 'stop',
     controller?: Readonly<{ machineId: string; installationId: string }>,
 ) {
     const app = createAuthenticatedTestApp();
@@ -175,14 +175,15 @@ async function createHostedPreset(
                 owner: { kind: 'account', accountId },
                 ...(controller ? { controller } : {}),
                 contentEncryptionMode: 'plain',
-                retention: { kind: 'unused', afterMs: 60_000, effect },
+                retention: effect === 'keep' ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 60_000, effect },
                 wakeOnAcceptedMessage: true,
                 content: {
                     t: 'plain',
                     v: {
                         v: 1,
                         name: 'Hosted Ready Sandbox',
-                        launch: hostedSandboxLaunch,
+                        // Kept until deleted: at a provider that can turn a computer off.
+                        launch: effect === 'keep' ? { ...hostedSandboxLaunch, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' } } : hostedSandboxLaunch,
                     },
                 },
                 recipients: [],
@@ -2988,6 +2989,119 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         } finally {
             await worker.stop();
         }
+    });
+
+    /** An "Always on" Preset whose computer did one Run, is still on and was last heard from just now. */
+    async function seedUsedAlwaysOnComputer() {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createHostedPreset(account.id, presetId, 'keep');
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'Silent computer', enabled: true,
+            templateVersion: 2, templateCiphertext: buildWorkflowRecipe(presetId, 2) } });
+        const finishedAt = new Date();
+        const firstRun = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
+            state: 'failed', causeKind: 'manual', causeOccurredAt: finishedAt, scheduledAt: finishedAt, dueAt: finishedAt, finishedAt } });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId: account.id, requestId: firstRun.id, presetId }));
+        const { machine } = await admitHostedPresetSandbox({ job });
+        const { enrolledMachineId: machineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: machine.id,
+            nativeResource: { vmId: 'silent-vm' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+        const hear = (active: boolean) => db.machine.update({ where: { id: machineId }, data: { active, daemonStateVersion: 1, lastActiveAt: new Date(),
+            managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+        await hear(false);
+        // As the start that made it recorded it.
+        await db.managedMachine.update({ where: { id: machine.id }, data: { observation: { observedAt: Date.now(), availability: 'present', power: 'running' } } });
+        const admitRun = async () => {
+            const now = new Date();
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: automation.id,
+                cause: { kind: 'manual', invokedAt: now.getTime() }, manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now }));
+            if (admitted.kind !== 'admitted') throw new Error('Expected admitted Run');
+            return admitted.run.id;
+        };
+        const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, include: { assignments: true } });
+        return { presetId, managedId: machine.id, machineId, hear, admitRun, readRun };
+    }
+
+    function startWorkerForSilentComputer(failedStops = 0) {
+        const provisionSandbox = vi.fn(async () => ({ nativeResource: { vmId: 'second-vm' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+        const power: string[] = [];
+        const worker = startHostedPresetWorker({ redisEnabled: false, onError: vi.fn(), provisionSandbox, onReadyPlacement: async () => {},
+            stopHostedMachine: async ({ managedId }) => {
+                power.push(`stop ${managedId}`);
+                if (failedStops > 0) { failedStops -= 1; throw new ManagedMachineError('provider_unavailable'); }
+            },
+            wakeStoppedMachine: async ({ managedId }) => { power.push(`start ${managedId}`); } });
+        /** Lets the worker finish what each step makes possible: the stop, the claim, the start. Like its retry, it looks at Runs and computers. */
+        const look = async () => { for (let step = 0; step < 4; step += 1) {
+            emitHostedPresetWake({ kind: 'lifecycle' }); emitHostedPresetWake(); await worker.settled();
+        } };
+        return { worker, provisionSandbox, power, look };
+    }
+
+    it('waits for its computer through a short silence and never turns it off or makes another one', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        // Somebody may be working in a Session on it.
+        await db.machine.update({ where: { id: seeded.machineId }, data: { managedActivityKind: 'busy', managedActivityIdleSince: null } });
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            const runId = await seeded.admitRun();
+            await look();
+            expect(provisionSandbox).not.toHaveBeenCalled();
+            expect(power).toEqual([]);
+            expect(await db.managedMachine.findMany({ where: { presetId: seeded.presetId } })).toMatchObject([{ id: seeded.managedId, desired: 'start' }]);
+            expect(await seeded.readRun(runId)).toMatchObject({ state: 'queued', errorCode: null });
+
+            await seeded.hear(true);
+            await look();
+            expect(await seeded.readRun(runId)).toMatchObject({ managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); }
+    });
+
+    it('takes a silent computer only once it is really off, also when its provider first fails to stop it', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer(1);
+        try {
+            pass(60 * 60_000);
+            const runId = await seeded.admitRun();
+            await look();
+            pass(60_000);
+            await look();
+            expect(await seeded.readRun(runId)).toMatchObject({ state: 'queued', errorCode: null });
+            expect(power).toEqual([`stop ${seeded.managedId}`, `stop ${seeded.managedId}`, `start ${seeded.managedId}`]);
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); vi.useRealTimers(); }
+    });
+
+    it('turns a computer that stays silent off and on for the next Run, and ends that Run with the reason if it still says nothing', async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        const restart = [`stop ${seeded.managedId}`, `start ${seeded.managedId}`];
+        try {
+            pass(60 * 60_000);
+            const first = await seeded.admitRun();
+            await look();
+            expect(power).toEqual(restart);
+            expect(await seeded.readRun(first)).toMatchObject({ state: 'queued' });
+
+            pass(60 * 60_000);
+            await look();
+            expect(await seeded.readRun(first)).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
+            expect(power).toEqual([...restart, `stop ${seeded.managedId}`]);
+
+            // The next one that is due takes the same computer again.
+            const second = await seeded.admitRun();
+            await look();
+            await seeded.hear(true);
+            await look();
+            expect(await seeded.readRun(second)).toMatchObject({ managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+            expect(power).toEqual([...restart, ...restart]);
+            expect(provisionSandbox).not.toHaveBeenCalled();
+            expect(await db.managedMachine.count({ where: { presetId: seeded.presetId } })).toBe(1);
+        } finally { await worker.stop(); vi.useRealTimers(); }
     });
 
     it('F1+F2: rescanning processJob while a reused stopped Machine boots does not throw request_conflict and retries failed power: start', async () => {

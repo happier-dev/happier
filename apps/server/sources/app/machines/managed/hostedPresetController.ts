@@ -1066,7 +1066,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             // A computer that is on is free when its daemon says nothing is going on there, the same word idle Stop goes by.
             // One paid by Happier is only taken once it has stopped, because its hold ends there.
             ...(fundingSource === 'home_provider' ? { desired: 'stop' } : { OR: [{ desired: 'stop' },
-                { desired: 'start', enrolledMachine: { is: { active: true, managedActivityKind: 'idle' } } }] }),
+                { desired: 'start', enrolledMachine: { is: { OR: [{ active: true, managedActivityKind: 'idle' }, { active: false }] } } }] }),
             enrolledMachineId: { not: null },
             enrolledMachine: {
                 is: {
@@ -1088,7 +1088,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             updatedAt: true,
             observation: true,
             enrolledMachineId: true,
-            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true, daemonStateVersion: true } },
+            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true, daemonStateVersion: true, managedActivityKind: true } },
         },
     });
     if (candidates.length === 0) return null;
@@ -1104,19 +1104,32 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         });
         for (const run of previousRuns) runStateById.set(run.id, run.state);
     }
-    const eligible = candidates.filter(candidate => {
+    const unused = candidates.filter(candidate => {
         const admitted = readManagedAdmissionState(candidate.admittedInput);
         // One a person made by hand is theirs, also while it has nothing to do. One made for a Run that never came online is the Preset's.
         const failedForRun = admitted.homeCreation?.errorCode && admitted.computeInput && 'reuse' in admitted.computeInput;
         if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
-        if (candidate.desired === 'start' && (admitted.submittedEffect?.intent === 'stop'
-            || !isMachineReachableV1({ machine: serializeMachinePresence(candidate.enrolledMachine) }))) return false;
+        if (candidate.desired === 'start' && admitted.submittedEffect?.intent === 'stop') return false;
         const previousState = runStateById.get(candidate.admittedActionRequestId);
         return previousState === undefined || isTerminalAutomationRunState(previousState);
     });
-    return { fundingSource, hostedPresetFacts, presetRevision, eligible };
+    const isHeard = (candidate: (typeof unused)[number]) => isMachineReachableV1({ machine: serializeMachinePresence(candidate.enrolledMachine!) });
+    /** On, and its Happier reported before, but nothing is heard from it now. Asked to stop, it stays that until the stop is recorded. */
+    const isSilent = (candidate: (typeof unused)[number]) => !isNeverReportedMachine(candidate.enrolledMachine!) && !isHeard(candidate)
+        && (candidate.desired === 'start' || fundingSource !== 'home_provider'
+            && (candidate.observation as { power?: unknown } | null)?.power === 'running');
+    const silent = unused.filter(isSilent);
+    const eligible = unused.filter(candidate => !isSilent(candidate) && (candidate.desired === 'stop'
+        || candidate.enrolledMachine!.managedActivityKind === 'idle' && isHeard(candidate)));
+    return { fundingSource, hostedPresetFacts, presetRevision, eligible, silent };
+}
+
+/** The computer of this Preset that a Run without a free one waits for, or turns off and on, before another one is made. */
+export async function findSilentHostedPresetMachineInTx(tx: Tx, input: Parameters<typeof selectReusableHostedPresetCandidatesInTx>[1]): Promise<(StoredManagedMachine & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>) | null> {
+    const silent = (await selectReusableHostedPresetCandidatesInTx(tx, input))?.silent[0];
+    return silent ? await tx.managedMachine.findUnique({ where: { id: silent.id }, include: { enrolledMachine: { select: { lastActiveAt: true } } } }) : null;
 }
 
 /**
@@ -1164,7 +1177,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
     selection?: HostedReusableMachineCandidate['selection'];
     /** A person asks for it instead of a scheduled Run: their request, which the Home keeps like that of a computer it makes for them. */
-    press?: Prisma.JsonObject;
+    press?: Prisma.InputJsonObject;
 }>): Promise<Readonly<{
     managedId: string;
     enrolledMachineId: string;

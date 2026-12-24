@@ -72,12 +72,12 @@ import {
     enrollHostedPresetSandboxInTx,
     findAndClaimStoppedHostedPresetMachineInTx,
     findReusableHostedPresetMachineCandidateInTx,
+    findSilentHostedPresetMachineInTx,
     issueHostedPresetControllerJobCapabilityInTx,
     openHostedPresetSandboxEscrowInTx,
     readHostedPresetAutomationRunJobsInTx,
     readHostedPresetReadyPlacementInTx,
     isNeverReportedMachine,
-    NEVER_REPORTED_MACHINE,
     readPendingHomeCreationsInTx,
     type HostedPresetControllerJobCapability,
     type HostedReadyPlacementV1,
@@ -1322,22 +1322,43 @@ export function startHostedPresetWorker(options: Readonly<{
      * The computer this start is still waiting for, if the Home never heard from it. Once Happier is on it, it only gets the time
      * after which any computer counts as offline: the start that keeps failing knows the cause, and the sweep would only know that it is silent.
      * One its provider can't turn off keeps its start: ended here, it would stay on while the next Run makes another one.
+     * One that reported before is this start's to end only after that same time without a word.
      */
     async function readNeverConnected(managedId: string, requestId: string): Promise<Readonly<{ row: StoredManagedMachine; overdue: boolean }> | null> {
         const row = await db.managedMachine.findFirst({ where: { id: managedId, admittedActionRequestId: requestId, allocation: 'bound', archivedAt: null,
-            OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: NEVER_REPORTED_MACHINE } }] },
-            include: { enrolledMachine: { select: { lastActiveAt: true } } } }).catch((error: unknown) => { onError(error); return null; });
+            OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: { active: false } } }] },
+            include: { enrolledMachine: { select: { lastActiveAt: true, active: true, daemonStateVersion: true } } } }).catch((error: unknown) => { onError(error); return null; });
         // Credits end by their own rules.
         if (!row || (row.enrolledMachineId && (isFundedHostedMachine(row) || !await canStopHostedMachine(row)))) return null;
         // One that is still off has not been started yet, so its time has not begun.
-        if (row.enrolledMachineId && isManagedMachineObservedAsleep(row)) return { row, overdue: false };
+        const overdue = !(row.enrolledMachineId && isManagedMachineObservedAsleep(row)) && isSilentTooLong(row);
+        return overdue || !row.enrolledMachine || isNeverReportedMachine(row.enrolledMachine) ? { row, overdue } : null;
+    }
+
+    function isSilentTooLong(row: StoredManagedMachine & Readonly<{ enrolledMachine: Readonly<{ lastActiveAt: Date }> | null }>): boolean {
         const kept = RetentionV1Schema.parse(row.retention);
         const retention = row.enrolledMachineId ? { kind: 'unused', afterMs: 0, effect: 'stop' } as const
             // Keeping it until deleted is a promise about a computer someone uses. Nobody ever got this one.
             : kept.kind === 'until-delete' ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'delete' } as const : kept;
-        return { row, overdue: decideHostedMachineLifecycle({ now: Date.now(), startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
+        return decideHostedMachineLifecycle({ now: Date.now(), startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
             hearingSince, active: false, lastActiveAt: row.enrolledMachine?.lastActiveAt.getTime() ?? null, activity: null, retention,
-            presenceTimeoutMs: resolvePresenceTimeoutConfig().machineTimeoutMs }).kind !== 'retain' };
+            presenceTimeoutMs: resolvePresenceTimeoutConfig().machineTimeoutMs }).kind !== 'retain';
+    }
+
+    /**
+     * The Preset's own computer comes before another one, also while nothing is heard from it. A short silence is waited
+     * for: it may be working for somebody. After the time that makes any computer offline it is turned off, and this Run
+     * takes it once it is.
+     */
+    async function waitsForSilentComputer(input: Parameters<typeof findSilentHostedPresetMachineInTx>[1]): Promise<boolean> {
+        const silent = await inReadSnapshot(tx => findSilentHostedPresetMachineInTx(tx, input));
+        if (!silent || !await canStopHostedMachine(silent)) return false;
+        const ended = await inTx(async tx => {
+            const row = await findSilentHostedPresetMachineInTx(tx, { ...input, managedId: silent.id });
+            return row !== null && isSilentTooLong(row) && await withdrawHostedStartInTx(tx, row, 'provider_unavailable');
+        });
+        if (ended) wake({ kind: 'machine', machineId: silent.enrolledMachineId! });
+        return true;
     }
 
     /** Settles a start that failed. The computer nobody heard from has nothing left to wait for, so the sweep turns it off. */
@@ -1656,6 +1677,12 @@ export function startHostedPresetWorker(options: Readonly<{
             // One that is still shutting down goes off first: started now, it would go off under this Run.
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
+            if (!reusableCandidate && !job.hostedEscrowArmingGrantId && !job.privateProvisionArm && await waitsForSilentComputer({
+                homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, runId: candidate.runId })) {
+                retryPending = true;
+                scheduleRecovery();
+                return;
+            }
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'home_provider') {
                     const lease = await inTx(tx => reopenHomeComputerInTx(tx, { accountId: job.requesterAccountId,
@@ -1856,6 +1883,13 @@ export function startHostedPresetWorker(options: Readonly<{
                 signal,
             }) === 'bound') {
                 wake();
+                return;
+            }
+            // It was started and says nothing yet: look again until it does or its time is over.
+            if (enrolledMachineId && await db.machine.count({ where: { id: enrolledMachineId, active: false, daemonStateVersion: { gt: 0 } } }) === 1) {
+                if ((await readNeverConnected(managedId, candidate.runId))?.overdue) throw new ManagedMachineError('provider_unavailable');
+                retryPending = true;
+                scheduleRecovery();
             }
         } catch (error) {
             if (signal.aborted) return;
