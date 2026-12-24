@@ -130,11 +130,12 @@ it('counts every effect that executes, mutates or drives work on a Machine', () 
   expect(readExternalActionMachineReachTargetV1('machines.command.run', { v: 1, requestId: 'run', target, input })).toEqual(target);
 });
 
-it('leaves Stop or cancel of existing work, Home records and plain reads outside the Machine limit', () => {
+it('leaves Stop or cancel of existing work, Home records, questions to the person and plain reads outside the Machine limit', () => {
   for (const actionId of [
     'session.stop', 'session.turn.cancel', 'execution.run.stop', 'browser.recording.stop',
     'session.usageLimit.waitResume.cancel', 'transcript.unfollow', 'sessions.external.unfollow', 'session.handoff.abort',
     'session.notes.set', 'session.archive', 'session.unarchive', 'session.board.item.upsert', 'session.update.post',
+    'session.needs_you.raise',
     'session.list',
   ]) expect([actionId, hasAgentMachineDriveActionV1(actionId)]).toEqual([actionId, false]);
   expect(readAgentMachineDriveActionV1('session.stop', { sessionId: 'other' }, context)).toBeNull();

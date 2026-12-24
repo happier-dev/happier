@@ -9546,7 +9546,8 @@ decides reach for the Agent's request against every enabled assignment, or the
 new Machine a managed preset acquires, before any approval prompt. An approved
 replay consumes that decision and Run admission does not decide it again.
 `outside` covers a Stop or cancel of the requester's existing work and Home's
-own Session records (notes, archive, Boards, update posts). Stopping work that is not the requester's own,
+own Session records (notes, archive, Boards, update posts), and a question to the
+person (`session.needs_you.raise`), which is raised without reading their policy. Stopping work that is not the requester's own,
 such as a managed service on another Machine, drives that Machine. Ending processes
 (`machines.processes.stop`, `kill` and `leftBehind.cleanUp`) on the Machine the
 Session runs on is decided by that Machine's own rule, also when the Session

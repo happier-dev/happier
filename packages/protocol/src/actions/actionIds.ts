@@ -203,6 +203,7 @@ export const AGENT_MODELS_LIST_ACTION_ID_V1 = 'agents.models.list' as const;
 export const PATHS_LIST_RECENT_ACTION_ID_V1 = 'paths.list_recent' as const;
 export const SESSION_LIST_ACTION_ID_V1 = 'session.list' as const;
 export const SESSION_TARGET_TRACKED_SET_ACTION_ID_V1 = 'session.target.tracked.set' as const;
+export const SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 = 'session.needs_you.raise' as const;
 export const SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 = 'session.user_action.answer' as const;
 
 const LIVE_AGENT_INVENTORY_ACTION_IDS_V1 = [AGENT_MODELS_LIST_ACTION_ID_V1, 'agents.config_options.list'] as const;
@@ -1129,7 +1130,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.permission.remote.grants.list',
     'session.permission.remote.grants.revoke',
     SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
-    'session.needs_you.raise',
+    SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1,
     'session.control.switch',
     'session.mode.set',
   ],

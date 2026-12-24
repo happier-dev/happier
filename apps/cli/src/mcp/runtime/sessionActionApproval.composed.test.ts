@@ -3,6 +3,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { accountSettingsParse, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import type { AgentState } from '@/api/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -26,7 +27,7 @@ class WorkerQuestionHandler extends BasePermissionHandler {
   protected getLogPrefix() { return '[C7 worker question]'; }
 }
 
-it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
+it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
   'routes an Agent MCP question to its manager only with the bound Session origin: %s', async binding => {
     const sessionId = 'c7-worker';
     // The canonical fixture substitutes Session persistence/Home facts, not
@@ -42,17 +43,22 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
       }) },
     });
     new WorkerQuestionHandler(session);
-    // The question drives the Session's Machine, so the host first reads the current Agent policy from its daemon (blocker 45).
-    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+    // A question starts no work, so it needs no Agent policy: this daemon has none to give.
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
       execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
+    const asks = binding === 'bound' || binding === 'guest';
     const runtime = createHappierMcpServer({ ...session, sessionId,
+      ...(binding === 'guest' ? { hasOwnerMetadataAuthority: () => false } : {}),
       getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
       getActiveTurnPermissionWitness: () => binding === 'missing-witness' ? null : {
         turnId: 'c7-native-turn', inputId: 'c7-input',
         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
       },
     }, { authorityScope: 'session', sessionCredentials: { token: 'c7-session-token', encryption: null },
-      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({ v: 1 })),
+      // This computer can't read a guest's Settings.
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(
+        binding === 'guest' ? createWithheldRequesterAccountSettings({ token: 'c7-guest-token', encryption: null }, 1).settings.actionsSettingsV1
+          : normalizeActionsSettingsV1({ v: 1 })),
     });
     const client = new Client({ name: 'c7-question', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -63,16 +69,16 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
         mode: 'continue', assumption: 'Proceed with this harmless QA check', lasting: false, type: 'decision',
         questions: [{ id: 'c7-decision', prompt: 'Should this worker record manager attribution?', type: 'text' }],
       };
-      if (binding === 'bound') {
+      if (asks) {
         expect((await client.listTools()).tools).toEqual(expect.arrayContaining([
           expect.objectContaining({ name: 'session_needs_you_raise' }),
         ]));
       }
-      const response = CallToolResultSchema.parse(await client.callTool(binding === 'bound'
+      const response = CallToolResultSchema.parse(await client.callTool(asks
         ? { name: 'session_needs_you_raise', arguments: input }
         : { name: 'action_execute', arguments: { actionId: 'session.needs_you.raise', input } }));
       const requests = Object.values(session.getAgentStateSnapshot()?.requests ?? {});
-      if (binding === 'bound') {
+      if (asks) {
         expect(response, JSON.stringify(response)).not.toHaveProperty('isError', true);
         expect(requests).toEqual([expect.objectContaining({ kind: 'user_action', source: 'session.needs_you.raise',
           turnId: 'c7-native-turn', currentHandler: { kind: 'session', sessionId: 'c7-manager' },

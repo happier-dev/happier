@@ -488,7 +488,7 @@ function createSessionInteractionActionSpecs() {
     title: 'Ask the user',
     description: 'Ask one structured question request in the current session, or withdraw a request you raised.',
     sideEffectClass: 'write', changesAccount: false,
-    executionPlacement: 'session',
+    executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
     placements: [],
     toolExposure: { agent: 'direct', mcp: 'direct' },

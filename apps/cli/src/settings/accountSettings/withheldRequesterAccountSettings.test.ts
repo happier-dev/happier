@@ -9,7 +9,7 @@ import { createWithheldRequesterAccountSettings } from './withheldRequesterAccou
 const credentials: StoredCredentials = { token: 'withheld-test-token', encryption: null };
 
 describe('withheld requester Account Settings', () => {
-  it('lets an Agent run, without asking, only safe Actions that only read, as the Session process parses it', () => {
+  it('lets an Agent run, without asking, only safe Actions that only read and a question to its person, as the Session process parses it', () => {
     // A Session process receives this policy through the Account settings schema.
     const { actionsSettingsV1 } = accountSettingsParse(JSON.parse(JSON.stringify(
       createWithheldRequesterAccountSettings(credentials, 1).settings)));
@@ -23,7 +23,7 @@ describe('withheld requester Account Settings', () => {
         if (!reads && !asked) unasked.push(`${spec.id}:${audience}`);
       }
     }
-    expect(unasked).toEqual([]);
+    expect(unasked).toEqual(['agent', 'mcp', 'plugin', 'voice'].map(audience => `session.needs_you.raise:${audience}`));
     for (const id of ['session.spawn_new', 'session.message.send', 'session.title.set', 'session.permission_mode.set',
       'session.model.set', 'session.mode.set'] as const) {
       expect(readActionAudiencePolicy(actionsSettingsV1, id, 'agent').mode).toBe('off');
