@@ -963,12 +963,12 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
+    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('FIX30-COMPOSER-START', { applyConnectionManager: true }));
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture, flushHookEffects } = await import('@/dev/testkit');
         const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
-        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { ManagedMachineReadSnapshotV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { createDefaultCollectionSpaceV1 } = await import('@happier-dev/protocol/collections/spaces/collectionSpacesV1');
         const { SessionOrganizationSnapshotResponseSchema } = await import('@happier-dev/protocol/sessions/organization/snapshot');
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
@@ -984,7 +984,8 @@ describe('multi-Home Session creation composition', () => {
         const seeded = readNewSessionDraftFromRepository({ scope, draftId });
         if (!seeded) throw new Error('Expected retained managed draft');
         writeNewSessionDraftToRepository({ scope, draftId,
-            draft: { ...seeded, organizationPlacement: { folderId: null, tagIds: ['ordinary-managed-label'] } } });
+            draft: { ...seeded, organizationPlacement: { folderId: null, tagIds: ['ordinary-managed-label'] },
+                ...(intent === 'home-handed-back' ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } } : {}) } });
         const organization = SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
             schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [], tagAssignments: [],
             tags: [{ tagId: 'managed-space-tag', tagKey: 'managed-space-tag', sortKey: null,
@@ -1037,7 +1038,10 @@ describe('multi-Home Session creation composition', () => {
         });
         const guestRow = { ...createPlainMachineRowFixture({ id: guest.id, accountId: 'account-a', machine: guest }),
             installationId: spawnHttp.machine.installationId, installationPublicKey: spawnHttp.machine.installationPublicKey };
-        let managed = ManagedMachineV1Schema.parse({ id: 'FIX30-paid', homeId: homeA.serverIdentityId, controller,
+        // The Home made this one, and the computer handed its Start back: this app sends it.
+        const handedBack = intent === 'home-handed-back';
+        let managed = ManagedMachineReadSnapshotV1Schema.parse({ id: 'FIX30-paid', homeId: homeA.serverIdentityId, controller,
+            ...(handedBack ? { homeCreation: { errorCode: 'target_unavailable' } } : {}),
             custodianAccountId: 'account-a', launch: selection.receipt.launch, allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
             creationState: 'active', enrolledMachineId: guest.id, desired: 'start', desiredWhen: 'now', intentRevision: 1,
@@ -1090,14 +1094,15 @@ describe('multi-Home Session creation composition', () => {
         };
         await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
-        routeBoundary.params = { spawnServerId: homeAScopeId, directory: '/workspace/project' };
+        routeBoundary.params = { spawnServerId: homeAScopeId, ...(handedBack ? {} : { directory: '/workspace/project' }) };
         let hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
         const refusesStart = intent.startsWith('start-refused');
         try {
             const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
             await act(async () => {
                 const origin = new URL(homeA.serverUrl).origin;
-                const machines = (machineHttpSnapshots.get(origin) ?? []).map(machine => ({ ...machine, installationId: controller.installationId }));
+                // This person has no computer of their own, so none has described its folders or Agents yet.
+                const machines = handedBack ? [] : (machineHttpSnapshots.get(origin) ?? []).map(machine => ({ ...machine, installationId: controller.installationId }));
                 machineHttpSnapshots.set(origin, machines);
                 storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
                 observeMachinePresenceForTest({ serverId: homeAScopeId, accountId: 'account-a' }, ['machine-b']);
@@ -1141,7 +1146,7 @@ describe('multi-Home Session creation composition', () => {
             } finally { await pickerScreen.unmount(); }
             if (intent === 'route-send') await hook.rerender();
             await flushHookEffects();
-            if (intent === 'manual-send') await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            if (intent === 'manual-send' || handedBack) await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             if (intent === 'use' || intent === 'cancel') {
                 expect(acquisitions).toEqual([]);
                 expect(spawned).toEqual([]);
@@ -1188,6 +1193,8 @@ describe('multi-Home Session creation composition', () => {
                 const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
                 observeMachinePresenceForTest({ serverId: homeAScopeId, accountId: 'account-a' }, [guest.id]);
             });
+            // A computer that was just made has no Agent yet; its Start installs it.
+            if (handedBack) socketBoundary.uninstalledAgentId = 'opencode';
             await listGuest();
             await act(async () => { joined.resolve(); });
             await vi.waitFor(() => expect(spawned, JSON.stringify({
