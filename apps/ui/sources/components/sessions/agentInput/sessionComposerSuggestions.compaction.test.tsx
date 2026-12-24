@@ -21,10 +21,12 @@ describe('Session composer manual compaction suggestions', () => {
             compaction: { events: true, manual: true },
         } } });
         expect((await query()).filter(row => row.text === '/compact')).toHaveLength(1);
+        // A descriptor is declaration evidence only: what the opened runtime published still wins.
         expect((await resolveSessionComposerSuggestions('s1', '/compact', {
             kinds: ['slashCommand'], signal: new AbortController().signal, compaction: null,
-        })).some(row => row.text === '/compact')).toBe(false);
-        publish({ flavor: 'claude' });
+        })).filter(row => row.text === '/compact')).toHaveLength(1);
+        // An opened runtime that publishes no compaction overrules what its Agent declares.
+        publish({ flavor: 'claude', agentRuntimeCapabilitiesV1: { sessionCapabilities: {} } });
         expect((await query()).some(row => row.text === '/compact')).toBe(false);
         publish({ slashCommands: ['compact'] });
         expect((await query()).filter(row => row.text === '/compact')).toHaveLength(1);

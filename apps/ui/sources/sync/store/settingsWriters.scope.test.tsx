@@ -26,7 +26,7 @@ afterEach(() => {
 // Real Home/Account/Settings Action owners; only HTTP and credential storage are synthetic.
 async function createAccount() {
     return await createSecretSettingsTestHarness({ settings: settingsParse({
-        useProfiles: false,
+        alwaysShowContextSize: false,
         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
     }) });
 }
@@ -41,13 +41,13 @@ describe('useApplySettings Account scope binding', () => {
         try {
             const hook = await renderHook(() => useApplySettings());
             const writes = account.settingsWrites.length;
-            const change = { useProfiles: true, unsupported: true };
+            const change = { alwaysShowContextSize: true, unsupported: true };
 
             await act(async () => {
                 await expect(hook.getCurrent()(change)).rejects.toMatchObject({ code: 'setting_not_found' });
             });
 
-            expect(account.persistedSettings.useProfiles).toBe(false);
+            expect(account.persistedSettings.alwaysShowContextSize).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { await account.dispose(); }
     });
@@ -58,9 +58,9 @@ describe('useApplySettings Account scope binding', () => {
             const hook = await renderHook(() => useApplySettings());
             const invalid = 'true' as unknown as boolean;
             await act(async () => {
-                await expect(hook.getCurrent()({ useProfiles: invalid })).rejects.toMatchObject({ code: 'invalid_setting_value' });
+                await expect(hook.getCurrent()({ alwaysShowContextSize: invalid })).rejects.toMatchObject({ code: 'invalid_setting_value' });
             });
-            expect(account.persistedSettings.useProfiles).toBe(false);
+            expect(account.persistedSettings.alwaysShowContextSize).toBe(false);
         } finally { await account.dispose(); }
     });
 
@@ -69,17 +69,17 @@ describe('useApplySettings Account scope binding', () => {
         try {
             const hook = await renderHook(() => useApplySettings());
             const writerA = hook.getCurrent();
-            await act(async () => { await writerA({ useProfiles: true }); });
-            await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(true));
+            await act(async () => { await writerA({ alwaysShowContextSize: true }); });
+            await vi.waitFor(() => expect(account.persistedSettings.alwaysShowContextSize).toBe(true));
             const writes = account.settingsWrites.length;
 
             await moveToAnotherAccount(account.scope.serverId);
             expect(hook.getCurrent()).not.toBe(writerA);
             await act(async () => {
-                await expect(writerA({ useProfiles: false })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+                await expect(writerA({ alwaysShowContextSize: false })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
             });
 
-            expect(account.persistedSettings.useProfiles).toBe(true);
+            expect(account.persistedSettings.alwaysShowContextSize).toBe(true);
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { await account.dispose(); }
     });
@@ -87,17 +87,17 @@ describe('useApplySettings Account scope binding', () => {
     it('keeps a retained useSettingMutable setter bound to the Account that rendered it', async () => {
         const account = await createAccount();
         try {
-            const hook = await renderHook(() => useSettingMutable('useProfiles'));
+            const hook = await renderHook(() => useSettingMutable('alwaysShowContextSize'));
             const setterA = hook.getCurrent()[1];
             await act(async () => { setterA(true); });
-            await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(true));
+            await vi.waitFor(() => expect(account.persistedSettings.alwaysShowContextSize).toBe(true));
             const writes = account.settingsWrites.length;
 
             await moveToAnotherAccount(account.scope.serverId);
             expect(hook.getCurrent()[1]).not.toBe(setterA);
             await act(async () => { setterA(false); });
 
-            expect(account.persistedSettings.useProfiles).toBe(true);
+            expect(account.persistedSettings.alwaysShowContextSize).toBe(true);
             expect(account.settingsWrites).toHaveLength(writes);
         } finally { await account.dispose(); }
     });
@@ -105,20 +105,20 @@ describe('useApplySettings Account scope binding', () => {
     it('applies a retained setting updater to the current Account value', async () => {
         const account = await createAccount();
         try {
-            const hook = await renderHook(() => useSettingMutable('useProfiles'));
+            const hook = await renderHook(() => useSettingMutable('alwaysShowContextSize'));
             const setter = hook.getCurrent()[1];
-            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, useProfiles: true })); });
+            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, alwaysShowContextSize: true })); });
 
             await act(async () => { setter(current => !current); });
 
-            await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(false));
+            await vi.waitFor(() => expect(account.persistedSettings.alwaysShowContextSize).toBe(false));
         } finally { await account.dispose(); }
     });
 
     it('does not evaluate a retained updater against a different Account', async () => {
         const account = await createAccount();
         try {
-            const hook = await renderHook(() => useSettingMutable('useProfiles'));
+            const hook = await renderHook(() => useSettingMutable('alwaysShowContextSize'));
             const setter = hook.getCurrent()[1];
             const writes = account.settingsWrites.length;
             await moveToAnotherAccount(account.scope.serverId);
@@ -134,7 +134,7 @@ describe('useApplySettings Account scope binding', () => {
     it('does not write a setting updater that declines the current value', async () => {
         const account = await createAccount();
         try {
-            const hook = await renderHook(() => useSettingMutable('useProfiles'));
+            const hook = await renderHook(() => useSettingMutable('alwaysShowContextSize'));
             const writes = account.settingsWrites.length;
 
             await act(async () => { hook.getCurrent()[1](() => null); });

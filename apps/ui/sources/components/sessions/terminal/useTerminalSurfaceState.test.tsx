@@ -41,7 +41,7 @@ describe('terminal retained-output facts', () => {
         expect(hook.getCurrent()).toHaveProperty('syncOutputRetention', expect.any(Function));
         const retention = { mode: 'byte-offset', retainedFromCursor: 100, availableCursor: 2500, truncated: true } as const;
         await act(async () => hook.getCurrent().syncOutputRetention('terminal', retention));
-        expect(hook.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: true });
+        expect(hook.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: true, empty: false });
         const settledRenders = renders;
         // Every streamed chunk advances the daemon window; none of it changes what a consumer shows.
         await act(async () => {
@@ -52,11 +52,11 @@ describe('terminal retained-output facts', () => {
         expect(renders).toBe(settledRenders);
         expect(readTerminalSurfaceState('FX211-retention')?.outputRetention).toEqual({ ...retention, retainedFromCursor: 200, availableCursor: 2600 });
         await act(async () => hook.getCurrent().syncOutputRetention('terminal', { ...retention, retainedFromCursor: 0, availableCursor: 3000, truncated: false }));
-        expect(hook.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: false });
+        expect(hook.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: false, empty: false });
         expect(renders).toBe(settledRenders + 1);
         await hook.unmount();
         const reopened = await renderHook(() => useTerminalSurfaceState(params));
-        expect(reopened.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: false });
+        expect(reopened.getCurrent().outputRetention).toEqual({ terminalId: 'terminal', truncated: false, empty: false });
         expect(readTerminalSurfaceState('FX211-retention')?.outputRetention).toMatchObject({ availableCursor: 3000, truncated: false });
         await act(async () => reopened.getCurrent().syncOutputRetention('replacement', null));
         expect(reopened.getCurrent().outputRetention).toBeNull();

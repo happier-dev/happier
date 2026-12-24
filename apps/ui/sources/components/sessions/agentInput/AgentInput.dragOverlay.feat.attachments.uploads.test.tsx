@@ -447,7 +447,7 @@ describe('AgentInput (attachments drag overlay)', () => {
         expect(onChangeText).not.toHaveBeenCalled();
     });
 
-    it('keeps the folder chip pending until its upload checkpoint and marks a failed folder removed', async () => {
+    it('keeps the folder chip pending until its upload checkpoint and marks a failed folder unavailable', async () => {
         const token = '[Design](happier-ref:attachment:folder-draft)';
         const rows = (status: 'pending' | 'uploaded' | 'error') => projectAgentInputAttachmentRowItems({
             transferAttachments: [{ key: 'folder-draft', label: 'Design', attachmentType: 'folder', status }],
@@ -460,6 +460,6 @@ describe('AgentInput (attachments drag overlay)', () => {
         await rendered.update({ attachmentRowItems: rows('uploaded') });
         expect(chipState()).toBe('ready');
         await rendered.update({ attachmentRowItems: rows('error') });
-        expect(chipState()).toBe('removed');
+        expect(chipState()).toBe('unavailable');
     });
 });

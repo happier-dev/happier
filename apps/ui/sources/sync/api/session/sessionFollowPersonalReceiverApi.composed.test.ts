@@ -109,7 +109,8 @@ it.each([true, false])('opens original pages without reloading private rules (he
         .toEqual([0, SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1]);
     expect(fixture.pageRequests.every(url => url.searchParams.get('scope') === 'all')).toBe(true);
     expect(privateReads()).toBe(before);
-    expect(currentnessReads() - beforeCurrentness).toBe(connected ? 0 : 1);
+    // The traversal keeps the currentness its rules were read under.
+    expect(currentnessReads() - beforeCurrentness).toBe(0);
 });
 
 it('reads three originals across consecutive transcript pages in one same-source request and only visits the admitted prefix', async () => {

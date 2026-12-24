@@ -191,6 +191,7 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
     });
 
     vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        getActiveServerHomeCarrier: () => null,
         getActiveServerSnapshot: () => ({
             serverId: 'server-a',
             serverUrl: 'https://server.example',

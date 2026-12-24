@@ -218,6 +218,7 @@ async function loadBridge(input: Readonly<{
         captureActiveServerAccountScopeLifetime: () => lifetime,
     }));
     vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+        getActiveServerHomeCarrier: () => null,
         getActiveServerSnapshot: () => ({
             serverId: 'server-a',
             serverUrl: 'https://server.example',

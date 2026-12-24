@@ -265,7 +265,7 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         const complete = await service.fetchSnapshotForSession('session_1');
         expect(complete?.entries).toHaveLength(2);
         expect(service.readCachedSnapshotForSession('session_1')).toBe(complete);
-        expect(statusRpcMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(2));
     });
 
     it('re-reads a held full list by its revision and keeps the held snapshot when the Machine answers unchanged', async () => {
@@ -879,7 +879,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         }
         expect(service.readCachedSnapshotForMachinePath(target)).toBeNull();
         await service.fetchSnapshotForMachinePath({ ...target, entriesPage: { limit: 23 } }).catch(() => null);
-        expect(statusRpcMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(2));
     });
 
     it('keeps different pages and full reads independent without retaining pages in the cache', async () => {
@@ -1118,7 +1118,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
             path: '~/repo/subdir',
         });
 
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
 
         deferredSnapshot.resolve({
             success: true,
@@ -1137,7 +1137,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         const [rootResult, childResult] = await Promise.all([rootPromise, childPromise]);
         expect(rootResult).toEqual(childResult);
         expect(rootResult?.projectKey).toBe('machine-a:/Users/tester/repo');
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
     });
 
     it('waits for an in-flight sibling path snapshot before issuing another first snapshot', async () => {
@@ -1170,7 +1170,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
             path: '~/repo/packages/package-b',
         });
 
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
 
         deferredSnapshot.resolve({
             success: true,
@@ -1189,7 +1189,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         const [packageAResult, packageBResult] = await Promise.all([packageAPromise, packageBPromise]);
         expect(packageAResult).toEqual(packageBResult);
         expect(packageAResult?.projectKey).toBe('machine-a:/Users/tester/repo');
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
     });
 
     it('does not wait for sibling repository paths that only share a Windows home directory', async () => {
@@ -1217,7 +1217,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
             path: '~\\repo-b',
         });
 
-        expect(statusRpcMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(2));
     });
 
     it('does not deduplicate concurrent lightweight and enriched machine/path snapshot requests', async () => {
@@ -1326,7 +1326,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
             path: '~/repo',
         });
 
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
 
         deferredSnapshot.resolve({
             success: true,
@@ -1350,7 +1350,7 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
                 projectKey: 'machine-a:/Users/tester/repo',
             }),
         ]);
-        expect(statusRpcMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(1));
     });
 
     it('reads repository facts without the changed-file list and never serves them to a full reader', async () => {

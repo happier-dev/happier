@@ -66,7 +66,7 @@ describe.each(['mcp_server', 'skill'] as const)('%s reach rules authoring', kind
         act(() => { write = hook.getCurrent().change({ kind: 'replace', rules: [{ target: { t: 'allMachines' }, enabled: false }] }); });
         expect(hook.getCurrent().rules[0]?.enabled).toBe(false);
         await act(async () => { pending.resolve({ ok: true, result: { ok: false, code: 'conflict' } }); await write; });
-        expect(await write).toEqual({ ok: false, message: 'conflict' });
+        expect(await write).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
         expect(hook.getCurrent().rules).toEqual([initial]);
     });
     it('serializes rapid writes from the last written value and Undo resends the returned previous rules', async () => {

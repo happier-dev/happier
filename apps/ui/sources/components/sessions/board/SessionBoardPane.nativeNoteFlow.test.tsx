@@ -8,6 +8,7 @@ import {
     SessionBoardMutationV1Schema,
     SessionSurfaceItemV1Schema,
     type SessionSurfaceItemV1,
+    SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
 } from '@happier-dev/protocol/sessions/board';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -134,7 +135,7 @@ const HOSTED_HTML_SNAPSHOT = projectSessionBoard({
             status: 'ready',
             value: {
                 v: 1,
-                tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'html-1', width: 'medium' }] }],
+                tabs: [{ id: 'overview', title: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1, items: [{ itemId: 'html-1', width: 'medium' }] }],
             },
         },
     },
@@ -254,12 +255,12 @@ describe('SessionBoardPane native Note flow', () => {
             throw new Error('Expected the mounted Note editor to persist a plain upsert');
         }
         expect(mutation.placement?.layoutContent).toMatchObject({ t: 'plain', v: { tabs: [{
-            id: 'overview', title: 'Overview', items: [{ itemId: mutation.itemId, width: 'medium' }],
+            id: 'overview', title: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1, items: [{ itemId: mutation.itemId, width: 'medium' }],
         }] } });
         const submitted: SessionBoardItemUpsertInput = {
             sessionId: 'session-1', itemId: mutation.itemId, expectedItemRevision: null,
             item: SessionSurfaceItemV1Schema.parse(mutation.itemContent.v),
-            placement: { tabId: 'overview', tabTitle: 'Overview', width: 'medium' },
+            placement: { tabId: 'overview', tabTitle: SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1, width: 'medium' },
         };
         expect(submitted.item.source.kind).toBe('declarative');
         expect(submitted.item.source.kind === 'declarative'
