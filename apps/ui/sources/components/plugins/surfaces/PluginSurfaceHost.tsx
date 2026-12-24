@@ -1979,7 +1979,8 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
         [refused, props.descriptor, props.renderer, props.pluginUiProjection?.hostedWebById]);
     if (nested) return null;
     return <SurfaceStateSizeProvider size={size}>{webMount
-        ? <PluginSurfaceHostMount key="web" {...props} {...webMount} />
+        ? <PluginSurfaceHostMount key="web" {...props} targetedMount={undefined} composerMount={undefined}
+            ephemeralMount={undefined} {...webMount} />
         : <PluginSurfaceHostMount key="native" {...props}
             onCodeFromOtherComputer={() => setRefusedSupplier(supplier)} />}</SurfaceStateSizeProvider>;
 }

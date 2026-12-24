@@ -156,7 +156,8 @@ describe('requester Session private credential custody', () => {
           sourceExecutionIdentity: { kind: 'isolated', requester: attribution, separationRequired, homeServerIdentityId: 'srv_home' },
           runtime: async request => {
             await request.retainRelationship?.('isolated-sync', workspace);
-            return { relationshipId: 'isolated-sync' };
+            return { relationshipId: 'isolated-sync', targetWorkspace: { v: 2, kind: 'managed', serverId: 'srv_home', workspaceId: 'workspace',
+              managedId: 'managed', controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/repo' } };
           } } as Parameters<typeof prepareManagedSessionProjectFilesSync>[0]);
         const files = (await readdir(directory, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
         const stored = await Promise.all(files.map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')));

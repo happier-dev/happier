@@ -327,7 +327,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const foreignPage = input.readForeignPage?.();
             const foreignPageRefusal = foreignPage && readForeignPageRefusalV1(actionId, actionInput, { foreignPage,
                 expectedContributedActionOccurrenceId: machineId === foreignPage.machineId ? occurrenceId : undefined });
-            if (foreignPageRefusal) return { ...foreignPageRefusal, error: t('pluginRuntime.pageFromOtherComputer') };
+            if (foreignPageRefusal) return { ok: false, errorCode: foreignPageRefusal.errorCode, details: foreignPageRefusal.details,
+                effectAttempted: false, error: t('pluginRuntime.pageFromOtherComputer') };
             // The page wrote this button's words and chose what it does. On another person's computer the
             // press is not a yes to that, so the App shows the real Action first.
             const asksFirst = !isReview && !input.isPageFromOwnComputer()
