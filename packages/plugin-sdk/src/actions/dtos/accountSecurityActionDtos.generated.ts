@@ -12,6 +12,8 @@ export type AccountSecurityActionInputById = {
     readonly "account.identity.connect": {
         provider: 'mtls';
         intent: 'connect' | 'replace';
+    } & {
+        clientId?: string | undefined;
     };
     readonly "account.identity.disconnect": {
         provider: 'mtls';
@@ -76,6 +78,8 @@ export type AccountSecurityActionInputById = {
     readonly "account.password.request": {
         v: 1;
         operation: 'change' | 'enroll' | 'remove';
+    } & {
+        clientId?: string | undefined;
     };
 };
 export type AccountSecurityActionResultById = {

@@ -6224,6 +6224,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.retryCleanup'
     | 'plugins.github.ui.preview.retryPrUpdate'
     | 'plugins.github.ui.preview.review'
+    | 'plugins.github.ui.preview.stillServing'
     | 'plugins.github.ui.preview.title'
     | 'plugins.github.ui.preview.unavailable'
     | 'plugins.github.ui.preview.viewLastDeployment'
@@ -7540,6 +7541,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.auth.personalApiKey.mode'
     | 'plugins.posthog.auth.personalApiKey.title'
     | 'plugins.posthog.detail.fallback.body'
+    | 'plugins.posthog.failure.posthog/evidence-unavailable'
     | 'plugins.posthog.kind.errorIssue'
     | 'plugins.posthog.kind.errorIssues'
     | 'plugins.posthog.settings.group'
@@ -7754,7 +7756,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.railway.scopeDelete.services'
     | 'plugins.railway.scopeDelete.volumes'
     | 'plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace'
+    | 'plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch'
+    | 'plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid'
+    | 'plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported'
+    | 'plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable'
     | 'plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace'
+    | 'plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid'
+    | 'plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable'
     | 'plugins.scm.forge.github.actions.github.choose-thread'
     | 'plugins.scm.forge.github.actions.github.inspect-connection'
     | 'plugins.scm.forge.github.actions.github.inspect-principal'
@@ -7762,6 +7770,24 @@ export type BundledPluginTranslationKey =
     | 'plugins.scm.forge.github.actions.triage.list-github-scope-units'
     | 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace'
     | 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1'
+    | 'plugins.scm.forge.github.failure.credential_unavailable'
+    | 'plugins.scm.forge.github.failure.github_account_access_required'
+    | 'plugins.scm.forge.github.failure.github_app_selection_invalid'
+    | 'plugins.scm.forge.github.failure.github_channel_credential_unavailable'
+    | 'plugins.scm.forge.github.failure.github_checks_source_invalid'
+    | 'plugins.scm.forge.github.failure.github_checks_wait_input_invalid'
+    | 'plugins.scm.forge.github.failure.github_credential_unavailable'
+    | 'plugins.scm.forge.github.failure.github_repository_not_found'
+    | 'plugins.scm.forge.github.failure.github_repository_response_invalid'
+    | 'plugins.scm.forge.github.failure.github_repository_unavailable'
+    | 'plugins.scm.forge.github.failure.github_session_relation_write_failed'
+    | 'plugins.scm.forge.github.failure.github_session_relations_not_applied'
+    | 'plugins.scm.forge.github.failure.github_setup_credential_invalid'
+    | 'plugins.scm.forge.github.failure.github_setup_input_invalid'
+    | 'plugins.scm.forge.github.failure.github_setup_repository_invalid'
+    | 'plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable'
+    | 'plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid'
+    | 'plugins.scm.forge.gitlab.failure.gitlab_source_unavailable'
     | 'plugins.scmAzureDevops.kind.pullRequest'
     | 'plugins.scmAzureDevops.kind.pullRequests'
     | 'plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr'
@@ -8218,6 +8244,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.auth.token.description'
     | 'plugins.sentry.auth.token.title'
     | 'plugins.sentry.detail.fallback.body'
+    | 'plugins.sentry.failure.sentry/evidence-unavailable'
     | 'plugins.sentry.kind.errorIssue'
     | 'plugins.sentry.kind.errorIssues'
     | 'plugins.sentry.kind.projects'
@@ -8550,6 +8577,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.addACruxApiKey'
     | 'plugins.seo.ui.addAMachine'
     | 'plugins.seo.ui.addAMachineThenRefresh'
+    | 'plugins.seo.ui.addAPagespeedInsightsKey'
     | 'plugins.seo.ui.addAPlaybookFromA'
     | 'plugins.seo.ui.addASite'
     | 'plugins.seo.ui.addAnalyticsWithAgent'
@@ -8945,6 +8973,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.pagespeedInsightsIsBusyRight'
     | 'plugins.seo.ui.pagespeedInsightsIsUnavailableOn'
     | 'plugins.seo.ui.pagespeedInsightsMeasuresPublicPages'
+    | 'plugins.seo.ui.pagespeedInsightsNeedsAKey'
     | 'plugins.seo.ui.partlySent'
     | 'plugins.seo.ui.performance'
     | 'plugins.seo.ui.performanceScoreNotReported'
@@ -9945,6 +9974,21 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.detailStory.smallerFiles.one'
     | 'plugins.triage.detailStory.smallerFiles.other'
     | 'plugins.triage.detailStory.spread'
+    | 'plugins.triage.failure.invalid_input'
+    | 'plugins.triage.failure.jira/transitionUnavailable'
+    | 'plugins.triage.failure.linear/transitionUnavailable'
+    | 'plugins.triage.failure.repositoryMismatch'
+    | 'plugins.triage.failure.review_comment_not_found'
+    | 'plugins.triage.failure.sourceUnavailable'
+    | 'plugins.triage.failure.triage_configured_fix_unavailable'
+    | 'plugins.triage.failure.triage_entry_session_drop_invalid'
+    | 'plugins.triage.failure.triage_fix_pull_request_kind_invalid'
+    | 'plugins.triage.failure.triage_issue_source_unavailable'
+    | 'plugins.triage.failure.triage_issue_sources_unavailable'
+    | 'plugins.triage.failure.triage_issue_subject_cursor_invalid'
+    | 'plugins.triage.failure.unsupportedKind'
+    | 'plugins.triage.failure.unsupportedOperation'
+    | 'plugins.triage.failure.unsupportedTransition'
     | 'plugins.triage.internal.description'
     | 'plugins.triage.internal.encryptedUnavailable'
     | 'plugins.triage.internal.existing'
@@ -10169,6 +10213,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.publication.result.verdict.uncertain'
     | 'plugins.triage.publication.setVerdict'
     | 'plugins.triage.publication.summary'
+    | 'plugins.triage.publication.unplaced.pullRequest'
+    | 'plugins.triage.publication.unplaced.summary'
     | 'plugins.triage.publication.verdict.approve'
     | 'plugins.triage.publication.verdict.comment'
     | 'plugins.triage.publication.verdict.none'
@@ -10953,9 +10999,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.reviewChooser.openFailed'
     | 'plugins.triage.surface.reviewChooser.opening'
     | 'plugins.triage.surface.reviewChooser.partial'
+    | 'plugins.triage.surface.reviewChooser.preparing'
     | 'plugins.triage.surface.reviewChooser.refused'
     | 'plugins.triage.surface.reviewChooser.required'
-    | 'plugins.triage.surface.reviewChooser.start'
     | 'plugins.triage.surface.reviewChooser.starting'
     | 'plugins.triage.surface.reviewChooser.unknown'
     | 'plugins.triage.surface.reviewChooser.walkthrough'
@@ -17781,6 +17827,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.retryCleanup",
   "plugins.github.ui.preview.retryPrUpdate",
   "plugins.github.ui.preview.review",
+  "plugins.github.ui.preview.stillServing",
   "plugins.github.ui.preview.title",
   "plugins.github.ui.preview.unavailable",
   "plugins.github.ui.preview.viewLastDeployment",
@@ -19097,6 +19144,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.auth.personalApiKey.mode",
   "plugins.posthog.auth.personalApiKey.title",
   "plugins.posthog.detail.fallback.body",
+  "plugins.posthog.failure.posthog/evidence-unavailable",
   "plugins.posthog.kind.errorIssue",
   "plugins.posthog.kind.errorIssues",
   "plugins.posthog.settings.group",
@@ -19311,7 +19359,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.railway.scopeDelete.services",
   "plugins.railway.scopeDelete.volumes",
   "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-repository-mismatch",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-setup-input-invalid",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-address-unsupported",
+  "plugins.scm.forge.azure-devops.failure.azure-devops/event-source-unavailable",
   "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_setup_input_invalid",
+  "plugins.scm.forge.bitbucket.failure.bitbucket_source_unavailable",
   "plugins.scm.forge.github.actions.github.choose-thread",
   "plugins.scm.forge.github.actions.github.inspect-connection",
   "plugins.scm.forge.github.actions.github.inspect-principal",
@@ -19319,6 +19373,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scm.forge.github.actions.triage.list-github-scope-units",
   "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace",
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1",
+  "plugins.scm.forge.github.failure.credential_unavailable",
+  "plugins.scm.forge.github.failure.github_account_access_required",
+  "plugins.scm.forge.github.failure.github_app_selection_invalid",
+  "plugins.scm.forge.github.failure.github_channel_credential_unavailable",
+  "plugins.scm.forge.github.failure.github_checks_source_invalid",
+  "plugins.scm.forge.github.failure.github_checks_wait_input_invalid",
+  "plugins.scm.forge.github.failure.github_credential_unavailable",
+  "plugins.scm.forge.github.failure.github_repository_not_found",
+  "plugins.scm.forge.github.failure.github_repository_response_invalid",
+  "plugins.scm.forge.github.failure.github_repository_unavailable",
+  "plugins.scm.forge.github.failure.github_session_relation_write_failed",
+  "plugins.scm.forge.github.failure.github_session_relations_not_applied",
+  "plugins.scm.forge.github.failure.github_setup_credential_invalid",
+  "plugins.scm.forge.github.failure.github_setup_input_invalid",
+  "plugins.scm.forge.github.failure.github_setup_repository_invalid",
+  "plugins.scm.forge.github.failure.plugin_connected_account_native_unavailable",
+  "plugins.scm.forge.gitlab.failure.gitlab_setup_input_invalid",
+  "plugins.scm.forge.gitlab.failure.gitlab_source_unavailable",
   "plugins.scmAzureDevops.kind.pullRequest",
   "plugins.scmAzureDevops.kind.pullRequests",
   "plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr",
@@ -19775,6 +19847,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.auth.token.description",
   "plugins.sentry.auth.token.title",
   "plugins.sentry.detail.fallback.body",
+  "plugins.sentry.failure.sentry/evidence-unavailable",
   "plugins.sentry.kind.errorIssue",
   "plugins.sentry.kind.errorIssues",
   "plugins.sentry.kind.projects",
@@ -20107,6 +20180,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.addACruxApiKey",
   "plugins.seo.ui.addAMachine",
   "plugins.seo.ui.addAMachineThenRefresh",
+  "plugins.seo.ui.addAPagespeedInsightsKey",
   "plugins.seo.ui.addAPlaybookFromA",
   "plugins.seo.ui.addASite",
   "plugins.seo.ui.addAnalyticsWithAgent",
@@ -20502,6 +20576,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.pagespeedInsightsIsBusyRight",
   "plugins.seo.ui.pagespeedInsightsIsUnavailableOn",
   "plugins.seo.ui.pagespeedInsightsMeasuresPublicPages",
+  "plugins.seo.ui.pagespeedInsightsNeedsAKey",
   "plugins.seo.ui.partlySent",
   "plugins.seo.ui.performance",
   "plugins.seo.ui.performanceScoreNotReported",
@@ -21502,6 +21577,21 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.detailStory.smallerFiles.one",
   "plugins.triage.detailStory.smallerFiles.other",
   "plugins.triage.detailStory.spread",
+  "plugins.triage.failure.invalid_input",
+  "plugins.triage.failure.jira/transitionUnavailable",
+  "plugins.triage.failure.linear/transitionUnavailable",
+  "plugins.triage.failure.repositoryMismatch",
+  "plugins.triage.failure.review_comment_not_found",
+  "plugins.triage.failure.sourceUnavailable",
+  "plugins.triage.failure.triage_configured_fix_unavailable",
+  "plugins.triage.failure.triage_entry_session_drop_invalid",
+  "plugins.triage.failure.triage_fix_pull_request_kind_invalid",
+  "plugins.triage.failure.triage_issue_source_unavailable",
+  "plugins.triage.failure.triage_issue_sources_unavailable",
+  "plugins.triage.failure.triage_issue_subject_cursor_invalid",
+  "plugins.triage.failure.unsupportedKind",
+  "plugins.triage.failure.unsupportedOperation",
+  "plugins.triage.failure.unsupportedTransition",
   "plugins.triage.internal.description",
   "plugins.triage.internal.encryptedUnavailable",
   "plugins.triage.internal.existing",
@@ -21726,6 +21816,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.publication.result.verdict.uncertain",
   "plugins.triage.publication.setVerdict",
   "plugins.triage.publication.summary",
+  "plugins.triage.publication.unplaced.pullRequest",
+  "plugins.triage.publication.unplaced.summary",
   "plugins.triage.publication.verdict.approve",
   "plugins.triage.publication.verdict.comment",
   "plugins.triage.publication.verdict.none",
@@ -22510,9 +22602,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.reviewChooser.openFailed",
   "plugins.triage.surface.reviewChooser.opening",
   "plugins.triage.surface.reviewChooser.partial",
+  "plugins.triage.surface.reviewChooser.preparing",
   "plugins.triage.surface.reviewChooser.refused",
   "plugins.triage.surface.reviewChooser.required",
-  "plugins.triage.surface.reviewChooser.start",
   "plugins.triage.surface.reviewChooser.starting",
   "plugins.triage.surface.reviewChooser.unknown",
   "plugins.triage.surface.reviewChooser.walkthrough",
