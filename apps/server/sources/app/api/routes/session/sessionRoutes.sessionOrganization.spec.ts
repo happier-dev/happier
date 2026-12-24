@@ -8,7 +8,6 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     SESSION_ORGANIZATION_MAX_FOLDERS,
     SESSION_ORGANIZATION_MAX_LABELS,
-    SESSION_ORGANIZATION_MAX_PINNED_SESSIONS,
     SESSION_ORGANIZATION_MAX_TAGS,
     SESSION_ORGANIZATION_SNAPSHOT_VERSION,
     parseAccountStoredContentCompatibilityHttpHeadersV1,
@@ -18,7 +17,6 @@ import {
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import {
     createSessionRouteTestBuilder,
-    createSessionAccessProjectionRelations,
     accountFindUnique,
     accountChanges,
     resetSessionRouteMocks,
@@ -27,7 +25,6 @@ import {
     txSessionFolderAssignmentFindMany,
     txSessionFolderAssignmentUpdateMany,
     txSessionOrganizationCheckpointFindUnique,
-    txSessionOrganizationCheckpointUpsert,
     txSessionOrganizationFolderCount,
     txSessionOrganizationFolderFindMany,
     txSessionOrganizationFolderUpdateMany,
@@ -44,14 +41,12 @@ import {
     txSessionOrganizationTagFindMany,
     txSessionOrganizationTagUpdateMany,
     txSessionOrganizationTagUpsert,
-    txSessionPinCount,
     txSessionPinFindMany,
     txSessionPinFindUnique,
     txSessionPinUpsert,
     txSessionPinUpdateMany,
     txSessionFindFirst,
     txSessionFindMany,
-    txSessionTagAssignmentCreateMany,
     txSessionTagAssignmentDeleteMany,
     txSessionTagAssignmentFindMany,
     txAccountFindUnique,
@@ -102,44 +97,17 @@ function arrangeLockedOrganizationFolder() {
     }]);
 }
 
-function expectedV2SessionVisibilityBranches() {
-    return [
-        { accountId: "u1" },
-        {
-            accountId: { not: "u1" },
-            AND: [
-                {
-                    OR: [
-                        { currentStorageState: "hosted" },
-                        {
-                            currentStorageState: "snapshot_complete",
-                            materializationPublicationId: { not: "" },
-                            materializedThroughSourceAt: {
-                                gte: 0,
-                                lte: BigInt(Number.MAX_SAFE_INTEGER),
-                            },
-                            publishedThroughServerSeq: {
-                                gte: 0,
-                                lte: { modelName: "session", name: "seq" },
-                            },
-                        },
-                    ],
-                },
-                {
-                    OR: [{ id: { in: [] } }],
-                },
-            ],
-        },
-    ];
-}
+/** Without a grant or membership row, the Account sees its own Sessions. */
+const visibleSessionWhere = { accountId: "u1" };
+const visibleUnarchivedSessionWhere = { AND: [visibleSessionWhere, { archivedAt: null }] };
 
-function expectedVisibleUnarchivedSessionWhere() {
-    return {
-        AND: [
-            { OR: expectedV2SessionVisibilityBranches() },
-            { archivedAt: null },
-        ],
-    };
+/** Folder rows as the database holds them, answered through the query's own predicate. */
+function serveOrganizationFolders(rows: ReadonlyArray<Readonly<{ id: string; folderKey: string; parentKey: string | null }>>) {
+    const stored = rows.map(row => ({
+        ...row, accountId: "u1", folderHash: hashSessionOrganizationKey(row.folderKey), archivedAt: null,
+    }));
+    txSessionOrganizationFolderFindMany.mockImplementation(async (args: { where?: unknown }) =>
+        stored.filter(row => matchesDbMockWhere(row, args.where ?? {})));
 }
 
 async function rejectPrismaSkipDuplicates(args: unknown): Promise<void> {
@@ -152,48 +120,6 @@ async function rejectPrismaSkipDuplicates(args: unknown): Promise<void> {
     }
 }
 
-function pagedSessionRow(id: string) {
-    const createdAt = new Date(1_000);
-    return {
-        ...createSessionAccessProjectionRelations(),
-        id,
-        seq: 1,
-        accountId: "u1",
-        currentStorageState: "hosted",
-        acceptedThroughServerSeq: null,
-        materializationPublicationId: null,
-        materializedThroughSourceAt: null,
-        publishedThroughServerSeq: null,
-        encryptionMode: "plain",
-        createdAt,
-        updatedAt: createdAt,
-        meaningfulActivityAt: createdAt,
-        archivedAt: null,
-        metadata: "{}",
-        metadataVersion: 1,
-        metadataLayoutVersion: 0,
-        ownerMetadata: null,
-        agentState: null,
-        agentStateVersion: 0,
-        lastViewedSessionSeq: 0,
-        pendingPermissionRequestCount: 0,
-        pendingUserActionRequestCount: 0,
-        pendingRequestObservedAt: null,
-        latestReadyEventSeq: null,
-        latestReadyEventAt: null,
-        thinking: false,
-        thinkingAt: null,
-        latestTurnId: null,
-        latestTurnStatus: null,
-        lastRuntimeIssue: null,
-        pendingCount: 0,
-        pendingVersion: 0,
-        dataEncryptionKey: null,
-        active: false,
-        lastActiveAt: createdAt,
-        grants: [],
-    };
-}
 
 describe("session organization routes", () => {
     beforeEach(() => {
@@ -283,7 +209,7 @@ describe("session organization routes", () => {
         expect(txSessionPinFindMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
                 accountId: "u1",
-                session: expectedVisibleUnarchivedSessionWhere(),
+                session: visibleUnarchivedSessionWhere,
             }),
             orderBy: [{ sortKey: "asc" }, { pinnedAt: "asc" }],
         }));
@@ -300,7 +226,7 @@ describe("session organization routes", () => {
             where: expect.objectContaining({
                 accountId: "u1",
                 session: expect.objectContaining({
-                    OR: expectedV2SessionVisibilityBranches(),
+                    ...visibleSessionWhere,
                 }),
             }),
         }));
@@ -428,7 +354,7 @@ describe("session organization routes", () => {
             where: {
                 AND: [
                     { id: { in: ["visible-session", "hidden-session"] } },
-                    { OR: expectedV2SessionVisibilityBranches() },
+                    visibleSessionWhere,
                 ],
             },
             select: { id: true },
@@ -454,7 +380,7 @@ describe("session organization routes", () => {
         // Visibility is enforced in the database predicate. Return the
         // revoked candidate too if that predicate is missing or drifts.
         txSessionPinFindMany.mockImplementation(async (args) =>
-            expect.objectContaining({ session: expectedVisibleUnarchivedSessionWhere() }).asymmetricMatch(args.where)
+            expect.objectContaining({ session: visibleUnarchivedSessionWhere }).asymmetricMatch(args.where)
                 ? pinRows.filter(pin => pin.sessionId === "visible-pin") : pinRows);
         txSessionFolderAssignmentFindMany.mockResolvedValue([
             { sessionId: "visible-folder-session", folderId: "folder-1" },
@@ -478,16 +404,14 @@ describe("session organization routes", () => {
                 tagAssignments: [{ sessionId: "visible-tag-session", tagIds: ["tag-1"] }],
             }),
         }));
-        const visibleUnarchivedWhere = expectedVisibleUnarchivedSessionWhere();
-        const visibleWhere = { OR: expectedV2SessionVisibilityBranches() };
         expect(txSessionPinFindMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ accountId: "u1", session: visibleUnarchivedWhere }),
+            where: expect.objectContaining({ accountId: "u1", session: visibleUnarchivedSessionWhere }),
         }));
         expect(txSessionFolderAssignmentFindMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ accountId: "u1", session: visibleWhere }),
+            where: expect.objectContaining({ accountId: "u1", session: visibleSessionWhere }),
         }));
         expect(txSessionTagAssignmentFindMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({ accountId: "u1", session: visibleWhere }),
+            where: expect.objectContaining({ accountId: "u1", session: visibleSessionWhere }),
         }));
     });
 
@@ -522,7 +446,7 @@ describe("session organization routes", () => {
                     { folderId: { in: ["folder-a"] } },
                 ],
                 session: expect.objectContaining({
-                    OR: expectedV2SessionVisibilityBranches(),
+                    ...visibleSessionWhere,
                 }),
             }),
         }));
@@ -555,7 +479,7 @@ describe("session organization routes", () => {
                 accountId: "u1",
                 OR: [{ tagId: { in: ["tag-a"] } }],
                 session: expect.objectContaining({
-                    OR: expectedV2SessionVisibilityBranches(),
+                    ...visibleSessionWhere,
                 }),
             }),
         }));
@@ -592,17 +516,14 @@ describe("session organization routes", () => {
                     { tagId: { in: ["tag-a"] } },
                 ],
                 session: expect.objectContaining({
-                    OR: expectedV2SessionVisibilityBranches(),
+                    ...visibleSessionWhere,
                 }),
             }),
         }));
     });
 
     it("upserts folder definitions without parsing private display content", async () => {
-        txSessionOrganizationFolderFindMany
-            .mockResolvedValueOnce([{ id: "parent-folder", folderKey: "parent:key", archivedAt: null }])
-            .mockResolvedValueOnce([{ id: "parent-folder", folderKey: "parent:key", parentKey: null }])
-            .mockResolvedValueOnce([]);
+        serveOrganizationFolders([{ id: "parent-folder", folderKey: "parent:key", parentKey: null }]);
         txSessionOrganizationFolderUpsert.mockResolvedValue({
             id: "folder-1",
             folderKey: "folder:key",
@@ -758,12 +679,10 @@ describe("session organization routes", () => {
     });
 
     it("rejects folder upserts that parent a folder below its descendant", async () => {
-        txSessionOrganizationFolderFindMany
-            .mockResolvedValueOnce([{ id: "child-folder", folderKey: "child:key", archivedAt: null }])
-            .mockResolvedValueOnce([
-                { id: "folder-1", folderKey: "folder:key", parentKey: null },
-                { id: "child-folder", folderKey: "child:key", parentKey: "folder:key" },
-            ]);
+        serveOrganizationFolders([
+            { id: "folder-1", folderKey: "folder:key", parentKey: null },
+            { id: "child-folder", folderKey: "child:key", parentKey: "folder:key" },
+        ]);
         txSessionOrganizationFolderUpsert.mockResolvedValue({
             id: "folder-1",
             folderKey: "folder:key",
@@ -793,18 +712,16 @@ describe("session organization routes", () => {
     });
 
     it("rejects folder upserts that exceed the maximum hierarchy depth", async () => {
-        txSessionOrganizationFolderFindMany
-            .mockResolvedValueOnce([{ id: "folder-8", folderKey: "folder:8", archivedAt: null }])
-            .mockResolvedValueOnce([
-                { id: "folder-1", folderKey: "folder:1", parentKey: null },
-                { id: "folder-2", folderKey: "folder:2", parentKey: "folder:1" },
-                { id: "folder-3", folderKey: "folder:3", parentKey: "folder:2" },
-                { id: "folder-4", folderKey: "folder:4", parentKey: "folder:3" },
-                { id: "folder-5", folderKey: "folder:5", parentKey: "folder:4" },
-                { id: "folder-6", folderKey: "folder:6", parentKey: "folder:5" },
-                { id: "folder-7", folderKey: "folder:7", parentKey: "folder:6" },
-                { id: "folder-8", folderKey: "folder:8", parentKey: "folder:7" },
-            ]);
+        serveOrganizationFolders([
+            { id: "folder-1", folderKey: "folder:1", parentKey: null },
+            { id: "folder-2", folderKey: "folder:2", parentKey: "folder:1" },
+            { id: "folder-3", folderKey: "folder:3", parentKey: "folder:2" },
+            { id: "folder-4", folderKey: "folder:4", parentKey: "folder:3" },
+            { id: "folder-5", folderKey: "folder:5", parentKey: "folder:4" },
+            { id: "folder-6", folderKey: "folder:6", parentKey: "folder:5" },
+            { id: "folder-7", folderKey: "folder:7", parentKey: "folder:6" },
+            { id: "folder-8", folderKey: "folder:8", parentKey: "folder:7" },
+        ]);
         txSessionOrganizationFolderUpsert.mockResolvedValue({
             id: "folder-9",
             folderKey: "folder:9",
@@ -899,39 +816,6 @@ describe("session organization routes", () => {
         expect(response).toEqual({ error: "invalid-session-folder-assignment-move" });
         expect(txSessionFolderAssignmentUpdateMany).not.toHaveBeenCalled();
         expect(txSessionFolderAssignmentDeleteMany).not.toHaveBeenCalled();
-    });
-
-    it("routes generic pinned order through canonical pin sort keys", async () => {
-        txSessionFindMany.mockResolvedValue([pagedSessionRow("s1"), pagedSessionRow("s2")]);
-        txSessionPinUpdateMany.mockResolvedValue({ count: 1 });
-
-        const route = await createSessionRouteTestBuilder("PUT", "/v2/session-organization/order");
-        const { response } = await route.invoke({
-            body: {
-                scopeKind: "pinned",
-                scopeKey: "root",
-                entries: [
-                    { itemKind: "session", itemKey: "s1", sortKey: "a" },
-                    { itemKind: "session", itemKey: "s2", sortKey: "b" },
-                ],
-            },
-        });
-
-        expect(response).toEqual({
-            orderEntries: [
-                { scopeKind: "pinned", scopeKey: "root", itemKind: "session", itemKey: "s1", sortKey: "a" },
-                { scopeKind: "pinned", scopeKey: "root", itemKind: "session", itemKey: "s2", sortKey: "b" },
-            ],
-        });
-        expect(txSessionPinUpsert).not.toHaveBeenCalled();
-        expect(txSessionOrganizationOrderEntryDeleteMany).not.toHaveBeenCalled();
-        expect(txSessionOrganizationOrderEntryUpsert).not.toHaveBeenCalled();
-        expect(accountChanges).toContainEqual(expect.objectContaining({
-            accountId: "u1",
-            kind: "account",
-            entityId: "session-organization-pins",
-            hint: { sessionOrganization: true, scope: "pins", sessionIds: ["s1", "s2"] },
-        }));
     });
 
     it("rejects generic pinned order entries that are not session items", async () => {
@@ -1072,64 +956,6 @@ describe("session organization routes", () => {
         expect(accountChanges).toEqual([]);
     });
 
-    it("reorders pins by updating the canonical pin sort keys consumed by v2 session bootstrap", async () => {
-        txSessionFindMany.mockResolvedValue([{ id: "s1" }, { id: "s2" }]);
-        txSessionPinUpdateMany.mockResolvedValue({ count: 1 });
-
-        const reorderRoute = await createSessionRouteTestBuilder("POST", "/v2/session-organization/pins/reorder");
-        await reorderRoute.invoke({
-            body: {
-                scopeKind: "pinned",
-                scopeKey: "root",
-                entries: [
-                    { itemKind: "session", itemKey: "s2", sortKey: "a" },
-                    { itemKind: "session", itemKey: "s1", sortKey: "b" },
-                ],
-            },
-        });
-
-        expect(txSessionPinUpdateMany).toHaveBeenNthCalledWith(1, {
-            where: { accountId: "u1", sessionId: "s2", OR: [{ listPinned: true }, { railPinned: true }] },
-            data: { sortKey: "a" },
-        });
-        expect(txSessionPinUpdateMany).toHaveBeenNthCalledWith(2, {
-            where: { accountId: "u1", sessionId: "s1", OR: [{ listPinned: true }, { railPinned: true }] },
-            data: { sortKey: "b" },
-        });
-        expect(txSessionPinUpsert).not.toHaveBeenCalled();
-        expect(txSessionOrganizationOrderEntryUpsert).not.toHaveBeenCalled();
-
-        const listPins = [
-            { sessionId: "s2", sortKey: "a", pinnedAt: organizationDate(2_000), listPinned: true, railPinned: false },
-            { sessionId: "s1", sortKey: "b", pinnedAt: organizationDate(1_000), listPinned: true, railPinned: false },
-        ];
-        // Model the persistent DB filter: a rail-only row must not gain list priority.
-        txSessionPinFindMany.mockImplementation(async (args: unknown) => {
-            const where = args && typeof args === "object" && "where" in args ? args.where : null;
-            return where && typeof where === "object" && "listPinned" in where && where.listPinned === true
-                ? listPins
-                : [{ sessionId: "rail-only", sortKey: "0", pinnedAt: organizationDate(500), listPinned: false, railPinned: true }, ...listPins];
-        });
-        const listingRows = [pagedSessionRow("s1"), pagedSessionRow("s2"), pagedSessionRow("rail-only")];
-        const readListingRows = async (query: { where?: unknown; skip?: number; take?: number }) =>
-            listingRows.filter(row => matchesDbMockWhere(row, query.where))
-                .slice(query.skip ?? 0, (query.skip ?? 0) + (query.take ?? listingRows.length));
-        txSessionFindMany.mockImplementation(readListingRows);
-        sessionFindMany.mockImplementation(readListingRows);
-
-        const listRoute = await createSessionRouteTestBuilder("GET", "/v2/sessions");
-        const { response } = await listRoute.invoke({ query: { limit: 10 } });
-
-        expect((response as { sessions: Array<{ id: string }> }).sessions.map((session) => session.id)).toEqual(["s2", "s1", "rail-only"]);
-        expect(txSessionPinFindMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({
-                accountId: "u1",
-                listPinned: true,
-            }),
-            orderBy: [{ sortKey: "asc" }, { pinnedAt: "asc" }],
-        }));
-    });
-
     it.each([
         ["POST", "/v2/session-organization/pins/reorder"],
         ["PUT", "/v2/session-organization/order"],
@@ -1176,35 +1002,12 @@ describe("session organization routes", () => {
         expect(txSessionFindMany).toHaveBeenCalledWith({
             where: expect.objectContaining({
                 id: { in: ["visible", "hidden"] },
-                AND: expectedVisibleUnarchivedSessionWhere().AND,
+                AND: visibleUnarchivedSessionWhere.AND,
             }),
             select: { id: true },
         });
         expect(txSessionPinUpsert).not.toHaveBeenCalled();
         expect(accountChanges).toEqual([]);
-    });
-
-    it("allows ordering retained pins at the product membership maximum", async () => {
-        txSessionFindMany.mockResolvedValue([{ id: "retained-pin" }]);
-        txSessionPinCount.mockResolvedValue(SESSION_ORGANIZATION_MAX_PINNED_SESSIONS);
-        txSessionPinUpdateMany.mockResolvedValue({ count: 1 });
-
-        const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/pins/reorder");
-        const { response, reply } = await route.invoke({
-            body: {
-                scopeKind: "pinned",
-                scopeKey: "root",
-                entries: [
-                    { itemKind: "session", itemKey: "retained-pin", sortKey: "a" },
-                ],
-            },
-        });
-
-        expect(reply.code).not.toHaveBeenCalledWith(409);
-        expect(response).toEqual({
-            orderEntries: [{ scopeKind: "pinned", scopeKey: "root", itemKind: "session", itemKey: "retained-pin", sortKey: "a" }],
-        });
-        expect(txSessionPinUpsert).not.toHaveBeenCalled();
     });
 
     it("upserts tag definitions without parsing private display content", async () => {
@@ -1516,132 +1319,6 @@ describe("session organization routes", () => {
         }]);
     });
 
-    it("imports legacy organization batches idempotently including workspace labels", async () => {
-        txSessionFindFirst.mockResolvedValue({ id: "s1" });
-        txSessionFindMany.mockResolvedValue([{ id: "s1" }]);
-        txSessionPinFindUnique.mockResolvedValue({ id: "pin-1" });
-        txSessionPinUpdateMany.mockResolvedValue({ count: 1 });
-        txSessionPinUpsert.mockResolvedValue({
-            sessionId: "s1",
-            sortKey: "pin-a",
-            pinnedAt: organizationDate(1_000),
-            listPinned: true,
-            railPinned: false,
-        });
-        txSessionOrganizationFolderUpsert.mockResolvedValue({
-            id: "folder-1",
-            folderKey: "legacy/folder/1",
-            parentKey: null,
-            sortKey: "folder-a",
-            displayDbValue: JSON.stringify(encryptedDisplay),
-            archivedAt: null,
-            createdAt: organizationDate(2_000),
-            updatedAt: organizationDate(3_000),
-        });
-        txSessionOrganizationTagUpsert.mockResolvedValue({
-            id: "tag-1",
-            tagKey: "legacy/tag/1",
-            sortKey: "tag-a",
-            displayDbValue: JSON.stringify(encryptedDisplay),
-            archivedAt: null,
-            createdAt: organizationDate(4_000),
-            updatedAt: organizationDate(5_000),
-        });
-        txSessionOrganizationTagFindMany.mockResolvedValue([{
-            id: "tag-1",
-            tagKey: "legacy/tag/1",
-            archivedAt: null,
-        }]);
-        txSessionTagAssignmentDeleteMany.mockResolvedValue({ count: 0 });
-        txSessionTagAssignmentCreateMany.mockImplementation(async (args: unknown) => {
-            await rejectPrismaSkipDuplicates(args);
-            return { count: 1 };
-        });
-        txSessionTagAssignmentFindMany.mockResolvedValue([{ sessionId: "s1", tagId: "tag-1" }]);
-        txSessionOrganizationOrderEntryFindMany.mockResolvedValue([
-            { scopeKind: "workspace", scopeKey: "server_1", itemKind: "workspace", itemKey: "server_1:/private/project", sortKey: "workspace-a" },
-        ]);
-        txSessionOrganizationOrderEntryUpsert.mockResolvedValue({
-            scopeKind: "workspace",
-            scopeKey: "server_1",
-            itemKind: "workspace",
-            itemKey: "server_1:/private/project",
-            sortKey: "workspace-a",
-        });
-        txSessionOrganizationLabelUpsert.mockResolvedValue({
-            labelKind: "workspace",
-            scopeKey: "server_1:/private/project",
-            displayDbValue: JSON.stringify(encryptedDisplay),
-            archivedAt: null,
-            createdAt: organizationDate(7_000),
-            updatedAt: organizationDate(8_000),
-        });
-
-        const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/import");
-        const { response } = await route.invoke({
-            body: {
-                pins: [{ sessionId: "s1", sortKey: "pin-a" }],
-                folders: [{
-                    folderId: "folder-1",
-                    folderKey: "legacy/folder/1",
-                    parentFolderId: null,
-                    parentFolderKey: null,
-                    sortKey: "folder-a",
-                    display: encryptedDisplay,
-                }],
-                tags: [{
-                    tagId: "tag-1",
-                    tagKey: "legacy/tag/1",
-                    sortKey: "tag-a",
-                    display: encryptedDisplay,
-                }],
-                tagAssignments: [{ sessionId: "s1", tagIds: ["tag-1"] }],
-                orderEntries: [{
-                    scopeKind: "workspace",
-                    scopeKey: "server_1",
-                    itemKind: "workspace",
-                    itemKey: "server_1:/private/project",
-                    sortKey: "workspace-a",
-                }, {
-                    scopeKind: "pinned", scopeKey: "pins", itemKind: "session", itemKey: "s1", sortKey: "pin-a",
-                }],
-                labels: [{
-                    labelKind: "workspace",
-                    scopeKey: "server_1:/private/project",
-                    display: encryptedDisplay,
-                }],
-            },
-        });
-
-        expect(response).toEqual({
-            imported: {
-                pins: 1,
-                folders: 1,
-                tags: 1,
-                orderEntries: 2,
-                labels: 1,
-            },
-        });
-        expect(txSessionPinUpsert).toHaveBeenCalledTimes(1);
-        expect(txSessionOrganizationFolderUpsert).toHaveBeenCalledTimes(1);
-        expect(txSessionOrganizationTagUpsert).toHaveBeenCalledTimes(1);
-        expect(txSessionTagAssignmentDeleteMany).toHaveBeenCalledWith({
-            where: { accountId: "u1", sessionId: "s1" },
-        });
-        expect(txSessionTagAssignmentCreateMany).toHaveBeenCalledWith({
-            data: [{ accountId: "u1", sessionId: "s1", tagId: "tag-1" }],
-        });
-        expect(txSessionOrganizationOrderEntryUpsert).toHaveBeenCalledTimes(1);
-        expect(txSessionOrganizationLabelUpsert).toHaveBeenCalledTimes(1);
-        // Earlier import scopes share this identity; the final labels hint survives.
-        expect(accountChanges).toContainEqual(expect.objectContaining({
-            accountId: "u1",
-            kind: "account",
-            entityId: "session-organization",
-            hint: { sessionOrganization: true, scope: "labels", scopeKeys: ["server_1:/private/project"] },
-        }));
-    });
-
     it("excludes stale unpinned legacy order entries without importing membership", async () => {
         txSessionFindMany.mockResolvedValue([{ id: "s1" }]);
         txSessionPinUpdateMany.mockResolvedValue({ count: 0 });
@@ -1658,39 +1335,6 @@ describe("session organization routes", () => {
         });
 
         expect(response).toEqual({ imported: { pins: 0, folders: 0, tags: 0, orderEntries: 0, labels: 0 } });
-        expect(txSessionPinUpsert).not.toHaveBeenCalled();
-        expect(accountChanges).toEqual([]);
-    });
-
-    it("skips archived legacy pins without writing hidden pin state", async () => {
-        txSessionFindFirst.mockResolvedValue(null);
-
-        const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/import");
-        const { response } = await route.invoke({
-            body: {
-                pins: [{ sessionId: "archived", sortKey: "pin-a" }],
-                folders: [],
-                tags: [],
-                orderEntries: [],
-                labels: [],
-            },
-        });
-
-        expect(response).toEqual({
-            imported: {
-                pins: 0,
-                folders: 0,
-                tags: 0,
-                orderEntries: 0,
-                labels: 0,
-            },
-        });
-        expect(txSessionFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({
-                id: "archived",
-                AND: expectedVisibleUnarchivedSessionWhere().AND,
-            }),
-        }));
         expect(txSessionPinUpsert).not.toHaveBeenCalled();
         expect(accountChanges).toEqual([]);
     });

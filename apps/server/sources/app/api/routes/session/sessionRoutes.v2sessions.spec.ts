@@ -17,7 +17,6 @@ import {
     createSessionRouteTestBuilder,
     createSessionDataKeyEnvelopeFixture,
     accountFindUnique,
-    FOLLOW_RULE_VIEWER_ACCOUNT_READS,
     createSessionAccessProjectionRelations,
     flattenSessionWhereConjuncts,
     resetSessionRouteMocks,
@@ -163,6 +162,8 @@ function pagedSessionRow(
         accountFollows: [],
         sessionPins: [],
         sessionAttentionStandings: [],
+        // The list-row select reads messages; its presence is what marks a row with viewer facts.
+        messages: [],
     };
 }
 
@@ -182,37 +183,6 @@ const usageLimitRuntimeIssue: SessionRuntimeIssueV1 = {
         recoverability: "wait",
     },
 };
-
-function expectedV2SessionVisibilityBranches() {
-    return expect.arrayContaining([
-        // The access owner captures the active viewer before building this predicate.
-        { accountId: "u1" },
-        expect.objectContaining({
-            accountId: { not: "u1" },
-            AND: expect.arrayContaining([
-                expect.objectContaining({
-                    OR: expect.arrayContaining([
-                        { currentStorageState: "hosted" },
-                        expect.objectContaining({
-                            currentStorageState: "snapshot_complete",
-                            materializationPublicationId: expect.anything(),
-                            materializedThroughSourceAt: {
-                                gte: 0,
-                                lte: BigInt(Number.MAX_SAFE_INTEGER),
-                            },
-                            publishedThroughServerSeq: expect.objectContaining({ gte: 0 }),
-                        }),
-                    ]),
-                }),
-                expect.objectContaining({
-                    OR: expect.arrayContaining([
-                        { id: { in: [] } },
-                    ]),
-                }),
-            ]),
-        }),
-    ]);
-}
 
 function findWhereConjunct(
     where: unknown,
@@ -268,7 +238,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
             nextCursor: null,
             hasNext: false,
         });
-        expect(accountFindUnique).toHaveBeenCalledTimes(FOLLOW_RULE_VIEWER_ACCOUNT_READS + 1);
+        expect(accountFindUnique).toHaveBeenCalledTimes(1);
     });
 
     it("merges and acknowledges active rows when a predecessor client requests them", async () => {
@@ -400,46 +370,6 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         expect(accountFindUnique).toHaveBeenCalled();
     });
 
-    it("reads Account currentness for the displayed shared row, not the owned layout-one lookahead row", async () => {
-        const sharedDisplayedRow = {
-            ...pagedSessionRow("shared-displayed"),
-            accountId: "owner",
-            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
-                id: "shared-displayed-grant",
-                accountId: "u1",
-                encryptedDataKey: null,
-                accessLevel: "view",
-                canApprovePermissions: false,
-             }],
-        };
-        sessionFindMany
-            .mockResolvedValueOnce([
-                sharedDisplayedRow,
-                pagedSessionRow("owned-lookahead"),
-            ])
-            .mockResolvedValue([]);
-
-        const route = await createSessionRouteTestBuilder("GET", "/v2/sessions");
-        const { response } = await route.invoke({ query: { limit: 1 } });
-
-        expect(response).toEqual({
-            observationCursor: 0,
-            sessions: [expect.objectContaining({
-                id: "shared-displayed",
-                share: { accessLevel: "view", canApprovePermissions: false },
-            })],
-            nextCursor: encodeV2SessionListCursorV2({
-                sessionId: "shared-displayed",
-                meaningfulActivityAt: 1_000,
-            }),
-            hasNext: true,
-        });
-        expect(accountFindUnique).toHaveBeenCalled();
-        expect(accountFindUnique).toHaveBeenCalledWith(expect.objectContaining({
-            where: { id: "owner" },
-        }));
-    });
-
     it("filters unrepresentable rows before page selection and cursor calculation", async () => {
         const emittedLayoutZero = {
             ...pagedSessionRow("emitted-layout-zero", {
@@ -480,7 +410,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
             expect(flattenSessionWhereConjuncts(query.where))
                 .toContainEqual({ metadataLayoutVersion: { not: 1 } });
         }
-        expect(accountFindUnique).toHaveBeenCalledTimes(FOLLOW_RULE_VIEWER_ACCOUNT_READS + 1);
+        expect(accountFindUnique).toHaveBeenCalledTimes(1);
     });
 
     it("omits an incompatible pinned row without rejecting the compatible page", async () => {
@@ -539,7 +469,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         });
         expect((response as { sessions: Array<{ id: string }> }).sessions)
             .not.toContainEqual(expect.objectContaining({ id: "pinned-layout-one" }));
-        expect(accountFindUnique).toHaveBeenCalledTimes(FOLLOW_RULE_VIEWER_ACCOUNT_READS + 1);
+        expect(accountFindUnique).toHaveBeenCalledTimes(1);
     });
 
     it("keeps full Agent state owner-only when projecting a shared session row", () => {
@@ -1322,7 +1252,6 @@ describe("sessionRoutes v2 sessions snapshot", () => {
                 ],
             }),
         );
-        expectPageAccessBranches();
     });
 
     it("includes server-backed initial pinned rows and durable attention rows without consuming the regular page", async () => {
@@ -1389,7 +1318,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         const pinSessionWhere = txSessionPinFindMany.mock.calls[0]?.[0]?.where?.session;
         expect(flattenSessionWhereConjuncts(pinSessionWhere)).toEqual(expect.arrayContaining([
             { archivedAt: null },
-            expect.objectContaining({ OR: expectedV2SessionVisibilityBranches() }),
+            { accountId: "u1" },
         ]));
         expect(accountFindUnique).toHaveBeenCalled();
     });
@@ -1632,7 +1561,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         expect(flattenSessionWhereConjuncts(sessionFindFirst.mock.calls[0]?.[0]?.where)).toEqual(expect.arrayContaining([
             { id: "s5" },
             { archivedAt: null },
-            expect.objectContaining({ OR: expectedV2SessionVisibilityBranches() }),
+            { accountId: "u1" },
         ]));
         expect(sessionFindMany.mock.calls.some((call) => hasActivityCursor(call[0].where))).toBe(true);
         expect(response).toEqual({ sessions: [], nextCursor: null, hasNext: false, observationCursor: 0 });

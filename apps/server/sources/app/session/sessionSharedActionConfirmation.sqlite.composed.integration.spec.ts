@@ -7,6 +7,7 @@ import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessio
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -57,7 +58,7 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
         await db.accountSessionFollow.create({ data: { accountId: editor.id, sessionId: session.id } });
         const authentication = createPresentUserSessionAccessAuthentication();
         const readViewer = (accountId = owner.id) => loadSessionViewerProjection({ accountId, sessionId: session.id, authentication });
-        const readRaw = () => db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const readRaw = async () => decodeSessionStoredContent(await db.session.findUniqueOrThrow({ where: { id: session.id } }));
         let snapshot = readSessionMetadataSharedEditorTupleSnapshot({ ...crypto, rawSession: await readRaw() });
         const ownerPatch = async (count: number) => {
             const raw = await readRaw();

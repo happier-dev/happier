@@ -73,23 +73,6 @@ function persistedHostAddress(namespace: "memory" | "activity", localId: string)
     };
 }
 
-function activeOwnerSessionWhere(sessionId: string, accountId: string) {
-    return {
-        is: expect.objectContaining({
-            AND: expect.arrayContaining([
-                { id: sessionId },
-                expect.objectContaining({
-                    OR: expect.arrayContaining([
-                        expect.objectContaining({
-                            accountId,
-                        }),
-                    ]),
-                }),
-            ]),
-        }),
-    };
-}
-
 type AdmissionRouteConfig = NonNullable<
     Parameters<typeof isRestrictedAuthTokenDeniedForRoute>[0]["routeOptions"]
 >["config"];
@@ -561,6 +544,7 @@ describe("sessionRoutes system records", () => {
                 kind: "synopsis.v1",
                 localId: "memory:synopsis:v1:2",
                 content: { t: "plain", v: synopsisPayload() },
+                contentBytes: null,
                 ownerKind: "host",
                 pluginId: null,
                 namespaceAddressKey: Uint8Array.from(Buffer.from(
@@ -793,7 +777,6 @@ describe("sessionRoutes system records", () => {
                 accountId: "u1",
                 sessionId: "s1",
                 recordAddressKey: persistedHostAddress("memory", "memory:synopsis:v1:2").recordAddressKey,
-                session: activeOwnerSessionWhere("s1", "u1"),
             }),
         }));
         expect(res).toEqual({
@@ -833,7 +816,6 @@ describe("sessionRoutes system records", () => {
                 accountId: "u1",
                 sessionId: "s1",
                 recordAddressKey: persistedHostAddress("memory", longLocalId).recordAddressKey,
-                session: activeOwnerSessionWhere("s1", "u1"),
             }),
         }));
         expect(res).toEqual({
@@ -875,7 +857,6 @@ describe("sessionRoutes system records", () => {
                     "memory",
                     "memory:synopsis:v1:2",
                 ).namespaceAddressKey,
-                session: activeOwnerSessionWhere("s1", "u1"),
             }),
             orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         }));

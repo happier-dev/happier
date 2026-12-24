@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
     createSessionRouteTestBuilder,
-    accountFindUnique,
     createSessionAccessProjectionRelations,
     flattenSessionWhereConjuncts,
     resetSessionRouteMocks,
@@ -72,6 +71,7 @@ describe("sessionRoutes v2 archived sessions listing", () => {
         });
 
         expect(res).toEqual({
+            observationCursor: 0,
             sessions: [
                 expect.objectContaining({
                     id: "s2",
@@ -82,7 +82,6 @@ describe("sessionRoutes v2 archived sessions listing", () => {
             nextCursor: null,
             hasNext: false,
         });
-        expect(accountFindUnique).not.toHaveBeenCalled();
     });
 
     it("omits the unmigrated layout-zero shared archived row instead of refusing the page", async () => {

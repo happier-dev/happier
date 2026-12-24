@@ -6,9 +6,8 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import type { SessionAccessProjectionRow } from "@/app/session/access/sessionAccess";
-import { homeConfigSnapshotPostgresQueryMock } from "@/app/home/settings/homeConfigSnapshot.testkit";
 
-import { createDbMocks, createDbTransactionMock, inTxPostgresControlStatementMock, installDbModuleMock } from "../../testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, matchesDbMockWhere, posePortableDbProvider } from "../../testkit/dbMocks";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import type { RouteRequestOverrides } from "../../testkit/requestFixtures";
 
@@ -139,7 +138,7 @@ const sessionDbMocks = createDbMocks({
 } as const);
 
 const txDbMocks = createDbMocks({
-    accountChange: ["findUnique"],
+    accountChange: ["createMany", "deleteMany", "findMany", "findUnique", "upsert"],
     automationRun: ["groupBy"],
     automationTrigger: ["findMany"],
     homeSettings: ["findUnique"],
@@ -152,7 +151,7 @@ const txDbMocks = createDbMocks({
     userKVStore: ["findMany"],
     accountSessionFollow: ["findMany", "updateMany"],
     sessionFollowEdge: ["findMany", "findUnique"],
-    account: ["findMany", "findUnique", "findUniqueOrThrow"],
+    account: ["findMany", "findUnique", "findUniqueOrThrow", "update"],
     accessKey: ["findUnique"],
     ephemeralRunnerActivation: ["findFirst"],
     machine: ["findFirst"],
@@ -161,7 +160,7 @@ const txDbMocks = createDbMocks({
     sessionPendingMessage: ["findUnique"],
     sessionGrant: ["findMany"],
     sessionTurn: ["findFirst", "findMany", "findUnique", "updateMany"],
-    sessionPin: ["count", "deleteMany", "findMany", "findUnique", "updateMany", "upsert"],
+    sessionPin: ["count", "createMany", "deleteMany", "findMany", "findUnique", "updateMany", "upsert"],
     sessionFolderAssignment: ["deleteMany", "findMany", "updateMany", "upsert"],
     organizationFolderAssignment: ["deleteMany", "updateMany"],
     sessionOrganizationFolder: ["count", "findMany", "updateMany", "upsert"],
@@ -185,51 +184,48 @@ export const accountChanges: Array<{
     hint: unknown;
 }> = [];
 
-function persistAccountChange(accountId: string, kind: string, entityId: string, hint: unknown) {
-    const cursor = Math.max(0, ...accountChanges.filter(row => row.accountId === accountId).map(row => row.cursor)) + 1;
-    const row = { accountId, kind, entityId, cursor, hint };
+const accountChangeSeqs = new Map<string, number>();
+
+function readAccountChangeSeq(accountId: string): number {
+    return accountChangeSeqs.get(accountId)
+        ?? Math.max(0, ...accountChanges.filter(row => row.accountId === accountId).map(row => row.cursor));
+}
+
+function advanceAccountChangeSeq(accountId: string, count: number): number {
+    const seq = readAccountChangeSeq(accountId) + count;
+    accountChangeSeqs.set(accountId, seq);
+    return seq;
+}
+
+function persistAccountChange({ accountId, kind, entityId, cursor, hint }: typeof accountChanges[number]): typeof accountChanges[number] {
+    const row = { accountId, kind, entityId, cursor, hint: hint ?? null };
     const existing = accountChanges.findIndex(current => current.accountId === accountId && current.kind === kind && current.entityId === entityId);
     if (existing < 0) accountChanges.push(row);
     else accountChanges[existing] = row;
     return row;
 }
 
-// Account owner-metadata admission locks bound Account rows; the fixture database holds every requested row.
+// Row locks: the fixture database holds every requested row.
 export const txQueryRawUnsafe = vi.fn(async (query: string, ...parameters: unknown[]) => {
-    if (query.includes('LEFT JOIN "HomeSettings"')) {
-        return homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(txDbMocks.db, query, parameters[0]);
-    }
-    if (query.includes('INSERT INTO "AccountChange"')) {
-        if (query.includes('jsonb_to_recordset($1::jsonb)')) {
-            const [encodedRequests, kind, , encodedHint] = parameters;
-            if (typeof encodedRequests !== "string" || typeof kind !== "string") throw new Error("Invalid AccountChange batch fixture");
-            const requests: Array<{ accountId: string; entityId: string }> = JSON.parse(encodedRequests);
-            const hint: unknown = typeof encodedHint === "string" ? JSON.parse(encodedHint) : null;
-            return requests.map(request => persistAccountChange(request.accountId, kind, request.entityId, hint));
-        }
-        const [accountId, kind, entityId, , encodedHint] = parameters;
-        if (typeof accountId !== "string" || typeof kind !== "string" || typeof entityId !== "string") throw new Error("Invalid AccountChange fixture");
-        return [persistAccountChange(accountId, kind, entityId, typeof encodedHint === "string" ? JSON.parse(encodedHint) : null)];
-    }
-    return (Array.isArray(parameters[0]) ? parameters[0] : parameters)
+    if (!/ FOR (?:NO KEY )?(?:UPDATE|SHARE)/.test(query)) throw new Error(`Unexpected fixture SQL: ${query}`);
+    return parameters
         .filter((id): id is string => typeof id === "string")
         .map(id => ({ id }));
 });
 const txDb = Object.assign(txDbMocks.db, {
     $queryRawUnsafe: txQueryRawUnsafe,
     $executeRawUnsafe: async (query: string, ...values: unknown[]) => {
-        if (query.startsWith("SET LOCAL statement_timeout = ") || query.startsWith("SET LOCAL application_name = ")) {
-            return await inTxPostgresControlStatementMock.$executeRawUnsafe(query, ...values);
+        if (query.startsWith("UPDATE `Account` SET `seq`")) {
+            // CASE pairs (Account id, count), the timestamp, then the Account ids.
+            const pairs = values.slice(0, values.findIndex(value => value instanceof Date));
+            for (let index = 0; index < pairs.length; index += 2) {
+                advanceAccountChangeSeq(String(pairs[index]), Number(pairs[index + 1]));
+            }
+            return pairs.length / 2;
         }
         return await txExecuteRawUnsafe(query, ...values);
     },
-    $executeRaw: inTxPostgresControlStatementMock.$executeRaw,
-    $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => {
-        if (Array.isArray(query) && query.join("?").trim() === "SHOW statement_timeout") {
-            return await inTxPostgresControlStatementMock.$queryRaw(query, ...values);
-        }
-        return await dbQueryRaw(query, ...values);
-    },
+    $queryRaw: async (query: TemplateStringsArray, ...values: unknown[]) => await dbQueryRaw(query, ...values),
 });
 // Listing/detail routes execute their visibility predicate and row read in the
 // same transaction. Keep a separate delegate object so the transaction and
@@ -348,6 +344,10 @@ txDb.session.findMany = vi.fn(async (...args: Parameters<typeof txDbMocks.db.ses
 });
 Object.assign(txDb, { account: Object.assign({}, txDbMocks.db.account) });
 txDb.account.findMany = vi.fn(async (...args: Parameters<typeof txAccountFindManyDelegate>) => {
+    const select = args[0]?.select;
+    if (select && Object.keys(select).sort().join() === "id,seq") {
+        return args[0].where.id.in.map((id: string) => ({ id, seq: readAccountChangeSeq(id) }));
+    }
     const transactionRows = await txAccountFindManyDelegate(...args);
     return transactionRows ?? await sessionDbMocks.db.account.findMany(...args);
 });
@@ -360,12 +360,6 @@ export const sessionFindMany = sessionDbMocks.db.session.findMany;
 export const sessionFindFirst = sessionDbMocks.db.session.findFirst;
 export const sessionFindUnique = sessionDbMocks.db.session.findUnique;
 export const accountFindUnique = sessionDbMocks.db.account.findUnique;
-/**
- * A page or detail with rows projects the viewer's Follow-rule membership, which reads the
- * viewer Account twice (active-status admission, then the Account-scoped KV scope). Any
- * further Account read is a Session-owner metadata currentness read.
- */
-export const FOLLOW_RULE_VIEWER_ACCOUNT_READS = 2;
 export const machineFindFirst = sessionDbMocks.db.machine.findFirst;
 export const accountFindMany = sessionDbMocks.db.account.findMany;
 export const sessionUpdate = sessionDbMocks.db.session.update;
@@ -406,6 +400,7 @@ export const txSessionShareFindMany = txDbMocks.db.sessionGrant.findMany;
 export const txSessionTurnFindFirst = txDbMocks.db.sessionTurn.findFirst;
 export const txSessionTurnFindMany = txSessionTurnFindManyDelegate;
 export const txSessionPinCount = txDbMocks.db.sessionPin.count;
+export const txSessionPinCreateMany = txDbMocks.db.sessionPin.createMany;
 export const txSessionPinDeleteMany = txDbMocks.db.sessionPin.deleteMany;
 export const txSessionPinFindMany = txDbMocks.db.sessionPin.findMany;
 export const txSessionPinFindUnique = txDbMocks.db.sessionPin.findUnique;
@@ -451,44 +446,53 @@ export const txDiscussionMessageFindMany = txDbMocks.db.discussionMessage.findMa
 export const txDiscussionReadStateFindMany = txDbMocks.db.discussionReadState.findMany;
 
 interface MaterializedRunnerCurrentnessFixtureOverrides {
-    readonly activation?: Readonly<{ id: string }> | null;
-    readonly session?: Readonly<{ id: string }> | null;
-    readonly machine?: Readonly<{ installationPublicKey: Uint8Array }> | null;
-    readonly accessKey?: Readonly<{ accountId: string }> | null;
+    readonly activation?: null;
+    readonly session?: null;
+    readonly machine?: null;
+    readonly accessKey?: null;
     readonly installationPublicKey?: string;
     readonly tokenEpoch?: number;
 }
 
 /**
- * Programs the five persisted records checked by the real materialized-Runner
- * currentness owner. Individual route specs may replace one record to prove a
- * revocation/currentness failure without mocking that owner.
+ * Programs the persisted facts behind a materialized Runner. The currentness owner reads them as
+ * one Machine predicate (activation, creator Account, Session AccessKey), so the row carries its
+ * relations and the owner's own `where` decides. A route spec replaces one fact to prove a
+ * revocation without mocking that owner.
  */
 export function configureMaterializedRunnerCurrentnessFixture(
     overrides: MaterializedRunnerCurrentnessFixtureOverrides = {},
 ): void {
-    const installationPublicKey = overrides.installationPublicKey
-        ?? "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
-    txAccountFindUnique.mockResolvedValue({
-        ...TEST_E2EE_ACCOUNT_CURRENTNESS_ROW,
-        tokenEpoch: overrides.tokenEpoch ?? 1,
-    });
-    txEphemeralRunnerActivationFindFirst.mockResolvedValue(
-        overrides.activation === undefined
-            ? { id: "00000000-0000-4000-8000-000000000001" }
-            : overrides.activation,
-    );
-    txSessionFindFirst.mockResolvedValue(
-        overrides.session === undefined ? { id: "runner-session" } : overrides.session,
-    );
-    txMachineFindFirst.mockResolvedValue(
-        overrides.machine === undefined
-            ? { installationPublicKey: decodeBase64(installationPublicKey, "base64url") }
-            : overrides.machine,
-    );
-    txAccessKeyFindUnique.mockResolvedValue(
-        overrides.accessKey === undefined ? { accountId: "u1" } : overrides.accessKey,
-    );
+    const present = (value: null | undefined) => value !== null;
+    const machine = {
+        id: "machine-1",
+        accountId: "u1",
+        kind: "ephemeral_session_runner",
+        installationId: "installation-1",
+        installationPublicKey: decodeBase64(
+            overrides.installationPublicKey ?? "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "base64url"),
+        revokedAt: null,
+        replacedByMachineId: null,
+        account: {
+            status: "active",
+            tokenEpoch: overrides.tokenEpoch ?? 1,
+            EphemeralRunnerActivation: present(overrides.activation) ? [{
+                id: "00000000-0000-4000-8000-000000000001",
+                creatorAccountId: "u1",
+                creatorTokenEpoch: 1,
+                sessionId: "runner-session",
+                machineId: "machine-1",
+                state: "materialized",
+            }] : [],
+        },
+        accessKeys: present(overrides.accessKey) ? [{
+            accountId: "u1",
+            sessionId: "runner-session",
+            session: { accountId: present(overrides.session) ? "u1" : "another-account" },
+        }] : [],
+    };
+    txMachineFindFirst.mockImplementation(async (args: { where?: unknown }) =>
+        present(overrides.machine) && matchesDbMockWhere(machine, args.where ?? {}) ? machine : null);
 }
 
 /**
@@ -576,16 +580,13 @@ vi.mock("@/app/session/pending/pendingMessageService", () => ({
     listQueuedExecutionRunPendingTargetsForSessions,
 }));
 
-const transactionBoundary = createDbTransactionMock(() => txDb);
+const transactionBoundary = createDbTransactionMock(() => createPortableTransactionFixture(txDb));
 installDbModuleMock({
     db: transactionBoundary.wrapDb(Object.assign(sessionDbMocks.db, {
         $queryRaw: dbQueryRaw,
-        $queryRawUnsafe: (query: string, ...parameters: unknown[]) =>
-            query.includes('LEFT JOIN "HomeSettings"')
-                ? homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(sessionDbMocks.db, query, parameters[0])
-                : txQueryRawUnsafe(query, ...parameters),
+        $queryRawUnsafe: txQueryRawUnsafe,
     })),
-    getDbProviderFromEnv: () => "postgres",
+    getDbProviderFromEnv: () => "mysql",
     prismaRuntime: Prisma,
     // Sentinel access mirrors the real provider-matched namespace; bounded JSON
     // null filters (`producerV1`) are built through it.
@@ -653,15 +654,31 @@ vi.mock("@/app/account/profile/accountDisplayProfile", async (importOriginal) =>
     toShareUserProfile: vi.fn(),
 }));
 
-// This SQL boundary fixture implements PostgreSQL regardless of the host Stack provider.
 afterEach(() => vi.unstubAllEnvs());
 
 export function resetSessionRouteMocks(): void {
-    vi.stubEnv("HAPPIER_DB_PROVIDER", "postgres");
+    posePortableDbProvider();
     vi.clearAllMocks();
     sessionDbMocks.reset();
     txDbMocks.reset();
     accountChanges.length = 0;
+    accountChangeSeqs.clear();
+    txDb.account.update.mockImplementation(async ({ where, data }) => ({
+        seq: advanceAccountChangeSeq(where.id, data.seq.increment),
+    }));
+    txDb.accountChange.findMany.mockImplementation(async ({ where }) =>
+        accountChanges.filter(row => matchesDbMockWhere(row, where)));
+    txDb.accountChange.deleteMany.mockImplementation(async ({ where }) => {
+        const kept = accountChanges.filter(row => !matchesDbMockWhere(row, where));
+        const count = accountChanges.length - kept.length;
+        accountChanges.splice(0, accountChanges.length, ...kept);
+        return { count };
+    });
+    txDb.accountChange.createMany.mockImplementation(async ({ data }) => {
+        for (const row of data) persistAccountChange(row);
+        return { count: data.length };
+    });
+    txDb.accountChange.upsert.mockImplementation(async ({ create }) => persistAccountChange(create));
     txDb.accountChange.findUnique.mockImplementation(async (query) => {
         const key = query.where.accountId_kind_entityId;
         return accountChanges.find(row => row.accountId === key.accountId && row.kind === key.kind && row.entityId === key.entityId) ?? null;

@@ -1,10 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from "@happier-dev/protocol";
 
-import { createDbMocks, createDbTransactionMock, installDbModuleMock, matchesDbMockWhere, inTxPostgresControlStatementMock } from "../../testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, createPortableTransactionFixture, installDbModuleMock, matchesDbMockWhere, posePortableDbProvider } from "../../testkit/dbMocks";
 import { isPrismaErrorCode } from '@/storage/prismaErrors';
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
-import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
 
 let auth: typeof import("@/app/auth/auth").auth;
 
@@ -21,25 +20,24 @@ const dbMocks = createDbMocks({
     sessionMessage: ["findMany"],
 } as const);
 const txDbMocks = createDbMocks({
-    account: ["findUnique", "findUniqueOrThrow"],
+    account: ["findUnique", "findUniqueOrThrow", "update"],
+    accountChange: ["upsert"],
     publicSessionShare: ["findUnique", "update", "updateMany"],
     session: ["findUnique"],
     sessionMessage: ["findMany"],
     publicShareAccessLog: ["create"],
 } as const);
-const dbTransaction = createDbTransactionMock(() => ({
-    ...inTxPostgresControlStatementMock,
+posePortableDbProvider();
+const dbTransaction = createDbTransactionMock(() => createPortableTransactionFixture({
     homeSettings: dbMocks.db.homeSettings,
     homeGovernancePolicy: dbMocks.db.homeGovernancePolicy,
     account: txDbMocks.db.account,
+    accountChange: txDbMocks.db.accountChange,
     publicSessionShare: txDbMocks.db.publicSessionShare,
     session: txDbMocks.db.session,
     sessionMessage: txDbMocks.db.sessionMessage,
     publicShareAccessLog: txDbMocks.db.publicShareAccessLog,
     accountApiToken: dbMocks.db.accountApiToken,
-    $queryRawUnsafe: async (query: string, accountId: string) => query.includes('FROM (SELECT 1) AS singleton')
-        ? homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(dbMocks.db, query, accountId)
-        : [{ id: accountId }],
 }));
 
 // The storage adapter alone is substituted: issuance/verification, transaction
@@ -94,10 +92,7 @@ function retainCredentialRows() {
 
 installDbModuleMock(() => ({
     isPrismaErrorCode,
-    // The Home configuration snapshot is one statement on PostgreSQL and runs on the primary client.
-    db: Object.assign(dbTransaction.wrapDb(dbMocks.db), {
-        $queryRawUnsafe: (query: string, id: string) => homeConfigSnapshotPostgresQueryMock.$queryRawUnsafe.call(dbMocks.db, query, id),
-    }),
+    db: dbTransaction.wrapDb(dbMocks.db),
 }));
 // This testkit imports storage; load it after installing the database boundary.
 const { createSignedAccountContentBinding } = await import("@/testkit/accountEncryption");
@@ -155,8 +150,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
         dbMocks.reset();
         txDbMocks.reset();
         retainCredentialRows();
-        vi.stubEnv("HAPPIER_DB_PROVIDER", "postgres");
-        vi.stubEnv("HAPPY_DB_PROVIDER", "postgres");
+        posePortableDbProvider();
         // The public route family's real feature gate inherits deployment settings.
         dbMocks.db.homeSettings.findUnique.mockResolvedValue(null);
         dbMocks.db.homeGovernancePolicy.findUnique.mockResolvedValue(null);
@@ -166,6 +160,8 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
             encryptionMode: "e2ee",
             ...createSignedAccountContentBinding(),
         });
+        txDbMocks.db.account.update.mockResolvedValue({ seq: 1 });
+        txDbMocks.db.accountChange.upsert.mockResolvedValue({ hint: null });
         txDbMocks.db.account.findUniqueOrThrow.mockImplementation(request => dbMocks.db.account.findUniqueOrThrow(request));
         vi.stubEnv("HANDY_MASTER_SECRET", "public-share-test-secret");
     });

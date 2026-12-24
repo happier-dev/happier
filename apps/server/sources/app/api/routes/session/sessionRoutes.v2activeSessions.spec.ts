@@ -65,6 +65,8 @@ describe("sessionRoutes v2 active sessions listing", () => {
                     accountFollows: [],
                     sessionPins: [],
                     sessionAttentionStandings: [],
+                    // The list-row select reads messages; their presence marks a row with viewer facts.
+                    messages: [],
                     grants: [],
                     
                     
@@ -97,6 +99,7 @@ describe("sessionRoutes v2 active sessions listing", () => {
                     accountFollows: [],
                     sessionPins: [],
                     sessionAttentionStandings: [],
+                    messages: [],
                     grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                             id: "shared-active-grant",
                             accountId: "u1",
@@ -136,6 +139,7 @@ describe("sessionRoutes v2 active sessions listing", () => {
                     accountFollows: [],
                     sessionPins: [],
                     sessionAttentionStandings: [],
+                    messages: [],
                     grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                         id: "shared-partial-grant",
                         accountId: "u1",
@@ -184,25 +188,11 @@ describe("sessionRoutes v2 active sessions listing", () => {
             { archivedAt: null },
             { currentStorageState: "hosted" },
             { active: true, lastActiveAt: { gt: expect.any(Date) } },
-            expect.objectContaining({
-                OR: expect.arrayContaining([
-                    { accountId: "u1", account: { status: "active" } },
-                    expect.objectContaining({
-                        AND: expect.arrayContaining([
-                            expect.objectContaining({
-                                OR: expect.arrayContaining([
-                                    expect.objectContaining({
-                                        grants: { some: expect.objectContaining({ accountId: "u1" }) },
-                                    }),
-                                ]),
-                            }),
-                        ]),
-                    }),
-                ]),
-            }),
+            { accountId: "u1" },
         ]));
 
         expect(res).toEqual({
+            observationCursor: 0,
             sessions: [
                 expect.objectContaining({
                     id: "owned-active",
@@ -323,9 +313,6 @@ describe("sessionRoutes v2 active sessions listing", () => {
             take: 1,
         }));
         expect(accountFindUnique).toHaveBeenCalledTimes(1);
-        expect(accountFindUnique).toHaveBeenCalledWith(expect.objectContaining({
-            where: { id: "owner" },
-        }));
     });
 
     it("omits the unmigrated layout-zero shared active row instead of refusing the page", async () => {

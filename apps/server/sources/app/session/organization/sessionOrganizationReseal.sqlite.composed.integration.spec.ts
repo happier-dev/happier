@@ -1,7 +1,13 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AccountEncryptionMigrateSessionOrganizationDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
-import type { SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
+import {
+    createSessionOrganizationDisplayReaderV1,
+    prepareSessionOrganizationDisplayEnvelopeForAccountModeV1,
+    SessionOrganizationContentEnvelopeSchema,
+    type SessionOrganizationContentEnvelope,
+} from '@happier-dev/protocol/sessions/organization/content';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -12,15 +18,25 @@ import {
     matchSessionOrganizationAccountEncryptionMigrationPostStateInTx,
     readSessionOrganizationAccountEncryptionMigrationInventoryInTx,
 } from './sessionOrganizationAccountEncryptionMigration';
-import {
-    buildSessionOrganizationAccountEncryptionMigrationDirective,
-    openSessionOrganizationDisplayEnvelope,
-    prepareSessionOrganizationDisplayEnvelope,
-} from '../../../../../ui/sources/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope';
+import { buildSessionOrganizationAccountEncryptionMigrationDirective } from '../../../../../ui/sources/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope';
 
 // Real Account crypto, including a genuinely keyless Plain source/target.
 const keyCredentials = { token: 'test-token', secret: Buffer.alloc(32, 7).toString('base64url') };
-const plainCredentials = { token: 'test-token' };
+const materialOf = (fill: number) => ({ type: 'legacy' as const, secret: new Uint8Array(32).fill(fill) });
+const keyMaterial = materialOf(7);
+const e2eeWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+
+/** What the App stores for a display value of an Account in this mode. */
+function prepareDisplay(accountMode: 'plain' | 'e2ee', value: unknown): SessionOrganizationContentEnvelope {
+    const envelope = prepareSessionOrganizationDisplayEnvelopeForAccountModeV1({
+        envelope: SessionOrganizationContentEnvelopeSchema.parse({ t: 'plain', v: value }), accountMode,
+        material: accountMode === 'e2ee' ? keyMaterial : null,
+        writePolicy: accountMode === 'e2ee' ? e2eeWritePolicy : admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+        randomBytes: length => new Uint8Array(randomBytes(length)),
+    });
+    if (!envelope) throw new Error('Missing prepared display fixture');
+    return envelope;
+}
 const appearanceValue = { color: { kind: 'custom', hex: '#123456' } };
 
 describe('UI to Server Session Organization Account-mode resealing', () => {
@@ -32,31 +48,27 @@ describe('UI to Server Session Organization Account-mode resealing', () => {
 
     it('fails closed for appearance source-mode mismatches and unavailable or unreadable E2EE material', async () => {
         const plain = { t: 'plain' as const, v: appearanceValue };
-        const encrypted = await prepareSessionOrganizationDisplayEnvelope({
-            credentials: keyCredentials, accountMode: 'e2ee', value: appearanceValue,
-        });
+        const encrypted = prepareDisplay('e2ee', appearanceValue);
         const inventory = (display: SessionOrganizationContentEnvelope) => ({
             version: 7, folders: [], tags: [], labels: [],
             sessionAppearances: [{ sessionId: 'appearance-only', display }],
         });
         await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
-            inventory: inventory(plain), toMode: 'plain', sourceCredentials: plainCredentials, targetCredentials: null,
+            inventory: inventory(plain), toMode: 'plain', sourceMaterial: null, targetCredentials: null,
         })).rejects.toThrow('source mode');
         await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
-            inventory: inventory(encrypted), toMode: 'plain', sourceCredentials: plainCredentials, targetCredentials: null,
+            inventory: inventory(encrypted), toMode: 'plain', sourceMaterial: null, targetCredentials: null,
         })).rejects.toThrow('source content');
         await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
             inventory: inventory(encrypted), toMode: 'plain',
-            sourceCredentials: { token: 'test-token', secret: Buffer.alloc(32, 8).toString('base64url') }, targetCredentials: null,
+            sourceMaterial: materialOf(8), targetCredentials: null,
         })).rejects.toThrow('unreadable');
-        for (const targetCredentials of [null, plainCredentials]) {
-            await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
-                inventory: inventory(plain), toMode: 'e2ee', sourceCredentials: plainCredentials, targetCredentials,
-            })).rejects.toThrow(/material is unavailable/);
-        }
+        await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
+            inventory: inventory(plain), toMode: 'e2ee', sourceMaterial: null, targetCredentials: null, targetWritePolicy: e2eeWritePolicy,
+        })).rejects.toThrow(/material is unavailable/);
         await expect(buildSessionOrganizationAccountEncryptionMigrationDirective({
             inventory: inventory({ t: 'encrypted', c: 'malformed' }), toMode: 'plain',
-            sourceCredentials: keyCredentials, targetCredentials: null,
+            sourceMaterial: keyMaterial, targetCredentials: null,
         })).rejects.toThrow('unreadable');
     });
 
@@ -71,11 +83,8 @@ describe('UI to Server Session Organization Account-mode resealing', () => {
             encryptionMode: sourceMode,
             ...(sourceMode === 'e2ee' ? createSignedAccountContentBinding() : {}),
         } });
-        const sourceDisplay = (value: unknown) => prepareSessionOrganizationDisplayEnvelope({
-            credentials: sourceMode === 'plain' ? plainCredentials : keyCredentials,
-            accountMode: sourceMode, value,
-        });
-        const appearanceDisplay = await sourceDisplay(appearanceValue);
+        const sourceDisplay = (value: unknown) => prepareDisplay(sourceMode, value);
+        const appearanceDisplay = sourceDisplay(appearanceValue);
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), metadata: '{}', archivedAt: new Date(),
         } });
@@ -86,23 +95,24 @@ describe('UI to Server Session Organization Account-mode resealing', () => {
         if (mixed) {
             await db.sessionOrganizationFolder.create({ data: {
                 accountId: account.id, folderKey: 'folder', folderHash: 'folder',
-                displayDbValue: JSON.stringify(await sourceDisplay({ name: 'Folder' })),
+                displayDbValue: JSON.stringify(sourceDisplay({ name: 'Folder' })),
             } });
             await db.sessionOrganizationTag.create({ data: {
                 accountId: account.id, tagKey: 'tag', tagHash: 'tag',
-                displayDbValue: JSON.stringify(await sourceDisplay({ label: 'Tag' })),
+                displayDbValue: JSON.stringify(sourceDisplay({ label: 'Tag' })),
             } });
             await db.sessionOrganizationLabel.create({ data: {
                 accountId: account.id, labelKind: 'workspace', scopeKey: 'workspace', scopeHash: 'workspace',
-                displayDbValue: JSON.stringify(await sourceDisplay({ label: 'Workspace' })),
+                displayDbValue: JSON.stringify(sourceDisplay({ label: 'Workspace' })),
             } });
         }
         const inventory = await inTx(tx => readSessionOrganizationAccountEncryptionMigrationInventoryInTx({ tx, accountId: account.id }));
         const directive = AccountEncryptionMigrateSessionOrganizationDirectiveSchema.parse(
             await buildSessionOrganizationAccountEncryptionMigrationDirective({
                 inventory, toMode,
-                sourceCredentials: sourceMode === 'plain' ? plainCredentials : keyCredentials,
+                sourceMaterial: sourceMode === 'plain' ? null : keyMaterial,
                 targetCredentials: toMode === 'plain' ? null : keyCredentials,
+                ...(toMode === 'e2ee' ? { targetWritePolicy: e2eeWritePolicy } : {}),
             }),
         );
         // This is the real Server's exact inventory/CAS refusal before the fix:
@@ -119,9 +129,8 @@ describe('UI to Server Session Organization Account-mode resealing', () => {
         expect(stored.sessionAppearances).toHaveLength(1);
         const verifyDisplay = async (display: SessionOrganizationContentEnvelope, value: unknown) => {
             expect(display.t).toBe(toMode === 'plain' ? 'plain' : 'encrypted');
-            expect((await openSessionOrganizationDisplayEnvelope({
-                credentials: toMode === 'plain' ? plainCredentials : keyCredentials, envelope: display,
-            })).displayState).toEqual({ status: 'available', value });
+            const reader = createSessionOrganizationDisplayReaderV1({ material: toMode === 'plain' ? null : keyMaterial });
+            try { expect(await reader.open(display)).toEqual({ status: 'available', value }); } finally { reader.dispose(); }
         };
         await verifyDisplay(stored.sessionAppearances![0]!.display, appearanceValue);
         if (mixed) {

@@ -24,7 +24,7 @@ import { createDeferred } from '../../../../../../ui/sources/dev/testkit/hooks/c
 import { createDataKeyAccountEncryptionCurrentnessFixture } from '../../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createCapturedServerReadTransport } from '../../../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { fetchAndApplySessionById } from '../../../../../../ui/sources/sync/engine/sessions/sessionById';
-import { createSessionSnapshotReadCurrentness, reconcileSessionSnapshotMembership } from '../../../../../../ui/sources/sync/engine/sessions/snapshotMembership';
+import { createSessionReadObservation, reconcileSessionSnapshotMembership } from '../../../../../../ui/sources/sync/engine/sessions/snapshotMembership';
 
 describe('Session batch observation → held UI read → list omission (SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -34,7 +34,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('keeps a newer held batch read through an older omission, then applies a real later withdrawal without leaking an Account cut', async () => {
+    it('keeps a held batch read through list omissions and learns a withdrawal from the exact read', async () => {
         const machineKey = new Uint8Array(32).fill(7);
         const pair = tweetnacl.box.keyPair.fromSecretKey(machineKey);
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(pair.publicKey) } });
@@ -98,26 +98,21 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
                 endpointUrl: 'https://session-batch.test', generation: 1,
                 request: async (path, init, _options, consume) => consume(await request(path, init ?? {})),
             } });
-            const pending = createSessionSnapshotReadCurrentness();
+            const pending = createSessionReadObservation();
             const applySessions = vi.fn();
             const read = fetchAndApplySessionById({ sessionId, serverId, credentials, encryption: reader,
                 accountCurrentness: createDataKeyAccountEncryptionCurrentnessFixture({ machineKey, publicKey: pair.publicKey }),
                 sessionDataKeys: new Map(), request, readTransport, includeTurnsProjection: false,
-                accessProjectionVersion: 1, onSessionObservation: pending.observe, isCurrent: pending.isCurrent,
+                accessProjectionVersion: 1, onSessionObservation: pending.observe,
                 applySessions, log: { log() {} } });
             let membership = new Set([sessionId]);
-            const retired: string[] = [];
             try {
                 await Promise.race([entered.promise, read.then(result => {
                     throw new Error(`Session read settled before the native crypto hold: ${result.errorCode ?? result.ok}`);
                 })]);
                 expect(applySessions).not.toHaveBeenCalled();
-                membership = reconcileSessionSnapshotMembership({ previous: membership, sessionIds: earlier.sessions.map(row => row.id),
-                    observation: earlier, readMember: () => undefined,
-                    pendingReads: [{ sessionId, ...pending }], retireSession: id => retired.push(id) });
+                membership = reconcileSessionSnapshotMembership({ previous: membership, sessionIds: earlier.sessions.map(row => row.id) });
                 expect([...membership]).toEqual([sessionId]);
-                expect(pending.isCurrent()).toBe(true);
-                expect(retired).toEqual([]);
                 expect(pending.read()?.observationCursor).toBeGreaterThan(earlier.observationCursor!);
             } finally { release.resolve(); await read; }
             await expect(read).resolves.toMatchObject({ ok: true, session: { id: sessionId, metadata: { name: 'New readable Session' } } });
@@ -145,10 +140,15 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
             expect(laterResponse.statusCode, laterResponse.body).toBe(200);
             const later = V2SessionListResponseSchema.parse(laterResponse.json());
             expect(later.observationCursor).toBeGreaterThan(pending.read()!.observationCursor!);
-            membership = reconcileSessionSnapshotMembership({ previous: membership, sessionIds: later.sessions.map(row => row.id),
-                observation: later, readMember: () => pending.read(), pendingReads: [], retireSession: id => retired.push(id) });
-            expect([...membership]).toEqual([]);
-            expect(retired).toEqual([sessionId]);
+            membership = reconcileSessionSnapshotMembership({ previous: membership, sessionIds: later.sessions.map(row => row.id) });
+            // A page that no longer lists the Session says nothing about access;
+            // only its exact read does.
+            expect([...membership]).toEqual([sessionId]);
+            const withdrawn = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch', headers,
+                payload: { sessionIds: [sessionId], accessProjectionVersion: 1,
+                    includeSnapshot: true, includeTurns: false, includeMessages: false } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(SessionReadBatchResponseV1Schema.parse(withdrawn.json()).results[0]?.detail).toMatchObject({ status: 404 });
         }, { authentication: 'real' });
     }, 120_000);
 });
