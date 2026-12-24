@@ -465,4 +465,35 @@ describe('useNewSessionDraftAutoPersist', () => {
             globalThis.cancelIdleCallback = originalCancelIdleCallback;
         }
     });
+
+    it.each(['large', 'small'] as const)('saves a pending %s draft when the page is left while it is never idle', async (size) => {
+        const persistDraftNow = vi.fn();
+        const pageListeners = new Map<string, () => void>();
+        // A page that keeps drawing never grants idle time.
+        vi.stubGlobal('requestIdleCallback', vi.fn(() => 1));
+        vi.stubGlobal('cancelIdleCallback', vi.fn());
+        vi.stubGlobal('addEventListener', (name: string, listener: () => void) => { pageListeners.set(name, listener); });
+        vi.stubGlobal('removeEventListener', (name: string) => { pageListeners.delete(name); });
+        vi.useFakeTimers();
+        try {
+            let draftChangeKey = 'initial';
+            const draftText = staticDraftText(size === 'large' ? TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT + 1 : 10);
+            const hook = await renderHook(() => useNewSessionDraftAutoPersist({ persistDraftNow, draftText, draftChangeKey }));
+
+            draftChangeKey = 'typed';
+            await hook.rerender();
+            await vi.advanceTimersByTimeAsync(size === 'large' ? 20_000 : 100);
+            expect(persistDraftNow).not.toHaveBeenCalled();
+
+            pageListeners.get('pagehide')?.();
+            expect(persistDraftNow).toHaveBeenCalledTimes(1);
+
+            await hook.unmount();
+            expect(persistDraftNow).toHaveBeenCalledTimes(1);
+            expect(pageListeners.size).toBe(0);
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllGlobals();
+        }
+    });
 });

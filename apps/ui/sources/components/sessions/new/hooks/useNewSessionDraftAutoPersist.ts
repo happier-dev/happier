@@ -4,6 +4,7 @@ import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInterac
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useDetailsTabNavigationKey } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { useWebLifecycleFlush } from '@/hooks/session/useWebLifecycleFlush';
 
 import {
     TEXT_INPUT_LARGE_TEXT_CHANGE_DEBOUNCE_MS,
@@ -121,6 +122,9 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
         }
         cancelPendingIdlePersist();
     }, [cancelPendingIdlePersist]);
+
+    // A reload or a closed tab unmounts nothing, and a page that keeps drawing may never be idle.
+    useWebLifecycleFlush(Platform.OS === 'web', flushPendingDraft);
 
     const destinationTabId = useDestinationInstanceKey();
     const mountedTabId = useDetailsTabNavigationKey(destinationTabId ?? '');
