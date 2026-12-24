@@ -770,6 +770,22 @@ it('re-enables E2EE after recovery entry on a QR-linked data-key device', async 
     }, 'linked-device', undefined, secret);
 });
 
+it('sends a sign-in without the Account key to the restore step before asking for a recovery key', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async toggle => { await toggle(false); });
+        // The same person signs in on another device, which a plain Account gives no key.
+        const signedIn = { token: fixture.credentials.token };
+        await TokenStorage.setCredentialsForServerUrlWithRollback(homeUrl, { serverId: fixture.scope.serverId }, signedIn);
+        await withEncryptionSettings({ ...fixture, credentials: signedIn }, async (toggle, alert) => {
+            const recoveryOpened = vi.fn();
+            await toggle(true, { closeRecovery: recoveryOpened });
+            expect(recoveryOpened).not.toHaveBeenCalled();
+            expect(alert).toHaveBeenCalledWith('settingsAccount.restoreRequiredTitle', 'settingsAccount.restoreRequiredBody', expect.anything());
+            expect(migrations).toEqual([200]);
+        });
+    }, 'linked-device');
+});
+
 async function createLayoutOneSession({ credentials, request }: CurrentAccount, name: string) {
     if (!isLegacyAuthCredentials(credentials)) throw new Error('Session birth requires the fixture Recovery Key');
     const secret = decodeBase64(credentials.secret, 'base64url');

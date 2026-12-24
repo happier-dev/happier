@@ -252,6 +252,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 // refusal can distinguish rotation before we ask for a different key.
                 await prepareRetainedRecipient();
                 requireCurrentScope();
+                // This sign-in holds no key that could stay on the device; restoring the Account brings it.
+                if (isTokenOnlyAuthCredentials(credentials)) throw error;
                 const entered = await presentAccountRecoveryKeyEntry(t('settingsAccount.enableEncryptionRecoveryKeyRequired'));
                 try {
                     requireCurrentScope();
@@ -342,7 +344,6 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             recipientProof = { targetAccountRecipient: enrollment };
         } else if (preparedE2eeKey && expectedAudience) {
-            if (isTokenOnlyAuthCredentials(credentials)) throw new AccountRecipientKeyUnavailableError('update_required');
             const response = await prepareRetainedRecipient();
             requireCurrentScope();
             if (response?.status === 'ready') {
