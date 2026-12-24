@@ -164,11 +164,6 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         && (actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive'
           || actionId === 'session.fork' || actionId === 'session.open' || actionId === SECRET_REQUEST_ACTION_ID_V1
           || daemonExternalSessionAction || isSessionUsageLimitDaemonControlActionIdV1(actionId));
-      // Persisted readers are Machine-placed so an offline Session does not need
-      // its original runner. Keep their established credentialed implementation.
-      const persistedRead = executionPlacement === 'machine'
-        && (ACTION_ID_FAMILIES_V1.session_transcripts.some(id => id === actionId)
-          || actionId === 'session.history.get' || actionId === 'session.messages.recent.get');
       // Direct and dependent native inventories need the daemon's Machine
       // transport and launch environment, not the restricted runner's process.
       const nativeInventoryRead = !params.hasAccountAuthority
@@ -187,7 +182,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         && !(actionId === 'session.needs_you.raise' && requestedSessionId === params.client.sessionId);
       if (!voiceRun && !daemonContributedAction && !useDaemonDescriptor && (!builtIn.success || (executionPlacement !== 'account'
         && executionPlacement !== 'client'
-        && !sessionRead && !persistedRead && !daemonSessionEffect && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport
+        && !sessionRead && !daemonSessionEffect && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport
         && builtIn.data !== 'session.spawn_new'
         // Admission inspects the executing Machine's workspace and plugin
         // runtime before sealing Account storage; a Session runner has neither.

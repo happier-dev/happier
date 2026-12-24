@@ -305,6 +305,13 @@ export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const
 export const SESSION_INPUT_RESULT_GET_ACTION_ID_V1 = 'session.input.result.get' as const;
 export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
+/**
+ * An Agent's reads of a Session's stored conversation. They are Machine-placed because the reader's computer opens
+ * what Home stored, so the Session's own runner may be offline.
+ */
+export const SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 = [
+  SESSION_TRANSCRIPT_GET_ACTION_ID_V1, 'session.events.get', 'session.history.get', SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
+] as const;
 export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
 export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
 export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.create' as const;

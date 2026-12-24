@@ -1,5 +1,5 @@
-import { MACHINE_LIST_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, SESSION_TOOLS_ACTION_IDS_V1,
-  SESSION_WAKE_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_LIST_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
+  SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, SESSION_TOOLS_ACTION_IDS_V1, SESSION_WAKE_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { isLedSubtreeSessionLifecycleActionId } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -14,6 +14,9 @@ const KEEPS_HOME_REFUSAL: ReadonlySet<ActionId> = new Set<ActionId>([
   SESSION_RUNTIME_REFRESH_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1,
 ]);
 
+// Placed on the reading computer, but they read a Session of the guest's at Home like the other reads.
+const READS_STORED_CONVERSATION: ReadonlySet<ActionId> = new Set<ActionId>(SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1);
+
 /**
  * Whether a guest Session's Action runs through Home with the guest's own sign-in. Home signs an Action for
  * another person's computer only when the Action declares that computer's admission; a Session Action that
@@ -21,7 +24,7 @@ const KEEPS_HOME_REFUSAL: ReadonlySet<ActionId> = new Set<ActionId>([
  * anything is sent, so a signature that Home refused never comes back here.
  */
 export function runsWithGuestSessionSignIn(actionId: ActionId, executionPlacement: ActionExecutionPlacement): boolean {
-  if (actionId === MACHINE_LIST_ACTION_ID_V1) return true;
+  if (actionId === MACHINE_LIST_ACTION_ID_V1 || READS_STORED_CONVERSATION.has(actionId)) return true;
   const spec = getActionSpec(actionId);
   if (executionPlacement !== 'session' || KEEPS_HOME_REFUSAL.has(actionId) || spec.originalExecution?.machineAdmission
     || readRetainedSessionActionRpcMethodV1(actionId)) return false;

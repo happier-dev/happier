@@ -264,8 +264,9 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
       return { ...executor, execute: (actionId, input, context) => { executed.push(actionId); return executor.execute(actionId, input, context); } };
     },
   });
-  const run = (actionId: ActionId, input: unknown) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
+  const run = (actionId: ActionId, input: unknown, executionRun?: Readonly<{ runId: string; occurrenceId: string }>) => runWithServerHttpBaseUrl(home.baseUrl, () => execute({
     kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent',
+    ...(executionRun ? { executionRun } : {}),
     witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
       callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
   }, { sessionId, isCurrent: async () => true }));
@@ -305,6 +306,15 @@ it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and compu
   expect(await run('session.wait.idle', { sessionId: ownId, timeoutSeconds: 1 })).toMatchObject({ ok: true, result: { sessionId: ownId, idle: true } });
   for (const actionId of ['session.status.get', 'session.activity.get', 'session.work_state.get', 'session.wait.idle'] as const) {
     expect(await run(actionId, { sessionId: unsharedId }), actionId).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+  }
+
+  for (const actionId of ['session.transcript.get', 'session.events.get', 'session.history.get', 'session.messages.recent.get'] as const) {
+    // The Session's own Agent, and the Agent of a background Run in it.
+    for (const executionRun of [undefined, { runId: randomUUID(), occurrenceId: randomUUID() }]) {
+      const read = await run(actionId, { sessionId: ownId }, executionRun);
+      expect(read, `${actionId} ${JSON.stringify(read)}`).toMatchObject({ ok: true });
+      expect(await run(actionId, { sessionId: unsharedId }, executionRun), actionId).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    }
   }
 
   const machines = await run('machines.list', {});
@@ -371,7 +381,8 @@ it("changes nothing for an encrypted guest whose choices and keys the owner's co
   const sealedId = await createSession(home, { accountId: guest.accountId, machineId: guest.machineId, active: true, recipientPublicKey: guest.keys.publicKey });
   const stored = () => Promise.all([readRow(ownId), readRow(sealedId), db.artifact.count({ where: { accountId: guest.accountId } })]);
   const before = await stored();
-  for (const actionId of ['session.status.get', 'session.work_state.get', 'session.wait.idle'] as const) {
+  for (const actionId of ['session.status.get', 'session.work_state.get', 'session.wait.idle',
+    'session.transcript.get', 'session.events.get', 'session.history.get', 'session.messages.recent.get'] as const) {
     expect(await run(actionId, { sessionId: sealedId }), actionId).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
   }
   // These two write to the Agent's own Session; the others name one.
