@@ -111,7 +111,7 @@ beforeEach(async () => {
     machineListStatusByServerId: { [home.id]: 'idle' },
     settings: { ...getStorage().getState().settings, ...machineAdministrationTargetPreferencesFixture({
       'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: machine.id },
-    })},
+    }, { serverId: home.id, accountId: 'account' })},
   });
   setGrants([]);
 });
@@ -138,7 +138,7 @@ describe('useMcpServerSignIn', () => {
     getStorage().setState({ settingsScope: scope, profileScope: scope,
       machines: Object.fromEntries(machines.map(m => [m.id, m])), machineListByServerId: { [home.id]: machines },
       machineListStatusByServerId: { [home.id]: 'idle' }, settings: { ...getStorage().getState().settings,
-        ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: 'saved-second' } })} });
+        ...machineAdministrationTargetPreferencesFixture({ 'mcpServers.settings': { serverIdentityId: home.serverIdentityId!, machineId: 'saved-second' } }, scope)} });
     setGrants([grant('connected', 1)]);
     boundary.execute.mockImplementation(async (id: string) => id === 'connectedServices.configuration.get'
       ? { ok: true, result: configuration() }
@@ -233,7 +233,7 @@ describe('useMcpServerSignIn', () => {
         machineListStatusByServerId: { [other.id]: 'idle' },
         settings: { ...getStorage().getState().settings, ...machineAdministrationTargetPreferencesFixture({
           'mcpServers.settings': { serverIdentityId: other.serverIdentityId!, machineId: 'm1' },
-        })},
+        }, { serverId: other.id, accountId: 'other-account' })},
       });
     });
     expect(hook.getCurrent().view?.state).toBe('connected');
