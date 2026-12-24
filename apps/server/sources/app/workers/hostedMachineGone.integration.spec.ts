@@ -149,6 +149,15 @@ async function createUsedComputer(connected = false) {
         await worker.settled();
     };
     return { account, credentialRevision, presetId, managedId, machineId, e2b, onError, worker, look, admitRun, read, setPower,
+        /** A Run that took the computer while it was on, and waits for it since it went off. */
+        async admitWaitingRun() {
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+            await look();
+            await db.machine.update({ where: { id: machineId }, data: { active: false } });
+            const runId = await admitRun();
+            await db.managedMachine.update({ where: { id: managedId }, data: { admittedActionRequestId: runId, desired: 'start' } });
+            return runId;
+        },
         /** Off, as idle Stop leaves it. */
         async stop() {
             await setPower('suspend');
@@ -243,12 +252,8 @@ it.each(['same', 'another'] as const)('with a connected account, a missing compu
 it('gives a Run another computer when the one it waits for went silent because it is gone', async () => {
     const used = await createUsedComputer();
     try {
-        await db.machine.update({ where: { id: used.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
-        await used.look();
-        await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+        const runId = await used.admitWaitingRun();
         // The Run took it while it was on; then somebody deleted it.
-        const runId = await used.admitRun();
-        await db.managedMachine.update({ where: { id: used.managedId }, data: { admittedActionRequestId: runId, desired: 'start' } });
         used.e2b.sandboxes.clear();
         await used.hearNothing();
         await used.look();
@@ -256,6 +261,26 @@ it('gives a Run another computer when the one it waits for went silent because i
         expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
             .toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each([
+    ['the key may not be the one it was made with', 'resource_absent_under_current_key'],
+    ['the provider refuses the key', 'credential_unavailable'],
+    ['the provider has a passing fault', null],
+] as const)('tells a Run that waits for a silent computer why it cannot go on: %s', async (_, errorCode) => {
+    const used = await createUsedComputer(true);
+    try {
+        const runId = await used.admitWaitingRun();
+        if (errorCode === 'resource_absent_under_current_key') {
+            await connectKey(used.account.id, 'key-of-another-team', used.credentialRevision);
+            used.e2b.sandboxes.clear();
+        } else used.e2b.state.failure = errorCode ? 401 : 500;
+        await used.hearNothing();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+            .toMatchObject({ state: errorCode ? 'failed' : 'queued', errorCode, assignments: [] });
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+        expect(used.e2b.state.created).toBe(1);
     } finally { await used.worker.stop(); }
 }, 120_000);
 

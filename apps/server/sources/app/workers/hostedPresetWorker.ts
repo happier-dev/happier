@@ -114,6 +114,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
+const LASTING_HOSTED_STOP_REFUSAL_CODES = new Set(['resource_absent_under_current_key', 'credential_unavailable']);
 const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachineError['code']>([
     'invalid_request',
     'permission_denied',
@@ -905,14 +906,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 retryRunWhenGone?: boolean;
             }>,
         ): Promise<void> => {
-            const failQueuedRunInTx = async (tx: Tx, now: Date) => {
+            const failQueuedRunInTx = async (tx: Tx, now: Date, refusalCode?: string) => {
                 if (stopOptions.queuedRunErrorCode) await failAutomationRunWithoutContentInTx({
                     tx,
                     // The Run this stop was decided for; one that took the computer meanwhile starts it again.
                     runId: row.admittedActionRequestId,
                     accountId: row.custodianAccountId,
                     previousState: 'queued',
-                    errorCode: stopOptions.queuedRunErrorCode,
+                    errorCode: refusalCode ?? stopOptions.queuedRunErrorCode,
                     settleWorkflowCustody: true,
                     where: { claimedByMachineId: null, assignments: { none: {} } },
                     now,
@@ -940,6 +941,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     await withdrawHomeManagedStopInTx(tx, row.id);
                     if (error instanceof HostedMachineGoneError && !stopOptions.retryRunWhenGone) {
                         await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))());
+                    } else if (error instanceof ManagedMachineNativeRefusal && LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) {
+                        // Trying again can't help until the person changes the key or deletes this computer.
+                        await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))(), error.code);
                     }
                 }).catch(input.onError);
                 throw error;
