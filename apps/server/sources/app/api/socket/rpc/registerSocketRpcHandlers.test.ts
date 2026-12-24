@@ -2837,7 +2837,9 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         });
     });
 
-    it("refuses a Machine-driving RPC from a terminal without a verified Machine", async () => {
+    it("refuses a Machine-driving RPC from an unregistered terminal once the person limited a Machine", async () => {
+        accountFindUniqueMock.mockResolvedValue({ status: "active", tokenEpoch: 3, machineDriveReach: null,
+            Machine: [{ accessClass: "restricted", driveReach: null }] });
         const method = `machine-1:${RPC_METHODS.SESSION_SPAWN_NEW}`;
         const emitWithAck = vi.fn().mockResolvedValue({ type: "success", sessionId: "session-new" });
         const target = { id: "machine-1-socket", data: { clientType: "machine-scoped", machineId: "machine-1" },
@@ -2850,7 +2852,7 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: "sealed-spawn-request" }, callback);
 
         expect(callback).toHaveBeenCalledWith(expect.objectContaining({
-            ok: false, errorCode: "machine_reach_denied", details: { rule: { kind: "machines", machineIds: [] } },
+            ok: false, errorCode: "machine_reach_denied", details: { rule: { kind: "machines", machineIds: [] }, unregisteredComputer: true },
         }));
         expect(emitWithAck).not.toHaveBeenCalled();
     });
