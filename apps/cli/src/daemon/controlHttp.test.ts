@@ -310,6 +310,23 @@ describe('daemon control HTTP authentication', () => {
     }
   });
 
+  it('names the transport cause of a failed call without its request content', async () => {
+    const server = createServer(request => { request.socket.destroy(); });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    try {
+      const result = await daemonPost('/existing-control', { note: 'request-secret' }, {
+        target: { pid: process.pid, httpPort: address.port, controlToken: 'control-secret' },
+      });
+      expect(result.error).toMatch(/\((?:UND_ERR_SOCKET|ECONNRESET)\)$/u);
+      expect(result.error).not.toContain('secret');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('hands the daemon a finished turn as the Agent process reported it', async () => {
     const { startDaemonControlServer } = await import('./controlServer');
     const received: unknown[] = [];

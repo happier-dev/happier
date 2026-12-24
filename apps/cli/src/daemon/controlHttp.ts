@@ -294,14 +294,16 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
     if (cause instanceof CredentialRequestRedirectError) {
       return { error: cause.message, errorCode: cause.code, retryable: cause.retryable, status: cause.status };
     }
-    const error = `Request failed: ${path}, ${cause instanceof Error ? cause.message : 'Unknown error'}`;
-    await logControlError(error);
     const {
       classifyActionTransportFailure,
       isNetworkConnectionErrorCode,
       isProvenPreDispatchConnectionFailure,
       readNormalizedConnectionErrorCode,
     } = await import('@/api/client/classifyServerEndpointError');
+    const connectionCode = readNormalizedConnectionErrorCode(cause);
+    // Undici reports every transport failure as `fetch failed`; only the code names the reason.
+    const error = `Request failed: ${path}, ${cause instanceof Error ? cause.message : 'Unknown error'}${connectionCode ? ` (${connectionCode})` : ''}`;
+    await logControlError(error);
     if (options.reportNoDaemonBeforeDispatch && isProvenPreDispatchConnectionFailure(cause)) {
       return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
     }
@@ -309,7 +311,6 @@ export async function daemonPost(path: string, body?: unknown, options: DaemonPo
       mutation: options.mutation === true, requestIssued,
       cancelled: options.signal?.aborted === true,
     });
-    const connectionCode = readNormalizedConnectionErrorCode(cause);
     const transportErrorCode = isNetworkConnectionErrorCode(connectionCode) ? connectionCode : failure;
     return { error, ...(failure && failure !== 'network' ? { errorCode: failure } : {}),
       ...(options.includeFailureDiagnostics && transportErrorCode ? { transportErrorCode } : {}),
