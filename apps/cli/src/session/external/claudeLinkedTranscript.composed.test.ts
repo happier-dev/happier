@@ -87,7 +87,7 @@ const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/a
 
 it('keeps a linked native Claude transcript readable, pageable and searchable across an unknown record', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-linked-transcript-'));
-    const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    const previousConfigDir = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | undefined;
     try {
@@ -124,7 +124,7 @@ it('keeps a linked native Claude transcript readable, pageable and searchable ac
             { type: 'atis-latch', sessionId: 'native', atis: 'fixture bookkeeping' },
         ];
         await writeFile(join(projectDir, 'native.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
-        process.env.CLAUDE_CONFIG_DIR = root;
+        process.env.HAPPIER_CLAUDE_CONFIG_DIR = root;
         runtime = await createAdmittedPluginRuntimeFixture({
             happyHomeDir: join(root, 'happier'), controller: pluginReloadController,
             runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.claude'] },
@@ -176,7 +176,7 @@ it('keeps a linked native Claude transcript readable, pageable and searchable ac
         // This is the same initial-window owner the real Session Sync reader
         // calls, including its discontinuity admission before publication.
         const window = await readInitialTranscriptSourceWindow({
-            pageOlder: () => readPage(),
+            pageInitial: () => readPage(),
             readAfter: async () => { throw new Error('The producer must provide an anchored tail'); },
             onPageItems: value => { published.push(...value.items); },
         });
@@ -319,8 +319,8 @@ it('keeps a linked native Claude transcript readable, pageable and searchable ac
     } finally {
         await registration?.dispose();
         await runtime?.dispose();
-        if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-        else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+        if (previousConfigDir === undefined) delete process.env.HAPPIER_CLAUDE_CONFIG_DIR;
+        else process.env.HAPPIER_CLAUDE_CONFIG_DIR = previousConfigDir;
         await rm(root, { recursive: true, force: true });
     }
 });

@@ -392,13 +392,17 @@ describe('activatePendingInactiveSession', () => {
         executionAuthorization: { provenance: 'user_request', requestId: 'pending-after-ui-death', requestedAt: 10 } });
       const { createGuardSessionRestoration } = await import('../guard/sessionRestoration');
       const restoration = createGuardSessionRestoration({ activity, nowMs: () => now });
+      // The restarted runner still carries the notice of the stop it recovers from.
+      const happySessionMetadataFromLocalWebhook = { path: '/repo', host: 'host', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
+        happyLibDir: '/opt/happier', happyToolsDir: '/home/test/.happier/tools',
+        sessionGuardStateV1: { v: 1, kind: 'stopped', at: now, rule: 'idle_sessions' } };
       await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon',
         requesterWorkAttributionV1: { ...attribution, accountId: 'other' } });
       expect((await activity.read('guard-stop'))?.undoneAt).toBeUndefined();
       now++;
-      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
+      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution, happySessionMetadataFromLocalWebhook });
       expect((await activity.read('guard-stop'))?.undoneAt).toBe(now);
-      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution });
+      await restoration.onSessionRunnerStarted({ trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon', requesterWorkAttributionV1: attribution, happySessionMetadataFromLocalWebhook });
       expect((await activity.list({ range: 'today' })).entries.filter(row => row.kind === 'start_failed')).toHaveLength(1);
     } finally { summary.stop(); await sampler.stop(); await rm(directory, { recursive: true, force: true }); }
   });

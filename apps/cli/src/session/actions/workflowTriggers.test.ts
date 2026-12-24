@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -291,6 +292,8 @@ describe('CLI workflow trigger Account codec', () => {
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
+    app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
+      machineId: 'shared-machine', custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' }));
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'guest-trigger-custody-'));
@@ -391,7 +394,7 @@ describe('CLI workflow trigger Account codec', () => {
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token',
       encryption: mode === 'plain' ? null : { type: 'legacy', secret } },
-      resolveWorkflow: async () => ({ definition }), resolveWorkflowTeamIds: async () => ['team-one', 'team-two'] });
+      resolveWorkflow: async () => ({ definition, owner: { kind: 'account', accountId: 'author' } }), resolveWorkflowTeamIds: async () => ['team-one', 'team-two'] });
     const input = { workflow: '11111111-1111-4111-8111-111111111111', project: { machineId: 'machine', directory: '/work' }, trigger };
     await expect(actions.add(input)).rejects.toMatchObject({ code: 'visible_team_not_granted' });
     expect(network.create).not.toHaveBeenCalled();

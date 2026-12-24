@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -210,7 +210,9 @@ import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/accou
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
-import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowReadRequestV1Schema,
+  ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import type { ComposerAttachmentRuntime, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
@@ -241,12 +243,42 @@ function exposeMachineSpawnProtocolVersions(protocolVersions: readonly number[])
   });
 }
 
+function acceptArtifactCreates(): void {
+  const post = mockAxiosPost.getMockImplementation();
+  if (!post) throw new Error('Expected the Home transport boundary fixture');
+  mockAxiosPost.mockImplementation(async (url: string, body: unknown, ...rest: unknown[]) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/artifacts') return acknowledgeArtifactCreate(body);
+    if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => storedArtifacts.get(id) ?? null);
+    return post(url, body, ...rest);
+  });
+}
+
+function createProfileRecordFixture(id: string) {
+  return ProfileRecordV1Schema.parse({
+    v: 1, id, enabled: true, promptStack: [], secretBindings: {},
+    definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1 } },
+  });
+}
+
+function serveProfileRecordReads(): void {
+  const post = mockAxiosPost.getMockImplementation();
+  if (!post) throw new Error('Expected the Home transport boundary fixture');
+  mockAxiosPost.mockImplementation(async (url: string, body: unknown, ...rest: unknown[]) =>
+    new URL(url).pathname === PROFILE_RECORD_READ_ROUTE_V1
+      ? { status: 200, data: ProfileRowReadWithTransferV1Schema.parse({
+        row: { status: 'present', revision: 1,
+          content: { t: 'plain', v: createProfileRecordFixture(ProfileRowReadRequestV1Schema.parse(body).id) } },
+        transferControl: { status: 'absent' } }) }
+      : post(url, body, ...rest));
+}
+
 function acknowledgeArtifactCreate(body: unknown) {
   const input = ArtifactJsonCreateHttpInputV1Schema.parse(body);
   const artifact = ArtifactHttpReadV1Schema.parse({
     id: input.id, header: input.header, body: input.body, dataEncryptionKey: input.dataEncryptionKey,
     provenance: input.provenance, provenanceDataEncryptionKey: input.provenanceDataEncryptionKey,
-    ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+    ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
   });
   storedArtifacts.set(artifact.id, artifact);
@@ -316,10 +348,7 @@ function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<
       nextCursor: null, hasNext: false,
     } };
     if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: ProfileRowsListResponseV1Schema.parse({ status: 'listed',
-      rows: (input.profileIds ?? []).map(id => ({ id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
-        v: 1, id, enabled: true, promptStack: [], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } },
-      }) } })), nextCursor: null, complete: true, referenceGuardRevision: 1, transferControl: { status: 'absent' }, diagnostics: [] }) };
+      rows: (input.profileIds ?? []).map(id => ({ id, revision: 1, content: { t: 'plain', v: createProfileRecordFixture(id) } })), nextCursor: null, complete: true, referenceGuardRevision: 1, transferControl: { status: 'absent' }, diagnostics: [] }) };
     if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
     if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
     throw new Error(`Unexpected Account fixture request: ${path}`);
@@ -594,17 +623,6 @@ function createDataKeyExecutor(extra: CliActionExecutorTestOverrides = {}, token
     mode: 'plain',
     ctx: null,
   });
-}
-
-// Account mode authority is a live HTTP route, re-read at final Artifact create admission,
-// so the mode must stay served for every read rather than answering once.
-function serveLiveAccountEncryptionMode(mode: 'e2ee' | 'plain'): void {
-  const previous = mockAxiosGet.getMockImplementation();
-  mockAxiosGet.mockImplementation(async (url: string, ...rest: unknown[]) => (
-    new URL(url).pathname === '/v1/account/encryption'
-      ? { status: 200, data: { mode, updatedAt: 1 } }
-      : previous?.(url, ...rest)
-  ));
 }
 
 function publishActionsSettings(actionsSettingsV1: unknown, settingsVersion = 1, token?: string): void {
@@ -1643,14 +1661,17 @@ describe('createCliActionExecutor', () => {
         reason: 'disabled_by_settings',
         settingsState: 'disabled',
       }),
+      failureCause: expect.objectContaining({ errorCode: 'action_disabled', nativeErrorReason: 'disabled_by_settings' }),
     });
   });
 
   it('enforces persisted API action policy through external Action admission', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
-    const executor = createDataKeyExecutor({ serverIdentityId: 'home-identity',
-      externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: 'installation-1' }, token);
+    // An API token reaches this Action without a sealed request only on a plain Account.
+    const executor = createPlainExecutor({ token, credentials: { token, credentialProvenance: 'stored_session', encryption: null },
+      serverIdentityId: 'home-identity',
+      externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: 'installation-1' });
     const target = { kind: 'machine', machineId: 'machine-1' } as const;
     const envelope = { v: 1, requestId: 'request-api-policy', target, input: { query: 'session' } } as const;
     const principal = {
@@ -1664,7 +1685,7 @@ describe('createCliActionExecutor', () => {
       custodianAccountId: principal.accountId, installationId: 'installation-1',
       credentialId: principal.credentialId, machineId: target.machineId, actionId: 'action.spec.search',
       requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      target, grant: principal.grant, accountEncryptionMode: 'e2ee',
+      target, grant: principal.grant, accountEncryptionMode: 'plain',
     } } as const;
     mockAxiosPost.mockImplementation(async (url: string) => {
       expect(url).toBe(`https://home-policy.test${bindExternalActionExecutionAuthorizationVerifyHttpPathV1('action.spec.search')}`);
@@ -1694,7 +1715,8 @@ describe('createCliActionExecutor', () => {
         'action.spec.search': { disabledSurfaces: ['api'] },
       },
     }, 1, token);
-    await expect(execute()).resolves.toMatchObject({
+    const disabledResult = await execute();
+    expect(disabledResult, JSON.stringify(disabledResult)).toMatchObject({
       kind: 'response',
       response: {
         actionId: 'action.spec.search',
@@ -1712,8 +1734,9 @@ describe('createCliActionExecutor', () => {
       },
     }, 2, token);
     mockAxiosPost.mockImplementation(async (url: string, body: unknown) => url.endsWith('/verify')
-      ? { status: 200, data: { ok: true } } : acknowledgeArtifactCreate(body));
-    serveLiveAccountEncryptionMode('e2ee');
+      ? { status: 200, data: { ok: true } }
+      : url.endsWith('/read') ? artifactReadResponse(body, id => storedArtifacts.get(id) ?? null)
+      : acknowledgeArtifactCreate(body));
     const approvalResult = await execute();
     expect(approvalResult, JSON.stringify(approvalResult)).toMatchObject({
       kind: 'response',
@@ -1770,6 +1793,7 @@ describe('createCliActionExecutor', () => {
       ok: false,
       errorCode: 'approval_origin_unavailable',
       error: 'approval_origin_unavailable',
+      failureCause: expect.objectContaining({ errorCode: 'approval_origin_unavailable' }),
       automationNotices: unavailableAutomationNotices,
     });
     expect(callSessionRpc).not.toHaveBeenCalled();
@@ -2101,6 +2125,9 @@ describe('createCliActionExecutor', () => {
         contribution: { id: 'ingress', qualifiedId: 'acme.channel-wake/backgroundServices/ingress' },
         occurrenceId: 'background-wake-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'background-wake-root' },
         correlationId: 'background-wake', surface: 'background',
+        // The plugin host names the Account whose background service this is.
+        approvalContext: { requesterWorkAttributionV1: { serverId: configuration.activeServerId, accountId: 'account-1',
+          machineId: 'machine-1', installationId: 'installation-1' } },
         resolveCurrentPluginMaterializationRef: callerMaterialization.resolveCurrentPluginMaterializationRef,
         signal: new AbortController().signal, isOccurrenceCurrent: () => true },
       actionExecutor: executor,
@@ -2453,6 +2480,7 @@ describe('createCliActionExecutor', () => {
   it('forwards the supported V2 creation fields without reviving removed raw spawn fields', async () => {
     setAccountSettingsBoundary({ settings: {}, profileIds: ['codex-profile'], settingsVersion: 2,
       loadedAtMs: Date.now(), source: 'network', settingsSecretsReadKeys: [], whenRefreshed: null });
+    serveProfileRecordReads();
     const executor = createPlainExecutor();
     const mcpSelection = {
       v: 1,
@@ -3503,10 +3531,9 @@ describe('createCliActionExecutor', () => {
       },
     });
 
-    mockAxiosPost.mockImplementationOnce(async (_url: string, body: unknown) => acknowledgeArtifactCreate(body));
-    serveLiveAccountEncryptionMode('e2ee');
+    acceptArtifactCreates();
 
-    const executor = createDataKeyExecutor();
+    const executor = createPlainExecutor();
     sendSessionMessage.mockResolvedValueOnce({ ok: true, sessionId: 'sess-1', localId: 'local-1', waited: false });
 
     const result = await executor.execute(
@@ -3531,10 +3558,9 @@ describe('createCliActionExecutor', () => {
       },
     });
 
-    mockAxiosPost.mockImplementationOnce(async (_url: string, body: unknown) => acknowledgeArtifactCreate(body));
-    serveLiveAccountEncryptionMode('e2ee');
+    acceptArtifactCreates();
 
-    const executor = createDataKeyExecutor();
+    const executor = createPlainExecutor();
     sendSessionMessage.mockResolvedValueOnce({ ok: true, sessionId: 'sess-1', localId: 'local-1', waited: false });
 
     const result = await executor.execute(

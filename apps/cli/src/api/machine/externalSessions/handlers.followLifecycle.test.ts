@@ -66,6 +66,7 @@ vi.mock('@/configuration', () => ({
     settingsFile: privateSettingsFile,
     publicReleaseRing: 'stable',
     isDaemonProcess: false,
+    organizationPolicy: { status: 'absent' },
   },
 }));
 
@@ -543,7 +544,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
 
     const home = fastify();
     home.get('/v1/account/plugin-settings/happier.agent.opencode', async () => ({ status: 'absent' }));
-    home.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
+    home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
     await home.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'http://127.0.0.1:0' });
     const res = await handler!({

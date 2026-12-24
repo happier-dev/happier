@@ -340,7 +340,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       request: {
         credentials, serverId: 'server-1', machineId, directory: process.cwd(), spawnNonce: 'workflow:stopped',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         machineAdmissionTransport: vi.fn(),
       },
     }, host)).rejects.toBeDefined();
