@@ -507,6 +507,12 @@ const FROZEN_CANONICAL_ACCOUNT_SCOPED_VECTORS = [
     payload: { slot: 54, source: 'account-pet-spritesheet-v1' },
   },
   {
+    kind: 'machine_owner_share_statement',
+    kindByte: 55,
+    ciphertext: 'oTchIiMkJSYnKCkqKywtLi8wMTIzNDU2NzgL9NUOWBTYAVuWoV4EyLOTHbadk2kR7zZ1BwaPSWDal9i7Z9u5tvQTdV0YepWrPcQKrW0Lb96YtQmuFl3GDI7jodKgjJ87IQ==',
+    payload: { slot: 55, source: 'machine-owner-share-statement-v1' },
+  },
+  {
     kind: 'deployment_secret_recipients',
     kindByte: 56,
     ciphertext: 'oTghIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg0Pxc2eyAp0zCJm+JjHvMRVg/ttqCQrQ/3YNguSG6ktsZg+pCAB2xXP17wDndYjjseeAmwhhKiwSOFyba5Yi1YFh/NTFN4',
@@ -944,6 +950,10 @@ const CURRENT_ACCOUNT_SCOPED_KIND_ROLLBACK_DISPOSITIONS = {
   },
   account_pet_spritesheet: {
     productionOwner: 'Account pet spritesheet envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  machine_owner_share_statement: {
+    productionOwner: 'Machine owner share statement envelope',
     remoteDev165A: 'rollback_blocking',
   },
   deployment_secret_recipients: {
