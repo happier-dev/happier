@@ -1048,13 +1048,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     initialSummaryRef.current = props.initialSummary;
     React.useEffect(() => {
         if (!props.active || discussionId === null) return;
-        if (messageId) void repository.openMessage({ kind: 'discussion', discussion: {
-            serverId: props.target.address.serverId, discussionId,
-        }, messageId: messageId });
-        else {
-            const seeded = initialSummaryRef.current?.id === discussionId ? initialSummaryRef.current : undefined;
-            void repository.refreshDiscussion(discussionId, undefined, seeded ? { initialSummary: seeded } : undefined);
-        }
+        const serverId = props.target.address.serverId;
+        const seeded = initialSummaryRef.current?.id === discussionId ? initialSummaryRef.current : undefined;
+        const opened = repository.refreshDiscussion(discussionId, undefined, seeded ? { initialSummary: seeded } : undefined);
+        // A link to one message opens the conversation; only a message above the loaded page needs its own read.
+        if (messageId) void opened.then(() => {
+            const thread = repository.getSnapshot().threads[discussionId];
+            if (!thread || thread.errorCode !== null || thread.messages.some(row => row.id === messageId)) return;
+            return repository.openMessage({ kind: 'discussion', discussion: { serverId, discussionId }, messageId });
+        });
     }, [props.active, props.target.address.serverId, discussionId, messageId, repository]);
     const threadRoot = draft.replyTarget?.kind === 'message' ? messageById.get(draft.replyTarget.messageId) : null;
     // Reply is a deliberate per-message choice held in the draft; a focused route only navigates.
@@ -1259,6 +1261,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         previousTimelineItems.current = { dataKey, items: next };
         return next;
     }, [dataKey, displayMessages, managedRuns.runs, workflowRounds, messageLabels, props.target.address.serverId, discussionId, publishedByRun, readSourceExecutionRunEntry, sourceSubagents]);
+    // Reveal a linked message once. The newest one is already where the thread opens.
+    const revealedMessageId = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!messageId || revealedMessageId.current === messageId) return;
+        const index = items.findIndex(item => item.kind === 'human_message' && item.message.id === messageId);
+        if (index < 0) return;
+        revealedMessageId.current = messageId;
+        if (index < items.length - 1) void transcriptListRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    }, [items, messageId]);
     // C7: a shared Bot's outward request waits in the thread that asked, under the Bot's reply to that
     // ask (or the ask itself while the Bot is blocked on it), joined by the request's admitted cause.
     const requesterApprovals = useDiscussionRequesterApprovals(discussionAddress, mentionedSessionAddresses);

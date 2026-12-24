@@ -41,6 +41,7 @@ const alexMention = { kind: 'happier.account', ref: 'account:account-alex', toke
 const network = vi.hoisted(() => ({ client: null as null | Record<string, unknown> }));
 const sourceSessionReads = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
+const scrollToIndex = vi.hoisted(() => vi.fn());
 const composerProps = vi.hoisted(() => ({ current: null as null | Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }> }));
 const exactHomeBinding = { accountId: 'viewer', scope: { serverId: 'server-a', accountId: 'viewer' } };
 const draftState = vi.hoisted(() => ({
@@ -94,8 +95,9 @@ vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), 
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({ useDiscussionDraft: () => draftState }));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }>) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
-    TranscriptListShell: (props: { data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
+    TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;
+        React.useImperativeHandle(props.ref, () => ({ scrollToIndex }), []);
         return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}</>;
     },
 }));
@@ -198,6 +200,7 @@ describe('DiscussionDetailsView visible read', () => {
         resetSessionSurfaceVisibilityForTests();
         clearDiscussionRepositoryRegistryForTests();
         transcriptProps.current = null;
+        scrollToIndex.mockClear();
         composerProps.current = null;
         draftState.title = '';
         draftState.text = '';
@@ -370,6 +373,29 @@ describe('DiscussionDetailsView visible read', () => {
         } finally {
             await act(async () => { detach(); });
         }
+    });
+
+    it.each([
+        { name: 'a recent message', focus: 30, shown: [28, 29, 30], reveals: [] },
+        { name: 'a message above the loaded page', focus: 5, shown: [5, 28, 29, 30], reveals: [0] },
+    ])('opens the conversation around $name', async ({ focus, shown, reveals }) => {
+        const rows = Array.from({ length: 30 }, (_, index) => message(index + 1, true));
+        installNetwork(() => rows);
+        const page = (messages: readonly DiscussionOpenedMessageV1[], hasMoreOlder: boolean) => ({ kind: 'succeeded', value: {
+            v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages: [...messages], hasMoreOlder, messageSeq: 30, incomplete: false,
+        } });
+        network.client!.read = async (_discussionId: string, input: { afterSeq?: number; beforeSeq?: number; messageId?: string } = {}) =>
+            input.messageId ? page(rows.filter(row => row.id === input.messageId), false)
+                : input.beforeSeq !== undefined ? page(rows.filter(row => row.seq < input.beforeSeq!), false)
+                    : input.afterSeq !== undefined ? page(rows.filter(row => row.seq > input.afterSeq!), false)
+                        : page(rows.slice(-3), true);
+        const shownSeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: { seq: number } }).message.seq);
+        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: `message-${focus}` }} active standaloneSurface />);
+        await vi.waitFor(() => expect(shownSeqs()).toEqual(shown));
+        expect(scrollToIndex.mock.calls.map(([input]) => input.index)).toEqual(reveals);
+        await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
+        await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.map(row => row.seq)));
+        expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
     });
 
     it('opens route focus for navigation without turning a new post into a reply', async () => {
