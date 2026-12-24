@@ -562,6 +562,7 @@ export class RpcHandlerManager {
         const managedWebhook = privateMethod === MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1;
         const confidential = privateMethod === RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE
             || privateMethod === RPC_METHODS.DAEMON_SECRET_SOURCE_INVOKE
+            || privateMethod === RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY
             || privateMethod === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ
             || privateMethod === RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY
             || privateMethod === RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY;

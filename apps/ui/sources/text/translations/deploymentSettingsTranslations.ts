@@ -291,6 +291,14 @@ export type DeploymentSettingsTranslations = Readonly<{
   setupReceiverMachine: string;
   setupLocalWarning: string;
   setupLocalGrowth: string;
+  vaultPhraseTitle: string;
+  vaultPhraseWarning: string;
+  vaultPhraseExport: string;
+  vaultPhraseElsewhere: (params: { machine: string }) => string;
+  vaultPhraseSave: string;
+  vaultPhraseDownload: string;
+  vaultPhraseCopyFailed: string;
+  vaultPhraseFailed: (params: { machine: string }) => string;
   setupMovedTitle: string;
   setupMovedBody: string;
   keepEverythingNote: string;
@@ -506,6 +514,14 @@ export const deploymentSettingsTranslations = {
     setupReceiverMachine: "Destination Machine",
     setupLocalWarning: "On this Machine · not an off-site copy",
     setupLocalGrowth: "This disk can fill up.",
+    vaultPhraseTitle: "Recovery phrase",
+    vaultPhraseWarning: "Without your recovery phrase nobody can open these backups if this computer is lost.",
+    vaultPhraseExport: "Export",
+    vaultPhraseElsewhere: ({ machine }: { machine: string }) => `Your account isn't end-to-end encrypted, so the phrase only shows on ${machine} itself. Run this command in a terminal there:`,
+    vaultPhraseSave: "Save this phrase somewhere other than this computer. With it you can open your Happier Vault backups on another one.",
+    vaultPhraseDownload: "Download recovery phrase",
+    vaultPhraseCopyFailed: "The recovery phrase couldn't be copied.",
+    vaultPhraseFailed: ({ machine }: { machine: string }) => `The recovery phrase couldn't be read on ${machine}. Try again.`,
     setupMovedTitle: "Backups made so far stay in the old place",
     setupMovedBody: "Restore will only list backups in the new place. To restore an older one, change back first, with its credentials. If someone else set up the nightly backup, they need to set it up again.",
     keepEverythingNote: "With every count at 0, all backups are kept.",

@@ -581,6 +581,15 @@ to Home. An E2EE App uses its existing encrypted Machine RPC to receive the
 result. A Plain App needs the existing verified loopback peer route on that
 Machine. Plain Home Socket RPC returns a typed confidentiality refusal.
 
+The Happier Vault recovery phrase uses the same confidential path
+(`daemon.deployments.vaultRecovery`). It opens the restic password that
+`vaultRepositoryPassword.ts` seals on the backup Machine, answers only that
+Machine's own Account, and is not an Action, so no agent can call it. `status`
+says whether a key exists and whether its person saved the phrase; `show` returns
+the phrase; `saved` records that they kept it. The first backup makes the key and
+never waits for the export. None of the three makes a key, so a new Machine whose
+Vault already holds backups still refuses to back up until the phrase is imported.
+
 
 Qualified usage-source admission belongs to the server's existing ownership
 decider in `usageRepository.ts`. A refused link retains only

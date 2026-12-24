@@ -668,6 +668,8 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   serverRequired(RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, 'auth', 'Reverse contributed-Action execution reaches the answering UI through authenticated Home ingress; exact occurrence admission, Action policy and approval remain at the canonical front door.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ,
     'The recipient Machine serves shared quota over authenticated loopback or encrypted Machine RPC.', 'custodian_only'),
+  directEphemeral(RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY,
+    'The backup Machine shows its own Account the Vault recovery phrase over authenticated loopback or encrypted Machine RPC.', 'custodian_only') satisfies MachineRpcRoutePolicyV1,
   ...serverRequiredRows([
     RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET,
     RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1,

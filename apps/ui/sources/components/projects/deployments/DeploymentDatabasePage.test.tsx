@@ -66,6 +66,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { PLUGIN_MANIFEST as BACKUP_PLUGIN_MANIFEST } from '../../../../../../packages/plugins/backup-destinations/src/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -225,6 +226,8 @@ async function renderDatabase(
     multipleManagedDatabases?: boolean;
     /** Keeps the last 3 copies (a prune-able retention) and also backs up the database's named data volume. */
     keepLastWithVolume?: boolean;
+    /** Backups go to Happier Vault. */
+    vaultBackup?: boolean;
   }> = {},
 ) {
   await homes.reset();
@@ -300,7 +303,7 @@ async function renderDatabase(
   }
   const backup = {
     configRevision: 1,
-    destinationRef: {
+    destinationRef: input.vaultBackup ? BACKUP_VAULT_DESTINATION_REF_V1 : {
       pluginId: 'happier.backup.destinations',
       localId: local?.id ?? 'open',
     },
@@ -2641,6 +2644,24 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally {
       await view.dispose();
     }
+  });
+
+  it('reminds of the Vault recovery phrase as soon as the first backup made its key', async () => {
+    const view = await renderDatabase({ vaultBackup: true });
+    const { t } = await import('@/text');
+    const reminder = t('projects.deployments.settingsSections.vaultPhraseWarning');
+    try {
+      expect(await view.settle(`${page}.run`)).not.toBeNull();
+      expect(view.screen.getTextContent()).not.toContain(reminder);
+      machineRpc.read.mockImplementation(async ({ method, machineId, payload }) => {
+        if (method !== RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY) throw new Error('controller_unavailable');
+        expect({ machineId, payload }).toEqual({ machineId: view.machineId, payload: { intent: 'status' } });
+        return { kind: 'status', phrase: 'notSaved', showable: true };
+      });
+      await view.screen.pressByTestIdAsync(`${page}.run`);
+      expect(await view.settle(`${page}.vaultPhrase.export`)).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain(reminder);
+    } finally { await view.dispose(); }
   });
 
   it('owns the backup operations Settings links to: Remove old backups now and restoring its named data volume (owner 2026-11-17)', async () => {

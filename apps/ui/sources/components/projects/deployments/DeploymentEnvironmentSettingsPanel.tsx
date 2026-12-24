@@ -62,6 +62,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { DeploymentTabState } from './DeploymentTabState';
 import { DeploymentPrivateServiceExports } from './DeploymentPrivateServiceExports';
 import { DeploymentFleetIngress } from './DeploymentFleetIngress';
+import { DeploymentVaultPhraseRow } from './DeploymentVaultPhraseRow';
 import { MoveDefinitionToRepository } from './MoveDefinitionToRepository';
 import { StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
 import {
@@ -890,7 +891,8 @@ function BackupRows(props: SectionProps) {
   const operationsHere = !managedLinkId && (databases.length === 0
     || configured?.sources.some(source => !databases.some(data => data.service === source.service)) === true);
   const outside = useDataOutsideBackup(props.detail.content, managedLinkId ? null : configured);
-  const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
+  const backupTarget = configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
+  const factsInput = operationsHere ? backupTarget : null;
   const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
@@ -977,6 +979,9 @@ function BackupRows(props: SectionProps) {
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}
         lifetime={props.lifetime ?? undefined} testID={props.testID} machineName={props.machineName}
         onOpenRecovery={props.review?.openRecovery} setup={setupProps} />
+      {actions ? <DeploymentVaultPhraseRow configuration={backup} machineId={backupTarget?.machineId}
+        machineName={backupTarget ? props.machineName(backupTarget.machineId) : ''} lifetime={props.lifetime}
+        facts={backupFacts.facts} presented={presented} testID={props.testID} /> : null}
       <DeploymentBackupCredentialRows
         detail={props.detail} configuration={backup} lifetime={actions ? props.lifetime ?? null : null}
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}

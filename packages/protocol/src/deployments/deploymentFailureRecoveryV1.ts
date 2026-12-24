@@ -224,7 +224,6 @@ const recoveries = {
     backup_required: recovery('This change requires a backup first. Configure and run a backup before reviewing the change again.', 'settings', 'Set up backup'),
     backup_destination_changed: recovery('This backup is in an earlier backup destination, which the current settings don\'t open. Change the destination back first, or roll back the code only.', 'settings', 'Open backup settings'),
     backup_repository_reseal_required: recovery('Save your backup settings again to give the current controller access to the repository, then retry.', 'settings', 'Open backup settings'),
-    vault_recovery_confirmation_required: recovery('On the backup Machine, run happier auth vault-recovery export in a trusted local terminal. Save the recovery phrase and re-enter it when prompted, then retry the backup.', 'settings', 'Set up Vault recovery'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),
     restore_prepare_required: recovery('This restore needs a fresh review of the backup and destination. Prepare the restore again.', 'settings', 'Prepare restore'),

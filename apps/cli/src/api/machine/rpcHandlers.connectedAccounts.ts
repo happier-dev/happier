@@ -22,6 +22,7 @@ import type {
 } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
+import { readConfidentialAccountRpcRefusal } from './confidentialAccountRpc';
 
 export type TeamCredentialQuotaRead = (request: TeamCredentialQuotaReadRequest) => Promise<TeamCredentialQuotaReadResult>;
 
@@ -84,13 +85,9 @@ export function registerMachineConnectedAccountRpcHandlers(params: Readonly<{
     params.rpcHandlerManager.registerHandler(
         RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ,
         async (raw: unknown, context): Promise<TeamCredentialQuotaReadResult> => {
-            const admission = context?.machineAdmission;
-            if (!context || !admission || admission.actorAccountId !== admission.custodianAccountId) {
-                return { ok: false, reasonCode: 'access_removed' };
-            }
-            if (context.contentMode !== 'e2ee' && !context.verifiedLocalPeer) {
-                return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
-            }
+            const refusal = readConfidentialAccountRpcRefusal(context);
+            if (!context || refusal === 'access_removed') return { ok: false, reasonCode: 'access_removed' };
+            if (refusal) return { ok: false, reasonCode: 'quota_unavailable', reason: refusal };
             const request = TeamCredentialQuotaMachineRequestSchema.parse(raw);
             const read = params.getTeamCredentialQuotaRead?.();
             return read ? await read({ ...request, signal: context.signal })

@@ -92,23 +92,23 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                         assertCurrent: async () => {},
                         backup: async ({ context }) => {
                             await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
-                            throw new Error('Expected the Vault admission to refuse');
+                            throw new Error('Expected the Vault to refuse without its entitlement');
                         },
                     });
                     const run = () => execute(actionId, { serverId: 'home', machineId: 'machine', installationId,
                         environmentId: 'environment', targetLinkId: 'runtime', deploymentId: 'deployment',
                         configRevision: 1, expectedRevision: 1 }, context);
                     requestedBytes.length = 0;
-                    const blocked = await run();
-                    expect(requestedBytes).toEqual([0]);
-                    expect(blocked).toMatchObject({ ok: false, errorCode: 'vault_recovery_confirmation_required',
-                        details: { remedy: expect.stringContaining('happier auth vault-recovery export') } });
-
-                    const custody = createVaultRepositoryPasswordCustody({ homeDir, keyFile: cliConfiguration.deviceLocalSecretKeyFile });
-                    await custody.confirmRecovery(accountId, await custody.exportRecovery(accountId));
-                    await expect(openDeploymentBackupDestinationForHost({ ...backupRequest, context }))
-                        .resolves.toMatchObject({ repository: expect.stringContaining('/vault/restore') });
+                    // The first backup opens at once with a key of its own; its phrase is still unsaved.
+                    const opened = await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
+                    expect(opened.repository).toContain('/vault/restore');
                     expect(requestedBytes).toEqual([0, 1]);
+                    const custody = createVaultRepositoryPasswordCustody({ homeDir, keyFile: cliConfiguration.deviceLocalSecretKeyFile });
+                    expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
+                    // The next one keeps that key.
+                    const next = await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
+                    expect(next.backupVaultCredentials?.repositoryPassword).toBe(opened.backupVaultCredentials?.repositoryPassword);
+                    expect(opened.backupVaultCredentials?.repositoryPassword).toBe(await custody.read(accountId));
 
                     entitled = false;
                     await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'vault_entitlement_required' });

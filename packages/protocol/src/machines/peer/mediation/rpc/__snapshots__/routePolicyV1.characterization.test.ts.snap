@@ -259,6 +259,20 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "custodian_only",
   },
   {
+    "agentMachineReach": "drive",
+    "method": "daemon.deployments.vaultRecovery",
+    "ownerPacket": "PMS-5",
+    "rationale": "The backup Machine shows its own Account the Vault recovery phrase over authenticated loopback or encrypted Machine RPC.",
+    "routeClass": "direct_ephemeral",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": false,
+    },
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
     "actionSpecId": "connectedServices.pools.selection.get",
     "method": "daemon.connectedServices.pools.selection.get",
     "ownerPacket": "PMS-5",

@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { constantTimeEqualUtf8, publishPrivateBearerFileIfAbsent, readPrivateBearerFile, replacePrivateBearerFile } from '@/daemon/privateBearerFile';
@@ -47,14 +46,15 @@ export function createVaultRepositoryPasswordCustody(input: Readonly<{ homeDir: 
     },
     async readForRepository(accountId: string, repositoryExists: () => Promise<boolean>): Promise<string> {
       const current = await readExisting(accountId);
-      if (current?.stored.recoveryConfirmed) return current.password;
-      if (await repositoryExists()) {
-        if (current) return current.password;
-        throw new Error('backup_vault_recovery_required');
-      }
-      if (!current) await this.readOrCreate(accountId);
-      throw new PluginError({ code: 'vault_recovery_confirmation_required',
-        message: 'vault_recovery_confirmation_required', retryable: false });
+      if (current) return current.password;
+      // A second key can't open what another Machine already stored.
+      if (await repositoryExists()) throw new Error('backup_vault_recovery_required');
+      return await this.readOrCreate(accountId);
+    },
+    /** Whether this Machine holds a key and its person said they saved the phrase. Never the phrase, never a new key. */
+    async readRecoveryState(accountId: string): Promise<'none' | 'notSaved' | 'saved'> {
+      const current = await readExisting(accountId);
+      return current ? current.stored.recoveryConfirmed ? 'saved' : 'notSaved' : 'none';
     },
     async readOrCreate(accountId: string): Promise<string> {
       const current = await readExisting(accountId);

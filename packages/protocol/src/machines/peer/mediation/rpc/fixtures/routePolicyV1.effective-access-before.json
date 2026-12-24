@@ -16,6 +16,7 @@
   ["daemon.extensions.contributionRegistryProjection.describe","use"],
   ["ui.actions.contributed.execute","use"],
   ["daemon.teamCredential.quota.read","custodian_only"],
+  ["daemon.deployments.vaultRecovery","custodian_only"],
   ["daemon.connectedServices.pools.selection.get","custodian_only"],
   ["daemon.connectedServices.pools.selection.getBatchV1","custodian_only"],
   ["actionOperation.list.v1","use"],

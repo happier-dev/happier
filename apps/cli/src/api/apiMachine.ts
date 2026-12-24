@@ -406,6 +406,8 @@ import {
     type ConnectedServicePoolSelectionRead,
     type TeamCredentialQuotaRead,
 } from './machine/rpcHandlers.connectedAccounts';
+import { registerMachineVaultRecoveryRpcHandler } from './machine/rpcHandlers.vaultRecovery';
+import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { authorizeMachineRpcRequest,
     readMachineRpcAdmissionCurrent, doesWorkspaceSyncSourceRootMatchRouting, doesWorkspaceSyncSourceWriterTargetRootMatchRouting, doesWorkspaceSyncSeedRootMatchRouting,
     type MachineRpcAdmissionVerificationFailure,
@@ -2644,6 +2646,11 @@ export class ApiMachineClient {
             getRuntime: () => this.connectedAccountDaemonRuntime,
             getPoolSelectionRead: () => this.connectedServicePoolSelectionRead,
             getTeamCredentialQuotaRead: () => this.teamCredentialQuotaRead,
+        });
+        registerMachineVaultRecoveryRpcHandler({
+            rpcHandlerManager: this.rpcHandlerManager,
+            getCustody: () => createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
+                keyFile: configuration.deviceLocalSecretKeyFile }),
         });
         // SCM must be machine-scoped so the UI can view diffs/logs and perform staging/commit operations
         // even when no session is currently active.

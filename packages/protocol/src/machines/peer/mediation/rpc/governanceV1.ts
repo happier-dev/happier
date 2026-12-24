@@ -312,6 +312,8 @@ const PMS5_DIRECT_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_BROWSER_PROFILE_COOKIES_APPLY,
   // Private operands of the admitted login-import Action; never an agent-readable key API.
   RPC_METHODS.DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY,
+  // Shows a person their Vault recovery phrase; never an Action, so no agent can read it into a transcript.
+  RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY,
   RPC_METHODS.DAEMON_SERVICE_HEALTH_DELIVER,
   SESSION_RPC_METHODS.SESSION_GUARD_NOTICE,
   SESSION_RPC_METHODS.SESSION_PLUGIN_CATALOG_INVALIDATE_V1,

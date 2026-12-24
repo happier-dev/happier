@@ -66,13 +66,17 @@ it('requires the recovery phrase on a new Machine when the Account Vault already
   const existingRepository = async () => true;
   const emptyRepository = async () => false;
   await expect(custody.readForRepository(accountId, existingRepository)).rejects.toThrow('backup_vault_recovery_required');
-  await expect(custody.readForRepository(accountId, emptyRepository)).rejects.toMatchObject({ code: 'vault_recovery_confirmation_required' });
-  const password = await custody.read(accountId);
-  await expect(custody.readForRepository(accountId, emptyRepository)).rejects.toMatchObject({ code: 'vault_recovery_confirmation_required' });
+  expect(await custody.readRecoveryState(accountId)).toBe('none');
+
+  // The first backup makes its key and runs; nobody has to save the phrase before it.
+  const password = await custody.readForRepository(accountId, emptyRepository);
+  expect(password).toBe(await custody.read(accountId));
+  expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
   expect(await custody.readForRepository(accountId, existingRepository)).toBe(password);
   const phrase = await custody.exportRecovery(accountId);
   await expect(custody.confirmRecovery(accountId, `${phrase}wrong`)).rejects.toThrow('backup_vault_recovery_invalid');
   await custody.confirmRecovery(accountId, phrase);
+  expect(await custody.readRecoveryState(accountId)).toBe('saved');
   expect(await custody.readForRepository(accountId, async () => {
     throw new Error('Confirmed recovery should not need a repository probe');
   })).toBe(password);

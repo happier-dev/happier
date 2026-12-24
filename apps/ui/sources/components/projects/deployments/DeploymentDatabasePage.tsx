@@ -65,6 +65,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { DeploymentDatabaseConnectSheet } from './DeploymentDatabaseConnectSheet';
 import { deploymentDatabaseMoveReview } from './DeploymentDatabaseMoveSheet';
+import { DeploymentVaultPhraseRow } from './DeploymentVaultPhraseRow';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { deploymentActionRefusalRemedy, deploymentDeployAvailability } from './deploymentPresentation';
 import { isPrivateServiceExport, privateServiceExportAuthoring } from './privateServiceExport';
@@ -742,6 +743,8 @@ export function DeploymentDatabasePage(
             >
               <DeploymentBackupControls operations={backupOperations} facts={facts}
                 machineName={machineName} testID={id} onRebindManagedDatabase={rebindManagedDatabase} />
+              {actions && target ? <DeploymentVaultPhraseRow configuration={backupConfiguration} machineId={target.machineId}
+                machineName={machineName(target.machineId)} lifetime={lifetime} facts={facts} presented={presented} testID={id} /> : null}
             </ItemGroup>
           ) : null}
 

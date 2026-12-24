@@ -70,6 +70,8 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 type Props = CustomModalInjectedProps & Readonly<{
     secret: string | Uint8Array;
+    /** Another secret saved the same way, shown exactly as given. Absent: the Account's own recovery key. */
+    wording?: Readonly<{ title: string; description: string; download: string; copyFailed: string; fileName: string }>;
     onSaved?: () => void | Promise<void>;
     onDefer?: () => void | Promise<void>;
 }>;
@@ -82,7 +84,11 @@ export function SecretKeyBackupModal(props: Props) {
     const [revealed, setRevealed] = React.useState(false);
     const copyFeedback = useHappierCopyFeedback();
 
-    const formattedSecret = React.useMemo(() => formatRecoveryKeyForDisplay(props.secret), [props.secret]);
+    const { wording } = props;
+    const formattedSecret = React.useMemo(() => wording && typeof props.secret === 'string'
+        ? props.secret : formatRecoveryKeyForDisplay(props.secret), [props.secret, wording]);
+    const copyFailed = wording?.copyFailed ?? t('settingsAccount.secretKeyCopyFailed');
+    const fileName = wording?.fileName ?? 'happier-recovery-key.txt';
     const maskedSecret = React.useMemo(() => maskRecoveryKeyForDisplay(formattedSecret), [formattedSecret]);
 
     React.useEffect(() => () => {
@@ -92,21 +98,21 @@ export function SecretKeyBackupModal(props: Props) {
     const handleCopy = React.useCallback(async () => {
         const copied = await writeClipboard(formattedSecret);
         if (!copied) {
-            Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
+            Modal.alert(t('common.error'), copyFailed);
             return;
         }
         copyFeedback.markCopied();
-    }, [copyFeedback, formattedSecret, writeClipboard]);
+    }, [copyFailed, copyFeedback, formattedSecret, writeClipboard]);
 
     const handleExport = React.useCallback(async () => {
         const contents = `${formattedSecret}\n`;
         try {
             if (Platform.OS === 'web') {
-                downloadWebFile(new Blob([contents], { type: 'text/plain;charset=utf-8' }), 'happier-recovery-key.txt', async () => {});
+                downloadWebFile(new Blob([contents], { type: 'text/plain;charset=utf-8' }), fileName, async () => {});
                 return;
             }
             const result = await shareNativeDownload({
-                name: 'happier-recovery-key.txt',
+                name: fileName,
                 mimeType: 'text/plain',
                 action: 'save',
             }, sink => sink.writeBytes(new TextEncoder().encode(contents)));
@@ -114,8 +120,8 @@ export function SecretKeyBackupModal(props: Props) {
         } catch {
             // A native provider can reject delivery after opening the picker.
         }
-        Modal.alert(t('common.error'), t('settingsAccount.secretKeyCopyFailed'));
-    }, [formattedSecret]);
+        Modal.alert(t('common.error'), copyFailed);
+    }, [copyFailed, fileName, formattedSecret]);
 
     const finish = React.useCallback(async (kind: 'saved' | 'later') => {
         if (kind === 'saved') await props.onSaved?.();
@@ -132,19 +138,19 @@ export function SecretKeyBackupModal(props: Props) {
 
     const chrome = React.useMemo(() => ({
         kind: 'card' as const,
-        title: t('settingsAccount.secretKey'),
+        title: wording?.title ?? t('settingsAccount.secretKey'),
         testID: 'secret-key-backup-modal',
         closeButtonTestID: 'secret-key-backup-close',
         bodyScroll: 'auto' as const,
         footer,
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow, maxHeightRatio: 0.85, size: 'dialog' as const },
-    }), [footer]);
+    }), [footer, wording?.title]);
 
     useModalCardChrome(props.setChrome, chrome);
 
     return (
         <View style={styles.body}>
-            <Text style={styles.description}>{t('settingsAccount.backupDescription')}</Text>
+            <Text style={styles.description}>{wording?.description ?? t('settingsAccount.backupDescription')}</Text>
 
             <View style={styles.keyContainer}>
                 <Text style={styles.keyText}>{revealed ? formattedSecret : maskedSecret}</Text>
@@ -172,7 +178,7 @@ export function SecretKeyBackupModal(props: Props) {
             </View>
             <RoundButton
                 testID="recovery-key-download"
-                title={Platform.OS === 'web' ? t('settingsAccount.nativePassword.recoveryKeyDownload') : t('common.share')}
+                title={Platform.OS === 'web' ? wording?.download ?? t('settingsAccount.nativePassword.recoveryKeyDownload') : t('common.share')}
                 display="secondary"
                 onPress={handleExport}
                 size="normal"

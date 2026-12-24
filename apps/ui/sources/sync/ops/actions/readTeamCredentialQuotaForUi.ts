@@ -14,9 +14,9 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { fetchLiveOwnedMachineRows } from '@/sync/engine/machines/syncMachines';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
+import { confidentialAccountRpc } from './confidentialAccountRpc';
 
 export async function readTeamCredentialQuotaForUi(
     account: LazyActionAccountContext,
@@ -68,13 +68,8 @@ export async function readTeamCredentialQuotaFromUiMachine(
     if (!local && mode === 'plain') return { ok: false, reasonCode: 'quota_unavailable', reason: 'confidential_path_unavailable' };
     const machine = local ?? online[0]!;
     try {
-        const result = await machineRpcWithServerScope({
-            serverId: account.serverId, accountId: account.accountId, machineId: machine.id,
-            method: RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ, payload: input, signal,
-            // A remote requester uses its existing encrypted Socket RPC. The
-            // receiver checks the exact admitted codec before opening quota.
-            ...(mode === 'e2ee' ? { onContentMode: () => undefined } : {}),
-        });
+        const result = await confidentialAccountRpc({ account, mode, machineId: machine.id,
+            method: RPC_METHODS.DAEMON_TEAM_CREDENTIAL_QUOTA_READ, payload: input, signal });
         account.assertCurrent();
         const projection = TeamCredentialQuotaReadResultSchema.safeParse(result);
         return projection.success ? projection.data : { ok: false, reasonCode: 'broker_unavailable' };
