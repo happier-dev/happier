@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it } from 'vitest';
@@ -9,9 +10,11 @@ import { createPublicAcpExecutionRunConversation, createPublicAcpSession, type P
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { createDroidAgentRuntime } from './factory.js';
 
 const signal = new AbortController().signal;
+const primaryRuntime = PluginAgentContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.agents?.[0]).runtime;
 const configured = (permission: AgentPermissionIntentV1 | null, updatedAtMs = 1) => ({
   mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
   permissionIntent: { value: permission, updatedAtMs }, options: {},
@@ -32,6 +35,7 @@ async function withDroid(run: (droid: Readonly<{
       let mode = 'auto-medium';
       const save = () => writeFileSync(${JSON.stringify(modePath)}, mode);
       save();
+      const autonomy = () => [{ id: 'autonomy_level', name: 'Autonomy', category: 'mode', type: 'select', currentValue: mode, options: modes.map(value => ({ value, name: value })) }];
       for await (const line of createInterface({ input: process.stdin })) {
         const { id, method, params } = JSON.parse(line);
         if (id === undefined) continue;
@@ -40,7 +44,9 @@ async function withDroid(run: (droid: Readonly<{
         else if (method === 'session/new' || method === 'session/load') {
           mode = 'auto-medium'; save();
           result = { ...(method === 'session/new' ? { sessionId: 'native' } : {}),
-            modes: { currentModeId: mode, availableModes: modes.map(id => ({ id, name: id })) } };
+            modes: { currentModeId: mode, availableModes: modes.map(id => ({ id, name: id })) }, configOptions: autonomy() };
+        } else if (method === 'session/set_config_option') {
+          mode = params.value; save(); result = { configOptions: autonomy() };
         } else if (method === 'session/set_mode') {
           if (${JSON.stringify(answer)} === 'refuses_modes') error = { code: -32602, message: 'Invalid params' };
           else { mode = params.modeId; save(); }
@@ -51,6 +57,7 @@ async function withDroid(run: (droid: Readonly<{
     const publications = createNativeAgentSessionPublications({ agentId: 'droid', session: null, signal, isCurrent: () => true, supportsInFlightSteer: false });
     const dependencies: PublicAcpComposerDependencies = {
       pluginId: 'happier.agent.droid', agentId: 'droid', signal, isCurrent: () => true,
+      readOnlyPermissionModeConfigOptionId: primaryRuntime?.kind === 'custom' ? primaryRuntime.readOnlyPermissionModeConfigOptionId : undefined,
       systemTools: { resolve: async () => ({ toolId: 'droid-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [peer] } }) },
       interactions: { async request() { throw new Error('Unexpected interaction'); } },
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
@@ -96,6 +103,19 @@ describe('Droid permission modes', () => {
           seen.push(droid.mode());
         }
         expect(seen).toEqual(['normal', 'auto-low', 'normal']);
+      } finally { await session.dispose(); }
+    });
+  });
+
+  it('keeps the permission\'s mode when Droid\'s own autonomy option is saved or changed', async () => {
+    await withDroid(async droid => {
+      const autonomy = (value: string, updatedAtMs: number) => ({ options: { autonomy_level: { value, updatedAtMs } } });
+      const session = await droid.open({ configuration: { ...configured('default'), ...autonomy('auto-high', 1) } });
+      try {
+        expect(droid.mode()).toBe('normal');
+        await expect(session.updateConfiguration!({ ...configured('default'), ...autonomy('auto-medium', 2) })).resolves
+          .toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_config_option_read_only' } });
+        expect(droid.mode()).toBe('normal');
       } finally { await session.dispose(); }
     });
   });

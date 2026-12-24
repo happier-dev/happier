@@ -32,7 +32,8 @@ export const DROID_PLUGIN = definePlugin({
     declaration: {
       title: { key: 'agentInput.agent.droid', fallback: 'Factory Droid' },
       description: { key: 'profiles.aiBackend.droidSubtitleExperimental', fallback: 'Factory Droid (experimental)' },
-      runtime: { kind: 'custom', cloud: true, permissionModeMapping: DROID_PERMISSION_MODE_MAPPING },
+      runtime: { kind: 'custom', cloud: true, permissionModeMapping: DROID_PERMISSION_MODE_MAPPING,
+        readOnlyPermissionModeConfigOptionId: 'autonomy_level' },
       connectedAccounts: [
         ...DROID_CONNECTED_ACCOUNT_PURPOSES.map(row => ({ ...row, credentialKinds: [...row.credentialKinds], materializationKinds: [...row.materializationKinds] })),
         { purpose: FACTORY_NATIVE_PURPOSE, service: FACTORY_CLOUD_ACCOUNT, title: { key: 'plugins.droid.text.factoryApiKey', fallback: 'Factory API key' }, credentialKinds: ['token'], materializationKinds: ['environment'], required: false },
