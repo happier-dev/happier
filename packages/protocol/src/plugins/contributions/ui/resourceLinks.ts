@@ -56,6 +56,8 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
     kind: defineProtocolLiteral('workspace_source_control'),
     workspaceId: defineProtocolString({ minLength: 1 }),
     machineId: defineProtocolString({ minLength: 1 }),
+    /** Checkout-relative folder whose changed files open selected for the commit. */
+    folderPath: defineProtocolString({ minLength: 1 }).optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('saved_secret'),

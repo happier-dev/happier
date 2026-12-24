@@ -86,7 +86,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 if (id.localId === DESIGN_ACTION_IDS.repoSave) {
                     if (JSON.stringify(value).includes(repoSaveBasis.manifestHash)) throw new PluginError({ code: 'version_mismatch' });
                     currentFrameRevision += 100;
-                    return { repoSaveBasis: remoteState, frameRevisions: { frame: currentFrameRevision } };
+                    return { repoSaveBasis: remoteState, frameRevisions: { frame: currentFrameRevision },
+                        ...('edit' in Object(value) ? { frameRevision: currentFrameRevision, result: { inverse: [] } } : {}) };
                 }
                 if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Unexpected contributed Action');
                 const { designSystem: _designSystem, ...scene } = DesignWorkV1Schema.parse(JSON.parse(snapshot));

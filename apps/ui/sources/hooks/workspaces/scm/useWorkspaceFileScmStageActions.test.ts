@@ -19,6 +19,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 const { storage } = await import('@/sync/domains/state/storage');
 const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
 const { useWorkspaceFileScmStageActions } = await import('./useWorkspaceFileScmStageActions');
+const { selectWorkspaceFolderForCommit } = await import('./workspaceScmSnapshot');
 const capabilities = createScmCapabilities({ readStatus: true, writeInclude: true, writeExclude: true, writeCommitLineSelection: true });
 let home: Awaited<ReturnType<typeof serveActionHomes>>;
 let disconnect: (() => Promise<void>) | undefined;
@@ -123,4 +124,17 @@ describe('useWorkspaceFileScmStageActions', () => {
         expect(storage.getState().getWorkspaceScmInFlightOperation(scope)).toBeNull();
         expect(hook.getCurrent().isApplyingStage).toBe(false);
     });
+    it.each([{ repo: '/stage-repo', prefix: '' }, { repo: '/', prefix: 'stage-repo/' }])(
+        'commits only the opened folder\'s changed files from repository $repo', async ({ repo, prefix }) => {
+            const base = snapshot();
+            const inside = `${prefix}designs/pricing/work.json`;
+            const changed = ['src/a.ts', inside, `${prefix}designs/pricing-2/work.json`];
+            rpc.mockImplementation(async request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT
+                ? { success: true, snapshot: { ...base, repo: { ...base.repo, rootPath: repo },
+                    entries: changed.map(path => ({ ...base.entries[0]!, path })) } }
+                : { success: true, capabilities });
+            storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['src/a.ts']);
+            await selectWorkspaceFolderForCommit(scope, 'designs/pricing');
+            expect(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual([inside]);
+        });
 });

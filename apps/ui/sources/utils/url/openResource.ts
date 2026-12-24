@@ -178,6 +178,10 @@ export async function requestOpenResourceOutcome(resource: PluginUiOpenResourceI
     const checkout = resolveWorkspaceRefById(rows.workspaceRefs, resource.workspaceId, scope.serverId);
     if (checkout.kind !== 'resolved' || checkout.ref.machineId !== resource.machineId) return { status: 'unavailable' };
     const { id, rootPath, serverId } = checkout.ref;
+    if (resource.folderPath !== undefined) {
+      const { selectWorkspaceFolderForCommit } = await import('@/hooks/workspaces/scm/workspaceScmSnapshot');
+      await selectWorkspaceFolderForCommit({ serverId, machineId: resource.machineId, rootPath }, resource.folderPath);
+    }
     router.push(buildProjectRouteHref({
       workspaceRefId: id, serverId, segment: 'changes', companion: 'git',
       activeRootPath: rootPath, defaultRootPath: rootPath,

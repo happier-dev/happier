@@ -148,7 +148,9 @@ describe('open resource intent', () => {
     vi.mocked(router.push).mockClear();
     const surface = openResourceSurface;
     const request = { version: 1, requestId: 'open-source-control', surface, method: 'openResource',
-      payload: { kind: 'workspace_source_control', workspaceId: workspace.id, machineId: workspace.machineId } } as const;
+      // The Machine cannot answer here: Source Control still opens and shows that itself.
+      payload: { kind: 'workspace_source_control', workspaceId: workspace.id, machineId: workspace.machineId,
+        folderPath: '.happier/designs/launch' } } as const;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: scope });
     try {
       expect(await host.openResource!(request)).toBeNull();

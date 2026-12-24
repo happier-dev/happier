@@ -5,7 +5,6 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { scmRepositoryService, snapshotToScmStatus } from '@/scm/scmRepositoryService';
 import { buildPatchFromSelectedDiffLines } from '@/scm/scmPatchSelection';
 import { evaluateScmOperationPreflight } from '@/scm/core/operationPolicy';
 import { isAtomicCommitStrategy, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
@@ -14,29 +13,12 @@ import { withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLoc
 import { reportWorkspaceScmOperation, trackBlockedScmOperation } from '@/scm/operations/reporting';
 import { tracking } from '@/track';
 import { alertScmOperationFailure, tryShowDaemonUnavailableAlertForScmOperationFailure } from '@/scm/operations/scmDaemonUnavailableAlert';
+import { refreshWorkspaceScmSnapshot } from './workspaceScmSnapshot';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { machineScmChangeExclude, machineScmChangeInclude } from '@/sync/ops/scm/machineScm';
 import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 
 type DiffMode = 'included' | 'pending' | 'both';
-
-async function refreshWorkspaceScmSnapshot(scope: WorkspaceScopeBase): Promise<void> {
-    const next = await scmRepositoryService.fetchSnapshotForMachinePath({
-        serverId: scope.serverId,
-        machineId: scope.machineId,
-        path: scope.rootPath,
-    });
-    const state = storage.getState();
-    state.updateWorkspaceScmSnapshot(scope, next);
-    state.updateWorkspaceScmSnapshotError(scope, null);
-    state.updateWorkspaceScmStatus(scope, next ? snapshotToScmStatus(next) : null);
-
-    const activePaths = new Set<string>(
-        next?.entries?.map((entry) => String(entry?.path ?? '')).filter(Boolean) ?? [],
-    );
-    state.pruneWorkspaceScmCommitSelectionPaths(scope, activePaths);
-    state.pruneWorkspaceScmCommitSelectionPatches(scope, activePaths);
-}
 
 export function useWorkspaceFileScmStageActions(input: {
     scope: WorkspaceScopeBase | null;

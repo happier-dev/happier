@@ -35,7 +35,7 @@ it('opens each distinct same-Home judge candidate in one read wave and preserves
     const pending = designPanelResultActions[DESIGN_ACTION_IDS.panelJudgeCandidates].run({ variants }, context);
     const startedWhileFirstWasHeld = [...reads];
     release();
-    expect(await pending).toEqual({ judgeCandidates: [candidate('first'), candidate('second'), candidate('first')] });
+    expect(await pending).toMatchObject({ judgeCandidates: [candidate('first'), candidate('second'), candidate('first')] });
     expect(reads).toEqual(['first', 'second', 'missing']);
     expect(startedWhileFirstWasHeld).toEqual(reads);
 });

@@ -516,6 +516,7 @@ export async function mountDesignPage(context: RenderContext) {
                     anchor ? { ...options, anchor } : options),
                 openSourceControl: () => hostApi.openResource({
                     kind: 'workspace_source_control', workspaceId: ref.workspaceId, machineId: ref.machineId,
+                    folderPath: ref.path.slice(0, ref.path.lastIndexOf('/')),
                 }, options),
             });
             selected.setAttribute('data-design-open', '');

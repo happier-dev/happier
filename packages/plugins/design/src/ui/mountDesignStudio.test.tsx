@@ -97,6 +97,26 @@ const SYSTEM = {
   assets: [],
 };
 
+/** The Machine's real checkout admission and picture transfers over one temporary checkout. */
+function checkoutEnvironment(checkout: NonNullable<Awaited<ReturnType<typeof openLocalWorktreeCheckout>>>): import('@happier-dev/plugin-sdk').WorktreeEnvironmentServiceV1 {
+  const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+  onTestFinished(() => store.dispose());
+  const transfers = createWorktreeReadTransferHost(store);
+  const context = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+    machineAdmission: { actorAccountId: 'designer', custodianAccountId: 'installed-owner', machineId: REPO.machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
+  return {
+    readDotenv: async () => undefined, listDotenv: async () => undefined,
+    readTransfer: input => transfers.read(context, input),
+    closeTransfer: input => transfers.close(context, input),
+    async admitCheckout({ workspaceId, machineId }) {
+      if (workspaceId !== REPO.workspaceId || machineId !== REPO.machineId) throw new Error('Another checkout was requested');
+      return transfers.open({ context, signal: new AbortController().signal,
+        retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => checkout });
+    },
+  };
+}
+
 async function mountStudio(scenario: StudioScenario = {}) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const previousWidth = window.innerWidth;
@@ -1017,7 +1037,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(studio.executeAction.mock.calls.map(([id]) => id)).not.toContain(DESIGN_ACTION_IDS.previewPublish);
   await act(async () => button(studio.root, 'Commit…').click());
   expect(studio.openResource).toHaveBeenCalledWith(
-    { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId }, expect.anything(),
+    { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId,
+      folderPath: REPO.path.replace(/\/work\.json$/u, '') }, expect.anything(),
   );
   expect(writes).toHaveLength(3);
 
@@ -2166,9 +2187,7 @@ it('places imported checkout uploads after reopening even though the scene has n
 
   const accountScope = { serverId: 'home', accountId: 'designer' };
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
-    worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
-      admitCheckout: async ({ machineId, workspaceId }) =>
-        machineId === REPO.machineId && workspaceId === REPO.workspaceId ? checkout : undefined },
+    worktreeEnvironment: checkoutEnvironment(checkout),
   } });
   const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
     if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
@@ -2266,23 +2285,8 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
   } };
   await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: repoWork('From Git', 58) });
   const accountScope = { serverId: 'home', accountId: 'designer' };
-  const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
-  onTestFinished(() => store.dispose());
-  const transfers = createWorktreeReadTransferHost(store);
-  const context = { surface: 'agent', authority: 'account_automation', serverId: accountScope.serverId,
-    machineAdmission: { actorAccountId: accountScope.accountId, custodianAccountId: 'installed-owner', machineId: REPO.machineId,
-      installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
   const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
-    worktreeEnvironment: {
-      readDotenv: async () => undefined, listDotenv: async () => undefined,
-      readTransfer: input => transfers.read(context, input),
-      closeTransfer: input => transfers.close(context, input),
-      async admitCheckout({ workspaceId, machineId }) {
-        if (workspaceId !== REPO.workspaceId || machineId !== REPO.machineId) throw new Error('Another checkout was requested');
-        return transfers.open({ context, signal: new AbortController().signal,
-          retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => checkout });
-      },
-    },
+    worktreeEnvironment: checkoutEnvironment(checkout),
   } });
   const actions = { async execute(id: string | { localId: string }, input: JsonValue) {
     if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
@@ -2390,7 +2394,7 @@ it('keeps Home website extraction from starting without a source Session', async
   expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.extract)).toBe(false);
 });
 
-it('runs a Project registry flow with the tab’s Project facts and reads its Project Source once', async () => {
+it('opens a Project registry flow with the tab’s Project facts and reads its Project Source only to save', async () => {
   const { root, executeAction } = await mountStudio({
     subPath: 'project/registry-add',
     launchInput: LANDING,
@@ -2398,13 +2402,7 @@ it('runs a Project registry flow with the tab’s Project facts and reads its Pr
   expect(root.textContent).toContain('Landing');
   expect(
     executeAction.mock.calls.filter(([id]) => id === 'projects.sources.read'),
-  ).toEqual([
-    [
-      'projects.sources.read',
-      { serverId: 'home', sourceId: 'landing-source' },
-      expect.anything(),
-    ],
-  ]);
+  ).toEqual([]);
 });
 
 it('opens a Project-linked Work through its Project Source and renames it from the Studio title', async () => {
