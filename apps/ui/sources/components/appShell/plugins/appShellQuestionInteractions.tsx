@@ -201,6 +201,7 @@ export async function presentAppShellTransientInteraction(input: Readonly<{
                     kind: 'card',
                     title: request.title ?? t('tools.askUserQuestion.submit'),
                     testID: 'app-shell-question-dialog',
+                    scrollHost: 'bounded',
                     bodyScroll: 'auto',
                     dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.85, size: 'dialog' },
                 },
@@ -238,6 +239,7 @@ export async function presentAppShellTransientInteraction(input: Readonly<{
                     // The same presentation as the native Action confirmation: a bottom sheet on a phone.
                     phonePresentation: 'sheet',
                     // A long question scrolls in the body; its answers stay in view.
+                    scrollHost: 'bounded',
                     bodyScroll: 'auto',
                     dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.7, size: 'dialog' },
                 },

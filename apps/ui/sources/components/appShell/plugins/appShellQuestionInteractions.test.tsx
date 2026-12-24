@@ -571,7 +571,7 @@ describe('app-shell transient interaction presenter', () => {
 
     it('scrolls a question longer than the window so its answers stay reachable', () => {
         expect(presentConfirmation({ ...confirmationRequest(), message: 'One more line.\n'.repeat(200) }).chrome)
-            .toMatchObject({ bodyScroll: 'auto', dimensions: { maxHeightRatio: 0.7 } });
+            .toMatchObject({ scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { maxHeightRatio: 0.7 } });
     });
 
     it('answers a confirmation the person started with Cancel and an approval with the decline', () => {
