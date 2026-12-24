@@ -39,7 +39,7 @@ import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deploymen
 import { isExactDeploymentBuildLogCarrierAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
     type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -381,6 +381,10 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                     installationPrivateKey: installation.privateKey, includeInvocation: true })
                 : null;
             const material = requesterOperationRead ? controllerCodec?.material
+                // An encrypted guest seals its request under a one-request key only this installation can open.
+                : request?.executionAuthorization?.invocationTransportKey ? openExternalActionInvocationTransportKeyV1({
+                    authorization: request.executionAuthorization, machineId: machine.id, installationId: machine.installationId!,
+                    serverIdentityId: params.serverIdentityId, installationPrivateKey: installation.privateKey })
                 : params.encryption ? { type: 'dataKey' as const, machineKey: params.encryption.getContentPrivateKey() } : null;
             const openedRequest = envelope.v === 2 && material
                 ? openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: { ...binding, requestId: envelope.requestId }, material }) : null;

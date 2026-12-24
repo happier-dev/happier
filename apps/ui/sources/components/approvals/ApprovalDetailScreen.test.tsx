@@ -4337,10 +4337,12 @@ describe('ApprovalDetailScreen', () => {
 
     const text = readRenderedText(screen);
     expect(text).not.toContain(bearer);
-    expect(text).toContain('srv-home-acme');
+    expect(text).toContain('Acme Home');
+    expect(text).not.toContain('srv-home-acme');
     const { ApprovalTechnicalDetails } = await import('./ActionApprovalFieldsCard');
     expect(screen.findAllByType(ApprovalTechnicalDetails as never).flatMap(node => node.props.lines)).toEqual(expect.arrayContaining([
       { key: 'continuation.teamId', label: 'Team ID', value: 'team-acme' },
+      expect.objectContaining({ value: 'srv-home-acme' }),
     ]));
     expect(text).toContain('Acme Platform');
     expect(text).toContain(t('teams.role.member'));

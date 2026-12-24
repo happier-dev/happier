@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -45,10 +46,12 @@ async function addApprovalHome() {
 
 async function createRequestedTokenApproval() {
     const serverId = await addApprovalHome();
-    await home.requireUiApproval(serverId, 'account.apiTokens.create');
+    home.answer(serverId, PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { body: { contentEncryptionMode: 'plain', recipients: [] } });
+    // A person's own press in the App confirms in place, so the request comes from another surface.
+    await home.requireActionApproval(serverId, 'account.apiTokens.create', 'cli');
     const cancellation = new AbortController();
     const invocation = createDefaultActionExecutor().execute('account.apiTokens.create', { tokenId, label: summary.label }, {
-        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId, actionRequestId: 'requested-token-create', signal: cancellation.signal,
     });
     try {
@@ -88,13 +91,15 @@ afterEach(async () => {
 });
 
 describe('approved API token reveal', () => {
-    it('acknowledges a retained token request without revealing its caller-owned result to the approver', async () => {
+    it('acknowledges a requested token without showing it to the approver or keeping it in the approval', async () => {
         const { serverId, artifactId, approval, invocation, cancellation } = await createRequestedTokenApproval();
         try {
-            home.answer(serverId, 'POST /v1/auth/api-tokens/create', { body: { token, apiToken: summary } });
+            home.answer(serverId, 'POST /v1/auth/api-tokens/create', { body: { token, apiToken: { ...summary,
+                label: { content: { t: 'plain', v: summary.label }, recipientEnvelope: null } } } });
             const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, approval, '', serverId));
             const revealed = await hook.getCurrent()('approve');
-            await expect(invocation).resolves.toMatchObject({ ok: true, result: { token, apiToken: summary } });
+            await expect(invocation).resolves.toEqual({ ok: true, result: {
+                kind: 'approval_request_created', artifactId, actionId: 'account.apiTokens.create' } });
             expectSuccessfulStoredExecution(serverId, artifactId);
             expect(revealed).toBe(true);
             expect(modal.boundary?.spies.show).not.toHaveBeenCalled();
@@ -106,10 +111,9 @@ describe('approved API token reveal', () => {
 
 describe('approved Team invitation reveal', () => {
     it.each(['teams.invitations.create', 'teams.invitations.reissue'] as const)(
-        'acknowledges retained %s without adopting its caller-owned bearer', async (actionId) => {
+        'shows the link an agent requested through %s to the deciding person and never to the agent', async (actionId) => {
             const serverId = await addApprovalHome();
-            // Live-only results retain the original invocation (APPR-S1 step 2).
-            // Present its Artifact while it waits; awaiting it here deadlocks consent.
+            // An agent's request defers: the link is made by the decision, on the deciding person's screen.
             const cancellation = new AbortController();
             const requested = createDefaultActionExecutor().execute(actionId, actionId === 'teams.invitations.create'
                 ? { v: 1, teamId: 'team-a', role: 'member', historyAccess: 'from_membership', recipientEmail: null,
@@ -140,16 +144,15 @@ describe('approved Team invitation reveal', () => {
                 const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, approval, '', serverId));
                 const revealed = await hook.getCurrent()('approve');
                 const requesterResult = await requested;
-                // APPR-S1's signed invitation cases retain the original live
-                // recipient; only observations/Artifacts drop the bearer.
-                expect(requesterResult).toEqual({ ok: true, result: output });
+                expect(requesterResult).toEqual({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } });
                 expectSuccessfulStoredExecution(serverId, artifactId);
                 expect(revealed).toBe(true);
-                expect(modal.boundary?.spies.show).not.toHaveBeenCalled();
+                expect(modal.boundary?.spies.show).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    props: expect.objectContaining({ url: joinUrl }) }));
                 expect(home.requestsFor(path)).toHaveLength(1);
                 expect(home.artifacts(serverId).readPlainBody(artifactId)).not.toContain(joinUrl);
                 await home.switchAccount(serverId, 'account-b');
-                expect(modal.boundary?.spies.show).not.toHaveBeenCalled();
+                expect(modal.boundary?.spies.show).toHaveBeenCalledOnce();
                 await hook.unmount();
             } finally { cancellation.abort(); await requested; }
         },
