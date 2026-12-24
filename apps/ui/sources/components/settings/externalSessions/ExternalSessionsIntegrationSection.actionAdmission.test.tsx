@@ -21,13 +21,10 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 const nativeReview = vi.hoisted(() => ({ hold: false, answer: undefined as undefined | ((value: boolean) => void) }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: {
-    show: config => {
-        if (config.chrome?.testID === 'actions.confirmation-review.modal' && typeof config.props?.onAnswer === 'function') {
-            nativeReview.answer = config.props.onAnswer;
-            if (!nativeReview.hold) queueMicrotask(() => nativeReview.answer?.(false));
-        }
-        return 'hook-review';
-    },
+    // Install shows its own preview; the other Actions show the shared review. Both ask here.
+    confirm: () => nativeReview.hold
+        ? new Promise<boolean>(resolve => { nativeReview.answer = resolve; })
+        : Promise.resolve(false),
 } }).module);
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
@@ -106,7 +103,7 @@ describe('external hook Actions from the rendered integration controls', () => {
     it('retires an install intent when its selected Machine changes during confirmation', async () => {
         const account = await createSecretSettingsTestHarness();
         nativeReview.hold = true;
-        const confirm = vi.spyOn(Modal, 'show');
+        const confirm = vi.spyOn(Modal, 'confirm');
         function Screen({ machineId }: { machineId: string }) {
             const controller = useExternalSessionsIntegrationController({ machineId, serverId: account.scope.serverId,
                 projectionGeneration: 1, agent: { agent, agentTitle: 'Assistant' } });
@@ -132,7 +129,7 @@ describe('external hook Actions from the rendered integration controls', () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: {
             v: 1, actions: { 'plugins.sessionHooks.install': { disabledSurfaces: ['ui'] } },
         } }) });
-        const confirm = vi.spyOn(Modal, 'show');
+        const confirm = vi.spyOn(Modal, 'confirm');
         function Screen() {
             const controller = useExternalSessionsIntegrationController({ machineId: 'machine-one', serverId: account.scope.serverId,
                 projectionGeneration: 1, agent: { agent, agentTitle: 'Assistant' } });
@@ -160,10 +157,9 @@ describe('external hook Actions from the rendered integration controls', () => {
             await click('-review_install');
             expect(rpc.writes).toBe(0);
             expect(confirm).toHaveBeenCalledTimes(1);
-            const reviewChrome = confirm.mock.calls[0]?.[0].chrome;
-            if (reviewChrome?.kind !== 'card') throw new Error('Expected a card confirmation');
-            expect(reviewChrome.subtitle).toContain('/tmp/agent-settings.json');
-            expect(reviewChrome.subtitle).toContain('happier hook');
+            const reviewBody = confirm.mock.calls[0]?.[1];
+            expect(reviewBody).toContain('/tmp/agent-settings.json');
+            expect(reviewBody).toContain('happier hook');
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, approvalWaivedSurfaces: { 'plugins.sessionHooks.install': ['ui'] },
             } })); });

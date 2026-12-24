@@ -205,9 +205,9 @@ describe('ConnectedAccountOAuthForm', () => {
         expect(callback.props.accessibilityHint)
             .toBe('connectedServices.oauthPaste.invalidConfig');
         const error = tree.find(
-            (node) => node.props.testID === 'connected-account-oauth:callback.error',
+            (node) => node.props.testID === 'connected-account-oauth:callback.error'
+                && node.props.accessibilityRole === 'alert',
         );
-        expect(error.props.accessibilityRole).toBe('alert');
         expect(error.props.accessibilityLiveRegion).toBe('polite');
     });
 

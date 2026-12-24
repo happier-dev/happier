@@ -116,7 +116,7 @@ describe('route-supplied Home connection', () => {
         expect(state).toEqual({
             isConnecting: false,
             result: { kind: 'unreachable', remediation: null, cause: { status: 'server_unreachable', errorMessage: 'offline' } },
-            error: 'offline',
+            error: 'homesJourneys.homeUnreachable',
         });
     });
 
@@ -131,7 +131,7 @@ describe('route-supplied Home connection', () => {
         expect(state).toEqual({
             isConnecting: false,
             result: { kind: 'unreachable', remediation: null, cause: { status: 'server_unreachable', errorMessage: 'offline' } },
-            error: 'offline',
+            error: 'homesJourneys.homeUnreachable',
         });
         expect(snapshot(profiles.listServerProfiles())).toEqual(before);
     });

@@ -212,10 +212,10 @@ describe('ConnectedAccountManualForm', () => {
             (node) => node.type === ('TextInput' as never) && node.props.testID === 'connected-account-manual:token',
         );
         expect(token.props.accessibilityLabel).toBe('API token: connectedServicesSettings.manualFieldInvalid');
-        const error = screen.tree.find(
-            (node) => node.props.testID === 'connected-account-manual:token.error',
-        );
-        expect(error.props.accessibilityRole).toBe('alert');
+        expect(screen.tree.findAll(
+            (node) => node.props.testID === 'connected-account-manual:token.error'
+                && node.props.accessibilityRole === 'alert',
+        )).not.toHaveLength(0);
     });
 
     it('leads a guided key with the declared steps and one console link, not a link per field', async () => {

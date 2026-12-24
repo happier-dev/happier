@@ -6,6 +6,7 @@ import { AcpRegistryAgentV1Schema, createRegistryHostV1, RegistrySourceDescripto
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { AcpCatalogSettingsV1StoredSchema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
+import { presentAgentInstallJobFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
@@ -242,7 +243,7 @@ it('keeps the committed definition, accepted job and refused machine in a partia
         presentUserActionConfirmation: async () => true,
         registryActionExecute: ({ actionId, input }) => registry.execute(actionId, input),
         updateAccountAcpCatalogSettings: async ({ mutate }) => { catalog = mutate(catalog); return { ok: true, revision: ++catalogWrites }; },
-        machinesAgentsList: async ({ definitionId }) => ({ items: [{ agentId: 'custom-acp', definitionId, title: 'Junie', installed: false,
+        machinesAgentsList: async ({ agentId, definitionId }) => ({ items: [{ agentId: agentId!, definitionId, title: 'Junie', installed: false,
           version: null, latestVersion: null, update: { supported: true, command: null },
           signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
           install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] }] }),
@@ -360,7 +361,7 @@ describe('the Adding details', () => {
         installingNow: true,
         offline: false,
       }),
-    ).toEqual({ phase: 'failed', message: 'Connection reset' });
+    ).toEqual({ phase: 'failed', message: presentAgentInstallJobFailure({ code: 'download_failed', message: 'Connection reset' }).body });
     expect(
       presentAgentInstallProgress({
         job: job([], {

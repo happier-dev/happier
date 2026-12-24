@@ -73,7 +73,8 @@ it('admits collection menus and device-local edits when the complete destination
   storage.setState({ profileScope: scope });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
   applyRemoteHostCatalogSnapshot(scope, { status: 'ready', revision: 4, hosts: [host], diagnostics: [] }, true);
-  home.answer(serverId, '/v2/account/settings', { body: { version: 4, content: { t: 'plain', v: {} } } });
+  // The older copy in the Account settings no longer matches, so its removal stays pending.
+  home.answer(serverId, '/v2/account/settings', { body: { version: 4, content: { t: 'plain', v: { remoteHostsV1: { v: 1, hosts: [] } } } } });
   home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 4 }) });
   home.answer(serverId, '/v2/account/settings/history', { status: 503, body: {} });
   home.answer(serverId, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
@@ -626,7 +627,8 @@ it('does not land an unavailable or partial catalog as a verified empty collecti
     expect(getRemoteHostCatalogSnapshot(scope)?.catalog.status).toBe('partial');
     expect(getRemoteHostCatalogSnapshot(scope)?.data?.map(row => row.id)).toEqual([host.id]);
     expect(screen.root.findAllByType('Redirect')).toHaveLength(0);
-    home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'absent' } });
+    home.answer(serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 5,
+      content: { t: 'plain', v: { v: 1, hosts: [] } } } });
     await act(async () => { await refreshRemoteHostCatalog(scope); });
     await vi.waitFor(() => { expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false); });
     expect(getRemoteHostCatalogSnapshot(scope)?.catalog.status).toBe('ready');

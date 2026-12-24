@@ -5,11 +5,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { TeamIdentityConnectionV1Schema, TeamIdentityConnectionListResultV1Schema, type TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, createDeferred, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamGroupFixture, teamInvitationRowFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
-import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 /** Configured own-UI Ask settles through the canonical native confirmation.
  * These journeys retain real Action admission and Home transport, preserving
@@ -25,14 +25,19 @@ const routerPush = vi.hoisted(() => vi.fn());
 const routerBack = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 
+const createRouterModule = vi.hoisted(() => async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    params: () => routeParams.current,
+    router: { push: routerPush, replace: routerReplace, back: routerBack },
+}).module);
+// ModalChromeHost already loads the App's destination router and link opener, so their boundaries are set before that import too.
+vi.mock('expo-router', createRouterModule);
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+
 installSettingsViewCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
         spies: { confirm: modalConfirm },
     }).module,
-    router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        params: () => routeParams.current,
-        router: { push: routerPush, replace: routerReplace, back: routerBack },
-    }).module,
+    router: createRouterModule,
     storage: 'real',
 });
 
@@ -96,7 +101,7 @@ async function settleConfirmation(decision: ReturnType<typeof holdConfirmation>,
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 
 async function waitForTestId(screen: Screen, testID: string): Promise<void> {
-    await vi.waitFor(() => {
+    await waitForHomeGovernance(() => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(testID);
     });
 }
@@ -191,10 +196,6 @@ beforeEach(async () => {
     setClipboardStringSafeMock.mockClear();
     installBrowserClipboardBoundary(async value => { await setClipboardStringSafeMock(value); });
     modalConfirm.mockReset().mockResolvedValue(true);
-    const { Modal } = await import('@/modal');
-    // The canonical factory wraps this controller in its own spy. Clear that
-    // outer spy too, including unused one-shot choices from Portal cases.
-    vi.mocked(Modal.confirm).mockReset().mockImplementation(modalConfirm);
     pickImages.mockReset();
 });
 
@@ -221,7 +222,7 @@ describe('native-confirmed Team identity reads', () => {
         const confirmation = holdConfirmation();
         const { TeamAuthenticationSettingsScreen } = await import('./identity/TeamAuthenticationSettingsScreen');
         const screen = await renderScreen(<TeamAuthenticationSettingsScreen serverId={serverId} teamId="team-1" />);
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
         expect(harness.requestsFor(listPath)).toHaveLength(0);
 
         await settleConfirmation(confirmation, decision === 'approve');
@@ -287,15 +288,15 @@ describe('WorkOS Portal return', () => {
         const screen = await renderConnectionRoute(serverId, returnedFromPortal);
         await waitForTestId(screen, 'team-identity-workos-reconcile');
         if (returnedFromPortal) {
-            await vi.waitFor(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
             harness.answer(serverId, listPath, listAnswer(missing));
             await act(async () => reconcileAnswer.resolve());
             const { t } = await import('@/text');
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('teams.authentication.status.needsAttention')));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('teams.authentication.status.needsAttention')));
             expect(harness.requestsFor(reconcilePath)[0]?.input).toMatchObject({ teamId: 'team-1', connectionId: 'workos-connection', expectedRevision: 2 });
         } else {
             await refocusRoute();
-            await vi.waitFor(() => expect(harness.requestsFor(listPath)).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(harness.requestsFor(listPath)).toHaveLength(2));
             expect(harness.requestsFor(reconcilePath)).toHaveLength(0);
         }
     });
@@ -306,7 +307,7 @@ describe('WorkOS Portal return', () => {
         harness.answer(serverId, listPath, listAnswer(connection));
         harness.answer(serverId, reconcilePath, { body: { outcome: 'connected', connection } });
         await renderConnectionRoute(serverId);
-        await vi.waitFor(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
         expect(harness.requestsFor(reconcilePath)[0]?.input).toMatchObject({
             teamId: 'team-1', connectionId: connection.id, expectedRevision: 2,
         });
@@ -323,7 +324,7 @@ describe('WorkOS Portal return', () => {
         harness.answer(serverId, listPath, listAnswer(refreshed));
         harness.answer(serverId, reconcilePath, { body: { outcome: 'connected', connection: refreshed } });
         await refocusRoute();
-        await vi.waitFor(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
         expect(harness.requestsFor(reconcilePath)[0]?.input).toMatchObject({ expectedRevision: 3 });
     });
 
@@ -333,25 +334,23 @@ describe('WorkOS Portal return', () => {
         harness.answer(serverId, listPath, listAnswer(connection));
         harness.answer(serverId, reconcilePath, { body: { outcome: 'connected', connection } });
         harness.answer(serverId, '/v1/teams/identity/workos/admin-portal-link/create', { body: { url: 'https://setup.workos.test/portal' } });
-        const { AppState } = await import('react-native');
-        const { createReactNativeAppStateEmitter } = await import('@/dev/testkit/mocks/reactNative');
-        const appState = createReactNativeAppStateEmitter();
-        const restoreAppState = appState.install(AppState);
+        // The App keeps one host listener; the shared emitter is the one it already listens to.
+        const { reactNativeWebAppState } = await import('@/dev/testkit/mocks/reactNative');
         const openBrowser = vi.fn();
         vi.stubGlobal('open', openBrowser);
         try {
             const { Modal } = await import('@/modal');
             vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
             const screen = await renderConnectionRoute(serverId);
-            await vi.waitFor(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
-            await vi.waitFor(() => expect(screen.tree.findAllByTestId('team-identity-workos-sso')
+            await waitForHomeGovernance(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(screen.tree.findAllByTestId('team-identity-workos-sso')
                 .some((node) => node.props.disabled === false)).toBe(true));
             await screen.pressByTestIdAsync('team-identity-workos-sso');
-            expect(openBrowser).toHaveBeenCalledWith('https://setup.workos.test/portal', '_blank', 'noopener,noreferrer');
-            await act(async () => { appState.emit('background'); appState.emit('active'); });
-            await vi.waitFor(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(openBrowser)
+                .toHaveBeenCalledWith('https://setup.workos.test/portal', '_blank', 'noopener,noreferrer'));
+            await act(async () => { reactNativeWebAppState.emit('background'); reactNativeWebAppState.emit('active'); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(reconcilePath)).toHaveLength(2));
         } finally {
-            restoreAppState();
             vi.unstubAllGlobals();
         }
     });
@@ -371,13 +370,13 @@ describe('native-confirmed Group creation', () => {
         const screen = await renderScreen(<TeamGroupCreateScreen serverId={serverId} teamId="team-1" />);
         await waitForTestId(screen, 'team-group-create-name');
         act(() => screen.changeTextByTestId('team-group-create-name', 'Design'));
-        await vi.waitFor(() => expect(screen.findByTestId('team-group-create-submit')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-group-create-submit')?.props.disabled).toBe(false));
         const confirmation = holdConfirmation();
         act(() => screen.pressByTestId('team-group-create-submit'));
 
         // One pending confirmation owns this submission.
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
-        await vi.waitFor(() => expect(screen.findHostByTestId('team-group-create-submit')?.props.accessibilityState)
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('team-group-create-submit')?.props.accessibilityState)
             .toMatchObject({ disabled: true, busy: true }));
         act(() => screen.pressByTestId('team-group-create-submit'));
         expect(modalConfirm).toHaveBeenCalledOnce();
@@ -386,7 +385,7 @@ describe('native-confirmed Group creation', () => {
 
         await settleConfirmation(confirmation, true);
 
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             expect(routerReplace).toHaveBeenCalledWith(
                 `/settings/teams/${serverId}/team-1/groups/group-new`,
             );
@@ -432,7 +431,7 @@ describe('native-confirmed Team admission', () => {
         const confirmation = holdConfirmation();
         act(() => screen.pressByTestId('team-member-add-submit'));
 
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
         expect(routerReplace).not.toHaveBeenCalled();
         expect(routerBack).not.toHaveBeenCalled();
         expect(harness.requestsFor(MEMBER_ADD_PATH)).toHaveLength(0);
@@ -441,7 +440,7 @@ describe('native-confirmed Team admission', () => {
 
         // Including existing history is an instruction, and the membership it
         // is prepared at exists only in the Home's answer.
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             expect(routerReplace).toHaveBeenCalledWith(
                 `/settings/teams/${serverId}/team-1/members/membership-grace?prepareHistory=1`,
             );
@@ -458,11 +457,11 @@ describe('native-confirmed Team admission', () => {
         const screen = await renderMemberAdd(serverId);
         const confirmation = holdConfirmation();
         act(() => screen.pressByTestId('team-member-add-submit'));
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
 
         await settleConfirmation(confirmation, false);
 
-        await vi.waitFor(() => expect(screen.findByTestId('team-member-add-submit')?.props.disabled).toBe(false));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-member-add-submit')?.props.disabled).toBe(false));
         expect(screen.getTextContent()).not.toContain('teams.errors.forbidden');
         expect(routerReplace).not.toHaveBeenCalled();
         expect(routerBack).not.toHaveBeenCalled();
@@ -475,12 +474,11 @@ describe('native-confirmed Team admission', () => {
 describe('live-only invitation custody', () => {
     /**
      * Creation carries a raw bearer, so it is the one Lane 01 journey that must
-     * NOT hand its result to a durable continuation. The invocation itself
-     * waits, and the surface's mount lifetime is what can cancel that wait — so
-     * leaving the screen ends the request instead of leaving a link to be
-     * delivered to nobody.
+     * NOT hand its result to a durable continuation. A request the Home already
+     * has keeps its answer, like every Home write, but a person who left the
+     * screen is handed no link and nothing is saved for later.
      */
-    it('aborts the original live waiter when its initiating surface unmounts', async () => {
+    it('hands no link to anyone once the person left the screen that asked for it', async () => {
         let observedSignal: AbortSignal | null = null;
         const response = createDeferred<void>();
         const serverId = await addTeamHome({ manageInvitations: true });
@@ -506,12 +504,13 @@ describe('live-only invitation custody', () => {
         // async `act` open around the waiter would overlap the unmount's `act`
         // and could suppress the cleanup this test is meant to observe.
         act(() => screen.pressByTestId('team-invite-submit'));
-        await vi.waitFor(() => expect(observedSignal).not.toBeNull());
+        await waitForHomeGovernance(() => expect(observedSignal).not.toBeNull());
 
         await act(async () => screen.tree.unmount());
 
-        expect(observedSignal!.aborted).toBe(true);
-        response.resolve();
+        expect(observedSignal!.aborted).toBe(false);
+        await act(async () => { response.resolve(); });
+        expect(setClipboardStringSafeMock).not.toHaveBeenCalled();
         expect(harness.requestsFor('/v1/teams/invitations/create')).toHaveLength(1);
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
@@ -543,7 +542,7 @@ describe('live-only invitation custody', () => {
         // its whole lifetime; doing so would overlap the later unmount cleanup.
         act(() => screen.pressByTestId('team-invite-submit'));
 
-        await vi.waitFor(() => expect(observedSignal).not.toBeNull());
+        await waitForHomeGovernance(() => expect(observedSignal).not.toBeNull());
         // Nothing is revealed while the live creation request is pending.
         // The bearer is never rendered
         // as text, so its absence is asserted at the controls that hand it over —
@@ -568,12 +567,6 @@ describe('live-only invitation custody', () => {
         expect(setClipboardStringSafeMock).toHaveBeenCalledWith(joinUrl);
         expect(harness.requestsFor('/v1/teams/invitations/create')).toHaveLength(1);
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
-
-        // The surface still owns the bearer lifetime after delivery.
-        await act(async () => {
-            screen.tree.unmount();
-        });
-        expect(observedSignal!.aborted).toBe(true);
     });
 });
 
@@ -605,8 +598,8 @@ describe('native-confirmed Team creation', () => {
         act(() => screen.pressByTestId('teams-create-submit'));
 
         // The initiating form stays disabled until confirmation settles.
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
-        await vi.waitFor(() => expect(screen.findHostByTestId('teams-create-submit')?.props.accessibilityState)
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('teams-create-submit')?.props.accessibilityState)
             .toMatchObject({ disabled: true, busy: true }));
         act(() => screen.pressByTestId('teams-create-submit'));
         expect(modalConfirm).toHaveBeenCalledOnce();
@@ -615,7 +608,7 @@ describe('native-confirmed Team creation', () => {
 
         await settleConfirmation(confirmation, true);
 
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             expect(routerReplace).toHaveBeenCalledWith(
                 `/settings/teams/${serverId}/team-new`,
             );
@@ -646,8 +639,8 @@ describe('native-confirmed Team creation', () => {
         const confirmation = holdConfirmation();
         act(() => screen.pressByTestId('teams-create-submit'));
 
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
-        await vi.waitFor(() => expect(screen.findHostByTestId('teams-create-submit')?.props.accessibilityState)
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('teams-create-submit')?.props.accessibilityState)
             .toMatchObject({ disabled: true, busy: true }));
         // A retained press callback must also refuse redispatch while the
         // publication waits for a person, not merely look disabled.
@@ -661,7 +654,7 @@ describe('native-confirmed Team creation', () => {
 
         await settleConfirmation(confirmation, true);
 
-        await vi.waitFor(() => {
+        await waitForHomeGovernance(() => {
             expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-new`);
         });
         // Confirmation completes the existing publication once.
@@ -690,10 +683,10 @@ describe('native-confirmed Team logo replacement', () => {
         const confirmation = holdConfirmation();
         act(() => screen.pressByTestId('team-settings-logo-use'));
 
-        await vi.waitFor(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
         const { t } = await import('@/text');
         expect(screen.getTextContent()).not.toContain(t('teams.logo.failed'));
-        await vi.waitFor(() => expect(screen.findHostByTestId('team-settings-logo-use')?.props.accessibilityState)
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId('team-settings-logo-use')?.props.accessibilityState)
             .toMatchObject({ disabled: true, busy: true }));
         act(() => screen.pressByTestId('team-settings-logo-use'));
         expect(modalConfirm).toHaveBeenCalledOnce();
@@ -702,12 +695,12 @@ describe('native-confirmed Team logo replacement', () => {
         harness.answer(serverId, TEAM_GET_PATH, { body: published });
         await settleConfirmation(confirmation, decision === 'approve');
         if (decision === 'reject') {
-            await vi.waitFor(() => expect(screen.findByTestId('team-settings-logo-use')?.props.disabled).toBe(false));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('team-settings-logo-use')?.props.disabled).toBe(false));
             expect(screen.getTextContent()).not.toContain(t('teams.errors.forbidden'));
             expect(screen.getTextContent()).not.toContain(t('teams.logo.failed'));
             expect(harness.requestsFor(TEAM_LOGO_SET_PATH)).toHaveLength(0);
             await screen.pressByTestIdAsync('team-settings-logo-use');
-            await vi.waitFor(() => expect(harness.requestsFor(TEAM_LOGO_SET_PATH)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(harness.requestsFor(TEAM_LOGO_SET_PATH)).toHaveLength(1));
             expect(harness.artifacts(serverId).list()).toHaveLength(0);
             expect(pickImages).toHaveBeenCalledTimes(1);
             return;

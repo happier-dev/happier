@@ -1230,9 +1230,13 @@ describe('AskUserQuestionView', () => {
                 offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
             release: { ref: { pluginId: 'acme.review', version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
                 normalizedManifest: { schemaVersion: 2, id: 'acme.review', version: '1.0.0', displayName: 'Review',
-                    engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { settings: [{
+                    engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {
+                        // A plugin's settings for its own Agent name it locally, beside the Agent it brings.
+                        agents: [{ id: 'review', title: 'Review', runtime: { kind: 'custom' }, primary: 'sessions',
+                            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+                        settings: [{
                         id: 'settings', title: 'Remembered choices', scope: 'account',
-                        target: { kind: 'agent', agent: { pluginId: 'acme.review', localId: 'review' } },
+                        target: { kind: 'agent', agent: 'review' },
                         fields: [{ id: 'reviewScopePreference', title: 'Review scope',
                             schema: { type: 'string', enum: ['ask_every_time', 'always_include'] } }],
                     }] } }, collectionContracts: [], uiSlots: [],
@@ -1253,7 +1257,7 @@ describe('AskUserQuestionView', () => {
         const availability = await createActivePluginAccountAvailabilityProjectionHydrator().refresh();
         if (!availability) throw new Error('Question Account Availability scope retired');
         applyPluginAccountAvailabilityProjectionRefresh(availability);
-        expect(readPluginAccountAvailability({ serverId: account.serverId, accountId: 'account-a' })
+        expect(readPluginAccountAvailability(availability.scope)
             .readCurrentSettingsDeclaration({ pluginId: 'acme.review' })).toMatchObject({ kind: 'available' });
         askUserQuestionSessionState.current = {
             serverId: account.serverId,

@@ -122,8 +122,8 @@ describe('NpmRegistryProfileEditorModal', () => {
         await editor.setField('settings.plugins.registries.editor.origin', 'http://registry.acme.test/path');
 
         expect(editor.saveButton()?.props.disabled).toBe(true);
-        expect(editor.screen.findByTestId('settings.plugins.registries.editor.origin')?.props.accessibilityState)
-            .toMatchObject({ invalid: true });
+        expect(editor.screen.findHostByTestId('settings.plugins.registries.editor.origin')?.props['aria-invalid'])
+            .toBe(true);
 
         await pressTestInstanceAsync(editor.saveButton(), 'save');
         expect(editor.onResolve).not.toHaveBeenCalled();
@@ -141,8 +141,8 @@ describe('NpmRegistryProfileEditorModal', () => {
 
         expect(editor.onResolve).not.toHaveBeenCalled();
         expect(editor.onClose).not.toHaveBeenCalled();
-        expect(editor.screen.findByTestId('settings.plugins.registries.editor.scopes')?.props.accessibilityState)
-            .toMatchObject({ invalid: true });
+        expect(editor.screen.findHostByTestId('settings.plugins.registries.editor.scopes')?.props['aria-invalid'])
+            .toBe(true);
     });
 
     it('shows an existing profile whole and keeps its origin as the identity it edits', async () => {
