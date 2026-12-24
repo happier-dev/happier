@@ -8,6 +8,9 @@ export * from './extensionsV1.js';
 export const BrowserProfileStorageModeV1Schema = lazyZodSchema(() => z.enum(['ephemeral', 'session', 'user', 'plugin']));
 export type BrowserProfileStorageModeV1 = z.infer<typeof BrowserProfileStorageModeV1Schema>;
 
+/** The profile a browser has until a person picks a saved one: its id is this prefix and a digest of the browser's Session id. */
+export const SESSION_BROWSER_PROFILE_ID_PREFIX = 'browser_session_';
+
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
 export const BrowserProfileLifecycleStateV1Schema = lazyZodSchema(() => z.enum(['active', 'purging', 'unusable']));

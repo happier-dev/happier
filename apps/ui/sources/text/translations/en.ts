@@ -14987,7 +14987,6 @@ const enBrowserSurface = {
   openDisabledA11y: 'Browser unavailable',
   targetSwitcher: {
     allGroups: 'All tab groups',
-    managedOn: ({ machine }: { machine: string }) => `Clean profile on ${machine} · no saved sign-ins`,
     noGroupYet: 'No group yet · opens one for this session',
     signedIn: 'Signed in',
     cleanProfile: 'Clean profile',
@@ -14995,8 +14994,6 @@ const enBrowserSurface = {
     userBrowserConsequence:
       'Uses your signed-in tabs inside a coloured happier tab group.',
     managedTitle: 'Managed browser',
-    managedConsequence:
-      'Runs an isolated browser profile with no personal logins.',
     captureOnly: "Capture works here, but agents need a Chromium browser to use tabs.",
     zeroHostPermissionsFooter:
       'Happier only sees tabs inside its group or tabs you explicitly send.',

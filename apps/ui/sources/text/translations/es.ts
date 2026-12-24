@@ -13951,7 +13951,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     openDisabledA11y: 'Navegador no disponible',
     targetSwitcher: {
       allGroups: 'Todos los grupos de pestañas',
-      managedOn: ({ machine }: { machine: string }) => `Perfil limpio en ${machine} · sin sesiones guardadas`,
       noGroupYet: 'Aún sin grupo · abre uno para esta sesión',
       signedIn: 'Con sesión iniciada',
       cleanProfile: 'Perfil limpio',
@@ -13959,8 +13958,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       userBrowserConsequence:
         'Usa tus pestañas con sesión iniciada dentro de un grupo de pestañas de color de happier.',
       managedTitle: 'Navegador gestionado',
-      managedConsequence:
-        'Ejecuta un perfil de navegador aislado sin inicios de sesión personales.',
       captureOnly: "La captura funciona aquí, pero los agentes necesitan un navegador Chromium para usar las pestañas.",
       zeroHostPermissionsFooter:
         'Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',

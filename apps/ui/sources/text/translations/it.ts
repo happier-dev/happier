@@ -14181,7 +14181,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     openDisabledA11y: 'Browser non disponibile',
     targetSwitcher: {
       allGroups: 'Tutti i gruppi di schede',
-      managedOn: ({ machine }: { machine: string }) => `Profilo pulito su ${machine} · nessun accesso salvato`,
       noGroupYet: 'Ancora nessun gruppo · ne apre uno per questa sessione',
       signedIn: 'Con accesso',
       cleanProfile: 'Profilo pulito',
@@ -14189,8 +14188,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       userBrowserConsequence:
         'Usa le tue schede con accesso effettuato in un gruppo di schede happier colorato.',
       managedTitle: 'Browser gestito',
-      managedConsequence:
-        'Esegue un profilo browser isolato senza accessi personali.',
       captureOnly: "La cattura funziona qui, ma gli agenti hanno bisogno di un browser Chromium per usare le schede.",
       zeroHostPermissionsFooter:
         'Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',

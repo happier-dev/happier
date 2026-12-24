@@ -1,3 +1,4 @@
+import { SESSION_BROWSER_PROFILE_ID_PREFIX } from '@happier-dev/protocol/browser/profile/v1';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -48,14 +49,27 @@ describe('BrowserProfileStatus', () => {
         const screen = await renderScreen(<BrowserProfileStatus model={{ profile: unnamed, storagePartition: null }} testID="browser-profile" />);
         const text = screen.getTextContent();
         expect(text).toContain('browserShell.profile.name.session');
-        expect(text).toContain('browserShell.profile.storage.unavailable');
+        expect(text).toContain('browserShell.profile.storage.session');
     });
 
-    it.each([undefined, 'allowed'] as const)('keeps an unobserved permission count unavailable with state %s', async (permissionState) => {
+    it.each([
+        ['session', 'browserShell.profile.storage.session'],
+        ['user', 'browserShell.profile.storage.persistent'],
+    ] as const)('calls the default profile clean and says how long a %s one keeps sign-ins', async (storageMode, storage) => {
+        const { displayName: _name, ...unnamed } = profile;
+        const screen = await renderScreen(<BrowserProfileStatus model={{
+            profile: { ...unnamed, profileId: `${SESSION_BROWSER_PROFILE_ID_PREFIX}abc`, storageMode } }} />);
+        const text = screen.getTextContent();
+        expect(text).toContain('browserSurface.targetSwitcher.cleanProfile');
+        expect(text).toContain(storage);
+        expect(text).not.toMatch(/unavailable/i);
+    });
+
+    it.each([undefined, 'allowed'] as const)('leaves out a permission count nobody observed, with state %s', async (permissionState) => {
         const screen = await renderScreen(<BrowserProfileStatus model={{ profile, permissionState }} />);
         const text = screen.getTextContent();
-        expect(text).toContain('common.unavailable');
-        expect(text).not.toContain('browserShell.profile.permissions.none');
+        expect(text).not.toContain('common.unavailable');
+        expect(text).not.toContain('browserShell.profile.permissions.');
     });
 
     it('shows no site permissions only for an observed zero count', async () => {

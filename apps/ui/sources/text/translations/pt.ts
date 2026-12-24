@@ -14062,7 +14062,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     openDisabledA11y: 'Navegador indisponível',
     targetSwitcher: {
       allGroups: 'Todos os grupos de separadores',
-      managedOn: ({ machine }: { machine: string }) => `Perfil limpo em ${machine} · sem sessões guardadas`,
       noGroupYet: 'Ainda sem grupo · abre um para esta sessão',
       signedIn: 'Sessão iniciada',
       cleanProfile: 'Perfil limpo',
@@ -14070,8 +14069,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       userBrowserConsequence:
         'Usa os seus separadores com sessão iniciada dentro de um grupo de separadores colorido do happier.',
       managedTitle: 'Navegador gerido',
-      managedConsequence:
-        'Executa um perfil de navegador isolado sem inícios de sessão pessoais.',
       captureOnly: "A captura funciona aqui, mas os agentes precisam de um navegador Chromium para usar os separadores.",
       zeroHostPermissionsFooter:
         'O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',

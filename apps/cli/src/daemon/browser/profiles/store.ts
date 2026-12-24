@@ -3,7 +3,7 @@ import { BrowserOpenViewCommandV1Schema, type BrowserCommandV1 } from '@happier-
 import { lstat, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { BrowserProfileV1Schema, BrowserExtensionIdV1Schema, BrowserExtensionRecordV1Schema, type BrowserExtensionRecordV1 } from '@happier-dev/protocol/browser/profile/v1';
+import { SESSION_BROWSER_PROFILE_ID_PREFIX, BrowserProfileV1Schema, BrowserExtensionIdV1Schema, BrowserExtensionRecordV1Schema, type BrowserExtensionRecordV1 } from '@happier-dev/protocol/browser/profile/v1';
 import type { BrowserProfileOwnerV1, BrowserProfilePurgeFailureReasonCodeV1, BrowserProfileStorageModeV1, BrowserProfileV1 } from '@happier-dev/protocol';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
@@ -14,7 +14,7 @@ import { readProfileExtensions, removeProfileExtension, writeProfileExtension } 
 const PROFILE_STORAGE_DIRNAME = 'profiles';
 
 export function deriveSessionBrowserProfileId(sessionId: string): string {
-  return `browser_session_${createHash('sha256').update(sessionId).digest('hex')}`;
+  return `${SESSION_BROWSER_PROFILE_ID_PREFIX}${createHash('sha256').update(sessionId).digest('hex')}`;
 }
 
 export type BrowserProfileRegistration = Readonly<{

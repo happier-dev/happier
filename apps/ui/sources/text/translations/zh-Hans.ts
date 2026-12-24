@@ -13594,7 +13594,6 @@ export const zhHans: TranslationStructure = {
     openDisabledA11y: '浏览器不可用',
     targetSwitcher: {
       allGroups: '所有标签页组',
-      managedOn: ({ machine }: { machine: string }) => `${machine} 上的干净配置文件 · 没有已保存的登录`,
       noGroupYet: '还没有分组 · 将为此会话打开一个',
       signedIn: '已登录',
       cleanProfile: '干净配置文件',
@@ -13602,8 +13601,6 @@ export const zhHans: TranslationStructure = {
       userBrowserConsequence:
         '在彩色的 happier 标签页组中使用你已登录的标签页。',
       managedTitle: '托管浏览器',
-      managedConsequence:
-        '运行隔离的浏览器配置文件，不包含个人登录状态。',
       captureOnly: "这里可以正常捕获，但代理需要使用 Chromium 浏览器来操作标签页。",
       zeroHostPermissionsFooter:
         'Happier 只能看到其分组内的标签页或你明确发送的标签页。',

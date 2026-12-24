@@ -11599,7 +11599,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         openDisabledA11y: '瀏覽器不可用',
         targetSwitcher: {
             allGroups: '所有分頁群組',
-            managedOn: ({ machine }: { machine: string }) => `${machine} 上的乾淨設定檔 · 沒有已儲存的登入`,
             noGroupYet: '還沒有群組 · 將為此工作階段開啟一個',
             signedIn: '已登入',
             cleanProfile: '乾淨設定檔',
@@ -11607,8 +11606,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             userBrowserConsequence:
                 '在彩色的 happier 分頁群組中使用你已登入的分頁。',
             managedTitle: '受管瀏覽器',
-            managedConsequence:
-                '執行隔離的瀏覽器設定檔，不含個人登入資訊。',
             captureOnly: "這裡可以正常擷取，但代理程式需要使用 Chromium 瀏覽器來操作分頁。",
             zeroHostPermissionsFooter:
                 'Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',

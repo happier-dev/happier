@@ -1034,8 +1034,11 @@ describe('BrowserSurfaceHost', () => {
                 diagnosticsEnabled: false, contextEnabled: false }} browserFeatureDecision={enabledBrowserDecision}
             localServicePreviewState={createLocalServicePreviewState()} onCloseTab={onCloseTab} onOpenTarget={onOpenTarget}
             pluginBrowserActionContext={{ sessionId: 'session_1', machineId: 'machine_1', serverId: scope.serverId }}
+            applyTargetSwitcherToView targetSwitcher={{ selectedTarget: 'managed', extensionConnected: false,
+                extensionAutomationAvailable: false, onSelectTarget: () => {} }}
             testID="saved-profile" />);
         try {
+            if (initialEngine !== 'embedded') expect(screen.getTextContent()).toContain('browserSurface.targetSwitcher.cleanProfile');
             if (initialEngine === 'embedded') expect(screen.findByType('iframe').props.src).toBe(currentUrl);
             await screen.pressByTestIdAsync('saved-profile-privacy');
             await vi.waitFor(() => expect(screen.findByTestId('saved-profile-privacy-status-profile-select-saved-work')).toBeTruthy());
@@ -1053,6 +1056,7 @@ describe('BrowserSurfaceHost', () => {
                 expect(shell.props.state.viewsById[shell.props.viewId]).toMatchObject({ browserSessionId: 'session_1',
                     viewId, engineKind: 'streamedSurface', currentUrl });
                 expect(shell.props.browserProfile.profile).toMatchObject(selectedProfile);
+                expect(screen.getTextContent()).not.toContain('browserSurface.targetSwitcher.cleanProfile');
                 expect(screen.findByTestId('saved-profile-address')?.props.value).toBe('127.0.0.1:42147/a');
                 expect(screen.findAllByType('iframe')).toHaveLength(0);
                 expect(screen.findByType(BrowserStreamedTarget)).toBeTruthy();

@@ -1,4 +1,4 @@
-import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
+import { SESSION_BROWSER_PROFILE_ID_PREFIX, type BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
 
 /**
  * Canonical identity of the host-local in-app browser profile. The in-app browser engines
@@ -38,4 +38,19 @@ export function resolveLocalBrowserProfile(
     explicit?: BrowserProfileV1 | null,
 ): BrowserProfileV1 {
     return explicit ?? LOCAL_BROWSER_PROFILE;
+}
+
+/**
+ * The profile a page in the managed browser uses, from the id its Machine reports. The default one is
+ * deleted with its Session; a browser opened outside a Session has no such end and keeps it. Any other
+ * id is a profile the person saved, whose name is only known here right after they picked it.
+ */
+export function resolveManagedBrowserProfile(profileId: string | undefined, sessionId: string | null): BrowserProfileV1 {
+    if (profileId && !profileId.startsWith(SESSION_BROWSER_PROFILE_ID_PREFIX)) {
+        return { profileId, storageMode: 'user', owner: { kind: 'user', id: 'local' }, cleanupOnSessionClose: false };
+    }
+    const id = profileId ?? SESSION_BROWSER_PROFILE_ID_PREFIX;
+    return sessionId
+        ? { profileId: id, storageMode: 'session', owner: { kind: 'session', id: sessionId }, cleanupOnSessionClose: true }
+        : { profileId: id, storageMode: 'user', owner: { kind: 'user', id: 'local' }, cleanupOnSessionClose: false };
 }

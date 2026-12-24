@@ -1,4 +1,5 @@
 import type { BrowserBridgeTabGroupSummaryV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+import type { BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,6 +14,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { browserProfileName } from '../profile/BrowserProfileStatus';
 import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
@@ -29,6 +31,8 @@ export type BrowserTargetSwitcherProps = Readonly<{
     /** The Session this browser belongs to, which is also where a phone's list of every tab group is pushed. */
     session?: Readonly<{ id: string; serverId?: string | null; title?: string | null }> | null;
     machineName?: string | null;
+    /** The profile the managed browser in view is using; without a page there, a new one starts clean. */
+    managedProfile?: BrowserProfileV1 | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
     onInstallHost?: () => void;
     testID?: string;
@@ -39,21 +43,20 @@ const MENU_MIN_WIDTH_PX = 300;
 const MENU_MAX_HEIGHT_PX = 420;
 
 /** What each browser is, in the words beside its name: whose sign-ins the agent has there. */
-function getTargetCopy(choice: BrowserTargetChoice, connected: boolean): Readonly<{ title: string; tag: string }> {
+function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): Readonly<{ title: string; tag: string }> {
     return choice === 'userBrowser' ? {
         title: t('browserSurface.targetSwitcher.userBrowserTitle'),
-        tag: t(connected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
+        tag: t(props.extensionConnected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
     } : {
         title: t('browserSurface.targetSwitcher.managedTitle'),
-        tag: t('browserSurface.targetSwitcher.cleanProfile'),
+        tag: props.managedProfile ? browserProfileName(props.managedProfile) : t('browserSurface.targetSwitcher.cleanProfile'),
     };
 }
 
-/** Where choosing it takes the agent: the Session's group in Chrome, or a clean profile, and on which Machine. */
+/** Where choosing it takes the agent: the Session's group in Chrome, or the managed browser's profile, and on which Machine. */
 function describeTarget(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): string | null {
     const machine = props.machineName?.trim();
-    if (choice === 'managed') return machine
-        ? t('browserSurface.targetSwitcher.managedOn', { machine }) : t('browserSurface.targetSwitcher.managedConsequence');
+    if (choice === 'managed') return [getTargetCopy(choice, props).tag, machine].filter(Boolean).join(' · ');
     if (!props.extensionConnected) return null;
     return [...(props.group
         ? [props.group.title, t('browserPresence.tabGroups.tabCount', { count: props.group.tabCount })]
@@ -90,7 +93,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
     const [menuOpen, setMenuOpen] = React.useState(false);
 
     const phone = useDeviceType() === 'phone';
-    const activeCopy = getTargetCopy(props.selectedTarget, props.extensionConnected);
+    const activeCopy = getTargetCopy(props.selectedTarget, props);
     const toggleMenu = React.useCallback(() => {
         setMenuOpen((prev) => !prev);
     }, []);
@@ -160,7 +163,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             {phone ? null : <Text style={styles.menuCategory}>{t('browserSurface.targetSwitcher.menuTitle')}</Text>}
 
                             {(['userBrowser', 'managed'] as const).map((choice) => {
-                                const copy = getTargetCopy(choice, props.extensionConnected);
+                                const copy = getTargetCopy(choice, props);
                                 const isSelected = props.selectedTarget === choice;
                                 const unavailable = choice === 'userBrowser' && !props.extensionAutomationAvailable;
                                 const detail = describeTarget(choice, props);

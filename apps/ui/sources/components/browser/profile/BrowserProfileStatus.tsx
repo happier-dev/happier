@@ -3,9 +3,7 @@ import { View } from 'react-native';
 
 import { StyleSheet } from 'react-native-unistyles';
 import type { BrowserPermissionStateV1 } from '@happier-dev/protocol/browser/permissions/v1';
-import type {
-    BrowserProfileStorageModeV1,
-    BrowserProfileV1} from '@happier-dev/protocol/browser/profile/v1';
+import { SESSION_BROWSER_PROFILE_ID_PREFIX, type BrowserProfileV1 } from '@happier-dev/protocol/browser/profile/v1';
 import type {
     BrowserStoragePartitionV1,
     BrowserStoragePersistenceV1,
@@ -35,13 +33,15 @@ export type BrowserProfileStatusModel = Readonly<{
 }>;
 
 /** A profile with no name of its own is named by what kind of profile it is. */
-function profileName(mode: BrowserProfileStorageModeV1 | null): string {
-    switch (mode) {
+export function browserProfileName(profile: BrowserProfileV1 | null): string {
+    if (profile?.displayName) return profile.displayName;
+    if (profile?.profileId.startsWith(SESSION_BROWSER_PROFILE_ID_PREFIX)) return t('browserSurface.targetSwitcher.cleanProfile');
+    switch (profile?.storageMode) {
         case 'ephemeral': return t('browserShell.profile.name.ephemeral');
         case 'session': return t('browserShell.profile.name.session');
         case 'user': return t('browserShell.profile.name.user');
         case 'plugin': return t('browserShell.profile.name.plugin');
-        case null: return t('browserShell.profile.name.unavailable');
+        case undefined: return t('browserShell.profile.name.unavailable');
     }
 }
 
@@ -58,11 +58,12 @@ function storageLabel(persistence: BrowserStoragePersistenceV1 | null): string {
 function permissionLabel(input: Readonly<{
     permissionState?: BrowserPermissionStateV1 | null;
     activePermissionGrantCount?: number;
-}>): string {
+}>): string | null {
     if (input.permissionState === 'denied') return t('browserShell.profile.permissions.denied');
     if (input.permissionState === 'prompt') return t('browserShell.profile.permissions.prompt');
     const count = input.activePermissionGrantCount;
-    if (count === undefined) return t('common.unavailable');
+    // Nobody counted them: say nothing rather than guess.
+    if (count === undefined) return null;
     return count > 0 ? t('browserShell.profile.permissions.active', { count }) : t('browserShell.profile.permissions.none');
 }
 
@@ -76,8 +77,8 @@ export function BrowserProfileStatus(props: Readonly<{
 }>): React.ReactElement {
     const testID = props.testID ?? 'browser-profile-status';
     const profile = props.model.profile;
-    const mode = profile?.storageMode ?? null;
-    const storage = props.model.storagePartition?.persistence ?? null;
+    const storage = props.model.storagePartition?.persistence
+        ?? (profile?.storageMode === 'user' ? 'persistent' : profile?.storageMode ?? null);
     const management = props.model.management;
 
     return (
@@ -85,8 +86,8 @@ export function BrowserProfileStatus(props: Readonly<{
             <ItemGroup>
                 <Item
                     testID={`${testID}-identity`}
-                    title={profile?.displayName ?? profileName(mode)}
-                    subtitle={`${storageLabel(storage)} · ${permissionLabel(props.model)}`}
+                    title={browserProfileName(profile)}
+                    subtitle={[storageLabel(storage), permissionLabel(props.model)].filter(Boolean).join(' · ')}
                     subtitleLines={2}
                     mode="info"
                     showChevron={false}

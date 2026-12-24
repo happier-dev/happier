@@ -41,7 +41,7 @@ import { SessionViewerControllerScope, useOptionalSessionViewerController } from
 import { BrowserDiagnosticsElementPickerResultV1Schema, type BrowserDiagnosticsElementPickerResultV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import type { ImagePointV1 } from '@happier-dev/protocol';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
-import { resolveLocalBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
+import { resolveLocalBrowserProfile, resolveManagedBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
 import { resolveBrowserViewPageTarget, resolveExternalUrlTargetFromInput, selectActiveBrowserView } from '@/sync/domains/browser/shell';
 import { resolveBrowserViewIdentityForTarget } from '@/sync/domains/browser/store';
 import { useShallow } from 'zustand/react/shallow';
@@ -593,9 +593,11 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // supplied profile (e.g. a daemon/session one) still wins.
     const profileMetadata = surfaceState.profileMetadata;
     const activeProfileId = focusedView ? surfaceState.browserState.sessionsById[focusedView.browserSessionId]?.profileId : undefined;
-    const browserProfile = resolveLocalBrowserProfile(profileMetadata && profileMetadata.profileId === activeProfileId
-        ? profileMetadata : mergedProductModels?.browserProfile?.profile ?? null);
     const hasManagedView = isManagedBrowserView(focusedView);
+    const managedProfile = React.useMemo(() => hasManagedView
+        ? resolveManagedBrowserProfile(activeProfileId, presenceSessionId) : null, [activeProfileId, hasManagedView, presenceSessionId]);
+    const browserProfile = resolveLocalBrowserProfile(profileMetadata && profileMetadata.profileId === activeProfileId
+        ? profileMetadata : mergedProductModels?.browserProfile?.profile ?? managedProfile);
     const profileManagement = React.useMemo(() => browserOperationScope && browserMachineId ? {
         actions: { executeValue: executeProfileAction, ready: profileActionsReady },
         source: {
@@ -1032,6 +1034,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const previewOnThisDevice = focusedView?.target.kind === 'localServicePreview' && !hasManagedView;
     const targetSwitcher = props.targetSwitcher && !previewOnThisDevice ? { ...props.targetSwitcher,
         machineName: props.targetSwitcher.machineName ?? browserMachineName,
+        ...(hasManagedView ? { managedProfile: browserProfile } : {}),
         ...(props.targetSwitcher.session && sessionFacts.present && sessionFacts.title !== null
             ? { session: { ...props.targetSwitcher.session, title: sessionFacts.title } }
             : {}),

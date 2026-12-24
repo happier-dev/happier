@@ -13789,7 +13789,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     openDisabledA11y: 'Navigateur indisponible',
     targetSwitcher: {
       allGroups: 'Tous les groupes d’onglets',
-      managedOn: ({ machine }: { machine: string }) => `Profil vierge sur ${machine} · aucune connexion enregistrée`,
       noGroupYet: 'Pas encore de groupe · en ouvre un pour cette session',
       signedIn: 'Connecté',
       cleanProfile: 'Profil vierge',
@@ -13797,8 +13796,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       userBrowserConsequence:
         'Utilise vos onglets connectés dans un groupe d’onglets happier coloré.',
       managedTitle: 'Navigateur géré',
-      managedConsequence:
-        'Exécute un profil de navigateur isolé sans connexions personnelles.',
       captureOnly: "La capture fonctionne ici, mais les agents ont besoin d’un navigateur Chromium pour utiliser les onglets.",
       zeroHostPermissionsFooter:
         'Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',

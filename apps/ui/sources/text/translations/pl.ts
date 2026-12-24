@@ -13781,7 +13781,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     openDisabledA11y: 'Przeglądarka niedostępna',
     targetSwitcher: {
       allGroups: 'Wszystkie grupy kart',
-      managedOn: ({ machine }: { machine: string }) => `Czysty profil na ${machine} · bez zapisanych logowań`,
       noGroupYet: 'Nie ma jeszcze grupy · otworzy ją dla tej sesji',
       signedIn: 'Zalogowano',
       cleanProfile: 'Czysty profil',
@@ -13789,8 +13788,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       userBrowserConsequence:
         'Korzysta z Twoich zalogowanych kart w kolorowej grupie kart happier.',
       managedTitle: 'Zarządzana przeglądarka',
-      managedConsequence:
-        'Uruchamia odizolowany profil przeglądarki bez osobistych logowań.',
       captureOnly: "Przechwytywanie działa tutaj, ale agenci potrzebują przeglądarki Chromium, aby korzystać z kart.",
       zeroHostPermissionsFooter:
         'Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',

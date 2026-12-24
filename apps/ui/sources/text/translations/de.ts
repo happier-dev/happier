@@ -13856,7 +13856,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         openDisabledA11y: 'Browser nicht verfügbar',
         targetSwitcher: {
             allGroups: 'Alle Tabgruppen',
-            managedOn: ({ machine }: { machine: string }) => `Sauberes Profil auf ${machine} · keine gespeicherten Anmeldungen`,
             noGroupYet: 'Noch keine Gruppe · öffnet eine für diese Session',
             signedIn: 'Angemeldet',
             cleanProfile: 'Sauberes Profil',
@@ -13864,8 +13863,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             userBrowserConsequence:
                 'Nutzt deine angemeldeten Tabs in einer farbigen happier-Tabgruppe.',
             managedTitle: 'Verwalteter Browser',
-            managedConsequence:
-                'Führt ein isoliertes Browserprofil ohne persönliche Anmeldungen aus.',
             captureOnly: "Die Erfassung funktioniert hier, aber Agenten benötigen einen Chromium-Browser, um Tabs zu verwenden.",
             zeroHostPermissionsFooter:
                 'Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',

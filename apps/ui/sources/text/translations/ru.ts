@@ -13805,7 +13805,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     openDisabledA11y: 'Браузер недоступен',
     targetSwitcher: {
       allGroups: 'Все группы вкладок',
-      managedOn: ({ machine }: { machine: string }) => `Чистый профиль на ${machine} · без сохранённых входов`,
       noGroupYet: 'Группы пока нет · откроет её для этой сессии',
       signedIn: 'Вход выполнен',
       cleanProfile: 'Чистый профиль',
@@ -13813,8 +13812,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       userBrowserConsequence:
         'Использует ваши вкладки с выполненным входом внутри цветной группы вкладок happier.',
       managedTitle: 'Управляемый браузер',
-      managedConsequence:
-        'Запускает изолированный профиль браузера без личных учётных записей.',
       captureOnly: "Захват здесь работает, но для работы с вкладками агентам нужен браузер Chromium.",
       zeroHostPermissionsFooter:
         'Happier видит только вкладки в своей группе или те, которые вы явно отправили.',

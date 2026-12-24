@@ -40,12 +40,21 @@ describe('BrowserTargetSwitcher', () => {
     expect(trigger).toContain('Signed in');
     expect(trigger).not.toContain('Auth refactor');
     expect(screen.getTextContent()).toContain('happier · Auth refactor · 3 tabs · Chromium · MacBook Pro');
-    expect(screen.getTextContent()).toContain('Clean profile on MacBook Pro');
+    expect(screen.getTextContent()).toContain('Clean profile · MacBook Pro');
     expect(screen.findByTestId('browser-target-option-userBrowser-check')).not.toBeNull();
     expect(screen.findByTestId('browser-target-option-managed-check')).toBeNull();
     expect(screen.findByTestId('browser-target-all-groups')).toBeNull();
     await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-option-managed')!); });
     expect(onSelectTarget).toHaveBeenCalledWith('managed');
+  });
+
+  it('names the saved profile the managed browser is using, beside its name and in the menu', async () => {
+    const { screen, trigger } = await open({ selectedTarget: 'managed', machineName: 'MacBook Pro',
+      managedProfile: { profileId: 'saved-work', storageMode: 'user', owner: { kind: 'user', id: 'account' },
+        displayName: 'Work', cleanupOnSessionClose: false } });
+    expect(trigger).toContain('Work');
+    expect(trigger).not.toContain('Clean profile');
+    expect(screen.getTextContent()).toContain('Work · MacBook Pro');
   });
 
   it('offers Connect Chrome instead of a browser it cannot reach', async () => {

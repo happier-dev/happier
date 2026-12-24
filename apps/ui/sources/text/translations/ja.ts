@@ -14255,7 +14255,6 @@ localTailscale: {
     openDisabledA11y: 'ブラウザーは利用できません',
     targetSwitcher: {
       allGroups: 'すべてのタブグループ',
-      managedOn: ({ machine }: { machine: string }) => `${machine} のクリーンプロファイル · 保存済みログインなし`,
       noGroupYet: 'グループはまだありません · このセッション用に開きます',
       signedIn: 'ログイン済み',
       cleanProfile: 'クリーンプロファイル',
@@ -14263,8 +14262,6 @@ localTailscale: {
       userBrowserConsequence:
         '色付きの happier タブグループ内でログイン済みのタブを使用します。',
       managedTitle: 'マネージドブラウザー',
-      managedConsequence:
-        '個人ログインを含まない分離されたブラウザープロファイルで実行します。',
       captureOnly: "ここではキャプチャできますが、エージェントがタブを操作するには Chromium ブラウザが必要です。",
       zeroHostPermissionsFooter:
         'Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',

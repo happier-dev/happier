@@ -13173,7 +13173,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         openDisabledA11y: 'Navegador no disponible',
         targetSwitcher: {
             allGroups: 'Tots els grups de pestanyes',
-            managedOn: ({ machine }: { machine: string }) => `Perfil net a ${machine} · sense inicis de sessió desats`,
             noGroupYet: 'Encara sense grup · n’obre un per a aquesta sessió',
             signedIn: 'Sessió iniciada',
             cleanProfile: 'Perfil net',
@@ -13181,8 +13180,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             userBrowserConsequence:
                 'Fa servir les teves pestanyes amb sessió iniciada dins d’un grup de pestanyes de color de happier.',
             managedTitle: 'Navegador gestionat',
-            managedConsequence:
-                'Executa un perfil de navegador aïllat sense inicis de sessió personals.',
             captureOnly: "La captura funciona aquí, però els agents necessiten un navegador Chromium per utilitzar les pestanyes.",
             zeroHostPermissionsFooter:
                 'Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
