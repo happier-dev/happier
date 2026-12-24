@@ -193,17 +193,17 @@ const GITHUB_REPOSITORY_INPUT_SCHEMA = {
 const GITHUB_REPOSITORY_SETUP_INPUT_HINTS = {
   fields: [{
     path: 'credentialRef',
-    title: 'GitHub account',
-    description: 'The GitHub account Happier uses to watch this repository.',
+    title: { key: 'plugins.scmGithub.text.githubAccount', fallback: 'GitHub account' },
+    description: { key: 'plugins.scmGithub.text.theGithubAccountHappierUsesToWatch', fallback: 'The GitHub account Happier uses to watch this repository.' },
     widget: 'select',
     required: true,
     requireExplicitSelection: true,
     connectedAccountOptions: true,
   }, {
     path: 'repository',
-    title: 'Repository',
-    description: 'Enter the GitHub repository as owner/repository.',
-    placeholder: 'owner/repository',
+    title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' },
+    description: { key: 'plugins.scmGithub.text.enterTheGithubRepositoryAsOwnerRepository', fallback: 'Enter the GitHub repository as owner/repository.' },
+    placeholder: { key: 'plugins.scmGithub.text.ownerRepository', fallback: 'owner/repository' },
     widget: 'text',
     required: true,
   }],
@@ -426,7 +426,7 @@ function createGithubPlugin(): GithubPlugin {
     connectedAccountLaunch: { purpose: 'github.cli', service: 'github-account', environmentKey: 'GH_TOKEN',
       unsetEnvironmentKeys: ['GITHUB_TOKEN', 'GH_HOST'], brokeredUnavailableCode: 'github_cli_team_brokered_unavailable',
       gitCredentialHelper: { host: 'github.com', args: ['auth', 'git-credential'] } },
-  }, act: { title: 'act', description: 'User-installed local workflow runner. Install it on the accepted checkout’s primary Machine.',
+  }, act: { title: 'act', description: { key: 'plugins.scmGithub.text.userInstalledLocalWorkflowRunnerInstallIt', fallback: 'User-installed local workflow runner. Install it on the accepted checkout’s primary Machine.' },
     executableNames: ['act'], allowedArguments: ['--version', '--help'] } },
   accountCollections: {
     [GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION_ID]: GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION,
@@ -620,7 +620,7 @@ function createGithubPlugin(): GithubPlugin {
     ...GITHUB_OVERVIEW_TARGET_ACTIONS_V1,
     ...GITHUB_PROJECT_READINESS_ACTIONS_V1,
     [GITHUB_CI_MOUNTED_ACTION_ID_V1]: {
-      title: 'Control the mounted Actions view',
+      title: { key: 'plugins.scmGithub.text.controlTheMountedActionsView', fallback: 'Control the mounted Actions view' },
       description: 'Applies typed selection, filters, trigger draft and log controls to one current mount. It never mounts a page or performs a provider write.',
       surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], dangerLevel: 'safe',
       execution: { target: 'client', client: { artifactId: 'github-forge-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
@@ -637,14 +637,14 @@ function createGithubPlugin(): GithubPlugin {
       dangerLevel: sources.operations.prepareReviewWorkspace.declaration.dangerLevel,
       operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
       confirmation: {
-        title: 'Prepare GitHub review workspace',
+        title: { key: 'plugins.scmGithub.text.prepareGithubReviewWorkspace', fallback: 'Prepare GitHub review workspace' },
         confirmLabel: 'Prepare workspace',
         inputFields: [
-          { path: 'lastKnownLocator.routingToken', title: 'Repository' },
-          { path: 'instance.locator.displayLabel', title: 'Connected Account' },
-          { path: 'entryRef.entryId', title: 'Item' },
-          { path: 'observed.headSha', title: 'Reviewed head' },
-          { path: 'workspace.rootPath', title: 'Workspace path' },
+          { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+          { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+          { path: 'observed.headSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'workspace.rootPath', title: { key: 'bundledPlugins.shared.workspacePath', fallback: 'Workspace path' } },
         ],
       },
       // The person's own press is the consent for the checkout they asked for;
@@ -653,7 +653,7 @@ function createGithubPlugin(): GithubPlugin {
       inputSchema: TriageSourceCredentialInputsV1.prepareReviewWorkspace.jsonSchema,
       // The person's own bound account is the one field; a draft that already names it settles without a form,
       // and placement and the observed PR facts come from their host owners.
-      inputHints: { fields: [{ path: 'instance.binding.account', title: 'GitHub account', widget: 'select',
+      inputHints: { fields: [{ path: 'instance.binding.account', title: { key: 'plugins.scmGithub.text.githubAccount', fallback: 'GitHub account' }, widget: 'select',
         required: true, connectedAccountOptions: true }] },
       resultSchema: sources.operations.prepareReviewWorkspace.declaration.resultSchema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
@@ -766,7 +766,7 @@ function createGithubPlugin(): GithubPlugin {
       hostAccess: ['automation-event-checkpoint-storage'], run: waitGithubChecksSource,
     },
     [GITHUB_CHECKS_SETUP_ACTION_ID]: {
-      title: 'Set up GitHub pull request checks',
+      title: { key: 'plugins.scmGithub.text.setUpGithubPullRequestChecks', fallback: 'Set up GitHub pull request checks' },
       description: 'Binds checks observation to the chosen pull request head and all or required checks.',
       surfaces: ['plugin', 'ui'],
       inputSchema: {
@@ -775,13 +775,13 @@ function createGithubPlugin(): GithubPlugin {
         required: ['credentialRef', 'repository', 'checks'],
       },
       inputHints: { fields: [...GITHUB_REPOSITORY_SETUP_INPUT_HINTS.fields, {
-        path: 'checks.pullRequestNumber', title: 'Pull request number', widget: 'integer', required: true,
+        path: 'checks.pullRequestNumber', title: { key: 'plugins.scmGithub.text.pullRequestNumber', fallback: 'Pull request number' }, widget: 'integer', required: true,
       }, {
-        path: 'checks.headSha', title: 'Head commit SHA', widget: 'text', required: true,
+        path: 'checks.headSha', title: { key: 'plugins.scmGithub.text.headCommitSha', fallback: 'Head commit SHA' }, widget: 'text', required: true,
       }, {
-        path: 'checks.selection', title: 'Checks to watch', widget: 'select', required: true,
+        path: 'checks.selection', title: { key: 'plugins.scmGithub.text.checksToWatch', fallback: 'Checks to watch' }, widget: 'select', required: true,
         options: GITHUB_CHECKS_SOURCE_SCHEMA.properties.selection.enum.map(value => ({
-          value, label: value === 'all' ? 'All checks' : 'Required checks',
+          value, label: value === 'all' ? { key: 'plugins.scmGithub.text.allChecks', fallback: 'All checks' } : { key: 'plugins.scmGithub.text.requiredChecks', fallback: 'Required checks' },
         })),
       }] },
       resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION, GITHUB_CHECKS_SOURCE_CONFIG_SCHEMA),
@@ -790,7 +790,7 @@ function createGithubPlugin(): GithubPlugin {
       run: setupGithubPullRequestChecksSource,
     },
     [GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID]: {
-      title: 'Watch a GitHub repository',
+      title: { key: 'plugins.scmGithub.text.watchAGithubRepository', fallback: 'Watch a GitHub repository' },
       description: 'Start an automation when something happens in this repository.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
       dangerLevel: 'safe',
@@ -813,7 +813,7 @@ function createGithubPlugin(): GithubPlugin {
       run: setupGithubRepositoryEventSource,
     },
     [GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID]: {
-      title: 'Set up GitHub deployment review Event source',
+      title: { key: 'plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource', fallback: 'Set up GitHub deployment review Event source' },
       description: 'Resolves one repository, exact Connected Account and monitoring Machine through the existing repository setup owner.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
       inputSchema: githubCredentialInputSchema({ repository: GITHUB_REPOSITORY_INPUT_SCHEMA,
@@ -827,7 +827,7 @@ function createGithubPlugin(): GithubPlugin {
       run: setupGithubDeploymentReviewEventSource,
     },
     [GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID]: {
-      title: 'Start a new GitHub repository Event baseline',
+      title: { key: 'plugins.scmGithub.text.startANewGithubRepositoryEventBaseline', fallback: 'Start a new GitHub repository Event baseline' },
       description: 'Explicitly replaces a GitHub Event history gap with an authenticated current-head baseline. Events in the gap are not replayed.',
       surfaces: ['plugin', 'agent', 'mcp'],
       confirmation: {
@@ -932,8 +932,8 @@ function createGithubPlugin(): GithubPlugin {
     },
   },
   notifications: {
-    [GITHUB_DEPLOYMENT_REVIEW_CATEGORY_ID]: { kind: 'approval', title: 'Deployment reviews',
-      description: 'Pending GitHub deployment reviews. Open the review before allowing or denying.',
+    [GITHUB_DEPLOYMENT_REVIEW_CATEGORY_ID]: { kind: 'approval', title: { key: 'plugins.scmGithub.text.deploymentReviews', fallback: 'Deployment reviews' },
+      description: { key: 'plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview', fallback: 'Pending GitHub deployment reviews. Open the review before allowing or denying.' },
       eventIds: ['automation/deployment-review-v1'],
       // No page override: both buttons open this notice's exact admitted locator.
       buttons: [
@@ -1016,9 +1016,9 @@ function createGithubPlugin(): GithubPlugin {
   connectedAccountDescriptors: {
     [GITHUB_CONNECTED_ACCOUNT_ID]: {
       declaration: {
-        title: 'GitHub account',
+        title: { key: 'plugins.scmGithub.text.githubAccount', fallback: 'GitHub account' },
         ui: { iconResourceId: 'service-mark', shortName: 'GitHub' },
-        description: 'GitHub account used for repository and pull-request operations.',
+        description: { key: 'plugins.scmGithub.text.githubAccountUsedForRepositoryAndPull', fallback: 'GitHub account used for repository and pull-request operations.' },
         authentication: {
           native: { systemTool: 'gh' },
           account: { artifactId: 'github-account-runtime', exportName: 'activate' },
@@ -1026,22 +1026,22 @@ function createGithubPlugin(): GithubPlugin {
           modes: [{
             id: 'copilot-device',
             kind: 'oauthDeviceCode',
-            title: 'Copilot device sign-in',
+            title: { key: 'plugins.scmGithub.text.copilotDeviceSignIn', fallback: 'Copilot device sign-in' },
             outcomeReconciliation: 'none',
             clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'scopes' },
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
-              { id: 'clientId', title: 'OAuth client ID', schema: { type: 'string' }, required: false, secret: false },
-              { id: 'scopes', title: 'OAuth scopes', schema: { type: 'string' }, required: false, secret: false },
+              { id: 'clientId', title: { key: 'bundledPlugins.shared.oauthClientId', fallback: 'OAuth client ID' }, schema: { type: 'string' }, required: false, secret: false },
+              { id: 'scopes', title: { key: 'plugins.scmGithub.text.oauthScopes', fallback: 'OAuth scopes' }, schema: { type: 'string' }, required: false, secret: false },
             ] },
           }, {
             id: 'copilot-token',
             kind: 'manual',
-            title: 'Copilot-compatible GitHub token',
+            title: { key: 'plugins.scmGithub.text.copilotCompatibleGithubToken', fallback: 'Copilot-compatible GitHub token' },
             outcomeReconciliation: 'none',
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-            fields: [{ id: 'token', title: 'GitHub token', secret: true,
-              description: 'A fine-grained personal token with Copilot Requests permission, OAuth token, or GitHub App user token.',
+            fields: [{ id: 'token', title: { key: 'plugins.scmGithub.text.githubToken', fallback: 'GitHub token' }, secret: true,
+              description: { key: 'plugins.scmGithub.text.aFineGrainedPersonalTokenWithCopilot', fallback: 'A fine-grained personal token with Copilot Requests permission, OAuth token, or GitHub App user token.' },
               schema: { type: 'string', minLength: 1 } }],
           }, {
             id: 'fine-grained-pat',
@@ -1055,34 +1055,34 @@ function createGithubPlugin(): GithubPlugin {
             },
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-            title: 'Fine-grained personal access token',
+            title: { key: 'plugins.scmGithub.text.fineGrainedPersonalAccessToken', fallback: 'Fine-grained personal access token' },
             outcomeReconciliation: 'none',
             fields: [{
               id: 'token',
-              title: 'Fine-grained personal access token',
-              description: 'A GitHub fine-grained personal access token with access to the repositories you use in Happier.',
+              title: { key: 'plugins.scmGithub.text.fineGrainedPersonalAccessToken', fallback: 'Fine-grained personal access token' },
+              description: { key: 'plugins.scmGithub.text.aGithubFineGrainedPersonalAccessToken', fallback: 'A GitHub fine-grained personal access token with access to the repositories you use in Happier.' },
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],
           }, {
             id: GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
             kind: 'manual',
-            title: 'GitHub App installation',
+            title: { key: 'plugins.scmGithub.text.githubAppInstallation', fallback: 'GitHub App installation' },
             outcomeReconciliation: 'none',
             fields: [{
-              id: 'installationId', title: 'Team installation ID', secret: false,
-              description: 'Get the installation record ID from your Happier Team administrator.',
+              id: 'installationId', title: { key: 'plugins.scmGithub.text.teamInstallationId', fallback: 'Team installation ID' }, secret: false,
+              description: { key: 'plugins.scmGithub.text.getTheInstallationRecordIdFromYour', fallback: 'Get the installation record ID from your Happier Team administrator.' },
               schema: { type: 'string', minLength: 1 },
             }, {
-              id: 'repositoryId', title: 'GitHub repository ID', secret: false,
-              description: 'Enter the numeric GitHub ID for the repository this Channel will use.',
+              id: 'repositoryId', title: { key: 'plugins.scmGithub.text.githubRepositoryId', fallback: 'GitHub repository ID' }, secret: false,
+              description: { key: 'plugins.scmGithub.text.enterTheNumericGithubIdForThe', fallback: 'Enter the numeric GitHub ID for the repository this Channel will use.' },
               schema: { type: 'string', pattern: '^[1-9][0-9]*$' },
             }],
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
-              id: 'installationId', title: 'Team installation ID', secret: false, required: false,
+              id: 'installationId', title: { key: 'plugins.scmGithub.text.teamInstallationId', fallback: 'Team installation ID' }, secret: false, required: false,
               schema: { type: 'string', minLength: 1 },
             }, {
-              id: 'repositoryId', title: 'GitHub repository ID', secret: false, required: false,
+              id: 'repositoryId', title: { key: 'plugins.scmGithub.text.githubRepositoryId', fallback: 'GitHub repository ID' }, secret: false, required: false,
               schema: { type: 'integer', minimum: 1 },
             }] },
           }, {
@@ -1095,16 +1095,16 @@ function createGithubPlugin(): GithubPlugin {
             },
             credentialOrigin: 'native_import',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-            title: 'Import GitHub CLI login',
+            title: { key: 'plugins.scmGithub.text.importGithubCliLogin', fallback: 'Import GitHub CLI login' },
             outcomeReconciliation: 'none',
             fields: [{
               id: 'source',
-              title: 'Source',
-              description: 'Save this machine’s GitHub CLI login as a connected GitHub account in Happier.',
+              title: { key: 'bundledPlugins.shared.source', fallback: 'Source' },
+              description: { key: 'plugins.scmGithub.text.saveThisMachinesGithubCliLoginAs', fallback: 'Save this machine’s GitHub CLI login as a connected GitHub account in Happier.' },
               schema: { type: 'string', enum: ['native'] },
               secret: false,
               default: 'native',
-              presentation: { control: 'select', options: [{ value: 'native', title: 'GitHub CLI login' }] },
+              presentation: { control: 'select', options: [{ value: 'native', title: { key: 'plugins.scmGithub.text.githubCliLogin', fallback: 'GitHub CLI login' } }] },
             }],
           }],
         },

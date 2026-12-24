@@ -33,7 +33,7 @@ type ReadDefinition = Omit<AccountReadDeclaration, 'execution'> & Readonly<{
 }>;
 const definitions = {
 [GITHUB_TRIAGE_ACTION_IDS_V1.listCreationPlaces]: {
-      readOnly: true, title: 'List GitHub task creation places', placementBindings: [],
+      readOnly: true, title: { key: 'plugins.scmGithub.text.listGithubTaskCreationPlaces', fallback: 'List GitHub task creation places' }, placementBindings: [],
       surfaces: sources.operations.listCreationPlaces.declaration.surfaces, dangerLevel: 'safe',
       inputSchema: TriageSourceCredentialInputsV1.listCreationPlaces.jsonSchema,
       resultSchema: sources.operations.listCreationPlaces.declaration.resultSchema.jsonSchema,
@@ -41,7 +41,7 @@ const definitions = {
       run: async (input, context) => (await import('./creationPlaces.js')).listGithubCreationPlaces(input, context),
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readIssueFacts]: {
-      title: 'Read GitHub issue notification and pin facts',
+      title: { key: 'plugins.scmGithub.text.readGithubIssueNotificationAndPinFacts', fallback: 'Read GitHub issue notification and pin facts' },
       description: 'Reads the current viewer subscription and repository pin state of one issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], readOnly: true,
       inputSchema: GithubIssueFactsInputV1Schema.jsonSchema, resultSchema: GithubIssueFactsResultV1Schema.jsonSchema,
@@ -50,7 +50,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readPreview]: {
       readOnly: true,
-      title: 'Read the pull request preview',
+      title: { key: 'plugins.scmGithub.text.readThePullRequestPreview', fallback: 'Read the pull request preview' },
       description: 'Reads the exact pull request preview and its current receipt and serving address.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
       inputSchema: GithubPreviewInputV1Schema.jsonSchema, resultSchema: GithubPreviewResultV1Schema.jsonSchema,
@@ -75,7 +75,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.listInstances]: {
       readOnly: true,
-      title: 'Discover GitHub accounts',
+      title: { key: 'plugins.scmGithub.text.discoverGithubAccounts', fallback: 'Discover GitHub accounts' },
       description: 'Lists the GitHub accounts each authorized connection can reach.',
       surfaces: sources.operations.listInstances.declaration.surfaces,
       // Mounted-only placement. `plugin` stays because the Triage daemon
@@ -115,7 +115,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.get]: {
       readOnly: true,
-      title: 'Read one GitHub pull request or issue',
+      title: { key: 'plugins.scmGithub.text.readOneGithubPullRequestOrIssue', fallback: 'Read one GitHub pull request or issue' },
       description: 'Authoritatively reads one GitHub pull request or issue for a configured account.',
       surfaces: sources.operations.get.declaration.surfaces,
       // Mounted-only placement. `plugin` stays because the Triage daemon
@@ -132,7 +132,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.resolveResource]: {
       readOnly: true,
-      title: 'Resolve a GitHub resource link',
+      title: { key: 'plugins.scmGithub.text.resolveAGithubResourceLink', fallback: 'Resolve a GitHub resource link' },
       description: 'Resolves a GitHub URL to its exact source identity through the configured connection.',
       surfaces: sources.operations.resolveResource.declaration.surfaces,
       placementBindings: [],
@@ -145,7 +145,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.readFixPullRequests]: {
       readOnly: true,
-      title: 'Read GitHub fix pull requests',
+      title: { key: 'plugins.scmGithub.text.readGithubFixPullRequests', fallback: 'Read GitHub fix pull requests' },
       description: 'Reads the selected finding’s current native fix pull-request association.',
       surfaces: sources.operations.readFixPullRequests.declaration.surfaces,
       placementBindings: [],
@@ -157,7 +157,7 @@ const definitions = {
       run: async (input, context) => (await import('./securityAlerts/fixPullRequests.js')).readGithubTriageFixPullRequests(input, context),
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks]: {
-      title: 'Read GitHub pull request Session links',
+      title: { key: 'plugins.scmGithub.text.readGithubPullRequestSessionLinks', fallback: 'Read GitHub pull request Session links' },
       description: 'Reads native PR relationships for the exact configured Account or machine-native service.',
       surfaces: sources.operations.readSessionLinks.declaration.surfaces,
       placementBindings: [],
@@ -174,7 +174,7 @@ const definitions = {
       nativeObserveRead: async (input, invalidate, context) => (await import('./sessionRelations.js')).observeGithubTriageSessionLinks(input, invalidate, context),
     },
 [GITHUB_TRIAGE_ACTION_IDS_V1.readPullRequestStatus]: {
-      title: 'Read GitHub pull-request status',
+      title: { key: 'plugins.scmGithub.text.readGithubPullRequestStatus', fallback: 'Read GitHub pull-request status' },
       description: 'Reads checks, reviews, mergeability and branches when a pull request is opened.',
       surfaces: sources.operations.readPullRequestStatus.declaration.surfaces,
       placementBindings: [],
@@ -189,7 +189,7 @@ const definitions = {
     },
 [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.read]: {
       readOnly: true,
-      title: 'Read a GitHub security alert', description: 'Reads the selected native alert and its advisory or rule evidence.',
+      title: { key: 'plugins.scmGithub.text.readAGithubSecurityAlert', fallback: 'Read a GitHub security alert' }, description: 'Reads the selected native alert and its advisory or rule evidence.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
       inputSchema: GithubSecurityAlertReadInputV1Schema.jsonSchema, resultSchema: GithubSecurityAlertReadResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
@@ -197,7 +197,7 @@ const definitions = {
     },
 [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.listLocations]: {
       readOnly: true,
-      title: 'Read code scanning alert locations', description: 'Reads one native page of locations for the selected code scanning finding.',
+      title: { key: 'plugins.scmGithub.text.readCodeScanningAlertLocations', fallback: 'Read code scanning alert locations' }, description: 'Reads one native page of locations for the selected code scanning finding.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
       inputSchema: GithubCodeScanningLocationsInputV1Schema.jsonSchema, resultSchema: GithubCodeScanningLocationsResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
@@ -206,7 +206,7 @@ const definitions = {
 [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.readLocation]: {
       returnsContent: 'files',
       readOnly: true,
-      title: 'Read code scanning location evidence', description: 'Revalidates a selected provider instance and reads its code at the exact immutable commit.',
+      title: { key: 'plugins.scmGithub.text.readCodeScanningLocationEvidence', fallback: 'Read code scanning location evidence' }, description: 'Revalidates a selected provider instance and reads its code at the exact immutable commit.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
       inputSchema: GithubCodeScanningLocationInputV1Schema.jsonSchema, resultSchema: GithubCodeScanningLocationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
@@ -214,7 +214,7 @@ const definitions = {
     },
 [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.readFixPullRequest]: {
       readOnly: true,
-      title: 'Read the Dependabot fix pull request', description: 'Reads the exact current Dependabot update association without listing pull requests.',
+      title: { key: 'plugins.scmGithub.text.readTheDependabotFixPullRequest', fallback: 'Read the Dependabot fix pull request' }, description: 'Reads the exact current Dependabot update association without listing pull requests.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
       inputSchema: GithubDependabotFixPullRequestInputV1Schema.jsonSchema, resultSchema: GithubDependabotFixPullRequestResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
@@ -222,7 +222,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities]: {
       readOnly: true,
-      title: 'Read GitHub repository capabilities',
+      title: { key: 'plugins.scmGithub.text.readGithubRepositoryCapabilities', fallback: 'Read GitHub repository capabilities' },
       description: 'Reads authoritative repository write, issue, and merge-method availability.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
@@ -233,7 +233,7 @@ const definitions = {
       run: async (input, context) => (await import('./detailOperations.js')).readGithubCapabilities(input, context),
     },
 [GITHUB_FILE_VIEWED_ACTION_IDS_V1.read]: {
-      title: 'Read GitHub viewed files', description: 'Reads the complete viewed state of the opened pull request.',
+      title: { key: 'plugins.scmGithub.text.readGithubViewedFiles', fallback: 'Read GitHub viewed files' }, description: 'Reads the complete viewed state of the opened pull request.',
       surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [], readOnly: true,
       inputSchema: GithubFileViewedReadInputV1Schema, resultSchema: ScmFileViewedReadResultV1Schema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
@@ -241,7 +241,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview]: {
       readOnly: true,
-      title: 'Refresh the GitHub overview',
+      title: { key: 'plugins.scmGithub.text.refreshTheGithubOverview', fallback: 'Refresh the GitHub overview' },
       description: 'Reads the current body, people, milestone, and branch facts for one pull request or issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
@@ -253,7 +253,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline]: {
       readOnly: true,
-      title: 'Read a GitHub timeline page',
+      title: { key: 'plugins.scmGithub.text.readAGithubTimelinePage', fallback: 'Read a GitHub timeline page' },
       description: 'Reads one bounded page of the event timeline of one pull request or issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: [],
@@ -266,7 +266,7 @@ const definitions = {
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles]: {
       returnsContent: 'files',
       readOnly: true,
-      title: 'Read a GitHub changed-file page',
+      title: { key: 'plugins.scmGithub.text.readAGithubChangedFilePage', fallback: 'Read a GitHub changed-file page' },
       description: 'Reads one bounded page of the files one pull request changes, with their'
         + ' counts and whether GitHub supplied a patch for each.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -279,7 +279,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback]: {
       readOnly: true,
-      title: 'Read one GitHub feedback connection',
+      title: { key: 'plugins.scmGithub.text.readOneGithubFeedbackConnection', fallback: 'Read one GitHub feedback connection' },
       description: 'Reads one independently paged pull-request feedback connection: issue comments,'
         + ' review threads, review bodies, outstanding requests, or one thread\'s earlier replies.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -292,7 +292,7 @@ const definitions = {
     },
 [GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks]: {
       readOnly: true,
-      title: 'Read the GitHub checks of a pull request',
+      title: { key: 'plugins.scmGithub.text.readTheGithubChecksOfAPull', fallback: 'Read the GitHub checks of a pull request' },
       description: 'Reads the check runs and commit statuses of one pull request at its current'
         + ' head revision.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],

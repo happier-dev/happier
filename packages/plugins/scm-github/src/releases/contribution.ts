@@ -12,7 +12,7 @@ import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js
 export { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './contracts.js';
 function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, description: string) {
     return {
-        title, description, surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
+        title: { key: `plugins.github.releases.${id}.title`, fallback: title }, description, surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
         placementBindings: [], dangerLevel: 'safe' as const,
         inputSchema: ForgeReleaseActionInputSchemasV1[id].jsonSchema,
         resultSchema: ForgeReleaseActionResultSchemasV1[id].jsonSchema,
@@ -21,7 +21,7 @@ function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, de
             projectNativeJsonValueForTransport(await (await import('./operations.js')).executeGithubReleaseOperationV1(id, input, context)),
     };
 }
-const saveConfirmation = { title: 'Save this GitHub draft?', body: 'Save these release notes as an unpublished draft on GitHub.', confirmLabel: 'Save draft' };
+const saveConfirmation = { title: { key: 'plugins.scmGithub.text.saveThisGithubDraftQuestion', fallback: 'Save this GitHub draft?' }, body: { key: 'plugins.scmGithub.text.saveTheseReleaseNotesAsAnUnpublished', fallback: 'Save these release notes as an unpublished draft on GitHub.' }, confirmLabel: 'Save draft' };
 const releaseActions = {
     [GITHUB_RELEASE_ACTION_IDS_V1.listReleases]: operation('listReleases', 'List repository releases',
         'Read a page of releases from the selected GitHub repository, preserving continuation and incomplete coverage.'),
@@ -52,28 +52,28 @@ const releaseActions = {
             + 'Provider-reported immutable publication protects tag and assets. An unknown immutable policy is not a promise that assets stay editable. '
             + 'This Action never saves unsaved fields, edits an already published release, or replays an uncertain result.'), dangerLevel: 'destructive' as const, changesAccount: true,
         irreversible: true as const,
-        confirmation: { title: 'Publish this release?', body: 'Publish this exact saved draft for repository readers. '
+        confirmation: { title: { key: 'plugins.scmGithub.text.publishThisReleaseQuestion', fallback: 'Publish this release?' }, body: { key: 'plugins.scmGithub.text.publishThisExactSavedDraftForRepository', fallback: 'Publish this exact saved draft for repository readers. '
             + 'Review the selected tag, target, notes, existing assets and latest choice. Publication has no local Undo; '
-            + 'immutable release policy can lock its tag and assets. Unknown policy remains unknown.', confirmLabel: 'Publish release',
+            + 'immutable release policy can lock its tag and assets. Unknown policy remains unknown.' }, confirmLabel: 'Publish release',
             inputFields: [
-                { path: 'reviewed.repository.deployment', title: 'GitHub deployment' },
-                { path: 'reviewed.repository.repository', title: 'Repository' },
-                { path: 'releaseId', title: 'Release ID' },
+                { path: 'reviewed.repository.deployment', title: { key: 'plugins.scmGithub.text.githubDeployment', fallback: 'GitHub deployment' } },
+                { path: 'reviewed.repository.repository', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+                { path: 'releaseId', title: { key: 'plugins.scmGithub.text.releaseId', fallback: 'Release ID' } },
                 { path: 'reviewed.tagName', title: 'Tag' },
-                { path: 'reviewed.targetCommitish', title: 'Target' },
-                { path: 'reviewed.name', title: 'Title' },
-                { path: 'reviewed.body', title: 'Notes' },
-                { path: 'reviewed.prerelease', title: 'Prerelease' },
-                { path: 'makeLatest', title: 'Latest choice' },
-                { path: 'reviewed.repositoryVisibility', title: 'Repository visibility' },
-                { path: 'reviewed.immutable', title: 'Immutable policy' },
-                { path: 'reviewed.assets.rows.[].assetId', title: 'Asset IDs' },
-                { path: 'reviewed.assets.rows.[].name', title: 'Asset names' },
-                { path: 'reviewed.assets.rows.[].label', title: 'Asset labels' },
-                { path: 'reviewed.assets.rows.[].size', title: 'Asset sizes in bytes' },
-                { path: 'reviewed.assets.rows.[].contentType', title: 'Asset content types' },
-                { path: 'reviewed.assets.rows.[].state', title: 'Asset states' },
-                { path: 'reviewed.assets.rows.[].digest', title: 'Asset digests' },
+                { path: 'reviewed.targetCommitish', title: { key: 'plugins.scmGithub.text.target', fallback: 'Target' } },
+                { path: 'reviewed.name', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
+                { path: 'reviewed.body', title: { key: 'plugins.scmGithub.text.notes', fallback: 'Notes' } },
+                { path: 'reviewed.prerelease', title: { key: 'plugins.scmGithub.text.prerelease', fallback: 'Prerelease' } },
+                { path: 'makeLatest', title: { key: 'plugins.scmGithub.text.latestChoice', fallback: 'Latest choice' } },
+                { path: 'reviewed.repositoryVisibility', title: { key: 'plugins.scmGithub.text.repositoryVisibility', fallback: 'Repository visibility' } },
+                { path: 'reviewed.immutable', title: { key: 'plugins.scmGithub.text.immutablePolicy', fallback: 'Immutable policy' } },
+                { path: 'reviewed.assets.rows.[].assetId', title: { key: 'plugins.scmGithub.text.assetIds', fallback: 'Asset IDs' } },
+                { path: 'reviewed.assets.rows.[].name', title: { key: 'plugins.scmGithub.text.assetNames', fallback: 'Asset names' } },
+                { path: 'reviewed.assets.rows.[].label', title: { key: 'plugins.scmGithub.text.assetLabels', fallback: 'Asset labels' } },
+                { path: 'reviewed.assets.rows.[].size', title: { key: 'plugins.scmGithub.text.assetSizesInBytes', fallback: 'Asset sizes in bytes' } },
+                { path: 'reviewed.assets.rows.[].contentType', title: { key: 'plugins.scmGithub.text.assetContentTypes', fallback: 'Asset content types' } },
+                { path: 'reviewed.assets.rows.[].state', title: { key: 'plugins.scmGithub.text.assetStates', fallback: 'Asset states' } },
+                { path: 'reviewed.assets.rows.[].digest', title: { key: 'plugins.scmGithub.text.assetDigests', fallback: 'Asset digests' } },
             ],
         },
     },
@@ -83,10 +83,10 @@ const releaseActions = {
         operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } } as const,
         hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, 'github-downloads'],
         confirmationWhen: { presentUserUi: false } as const,
-        confirmation: { title: 'Download this release asset?', body: 'Write the selected asset to the receiving device’s admitted destination, preserving its overwrite choice.', confirmLabel: 'Download' },
+        confirmation: { title: { key: 'plugins.scmGithub.text.downloadThisReleaseAssetQuestion', fallback: 'Download this release asset?' }, body: { key: 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving', fallback: 'Write the selected asset to the receiving device’s admitted destination, preserving its overwrite choice.' }, confirmLabel: 'Download' },
     },
     [GITHUB_RELEASE_MOUNTED_ACTION_ID_V1]: {
-        title: 'Control the mounted Releases editor', description: 'Read current UI context for the mountId and operandless commands. '
+        title: { key: 'plugins.scmGithub.text.controlTheMountedReleasesEditor', fallback: 'Control the mounted Releases editor' }, description: 'Read current UI context for the mountId and operandless commands. '
             + 'Typed operations change only the addressed mounted editor. Save and Publish are separate provider Actions.',
         dangerLevel: 'safe' as const, surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const, placementBindings: [],
         execution: { target: 'client', client: { artifactId: 'github-forge-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] } as const,

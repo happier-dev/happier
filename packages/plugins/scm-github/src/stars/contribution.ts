@@ -14,7 +14,7 @@ const common = {
 export const GITHUB_STAR_ACTIONS_V1 = {
   [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_STATUS_ACTION_ID_V1]]: {
     ...common,
-    title: 'Get Happier’s GitHub star status',
+    title: { key: 'plugins.scmGithub.text.getHappiersGithubStarStatus', fallback: 'Get Happier’s GitHub star status' },
     surfaces: ['ui', 'agent', 'mcp', 'cli'],
     dangerLevel: 'safe',
     readOnly: true, returnsContent: 'none',
@@ -25,11 +25,11 @@ export const GITHUB_STAR_ACTIONS_V1 = {
   },
   [GITHUB_STAR_CONTRIBUTION_IDS_V1[GITHUB_STAR_ACTION_ID_V1]]: {
     ...common,
-    title: 'Star Happier on GitHub',
+    title: { key: 'plugins.scmGithub.text.starHappierOnGithub', fallback: 'Star Happier on GitHub' },
     surfaces: ['ui'],
     personOnly: true,
     dangerLevel: 'writesRemote',
-    confirmation: { title: 'Star Happier on GitHub?', body: 'Star the Happier repository with the selected GitHub account.', confirmLabel: 'Star Happier' },
+    confirmation: { title: { key: 'plugins.scmGithub.text.starHappierOnGithubQuestion', fallback: 'Star Happier on GitHub?' }, body: { key: 'plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected', fallback: 'Star the Happier repository with the selected GitHub account.' }, confirmLabel: 'Star Happier' },
     confirmationWhen: { presentUserUi: false },
     inputSchema: defineProtocolObject({ expectedLogin: defineProtocolString() }, { policy: 'closed' }),
     resultSchema: GithubStarResultProtocolSchema,

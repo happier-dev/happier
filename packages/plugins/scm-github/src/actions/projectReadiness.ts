@@ -34,7 +34,7 @@ async function readFact(read: () => Promise<Outcome>, context: GithubTriageInvoc
 
 export const GITHUB_PROJECT_READINESS_ACTIONS_V1 = {
   [GITHUB_PROJECT_READINESS_ACTION_ID_V1]: {
-    title: 'Read GitHub Project readiness sources',
+    title: { key: 'plugins.scmGithub.text.readGithubProjectReadinessSources', fallback: 'Read GitHub Project readiness sources' },
     description: 'Reads CI workflow presence and configured security-alert coverage for this exact Project repository.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,

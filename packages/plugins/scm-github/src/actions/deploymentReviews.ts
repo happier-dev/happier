@@ -147,12 +147,12 @@ const deploymentActions = {
   [GITHUB_CI_ACTION_IDS_V1.readDeploymentHistory]: binding('readDeploymentHistory', 'Read deployment review history', 'Reads deployment review history only when requested.'),
   [GITHUB_CI_ACTION_IDS_V1.approveDeployment]: {
     ...binding('approveDeployment', 'Approve deployment', 'Approves exactly the selected pending environments with the supplied comment after fresh eligibility checks.', 'writesRemote', {
-      title: 'Approve this deployment?', body: 'Approve only the selected pending environments with the supplied review comment.', confirmLabel: 'Approve',
+      title: { key: 'plugins.scmGithub.text.approveThisDeploymentQuestion', fallback: 'Approve this deployment?' }, body: { key: 'plugins.scmGithub.text.approveOnlyTheSelectedPendingEnvironmentsWith', fallback: 'Approve only the selected pending environments with the supplied review comment.' }, confirmLabel: 'Approve',
     }), confirmationWhen: { presentUserUi: false as const },
   },
   [GITHUB_CI_ACTION_IDS_V1.rejectDeployment]: {
     ...binding('rejectDeployment', 'Reject deployment', 'Rejects exactly the selected pending environments with the supplied comment after fresh eligibility checks.', 'writesRemote', {
-      title: 'Reject this deployment?', body: 'Reject only the selected pending environments with the supplied review comment.', confirmLabel: 'Reject',
+      title: { key: 'plugins.scmGithub.text.rejectThisDeploymentQuestion', fallback: 'Reject this deployment?' }, body: { key: 'plugins.scmGithub.text.rejectOnlyTheSelectedPendingEnvironmentsWith', fallback: 'Reject only the selected pending environments with the supplied review comment.' }, confirmLabel: 'Reject',
     }), confirmationWhen: { presentUserUi: false as const },
   },
 };

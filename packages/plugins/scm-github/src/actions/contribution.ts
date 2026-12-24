@@ -1,3 +1,4 @@
+import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { defineGithubAccountHttpActions } from './accountHttpActions.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -9,8 +10,9 @@ import type { GithubCiInvocationContextV1 } from './operations.js';
 
 export { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 
-export function binding<K extends ForgeCiOperationIdV1>(operation: K, title: string, description: string,
-  dangerLevel: 'safe' | 'writesRemote' | 'destructive' | 'writesLocal' = 'safe', confirmation?: Readonly<{ title: string; body: string; confirmLabel: string; inputFields?: readonly ActionConfirmationInputField[] }>) {
+export function binding<K extends ForgeCiOperationIdV1>(operation: K, name: string, description: string,
+  dangerLevel: 'safe' | 'writesRemote' | 'destructive' | 'writesLocal' = 'safe', confirmation?: Readonly<{ title: PluginLocalizedStringV2; body: PluginLocalizedStringV2; confirmLabel: PluginLocalizedStringV2; inputFields?: readonly ActionConfirmationInputField[] }>) {
+  const title = { key: `plugins.github.ci.${operation}.title`, fallback: name };
   const download = operation === 'downloadArtifact' || operation === 'downloadJobLog';
   const media = download || operation === 'readJobLog' || operation === 'readFailureContext';
   const selectsCredential = ForgeCiActionInputSchemasV1[operation].jsonSchema.properties?.credentialRef !== undefined;
@@ -21,7 +23,7 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, title: str
     ...(operation === 'listRuns' ? { observeRead: ((_input, invalidate, context) =>
       context.services.connectedAccounts.watch(GITHUB_CONNECTED_ACCOUNT_PURPOSE, invalidate)) satisfies PluginActionReadObserver } : {}),
     ...(dangerLevel === 'safe' || confirmation !== undefined ? {} : { confirmationWhen: { presentUserUi: false as const } }),
-    ...(dangerLevel === 'safe' ? {} : { confirmation: confirmation ?? { title, body: description, confirmLabel: title } }),
+    ...(dangerLevel === 'safe' ? {} : { confirmation: confirmation ?? { title, body: { key: `plugins.github.ci.${operation}.body`, fallback: description }, confirmLabel: title } }),
     inputSchema: ForgeCiActionInputSchemasV1[operation].jsonSchema,
     ...(selectsCredential ? { connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE }] } : {}),
     resultSchema: ForgeCiActionResultSchemasV1[operation].jsonSchema,
@@ -61,18 +63,18 @@ const githubCiActions = {
   [GITHUB_CI_ACTION_IDS_V1.rerunJob]: binding('rerunJob', 'Re-run this job', 'GitHub also re-runs jobs that depend on this job, at the original commit.', 'writesRemote'),
   [GITHUB_CI_ACTION_IDS_V1.cancelRun]: binding('cancelRun', 'Cancel run', 'Requests ordinary cancellation of this exact run; acceptance is not proof it has stopped.', 'writesRemote'),
   [GITHUB_CI_ACTION_IDS_V1.forceCancelRun]: binding('forceCancelRun', 'Force-cancel run', 'Force-cancels this exact run without automatic escalation from ordinary cancellation.', 'destructive', {
-    title: 'Force-cancel this run?', body: 'This skips if: always() cleanup and can leave external resources unresolved. Re-running cannot undo skipped cleanup.', confirmLabel: 'Force-cancel',
+    title: { key: 'plugins.scmGithub.text.forceCancelThisRunQuestion', fallback: 'Force-cancel this run?' }, body: { key: 'plugins.scmGithub.text.thisSkipsIfAlwaysCleanupAndCan', fallback: 'This skips if: always() cleanup and can leave external resources unresolved. Re-running cannot undo skipped cleanup.' }, confirmLabel: 'Force-cancel',
   }),
   [GITHUB_CI_ACTION_IDS_V1.approveForkRun]: binding('approveForkRun', 'Approve fork run', 'Runs untrusted fork code from the contributor and commit shown in this exact run. Fresh provider facts must confirm it is awaiting approval.', 'writesRemote', {
-    title: 'Approve this fork run?', body: 'This executes untrusted code from the contributor at the commit shown for this exact run. Review both before approving.', confirmLabel: 'Approve fork run',
+    title: { key: 'plugins.scmGithub.text.approveThisForkRunQuestion', fallback: 'Approve this fork run?' }, body: { key: 'plugins.scmGithub.text.thisExecutesUntrustedCodeFromTheContributor', fallback: 'This executes untrusted code from the contributor at the commit shown for this exact run. Review both before approving.' }, confirmLabel: { key: 'plugins.scmGithub.text.approveForkRun', fallback: 'Approve fork run' },
     inputFields: [
-      { path: 'repository.repository', title: 'Repository' },
+      { path: 'repository.repository', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
       { path: 'runId', title: 'Run' },
-      { path: 'attempt', title: 'Attempt' },
-      { path: 'contributor', title: 'Contributor' },
-      { path: 'headSha', title: 'Commit' },
-      { path: 'sourceRepository.deployment', title: 'Source deployment' },
-      { path: 'sourceRepository.repository', title: 'Source repository' },
+      { path: 'attempt', title: { key: 'plugins.scmGithub.text.attempt', fallback: 'Attempt' } },
+      { path: 'contributor', title: { key: 'plugins.scmGithub.text.contributor', fallback: 'Contributor' } },
+      { path: 'headSha', title: { key: 'plugins.scmGithub.text.commit', fallback: 'Commit' } },
+      { path: 'sourceRepository.deployment', title: { key: 'plugins.scmGithub.text.sourceDeployment', fallback: 'Source deployment' } },
+      { path: 'sourceRepository.repository', title: { key: 'plugins.scmGithub.text.sourceRepository', fallback: 'Source repository' } },
     ],
   }),
   [GITHUB_CI_ACTION_IDS_V1.readFailureContext]: binding('readFailureContext', 'Read GitHub failure evidence', 'Returns typed selected-job evidence for the shared configured handoff. It cannot send to or start a Session.'),

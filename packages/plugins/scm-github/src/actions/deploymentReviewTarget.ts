@@ -13,7 +13,7 @@ import { decodeGithubDeploymentReviewLocationV1, GITHUB_DEPLOYMENT_REVIEW_TARGET
  * The locator neither selects a credential nor authorizes a review or a monitoring source. */
 export const GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTIONS_V1 = {
   [GITHUB_DEPLOYMENT_REVIEW_TARGET_ACTION_ID]: {
-    title: 'Read deployment review target',
+    title: { key: 'plugins.scmGithub.text.readDeploymentReviewTarget', fallback: 'Read deployment review target' },
     description: 'Resolves the exact repository in a deployment review locator without selecting an account or monitoring Machine.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,

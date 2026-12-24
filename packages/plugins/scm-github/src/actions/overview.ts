@@ -43,7 +43,7 @@ export async function readGithubOverviewTargetV1(client: GithubApiClientV1, repo
 
 export const GITHUB_OVERVIEW_TARGET_ACTIONS_V1 = {
   [GITHUB_OVERVIEW_TARGET_ACTION_ID]: {
-    title: 'Read GitHub branch HEAD',
+    title: { key: 'plugins.scmGithub.text.readGithubBranchHead', fallback: 'Read GitHub branch HEAD' },
     description: 'Resolves the requested repository branch, or its default branch, to an exact current GitHub commit.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,

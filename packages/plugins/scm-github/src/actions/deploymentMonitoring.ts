@@ -15,7 +15,7 @@ export const GithubDeploymentMonitoringOpenResultV1Schema = defineProtocolUnion(
 /** Opening authors a definition through the existing host; it never enrolls or observes. */
 export const GITHUB_DEPLOYMENT_MONITORING_ACTIONS_V1 = {
   [GITHUB_DEPLOYMENT_MONITORING_OPEN_ACTION_ID]: {
-    title: 'Open deployment monitoring setup',
+    title: { key: 'plugins.scmGithub.text.openDeploymentMonitoringSetup', fallback: 'Open deployment monitoring setup' },
     description: 'Opens the existing Automation Event editor for this repository, exact Connected Account and monitoring Machine. Opening does not enable monitoring.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [], dangerLevel: 'safe' as const,
