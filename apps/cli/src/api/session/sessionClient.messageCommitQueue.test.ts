@@ -212,17 +212,19 @@ describe('ApiSessionClient message commit queue', () => {
   });
 
   it.each([
-    { kept: 'with its Agent', currentStorageState: 'machine_only' as const, recorded: true },
-    { kept: 'on the Home', currentStorageState: 'hosted' as const, recorded: false },
-  ])('records a finished answer as new content for a conversation kept $kept: $recorded', async ({ currentStorageState, recorded }) => {
+    { kept: 'with its Agent', currentStorageState: 'machine_only' as const, opened: true, recorded: true },
+    { kept: 'with its Agent, before anybody opened it', currentStorageState: 'machine_only' as const, opened: false, recorded: true },
+    { kept: 'on the Home', currentStorageState: 'hosted' as const, opened: true, recorded: false },
+  ])('records a finished answer as new content for a conversation kept $kept: $recorded', async ({ currentStorageState, opened, recorded }) => {
     vi.resetModules();
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: false, error: 'internal' } });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     const { ApiSessionClient } = await import('./sessionClient');
+    const address = { machineId: 'machine-1', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' } };
     const session = createPlainSessionFixture({ id: 's1', currentStorageState });
     const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok', { ...session, metadata: { ...session.metadata,
-      externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1',
-        source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 100 } } }));
+      ...(opened ? { externalSessionV1: { v: 1, agentId: 'codex', ...address, linkedAtMs: 100 } }
+        : { machineId: 'machine-1', codexSessionId: 'remote-1', runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {}, nativeExternalTranscriptSource: address } }) } }));
     let metadata: any = client.getMetadataSnapshot();
     vi.spyOn(client, 'updateMetadata').mockImplementation(async (update) => { metadata = update(metadata); });
 
@@ -230,7 +232,9 @@ describe('ApiSessionClient message commit queue', () => {
     expect(metadata.externalSessionAttentionV1).toBeUndefined();
     void client.enqueueSessionEventCommitted({ type: 'ready' }, 'ready-1', { awaitDelivery: false });
     expect(deriveExternalSessionAttentionHasUnread(metadata.externalSessionAttentionV1) === true).toBe(recorded);
-    expect(metadata.externalSessionV1.linkedAtMs).toBe(100);
+    // The App counts new content by the link that opening writes, so the first answer has to leave the same one.
+    if (recorded) expect(metadata.externalSessionV1).toMatchObject({ agentId: 'codex', ...address });
+    if (opened) expect(metadata.externalSessionV1.linkedAtMs).toBe(100);
   });
 
   it('flush waits for queued session turn mutation writes', async () => {

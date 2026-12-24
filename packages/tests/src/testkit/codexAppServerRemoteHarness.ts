@@ -94,7 +94,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
   distinctThreadStarts?: boolean;
-  /** Persist the native rollout on thread/start for tests that restart Codex. */
+  /** Persist the native rollout on thread/start and report its path, for tests that restart Codex or read its conversation. */
   persistThreadRollouts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
@@ -278,6 +278,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    selectedProvider = msg.params?.config?.["model_providers." + msg.params?.modelProvider];',
     '    selectedModel = msg.params?.model;',
     '    const threadId = persistThreadRollouts ? randomUUID() : distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
+    '    let thread;',
     '    if (persistThreadRollouts) {',
     '      const codexHome = process.env.CODEX_HOME;',
     '      if (!codexHome) throw new Error("Missing CODEX_HOME for the fake Codex rollout");',
@@ -286,8 +287,9 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      const rollout = join(sessions, `rollout-${timestamp.slice(0, 19).replaceAll(":", "-")}-${threadId}.jsonl`);',
     '      await mkdir(sessions, { recursive: true });',
     '      await writeFile(rollout, JSON.stringify({ timestamp, type: "session_meta", payload: { id: threadId, timestamp, cwd: msg.params?.cwd ?? process.cwd() } }) + "\\n");',
+    '      thread = { id: threadId, path: rollout };',
     '    }',
-    '    write(JSON.stringify({ id: msg.id, result: { threadId, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, thread, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "thread/fork") {',

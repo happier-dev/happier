@@ -1,3 +1,4 @@
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { applyObservedProgressToExternalSessionAttentionV1, buildExternalSessionAttentionV1, buildExternalSessionFollowPolicyV1, buildLinkedExternalSessionMetadataV1, readExternalSessionAttentionV1, readExternalSessionFollowPolicyV1, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { updateLinkedExternalSessionFollowMetadataV1 } from '@happier-dev/protocol/sessions/external/followLifecycleV1';
 import type { ExternalSessionFollowIssueV1, ExternalSessionFollowPolicy, ExternalSessionFollowStatusV1, ExternalSessionObservedProgress } from '@happier-dev/protocol';
@@ -116,7 +117,12 @@ export function updateMetadataWithExternalSessionObservedProgress(
         expectedLinkGeneration?: string;
     }>,
 ): Metadata {
-    const currentExternalSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+    let currentExternalSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+    if (!currentExternalSession && params.expectedLinkGeneration === undefined) {
+        // Nobody has opened this Session yet, so its own runner writes the link that opening it would.
+        const recorded = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+        currentExternalSession = recorded && { ...recorded, linkedAtMs: params.lastKnownActivityAtMs ?? Date.now() };
+    }
     if (!currentExternalSession) {
         return metadata;
     }
