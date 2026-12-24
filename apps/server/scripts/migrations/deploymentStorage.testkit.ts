@@ -155,7 +155,7 @@ async function assertTargetIdentity(provider: DeploymentStorageProvider, db: Dep
         { id: 'plugin-data', role: 'data', hostTargetId: null, pluginId: 'example.deploy', contributionLocalId: 'data' },
         { id: 'plugin-runtime', role: 'runtime', hostTargetId: null, pluginId: 'example.deploy', contributionLocalId: 'runtime' },
     ]);
-    for (const input of [
+    const refused: readonly Parameters<typeof link>[] = [
         ['mixed-host', 'runtime', 'host', 'ownServer', 'own-server', 'example.deploy', 'runtime'],
         ['mixed-plugin', 'runtime', 'plugin', 'contributor-runtime', 'fake-host', 'example.deploy', 'runtime'],
         ['missing-host', 'runtime', 'host', 'ownServer', null, null, null],
@@ -165,7 +165,8 @@ async function assertTargetIdentity(provider: DeploymentStorageProvider, db: Dep
         ['blank-kind', 'data', 'plugin', '   ', null, 'example.deploy', 'data'],
         ['host-data', 'data', 'host', 'ownServer', 'own-server', null, null],
         ['unknown-role', 'other', 'plugin', 'contributor-data', null, 'example.deploy', 'data'],
-    ] satisfies [string, string, string, string, string | null, string | null, string | null][]) {
+    ];
+    for (const input of refused) {
         await expect(link(...input)).rejects.toThrow();
     }
     await expect(db.execute(`UPDATE ${q('DeploymentTargetLink')} SET ${q('revision')}=0 WHERE ${q('id')}='runtime'`)).rejects.toThrow();

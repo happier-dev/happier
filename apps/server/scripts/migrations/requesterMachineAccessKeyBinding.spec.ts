@@ -18,7 +18,7 @@ describe("requester Machine AccessKey migration", () => {
         const sqlite = provider === "sqlite" ? new DatabaseSync(databasePath) : null;
         const postgres = provider === "postgres" ? new PGlite() : null;
         const execute = async (sql: string) => { if (sqlite) sqlite.exec(sql); else await postgres!.exec(sql); };
-        const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query(sql)).rows;
+        const query = async (sql: string) => sqlite ? sqlite.prepare(sql).all() : (await postgres!.query<Record<string, unknown>>(sql)).rows;
         const migrations = join(root, provider === "sqlite" ? "prisma/sqlite/migrations" : "prisma/migrations");
         const deploy = (migrationsDir: string) => sqlite
             ? applySqliteMigrations({ databasePath, migrationsDir })

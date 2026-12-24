@@ -14,7 +14,7 @@ import { SESSION_SYSTEM_RECORD_EXPAND_MIGRATION, SESSION_SYSTEM_RECORD_CONTRACT_
 
 // Native boundary adapter: exercise the Bun runtime entry with a real SQLite engine under Node.
 vi.mock('bun:sqlite', async (importOriginal) => {
-    if (typeof globalThis.Bun !== 'undefined') return importOriginal();
+    if (typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined') return importOriginal();
     const { createRequire } = await import('node:module');
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { DatabaseSync: new(path: string) => NodeSqliteDatabase };
     return { Database: class extends DatabaseSync { query(sql: string) { return this.prepare(sql); } } };

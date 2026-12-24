@@ -36,7 +36,7 @@ it.each(['sqlite', 'postgres'] as const)('ends Team credential use with its Memb
         // (encodeSessionTeamCredentialSlotKeyV1), not the unprefixed purpose key.
         const purpose = { consumer: { pluginId: `${'a'.repeat(254)}.a`, localId: 'b'.repeat(256) }, purpose: '\u0001'.repeat(128) };
         const slotKeys = [purpose, { ...purpose, purpose: `${'\u0001'.repeat(127)}\u0002` }]
-            .map((value) => Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'connected_service_purpose', purpose: value }), 'utf8'));
+            .map((value) => Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'connected_service_purpose', purpose: value })));
         expect(slotKeys[0].byteLength).toBe(1318);
         const insertSlot = (key: Uint8Array) => {
             const hex = Buffer.from(key).toString('hex');
