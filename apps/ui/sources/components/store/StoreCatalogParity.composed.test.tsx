@@ -251,7 +251,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const { setWorkflowDefaultField } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
     const { saveWorkflowEditorDefinition } = await import('@/components/workflows/editor/saveWorkflowEditorDefinition');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
     const { applyStoreCopyWorkflowUpdate } = await import('./community/storeCopyUpdate');
     const itemId = 'custom-agent-review';
     const authorAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
@@ -266,6 +266,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     expect(original.payload?.definition.defaults).toEqual({});
     answer(`/v1/community-index/listings/${itemId}/versions/1`, { body: original });
     answer(`/v1/community-index/listings/${itemId}/versions/2`, { body: listing('2', 'Review it twice') });
+    answer(`/v1/community-index/listings/${itemId}/versions/2.1`, { body: listing('2.1', 'Review it slowly') });
     answer(`/v1/community-index/listings/${itemId}/versions/3`, { body: listing('3', 'Review it again', publicAgent) });
     const opened: unknown[] = [];
     let state: ListingState = { kind: 'unavailable' };
@@ -296,15 +297,25 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Review it twice' } }]);
     expect(updated.definition.defaults.agentTarget).toEqual(chosenAgent);
 
+    // An Agent the person set on the step itself stays too.
+    const { defaults: _defaults, ...onStep } = updated.definition;
+    const moved = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: updated.revision,
+        definition: { ...onStep, defaults: {}, blocks: [{ ...onStep.blocks[0], execution: { agentTarget: chosenAgent } }] },
+        metadata: updated.metadata, accountLifetime: recipient });
+    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: moved.revision,
+        latestVersion: '2.1', mode: 'replace_confirmed', recipient });
+    const kept = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
+    expect(kept.definition.blocks).toMatchObject([{ document: { text: 'Review it slowly' }, execution: { agentTarget: chosenAgent } }]);
+
     // The chosen Agent stays the person's own change: a version that brings an Agent asks before it replaces theirs.
-    expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: updated.revision,
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: kept.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
-    expect((await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient })).definition.defaults.agentTarget)
-        .toEqual(chosenAgent);
+    expect((await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient })).definition.blocks)
+        .toMatchObject([{ execution: { agentTarget: chosenAgent } }]);
 
     // Copying the just-saved Workflow makes an ordinary Workflow, as it does after reopening.
     const duplicate = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,
-        saved: { definitionId: updated.definitionId, revision: updated.revision }, baseline: { draft, description: '' }, copying: true,
+        saved: { definitionId: kept.definitionId, revision: kept.revision }, baseline: { draft, description: '' }, copying: true,
         pendingCreate: null, retainCreate: () => {}, accountLifetime: recipient, isCurrent: () => true, acknowledge: () => {} });
     expect((await getWorkflowDefinition({ definitionId: duplicate!.definitionId, accountLifetime: recipient })).metadata.storeCopy).toBeUndefined();
 });

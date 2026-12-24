@@ -8,7 +8,7 @@ import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
-import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
@@ -247,9 +247,17 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
 /** A publication never carries its author's own Agent. Where it leaves the Agent open, the person's choice stays,
  *  and stays their own change: the copy remembers the published content, so a later update asks first. */
 function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  if (validateWorkflowDefinition(published).valid) return published;
+  const kept = structuredClone(published);
   const { agentTarget } = copy.defaults;
-  return !agentTarget || validateWorkflowDefinition(published).valid ? published
-    : { ...published, defaults: { ...published.defaults, agentTarget } };
+  if (agentTarget) kept.defaults.agentTarget = agentTarget;
+  const agents = new Map(walkWorkflowBlocks(copy.blocks).flatMap(block =>
+    block.kind === 'step' && block.execution?.agentTarget ? [[block.id, block.execution.agentTarget] as const] : []));
+  for (const block of walkWorkflowBlocks(kept.blocks)) {
+    const own = block.kind === 'step' && !block.execution?.agentTarget ? agents.get(block.id) : undefined;
+    if (own && block.kind === 'step') block.execution = { ...block.execution, agentTarget: own };
+  }
+  return kept;
 }
 
 /**
