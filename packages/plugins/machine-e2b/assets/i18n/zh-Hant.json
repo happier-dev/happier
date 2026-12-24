@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "刪除 E2B 預備範本",
   "plugins.machine.e2b.actions.exec": "在 E2B 客體系統中執行指令",
   "plugins.machine.e2b.actions.put-file": "寫入 E2B 客體系統檔案",
+  "plugins.machine.e2b.fields.size": "大小",
   "plugin.machineE2b.name": "E2B 機器",
   "plugin.machineE2b.description": "Linux 沙盒"
 }

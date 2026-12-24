@@ -715,11 +715,12 @@ describe('mounted managed configurator', () => {
       ? await import('../../../../../../../packages/plugins/machine-e2b/src/account')
       : await import('../../../../../../../packages/plugins/machine-freestyle/src/account');
     harness.answer(serverId, 'GET /v4/connect/qualified/accounts', { body: { service: { pluginId: PLUGIN.manifest.id, localId: ACCOUNT_ID }, accounts: [] } });
-    const declared = PLUGIN.manifest.contributes.actions!.find(action => action.id === descriptor.actions.options)!;
+    const actions: readonly import('@happier-dev/protocol/plugins/actions/v2').PluginActionContributionV2[] = PLUGIN.manifest.contributes.actions!;
+    const declared = actions.find(action => action.id === descriptor.actions.options)!;
     const options = !timed ? declared : { ...declared, inputHints: { ...declared.inputHints, fields: [...declared.inputHints!.fields!,
       { path: 'timeoutSeconds', title: 'Running duration', widget: 'integer' as const, required: true, defaultValue: 300 }] } };
     await publishPresetEditorDeclaration(serverId, PluginPortableReleaseManifestV1Schema.parse({ ...PLUGIN.manifest, contributes: { ...PLUGIN.manifest.contributes,
-      machineProvisioners: [descriptor], actions: PLUGIN.manifest.contributes.actions!.map(action => action === declared ? options : action) } }));
+      machineProvisioners: [descriptor], actions: actions.map(action => action === declared ? options : action) } }));
     const action = PluginProjectedActionV2Schema.parse({ id: options.id, title: options.title, scopes: options.scopes,
       surfaces: options.surfaces, execution: options.execution, dangerLevel: options.dangerLevel,
       pluginId: PLUGIN.manifest.id, occurrenceId: vendor, available: true, inputHints: normalizePluginActionInputHintsV2(options.inputHints) });

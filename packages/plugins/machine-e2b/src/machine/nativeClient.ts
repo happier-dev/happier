@@ -246,14 +246,15 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
         return { available: true };
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'E2B unavailable' })); }
     },
-    async acquire(launch: E2bLaunch, managedId: string): Promise<Acquisition> {
+    /** `templateId` is the template that has the launch's size. */
+    async acquire(launch: E2bLaunch, managedId: string, templateId = launch.templateId): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
         const operation: E2bOperation = { kind: 'acquire', managedId, launch };
         const pauseAtTimeout = launch.onTimeout !== 'kill';
       try {
             const response = await http('/v2/sandboxes', 'POST', {
-                templateID: launch.templateId,
+                templateID: templateId,
                 timeout: pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
                 autoPause: pauseAtTimeout,
                 ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),

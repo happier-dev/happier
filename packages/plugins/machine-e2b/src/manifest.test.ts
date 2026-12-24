@@ -31,7 +31,7 @@ it.each(['network', 'credential'] as const)('Check reports %s failure and Option
     expect(requests.map(url => url.searchParams.get('limit'))).toEqual(failure === 'network' ? ['1'] : []);
     const observed = { credentialReads, requests: requests.length };
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', {}, { surface: 'plugin' }));
-    expect(options.base?.launch).toEqual({ templateId: 'base' });
+    expect(options.base?.launch).toEqual({ templateId: 'base', size: 'small' });
     expect(options.dimensions.duration).toEqual([]);
     expect({ credentialReads, requests: requests.length }).toEqual(observed);
   } finally { await kit.dispose(); }

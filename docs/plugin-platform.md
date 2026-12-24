@@ -6189,6 +6189,14 @@ renewal to the plan's longest run, so the result carries the end read back from
 E2B, and E2B pauses the sandbox there with memory and disk kept. A finite Broker
 allocation keeps its own time and is deleted when it ends.
 
+An E2B sandbox has the size of its template, and Happier does not fit in the 512 MB
+of E2B's own `base`. A launch from `base` therefore starts from a copy of it in the
+chosen size, `small` (2 vCPU, 4 GB) when a preset names none. The copy is unchanged,
+holds nothing private and has one fixed name per size, so every device and Home of
+the same E2B team finds it. The first start in a size takes longer while E2B builds
+that copy, and one small template per size stays in the person's E2B account. Any
+other template keeps the size it was built with.
+
 Boat Create, Fork and Resume use a two-hour native auto-stop backstop on trial
 and paid accounts. Renewal restores that window while work is busy or unknown, or
 shortens it to the selected unused/deadline expiry. Its next renewal is halfway

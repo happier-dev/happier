@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "E2B の準備済みテンプレートを削除",
   "plugins.machine.e2b.actions.exec": "E2B のゲスト環境でコマンドを実行",
   "plugins.machine.e2b.actions.put-file": "E2B のゲスト環境にファイルを書き込む",
+  "plugins.machine.e2b.fields.size": "サイズ",
   "plugin.machineE2b.name": "E2B マシン",
   "plugin.machineE2b.description": "Linux サンドボックス"
 }

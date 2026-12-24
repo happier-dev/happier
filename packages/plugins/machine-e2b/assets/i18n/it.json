@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "Elimina un modello preconfigurato E2B",
   "plugins.machine.e2b.actions.exec": "Esegui un comando nell’istanza guest E2B",
   "plugins.machine.e2b.actions.put-file": "Scrivi un file nell’istanza guest E2B",
+  "plugins.machine.e2b.fields.size": "Dimensioni",
   "plugin.machineE2b.name": "Macchine E2B",
   "plugin.machineE2b.description": "Sandbox Linux"
 }

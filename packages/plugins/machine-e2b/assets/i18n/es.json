@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "Eliminar plantilla preparada de E2B",
   "plugins.machine.e2b.actions.exec": "Ejecutar un comando en la instancia invitada de E2B",
   "plugins.machine.e2b.actions.put-file": "Escribir un archivo en la instancia invitada de E2B",
+  "plugins.machine.e2b.fields.size": "Tamaño",
   "plugin.machineE2b.name": "Máquinas de E2B",
   "plugin.machineE2b.description": "Entornos aislados Linux"
 }

@@ -34,6 +34,10 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
                 }
                 throw new Error(`Unexpected E2B guest HTTP ${method} ${path}`);
             }
+            // The team already has the copy of E2B's base in the smallest size.
+            if (path === '/templates/aliases/happier-base-2cpu-4gb') return { value: { templateID: 'base-copy', public: false } };
+            if (path === '/templates/base-copy') return { value: { templateID: 'base-copy', buildID: 'copy-build', public: false,
+                names: ['team-fixture/happier-base-2cpu-4gb'], builds: [{ buildID: 'copy-build', status: 'ready' }] } };
             if (path === '/v2/sandboxes' && method === 'POST') { s.allocations++; s.present = true; s.owned.add('sandbox'); return { value: sandbox(), status: 201 }; }
             if (path === '/v2/sandboxes') return { value: [...(s.present ? [sandbox()] : []), ...(s.foreignPresent ? [{ ...sandbox(), sandboxID: foreignId, metadata: { 'happier-managed-id': 'foreign-managed-id' } }] : [])] };
             if (path.endsWith('/pause')) { s.power = 'suspended'; return { status: 204 }; }

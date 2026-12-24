@@ -32,7 +32,8 @@ it.each(['acquire', 'power', 'destroy', 'put-file'])('keeps an observed vendor H
   } as unknown as PluginTestServicesFixture;
   const kit = await createPluginTestkit({ manifest: entry.PLUGIN.manifest, module: entry.PLUGIN, services });
   try {
-    const input = role === 'acquire' ? { launch, managedId: 'managed-one' }
+    // Its own template, so the failure is the sandbox create itself, whose outcome nobody knows.
+    const input = role === 'acquire' ? { launch: { templateId: 'my-template' }, managedId: 'managed-one' }
       : role === 'power' ? { resource, intent: 'suspend' }
       : role === 'put-file' ? { resource, guestPath: '/tmp/file', bytesBase64: 'aGk=' } : { resource };
     expect(await kit.invokeAction(role, input, { surface: 'plugin' })).toMatchObject({ kind: role === 'acquire' ? 'pending' : 'unknown' });

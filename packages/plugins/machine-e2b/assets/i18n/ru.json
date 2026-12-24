@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "Удалить подготовленный шаблон E2B",
   "plugins.machine.e2b.actions.exec": "Выполнить команду в гостевой системе E2B",
   "plugins.machine.e2b.actions.put-file": "Записать файл в гостевую систему E2B",
+  "plugins.machine.e2b.fields.size": "Размер",
   "plugin.machineE2b.name": "Машины E2B",
   "plugin.machineE2b.description": "Песочницы Linux"
 }

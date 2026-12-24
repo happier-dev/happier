@@ -1129,7 +1129,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             v: 1 as const, name: 'Private armed preset copy',
             ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
-                { name: 'prepared', templateId: 'base', buildId: 'build-1' }),
+                { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
             hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
         };
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {

@@ -18,7 +18,7 @@ export function withPreparedImage(launch: Parameters<typeof createManagedMachine
     const { provider, schemaVersion, choices } = launch;
     return { launch, preparation: { enabled: true }, prepared: { status: 'ready' as const, operationId: 'preparation', cliBinaryPath: '/opt/happier/cli-dev/current/happier',
         binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity: 'image', credentialConfigurations: [] }),
-        artifact: { contributionRef: provider, schemaVersion, value: { ...artifact, launch: choices } } } };
+        artifact: { contributionRef: provider, schemaVersion, value: { launch: choices, ...artifact } } } };
 }
 
 /** The first thing asked of any new computer: its system and home folder. */

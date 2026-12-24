@@ -535,7 +535,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                         ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                             schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300,
                                 ...(scenario === 'pool-enabled-without-lease' ? { size: 'small' } : {}) } },
-                            { name: 'prepared', templateId: 'base', buildId: 'build-1' }),
+                            { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
                     } }, recipients: [],
                 } });
             expect(saved.statusCode, saved.body).toBe(200);
@@ -661,11 +661,15 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 acquireRequests++;
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
                 const create = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
-                expect(create.templateID).toBe('base');
+                // The kept image, or the copy of E2B's base in the preset's size; never the base itself, which Happier does not fit in.
+                expect(['kept-image', 'base-copy']).toContain(create.templateID);
                 createdForSeconds = create.timeout;
                 if (scenario === 'provider-refused') return new Response(null, { status: 403 });
                 return Response.json({ sandboxID: 'sandbox-1' });
             }
+            if (location.pathname === '/templates/aliases/happier-base-2cpu-4gb') return Response.json({ templateID: 'base-copy', public: false });
+            if (location.pathname === '/templates/base-copy') return Response.json({ templateID: 'base-copy', buildID: 'copy-build', public: false,
+                names: ['team/happier-base-2cpu-4gb'], builds: [{ buildID: 'copy-build', status: 'ready' }] });
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
                 if (init?.method === 'DELETE') {
                     if (refuseDelete) return new Response(null, { status: 503 });

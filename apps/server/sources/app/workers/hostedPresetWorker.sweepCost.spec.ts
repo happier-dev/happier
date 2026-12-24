@@ -329,7 +329,7 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
             if (idleForMs !== undefined) {
                 const since = new Date(Date.now() - idleForMs);
                 await db.managedMachine.update({ where: { id: seeded.managedId }, data: { createdAt: since } });
-                await db.machine.update({ where: { id: seeded.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
+                await db.machine.update({ where: { id: seeded.enrolledMachineId! }, data: { active: true, lastActiveAt: new Date(),
                     managedActivityKind: 'idle', managedActivityIdleSince: since } });
             }
             worker = startHostedPresetWorker({ redisEnabled: false, fetch: fetchSpy, onError: error => { errors.push(error); } });

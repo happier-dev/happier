@@ -1,11 +1,11 @@
-import { isMachineProvisionerCreateRefusal, buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isMachineProvisionerCreateRefusal, readMachineProvisionerCredentialRefusal, buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { HOSTED_COMPUTE_SIZES, createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
-import { E2bLaunchSchema, reference, type E2bLaunch, type E2bTemplateSize } from './schemas.js';
+import { E2B_BASE_TEMPLATE, E2bLaunchSchema, reference, sized, type E2bLaunch } from './schemas.js';
 import { createE2bBuildContext } from './buildContext.js';
 
 const closed = { policy: 'closed' } as const;
@@ -27,7 +27,7 @@ type InspectResult = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const templateFields = { templateID: text, buildID: defineProtocolString(), names: defineProtocolArray(text), public: boolean };
 const templateSchema = defineProtocolObject(templateFields, open);
-const detailSchema = defineProtocolObject({ ...templateFields, builds: defineProtocolArray(defineProtocolObject({ buildID: text }, open)) }, open);
+const detailSchema = defineProtocolObject({ ...templateFields, builds: defineProtocolArray(defineProtocolObject({ buildID: text, status: text.optional() }, open)) }, open);
 const reservationSchema = defineProtocolObject({ templateID: text, buildID: text, names: defineProtocolArray(text), public: boolean }, open);
 const aliasSchema = defineProtocolObject({ templateID: text, public: boolean }, open);
 const statusSchema = defineProtocolObject({ templateID: text, buildID: text, status: text }, open);
@@ -38,9 +38,6 @@ const uploadSchema = defineProtocolObject({ present: boolean, url: text.optional
   headers: defineProtocolObject({}, { policy: 'additive-open/preserve', additionalProperties: defineProtocolString() }).optional() }, open);
 const sizedTemplatesSchema = defineProtocolArray(defineProtocolObject({ templateID: text, names: defineProtocolArray(text).optional(),
   cpuCount: defineProtocolNumber({ integer: true, minimum: 1 }), memoryMB: defineProtocolNumber({ integer: true, minimum: 1 }) }, open));
-// A sandbox inherits its template's size, so the template is built at the chosen
-// tier (default small) and the prepared launch records it.
-const sized = (launch: E2bLaunch): E2bLaunch & { size: E2bTemplateSize } => ({ ...launch, size: launch.size ?? 'small' });
 const named = (names: readonly string[], name: string) => names.some(value => value === name || value.split('/').length === 2 && value.split('/')[1] === name);
 class PreparationError extends E2bNativeError {
   constructor(code: string, readonly status?: number, readonly nativeCause?: MachineProvisionerNativeCauseV1) { super({ code }); }
@@ -100,15 +97,20 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
     if (parsed.data.public) throw new PreparationError('e2b_template_identity_mismatch');
     return { ...operation, templateId: parsed.data.templateID };
   }
-  async function read(operation: Operation) {
+  async function readTemplate(operation: Operation) {
     const resolved = await resolve(operation);
     if (!resolved) return null;
     const response = await http('/templates/' + encodeURIComponent(resolved.templateId!));
     if (response.status === 404) return null;
     const parsed = detailSchema.safeParse(await json(response));
     if (!parsed.success) throw new PreparationError('e2b_template_invalid_response');
-    const template = parsed.data;
-    owned(template, resolved);
+    owned(parsed.data, resolved);
+    return { template: parsed.data, resolved };
+  }
+  async function read(operation: Operation) {
+    const found = await readTemplate(operation);
+    if (!found) return null;
+    const { template, resolved } = found;
     const buildId = resolved.buildId ?? (template.builds.length === 1 ? template.builds[0]!.buildID : undefined);
     if (!buildId || !template.builds.some(build => build.buildID === buildId)) throw new PreparationError('e2b_template_identity_mismatch');
     return { template, operation: { ...resolved, buildId } };
@@ -163,6 +165,57 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
       return result.kind === 'refused' ? { kind: 'unknown', code: result.code, nativeOperationRef: reference(operation) } : result;
     }
   }
+  function reserve(name: string, launch: ReturnType<typeof sized>) {
+    const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[launch.size];
+    return http('/v3/templates', 'POST', { name, cpuCount: cpuCores, memoryMB: memoryGb * 1024 });
+  }
+  async function reserved(operation: Operation, response: Response): Promise<Operation> {
+    const parsed = reservationSchema.safeParse(await json(response));
+    if (!parsed.success) throw new PreparationError('e2b_template_invalid_response');
+    owned(parsed.data, operation);
+    return { ...operation, templateId: parsed.data.templateID, buildId: parsed.data.buildID };
+  }
+  async function start(operation: Operation, content: { steps?: readonly unknown[] }) {
+    const started = await http('/v2/templates/' + encodeURIComponent(operation.templateId!) + '/builds/' + encodeURIComponent(operation.buildId!), 'POST',
+      { fromTemplate: operation.launch.templateId, ...content });
+    if (!started.ok) throw new PreparationError('e2b_http_' + started.status, started.status);
+  }
+  /**
+   * The template a start uses. E2B gives a sandbox the size of its template, so its base is copied once per size,
+   * unchanged and under a fixed name; every later start, on any device or Home, finds that copy. Nothing is
+   * allocated for the computer yet, so every failure here is a definite refusal and the next start tries again.
+   */
+  async function resolveLaunchTemplate(input: E2bLaunch, wait: () => Promise<void>): Promise<
+    { kind: 'ready'; templateId: string } | { kind: 'rejected'; code: string; nativeCause?: MachineProvisionerNativeCauseV1 }> {
+    if (input.templateId !== E2B_BASE_TEMPLATE) return { kind: 'ready', templateId: input.templateId };
+    const launch = sized(input);
+    const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[launch.size];
+    const copy: Operation = { name: `happier-base-${cpuCores}cpu-${memoryGb}gb`, launch };
+    let own: Operation | undefined;
+    try {
+      for (;;) {
+        const template = (await readTemplate(copy))?.template;
+        if (template?.builds.some(build => build.status === 'ready')) return { kind: 'ready', templateId: template.templateID };
+        // A build that another start began serves this one too.
+        if (!template?.builds.some(build => build.status === 'building')) {
+          if (own) {
+            const ended = await inspect({ nativeOperation: own });
+            if (ended.kind !== 'pending' && ended.kind !== 'ready') return { kind: 'rejected', code: ended.kind === 'absent' ? 'e2b_template_build_failed' : ended.code };
+          } else {
+            own = await reserved(copy, await reserve(copy.name, launch));
+            await start(own, {});
+          }
+        }
+        await wait();
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      return projectE2bNativeFailure(error, () => ({ kind: 'rejected' as const,
+        code: error instanceof PreparationError ? readMachineProvisionerCredentialRefusal(error.status ?? 0) ?? error.code
+          : error instanceof Error && error.message === 'credential_unavailable' ? error.message : 'provider_unavailable',
+        ...(error instanceof PreparationError && error.nativeCause ? { nativeCause: error.nativeCause } : {}) }));
+    }
+  }
   async function build(input: { operationId: string; input: BuildInput }): Promise<BuildResult> {
     const definition = E2bPreparationInputSchema.parse(input.input);
     const launch = sized(definition.launch.choices);
@@ -170,13 +223,9 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
     let mayOwn = false;
     try {
       // Reservation itself can allocate even if its response is lost.
-      const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[launch.size];
-      const response = await http('/v3/templates', 'POST', { name: operation.name, cpuCount: cpuCores, memoryMB: memoryGb * 1024 });
+      const response = await reserve(operation.name, launch);
       mayOwn = true;
-      const parsed = reservationSchema.safeParse(await json(response));
-      if (!parsed.success) throw new PreparationError('e2b_template_invalid_response');
-      owned(parsed.data, operation);
-      operation = { ...operation, templateId: parsed.data.templateID, buildId: parsed.data.buildID };
+      operation = await reserved(operation, response);
       const directory = '/tmp/happier-preparation-' + encodeURIComponent(input.operationId);
       const stageDirectory = directory + '/payload';
       const runScript = (name: string) => 'exec sh -e ' + quote(directory + '/' + name);
@@ -199,14 +248,10 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
         if (!target.data.url || URL.parse(target.data.url)?.protocol !== 'https:') throw new PreparationError('e2b_template_invalid_response');
         await upload(target.data.url, target.data.headers, context.bytes);
       }
-      const started = await http('/v2/templates/' + encodeURIComponent(operation.templateId!) + '/builds/' + encodeURIComponent(operation.buildId!), 'POST', {
-        fromTemplate: operation.launch.templateId,
-        steps: [
-          { type: 'COPY', args: ['.', directory + '/', 'root', ''], filesHash: context.hash },
-          { type: 'RUN', args: ['sh -e ' + quote(directory + '/prepare.sh'), 'root'] },
-        ],
-      });
-      if (!started.ok) throw new PreparationError('e2b_http_' + started.status, started.status);
+      await start(operation, { steps: [
+        { type: 'COPY', args: ['.', directory + '/', 'root', ''], filesHash: context.hash },
+        { type: 'RUN', args: ['sh -e ' + quote(directory + '/prepare.sh'), 'root'] },
+      ] });
       return { kind: 'pending', nativeOperationRef: reference(operation) };
     } catch (error) {
       // A lost reservation is recoverable by name even before IDs were received.
@@ -229,7 +274,7 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
       return await read(operation) === null ? { kind: 'confirmed' } : { kind: 'pending', nativeOperationRef: reference(operation) };
     } catch (error) { return failure(error, operation, 'e2b_template_delete_unconfirmed'); }
   }
-  return { build, inspect, destroy };
+  return { build, inspect, destroy, resolveLaunchTemplate };
 }
 
 /** The team template's built size, read with the pool key; a sandbox inherits its template's size. */

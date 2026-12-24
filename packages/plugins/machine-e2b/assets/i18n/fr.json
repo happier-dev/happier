@@ -13,6 +13,7 @@
   "plugins.machine.e2b.actions.prepare-destroy": "Supprimer un modèle préconfiguré E2B",
   "plugins.machine.e2b.actions.exec": "Exécuter une commande dans l’instance invitée E2B",
   "plugins.machine.e2b.actions.put-file": "Écrire un fichier dans l’instance invitée E2B",
+  "plugins.machine.e2b.fields.size": "Taille",
   "plugin.machineE2b.name": "Machines E2B",
   "plugin.machineE2b.description": "Bacs à sable Linux"
 }

@@ -6,14 +6,14 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import {   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
   MachineProvisionerPowerResultV1Schema, MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema, MachineProvisionerRenewResultV1Schema,
-  observeMachineProvisionerNativeRead, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
+  HOSTED_COMPUTE_SIZES, observeMachineProvisionerNativeRead, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, connectedAccountPortableRuntime } from './account.js';
 import { E2B_API_ORIGIN } from './api.js';
 import { nativeFetch } from './machine/credentials.js';
 import { createE2bNativeClient } from './machine/nativeClient.js';
 import { createE2bPreparationClient, E2B_PREPARATION_HOME, E2bPreparationInputSchema, E2bPreparedArtifactSchema, E2bPreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
-import { BILLING, RETENTION, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
+import { BILLING, E2B_BASE_TEMPLATE, RETENTION, sized, type E2bTemplateSize, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
@@ -22,6 +22,7 @@ const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent'
 const confirmation = { title: 'Manage this E2B sandbox?', body: 'E2B bills running compute. Pause preserves memory and disk; delete permanently removes both.' };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.services.http, context.signal);
+const sizeTitle = (size: E2bTemplateSize) => `${HOSTED_COMPUTE_SIZES[size].cpuCores} vCPU · ${HOSTED_COMPUTE_SIZES[size].memoryGb} GB`;
 const errorCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'e2b_unavailable';
 
 export const MACHINE_PROVISIONER = {
@@ -95,11 +96,20 @@ export const PLUGIN = definePlugin({
         catch (error) { return projectE2bNativeFailure(error, () => ({ available: false, code: errorCode(error), status: 'E2B unavailable' })); } } },
     options: { ...defaults, title: { key: 'plugins.machine.e2b.actions.options', fallback: 'E2B sandbox options' }, dangerLevel: 'safe', inputSchema: E2bOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
-        { path: 'templateId', title: 'Template ID or alias', widget: 'text', required: true, defaultValue: 'base' },
+        { path: 'templateId', title: 'Template ID or alias', widget: 'text', required: true, defaultValue: E2B_BASE_TEMPLATE },
+        // Another template already has the size it was built with.
+        { path: 'size', title: { key: 'plugins.machine.e2b.fields.size', fallback: 'Size' }, widget: 'select', required: true, defaultValue: 'small',
+          visibleWhen: { op: 'eq', path: 'templateId', value: E2B_BASE_TEMPLATE },
+          options: (Object.keys(HOSTED_COMPUTE_SIZES) as E2bTemplateSize[]).map(size => ({ value: size, label: sizeTitle(size) })) },
       ] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
-        const launch = E2bLaunchSchema.parse({ templateId: input.templateId ?? 'base' });
-        return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION }, dimensions: { size: [], location: [], network: [], duration: [],
+        const templateId = input.templateId ?? E2B_BASE_TEMPLATE;
+        const launch = templateId === E2B_BASE_TEMPLATE ? sized({ templateId, ...(input.size ? { size: input.size } : {}) }) : { templateId };
+        const size = 'size' in launch ? { id: launch.size, title: sizeTitle(launch.size), cpuCores: HOSTED_COMPUTE_SIZES[launch.size].cpuCores,
+          memoryBytes: HOSTED_COMPUTE_SIZES[launch.size].memoryGb * 1024 ** 3 } : undefined;
+        return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION, ...(size ? { nativeFacts: { size } } : {}) }, dimensions: {
+          // Echoes the form's own choice. A saved launch without a size has nothing a row could match, so the base alone carries it.
+          size: size && input.size ? [{ id: size.id, title: size.title, assignments: [{ path: 'size', value: size.id }], nativeFacts: { size } }] : [], location: [], network: [], duration: [],
           image: [{ id: launch.templateId, title: launch.templateId, assignments: [{ path: 'templateId', value: launch.templateId }], guestPlatform: 'linux' as const, nativeFacts: {
             preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: E2B_PREPARATION_HOME },
             image: { id: launch.templateId, title: launch.templateId },
@@ -108,7 +118,8 @@ export const PLUGIN = definePlugin({
       } },
     acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
-        return runtime(context).acquire(input.launch, input.managedId); } },
+        const template = await preparationRuntime(context).resolveLaunchTemplate(input.launch, () => context.services.machineProvisioners.waitForNativeObservation());
+        return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId) : template; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.e2b.actions.reconcile', fallback: 'Recover E2B sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation
         : { kind: 'acquire', managedId: input.correlation.managedId, launch: input.correlation.launch }); } },
