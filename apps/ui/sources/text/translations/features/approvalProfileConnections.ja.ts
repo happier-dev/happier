@@ -1,7 +1,7 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "使用先",
-    usedByDescription: "ルールを変更すると、Happier がそれぞれを更新します。",
+    usedByDescription: "ルールを変更すると、Happier がそれぞれを更新します。セッションは、このデバイスに読み込まれているものだけが表示されます。",
     assistant: "アシスタント",
     apiToken: "API トークン",
     updating: "更新中",
@@ -23,7 +23,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     profileShared: "プロファイルは編集用に共有されました",
     updatingConnections: "このプロファイルを使う接続を更新中",
     allUpdated: "保存しました。更新した接続: {count}",
-    usedByNone: "このプロファイルを使う API トークンやアシスタントはありません。",
+    usedByNone: "このプロファイルを使う API トークン、アシスタント、このデバイスに読み込まれたセッションはありません。",
     nothing: "何も実行できません",
     sharedProfileTitle: "このプロファイルは編集用に共有されました",
     sharedProfileBody: "プロファイルを選ぶまで、次のものは何も実行できません: {names}。",

@@ -1,7 +1,7 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "使用方",
-    usedByDescription: "更改其规则时，Happier 会更新其中每一个。",
+    usedByDescription: "更改其规则时，Happier 会更新其中每一个。会话只列出此设备上已加载的。",
     assistant: "助手",
     apiToken: "API 令牌",
     updating: "正在更新",
@@ -23,7 +23,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     profileShared: "配置已共享给他人编辑",
     updatingConnections: "正在更新使用此配置的连接",
     allUpdated: "已保存。已更新的连接：{count}",
-    usedByNone: "没有 API 令牌或助手使用此配置。",
+    usedByNone: "没有 API 令牌、助手或此设备上已加载的会话使用此配置。",
     nothing: "无法运行任何内容",
     sharedProfileTitle: "此配置已共享给他人编辑",
     sharedProfileBody: "在你为它们选择配置之前，以下各项无法运行任何内容：{names}。",

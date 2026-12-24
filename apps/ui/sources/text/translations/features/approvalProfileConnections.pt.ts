@@ -1,7 +1,7 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "Usado por",
-    usedByDescription: "Quando você muda as regras dele, o Happier atualiza cada um.",
+    usedByDescription: "Quando você muda as regras dele, o Happier atualiza cada um. Das suas sessões, aparecem só as carregadas neste dispositivo.",
     assistant: "Assistente",
     apiToken: "Token de API",
     updating: "Atualizando",
@@ -23,7 +23,7 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     profileShared: "Perfil compartilhado para edição",
     updatingConnections: "Atualizando as conexões que usam este perfil",
     allUpdated: "Salvo. Conexões atualizadas: {count}",
-    usedByNone: "Nenhum token de API ou assistente usa este perfil.",
+    usedByNone: "Nenhum token de API, assistente ou sessão carregada neste dispositivo usa este perfil.",
     nothing: "Não pode executar nada",
     sharedProfileTitle: "Este perfil foi compartilhado para edição",
     sharedProfileBody: "Não podem executar nada até você escolher um perfil para eles: {names}.",
