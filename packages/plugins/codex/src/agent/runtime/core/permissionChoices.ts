@@ -12,8 +12,11 @@ export function buildCodexPermissionChoices(
   /** What a Session answer would cover. Without it none is offered: Happier could not recognise a repeat. */
   sessionExtent?: readonly string[],
 ): NativePermissionChoicesV1 {
-  const available = Array.isArray(availableDecisions)
+  const offered: readonly unknown[] = Array.isArray(availableDecisions)
     ? availableDecisions : ['accept', 'acceptForSession', 'decline', 'cancel'];
+  // Codex takes `decline` for every command, but lists only `cancel`, which ends the turn.
+  const available = offered.includes('cancel') && !offered.includes('decline')
+    ? offered.flatMap((value) => value === 'cancel' ? ['decline', value] : [value]) : offered;
   const choices: NativePermissionChoicesV1['choices'][number][] = [];
   for (const [index, value] of available.entries()) {
     if (value === 'accept') choices.push({ id: value, label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } });

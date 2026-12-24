@@ -125,15 +125,16 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       }
     });
 
-    scenario('runs a tool the person allows and refuses one the person denies', async ({ vendor, refusalEndsTurn }, conversation) => {
+    scenario('runs a tool the person allows and refuses one the person denies', async ({ vendor }, conversation) => {
       const allowed = vendor.askForTool(TOOL);
       await conversation.answer('approved');
       expect(await allowed).toBe('allowed');
       const denied = vendor.askForTool(TOOL);
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
-      if (!refusalEndsTurn) await vendor.finishTurn();
-      expect(await conversation.outcome()).toEqual(refusalEndsTurn ? { ...COMPLETED, status: 'cancelled' } : COMPLETED);
+      // Refusing one tool leaves the turn to the vendor.
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
     scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool = TOOL }, conversation, notApplicable) => {

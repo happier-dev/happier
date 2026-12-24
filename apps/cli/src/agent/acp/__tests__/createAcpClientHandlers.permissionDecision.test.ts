@@ -199,14 +199,17 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
     expect(cancel).toHaveBeenCalledWith(capacityError);
   });
 
-  it('starts cancellation before publishing a denied permission response', async () => {
+  it.each([
+    ['abort', ['cancel', 'response']],
+    ['denied', ['response', 'terminalize']],
+  ] as const)('cancels the turn first for a stop and only closes the call for a rejection (%s)', async (decision, expected) => {
     const order: string[] = [];
     const handlerContext = createHandlerContext();
     const client = createAcpClientHandlers({
       onSessionUpdate: () => undefined,
       transport: new DefaultTransport('test'),
       emit: () => undefined,
-      permissionHandler: { handleToolCall: async () => ({ decision: 'denied' as const }) },
+      permissionHandler: { handleToolCall: async () => ({ decision }) },
       createHandlerContext: () => handlerContext,
       getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
       getActiveSessionId: () => 'session-1',
@@ -224,7 +227,7 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
       options: [{ optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
     } as never);
 
-    expect(order).toEqual(['cancel', 'response']);
+    expect(order).toEqual(expected);
   });
 
   it('denies permission requests when no permission handler is wired', async () => {

@@ -96,12 +96,13 @@ describe('OpenCode native tool approval bridge', () => {
     },
   );
 
-  it('does not invent provider-facing messages absent from the strict result contract', () => {
-    expect(readOpenCodeApprovalReplyMessage({
-      requestId: 'approval-1',
-      kind: 'approval',
-      status: 'unavailable',
-    })).toBeNull();
+  it('gives a denial a message, so OpenCode answers the call and goes on, and a Stop none, so it ends the turn', () => {
+    const read = (result: Readonly<{ status: 'declined' | 'userCancelled' | 'unavailable'; reasonCode?: string }>) =>
+      readOpenCodeApprovalReplyMessage({ requestId: 'approval-1', kind: 'approval', ...result });
+    expect(read({ status: 'declined' })).toEqual(expect.stringMatching(/\S/u));
+    expect(read({ status: 'declined', reasonCode: 'policy_denied' })).toBe('policy_denied');
+    expect(read({ status: 'userCancelled' })).toBeNull();
+    expect(read({ status: 'unavailable' })).toBeNull();
   });
 });
 /**

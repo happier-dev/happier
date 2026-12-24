@@ -111,10 +111,33 @@ function createUi(overrides?: Partial<PluginInteractions>): PluginInteractions {
 }
 
 describe('Codex app-server canonical interaction bridge', () => {
-  it('preserves an offered cancellation-only native command response', async () => {
+  const ALLOW_RULE = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'fetch'] } };
+  const ALLOW_HOST = { applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action: 'allow' } } };
+  // The lists Codex 0.180.0 builds itself, and the missing list of versions before 0.130.0.
+  it.each([
+    ['a command', ['accept', 'cancel'], ['accept', 'decline', 'cancel']],
+    ['a command with a rule', ['accept', ALLOW_RULE, 'cancel'], ['accept', 'execpolicy:1', 'decline', 'cancel']],
+    ['network access', ['accept', 'acceptForSession', ALLOW_HOST, 'cancel'], ['accept', 'decline', 'cancel']],
+    ['a list that names both', ['accept', 'decline', 'cancel'], ['accept', 'decline', 'cancel']],
+    ['an older Codex without a list', undefined, ['accept', 'decline', 'cancel']],
+  ])('offers Deny beside Stop for %s and answers with a plain refusal', async (_name, availableDecisions, offered) => {
+    const fixture = createFixture();
+    const requestApproval = vi.fn<PluginInteractions['requestApproval']>(async request => ({
+      requestId: 'denied', kind: 'approval', status: 'declined',
+      nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId: 'decline' },
+    }));
+    registerCodexAppServerInteractionHandlers({ client: fixture.client,
+      ui: createUi({ requestApproval }), getThreadId: () => 'thread-1' });
+    await expect(fixture.invoke('item/commandExecution/requestApproval', {
+      threadId: 'thread-1', itemId: 'denied', ...(availableDecisions ? { availableDecisions } : {}),
+    })).resolves.toEqual({ decision: 'decline' });
+    expect(requestApproval.mock.calls[0]?.[0].nativeChoices?.choices.map(choice => choice.id)).toEqual(offered);
+  });
+
+  it('answers a Stop with the cancellation Codex offered', async () => {
     const fixture = createFixture();
     const requestApproval: PluginInteractions['requestApproval'] = async request => {
-      expect(request.nativeChoices?.choices.map(choice => choice.id)).toEqual(['cancel']);
+      expect(request.nativeChoices?.choices.map(choice => choice.id)).toEqual(['decline', 'cancel']);
       return { requestId: 'stop-only', kind: 'approval', status: 'userCancelled', nativeChoice: {
         requirementId: request.nativeChoices!.requirementId, choiceId: 'cancel',
       } };

@@ -664,7 +664,7 @@ hdev session actions execute <session-id-or-prefix-or-tag> session.permission.re
   --input-json '{"requestId":"<request-id>","decision":"allow"}' --json
 ```
 
-Use `deny` to reject the request. Use `abort` to press the question's own Stop, which
+Use `deny` to refuse this one tool call; most agents then go on without it. Use `abort` to press the question's own Stop, which
 also ends the turn. Some agents offer no Stop: the answer is then refused, and
 `session.turn.cancel` ends the turn instead. Inbox Action approvals use
 `approval.request.decide` as shown above.

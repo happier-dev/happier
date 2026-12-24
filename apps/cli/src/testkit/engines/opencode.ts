@@ -230,7 +230,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   } };
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, storage, connectedAccounts, managedServices: { supervise } },
-    model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', refusalEndsTurn: true, vendor: {
+    model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
       async finishTurn() {

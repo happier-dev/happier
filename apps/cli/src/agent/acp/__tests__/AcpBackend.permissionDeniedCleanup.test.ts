@@ -182,7 +182,7 @@ describe('AcpBackend permission deny cleanup', () => {
     });
   });
 
-  it('aborts the in-flight prompt when permission is denied', async () => {
+  it('closes a denied call its Agent never reports again, so the turn can end', async () => {
     await withTempDir('happier-acp-perm-deny-', async (dir) => {
       const scriptPath = writeFakePermissionAgentScript({ dir });
       let backendForCleanup: AcpBackend | undefined;
@@ -217,7 +217,7 @@ describe('AcpBackend permission deny cleanup', () => {
 
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'please run bash with permission');
-        const completion = backend.waitForResponseComplete(250);
+        const completion = backend.waitForResponseComplete(10_000);
         let completionState: 'pending' | 'resolved' | 'rejected' = 'pending';
         void completion.then(
           () => { completionState = 'resolved'; },
@@ -228,7 +228,7 @@ describe('AcpBackend permission deny cleanup', () => {
         expect(completionState).toBe('pending');
         resolvePermissionDecision();
 
-        await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(completion).resolves.toBeUndefined();
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

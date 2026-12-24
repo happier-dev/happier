@@ -63,6 +63,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
               const reply = JSON.parse(String(payload)) as { id?: unknown; result?: { decision?: unknown } };
               if (reply.id !== id) return;
               socket.off('message', listen);
+              // `decline` leaves the turn running; `cancel` interrupts it.
+              if (reply.result?.decision === 'cancel') endTurn({ status: 'interrupted' });
               resolve(reply.result?.decision === 'acceptForSession' ? 'allowed from now on' : reply.result?.decision === 'accept' ? 'allowed' : 'refused');
             };
             socket.on('message', listen);
@@ -73,7 +75,8 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
               socket.send(JSON.stringify({ id, method: 'item/fileChange/requestApproval', params: { threadId, turnId, itemId } }));
             } else socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: { threadId, turnId,
               itemId: `command-${calls}`, command: input.command, cwd: directory,
-              availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } }));
+              // What Codex 0.180.0 lists for a command; it takes `decline` all the same.
+              availableDecisions: ['accept', 'cancel'] } }));
           });
         },
         refuseStart(reason) { refusal = reason; },

@@ -71,8 +71,6 @@ export type SimulatedEngine = Readonly<{
   effortOption: string;
   /** The tool a person can allow for longer than once, where it matters which; null when the Agent offers none. */
   grantableTool?: VendorTool | null;
-  /** Refusing one tool stops the whole turn instead of letting the vendor answer it. */
-  refusalEndsTurn?: true;
   vendor: SimulatedVendor;
 }>;
 

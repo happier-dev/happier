@@ -36,7 +36,6 @@ type AcpWire = Readonly<{
   effortOption?: string;
   models?: 'metadata' | 'suffix';
   journal?: 'gemini' | 'kimi';
-  continueAfterDenial?: true;
   steering?: 'injected' | 'kiro' | 'fx' | 'prompt';
   emptyReplyFails?: true;
   /** Takes the first message without any sign of it. */
@@ -276,7 +275,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         ...(agentId === 'gemini' ? { launchSecret: { name: 'GEMINI_API_KEY', value: 'gemini-fixture-key' } } : {}),
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
         readLiveRelayClients: () => sockets.size,
-        model: 'chosen-model', effort: 'low', effortOption, ...(!wire.continueAfterDenial ? { refusalEndsTurn: true } : {}), vendor: {
+        model: 'chosen-model', effort: 'low', effortOption, vendor: {
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           async say(text) {
             if (wire.journal === 'kimi') {
@@ -326,7 +325,7 @@ export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { 
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime);
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
-export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { continueAfterDenial: true, authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
+export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime);
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi' });
 export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', quietStart: true });

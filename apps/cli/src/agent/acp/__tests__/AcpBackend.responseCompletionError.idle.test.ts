@@ -223,7 +223,7 @@ describe('AcpBackend response completion error preservation', () => {
     });
   }, 20_000);
 
-  it('prefers a fatal stderr completion error over an earlier permission-denied cancellation', async () => {
+  it('prefers a fatal stderr completion error over an earlier permission Stop', async () => {
     await withTempDir('happier-acp-stderr-fatal-perm-first-', async (dir) => {
       const scriptPath = writeFakeAcpAgentScriptPermissionFirst({ dir });
       let backendForCleanup: AcpBackend | undefined;
@@ -242,7 +242,7 @@ describe('AcpBackend response completion error preservation', () => {
           }),
           permissionHandler: {
             async handleToolCall() {
-              return { decision: 'denied' as const };
+              return { decision: 'abort' as const };
             },
           },
         });

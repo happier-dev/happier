@@ -75,7 +75,10 @@ function backgroundPermissionAgent(dir: string): string {
   });
 }
 
-function permissionAgent(dir: string, requestSessionId: string, successorPermission = false): string {
+const ALLOW = { optionId: 'allow', kind: 'allow_once', name: 'Allow' };
+const REJECT = { optionId: 'reject', kind: 'reject_once', name: 'Reject' };
+
+function permissionAgent(dir: string, requestSessionId: string, successorPermission = false, options = [ALLOW, REJECT]): string {
   // The subprocess is the genuine ACP transport boundary; the backend and permission pipeline remain real.
   return writeAcpTestAgentScript({
     dir,
@@ -108,7 +111,7 @@ function permissionAgent(dir: string, requestSessionId: string, successorPermiss
             if (promptCount === 1) send({ jsonrpc: '2.0', id: 'permission-first', method: 'session/request_permission', params: {
               sessionId: ${JSON.stringify(requestSessionId)},
               toolCall: { toolCallId: 'first-tool', kind: 'execute', rawInput: { command: 'pwd' } },
-              options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'reject', kind: 'reject_once', name: 'Reject' }]
+              options: ${JSON.stringify(options)}
             }});
           } else if (message.method === 'session/cancel') {
             appendFileSync(join(${JSON.stringify(dir)}, 'cancels.jsonl'), JSON.stringify({ sessionId: message.params.sessionId, promptCount }) + '\\n');
@@ -294,24 +297,50 @@ describe('ACP permission cancellation ownership', () => {
   });
 
   it.each([
-    ['owned-session', true],
-    ['foreign-session', false],
-  ] as const)('only cancels an active prompt owned by the requesting session (%s)', async (requestSessionId, ownsPrompt) => {
-    await withTempDir('happier-acp-permission-owner-', async (dir) => {
+    ['a rejection the Agent offers', 'owned-session', [ALLOW, REJECT], 'reject', 'reject'],
+    ['a rejection the host makes itself', 'owned-session', [ALLOW, REJECT], 'denied', 'reject'],
+    ['a rejection the Agent offers no answer for', 'owned-session', [ALLOW], 'denied', 'cancelled'],
+    ['a request for another session', 'foreign-session', [ALLOW, REJECT], 'reject', 'cancelled'],
+  ] as const)('leaves the turn to the Agent after %s', async (_name, requestSessionId, options, decision, sent) => {
+    await withTempDir('happier-acp-permission-reject-', async (dir) => {
+      const messages: Array<{ type: string; callId?: string }> = [];
       const backend = new AcpBackend({
         agentName: 'test', cwd: dir, command: process.execPath,
-        args: [permissionAgent(dir, requestSessionId)],
-        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => answer('reject', context) },
+        args: [permissionAgent(dir, requestSessionId, false, [...options])],
+        permissionHandler: { handleToolCall: async (_id, _name, _input, context) => decision === 'denied'
+          ? { decision } : answer(decision, context) },
+        transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
+      });
+      backend.onMessage((message) => messages.push(message));
+      try {
+        const started = await backend.startSession();
+        await backend.sendPrompt(started.sessionId, 'permission');
+        await expect(backend.waitForResponseComplete()).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
+        expect(await readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain(sent);
+        expect(await cancellations(dir)).toEqual([]);
+        // The Agent never reported the refused call again; its row is closed all the same.
+        expect(messages.filter(({ type, callId }) => type === 'tool-result' && callId === 'first-tool'))
+          .toHaveLength(requestSessionId === 'owned-session' ? 1 : 0);
+      } finally {
+        await backend.dispose();
+      }
+    });
+  });
+
+  it('ends the turn when the person stops instead of rejecting', async () => {
+    await withTempDir('happier-acp-permission-stop-', async (dir) => {
+      const backend = new AcpBackend({
+        agentName: 'test', cwd: dir, command: process.execPath,
+        args: [permissionAgent(dir, 'owned-session')],
+        permissionHandler: { handleToolCall: async () => ({ decision: 'abort' }) },
         transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 50 }),
       });
       try {
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'permission');
-        const completion = backend.waitForResponseComplete();
-        if (ownsPrompt) await expect(completion).rejects.toMatchObject({ name: 'AbortError' });
-        else await expect(completion).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
-        await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain(ownsPrompt ? 'reject' : 'cancelled');
-        expect(await cancellations(dir)).toEqual(ownsPrompt ? [{ sessionId: 'owned-session', promptCount: 1 }] : []);
+        await expect(backend.waitForResponseComplete()).rejects.toMatchObject({ name: 'AbortError' });
+        await expect.poll(() => cancellations(dir)).toEqual([{ sessionId: 'owned-session', promptCount: 1 }]);
+        await expect.poll(() => readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('cancelled');
       } finally {
         await backend.dispose();
       }
@@ -416,9 +445,9 @@ describe('ACP permission cancellation ownership', () => {
         await backend.cancel(started.sessionId);
         await firstAborted;
         await backend.sendPrompt(started.sessionId, 'successor');
-        const successorAborted = expect(backend.waitForResponseComplete()).rejects.toMatchObject({ name: 'AbortError' });
+        const successor = backend.waitForResponseComplete();
         approve();
-        await successorAborted;
+        await expect(successor).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
         await expect.poll(() => readFile(join(dir, 'second-permission.jsonl'), 'utf8')).toContain('reject');
         expect(await readFile(join(dir, 'permission.jsonl'), 'utf8')).toContain('cancelled');
         expect(requests).toBe(2);

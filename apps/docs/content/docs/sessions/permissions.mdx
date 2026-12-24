@@ -78,6 +78,18 @@ Open **Settings → Permissions** (under **Sessions & behavior**) to manage your
 
 When Happier shows a permission prompt, some agents offer scoped "don't ask again" choices—such as **don't ask again for this tool** or **don't ask again for this command**. These update the current session's allowlist only (not a permanent global policy), with command-scoped approvals narrower than tool-scoped ones. If the runtime does not support allowlist updates, Happier falls back to normal prompting.
 
+### Deny and Stop
+
+In 0.3 development builds:
+
+- **Deny** (or the agent's own word for it, such as **Reject**) refuses only that tool call. Most agents then go on without it. A call that **Read-only** refuses is treated the same way.
+- **Stop** ends the turn. If a request has no **Stop**, use Stop in the composer.
+
+Some agents end their turn themselves after a refusal. Known examples:
+
+- **Kilo** does so unless its own setting to continue after a refusal is on.
+- **OpenCode 1** does so if other requests of the same conversation are waiting: it refuses those too.
+
 ### Decline and redirect from the composer
 
 In 0.3 development, you can draft guidance before declining a pending request. Use the composer’s redirect action to decline the selected request and deliver your guidance. Review the scope label when more than one request is pending. If an attachment prevents redirect, use **Decline only** to answer the request and keep your draft. If the request is declined and delivery fails, use **Send** to retry the guidance from the retained draft.

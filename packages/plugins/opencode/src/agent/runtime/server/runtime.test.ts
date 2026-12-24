@@ -3272,7 +3272,9 @@ describe('createOpenCodeServerRuntime', () => {
       if (!respond) throw new Error('Authenticated permission response unavailable');
       expect(await respond({ id, nativeChoice: { requirementId: 'native-permission/opaque', choiceId } })).toBeUndefined();
       await pending;
-      expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'native-permission/opaque', reply });
+      expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'native-permission/opaque', reply,
+        // Only a Deny carries a message: OpenCode then goes on. A Stop has none and ends the turn.
+        ...(choiceId === 'deny' ? { message: expect.any(String) } : {}) });
     } finally {
       lifetime.abort();
       await handler.abortPendingRequestsAndFlush('test cleanup');
@@ -3354,7 +3356,7 @@ describe('createOpenCodeServerRuntime', () => {
     if (subject?.kind !== 'tool') throw new Error('Expected one tool approval');
     expect(subject.input).toEqual({ command, description: 'Check and clean' });
     expect(formatPermissionRequestSummary({ toolName: subject.name, toolInput: subject.input })).toBe(`Run: ${command}`);
-    expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'per_shell', reply: 'reject' });
+    expect(client.permissionReply).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ses-1', requestId: 'per_shell', reply: 'reject', message: expect.any(String) });
 
     // The same call's directory access is a different permission: it keeps the directories it asks for.
     const directory = normalizeOpenCodeV2Event('permission.asked', { id: 'per_dir', sessionID: 'ses-1', action: 'external_directory',
@@ -3412,6 +3414,7 @@ describe('createOpenCodeServerRuntime', () => {
       sessionId: 'ses-1',
       requestId: 'per_123',
       reply: 'reject',
+      message: expect.any(String),
     });
   });
 
@@ -5043,6 +5046,7 @@ describe('createOpenCodeServerRuntime', () => {
       sessionId: 'ses-1',
       requestId: 'per_denied',
       reply: 'reject',
+      message: expect.any(String),
     });
     expect(runtimeEvents).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -5154,6 +5158,7 @@ describe('createOpenCodeServerRuntime', () => {
       sessionId: 'ses-1',
       requestId: 'per_denied_no_history',
       reply: 'reject',
+      message: expect.any(String),
     });
     expect(runtimeEvents.filter((event) =>
       event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete',

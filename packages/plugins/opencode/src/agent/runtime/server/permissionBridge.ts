@@ -203,8 +203,9 @@ export function mapOpenCodeApprovalResultToReply(
   return result.status === 'approved' ? 'once' : 'reject';
 }
 
+/** OpenCode hands a refusal with a message to the model and goes on; one without a message ends its turn. */
 export function readOpenCodeApprovalReplyMessage(
   result: InteractionTransientApprovalResultV1,
 ): string | null {
-  return result.status === 'declined' ? result.reasonCode ?? null : null;
+  return result.status === 'declined' ? result.reasonCode ?? 'This request was refused.' : null;
 }

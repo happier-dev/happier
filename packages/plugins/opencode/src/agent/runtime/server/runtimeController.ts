@@ -1727,7 +1727,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (!rememberPermissionRequest(ask.requestId)) return;
 
     let reply: OpenCodeServerPermissionReply = 'reject';
-    let decisionStoppedTurn = false;
+    // OpenCode 1 also refuses the other calls that wait in the same conversation, and then ends the turn itself.
+    let decisionMayEndTurn = false;
     let message: string | null = null;
     const requestKey = buildPermissionRequestKey(ask.requestId);
     const requestTurnId = state.activeTurnId;
@@ -1779,7 +1780,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           },
         );
         reply = mapOpenCodeApprovalResultToReply(decision);
-        decisionStoppedTurn = decision.status === 'declined' || decision.status === 'userCancelled';
+        decisionMayEndTurn = decision.status === 'declined' || decision.status === 'userCancelled';
         message = readOpenCodeApprovalReplyMessage(decision);
       } catch (error) {
         if (permissionDecisionSignal?.isAborted() || !permissionRequestIsStillCurrent()) return;
@@ -1797,7 +1798,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           ...(message ? { message } : {}),
         });
         if (requestIsTurnScoped && await prepareCurrentPermissionReply()) {
-          if (decisionStoppedTurn) currentTurnPermissionRejected = true;
+          if (decisionMayEndTurn) currentTurnPermissionRejected = true;
           restartCurrentTurnAssistantHistoryGrace();
         }
       } catch (error) {

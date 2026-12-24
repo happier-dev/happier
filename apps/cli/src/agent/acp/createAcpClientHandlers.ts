@@ -339,7 +339,9 @@ export function createAcpClientHandlers(params: Readonly<{
 
           const optionId = result.nativeChoice?.requirementId === nativeChoices.requirementId
             ? nativeOptionIdByChoiceId.get(result.nativeChoice.choiceId)
-            : undefined;
+            : result.decision === 'denied' && !planReview
+              ? request.options.find((option) => option.kind === 'reject_once')?.optionId
+              : undefined;
           if (planReview) {
             // Revise and Reject and Exit are provider answers. The provider owns the follow-on turn.
             const selected = result.decision !== 'abort' && optionId !== undefined;
@@ -357,7 +359,8 @@ export function createAcpClientHandlers(params: Readonly<{
             params.lastSelectedPermissionOptionIdByToolCallId.delete(toolCallId);
           }
 
-          if (result.decision === 'denied' || result.decision === 'abort') {
+          // A rejection answers this one tool; whether the turn goes on is the Agent's own rule. Only Stop ends it here.
+          if (result.decision === 'abort') {
             await cancelOwnedPrompt();
             return { outcome };
           }

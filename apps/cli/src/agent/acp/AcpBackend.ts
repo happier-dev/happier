@@ -3802,10 +3802,6 @@ export class AcpBackend implements CatalogAcpBackend {
    * Call this after sendPrompt to wait for Gemini to finish responding
    */
   private clearTrackedToolCall(toolCallId: string, reason: string): void {
-    if (this.waitingForResponse && reason.startsWith('permission')) {
-      this.failPendingResponseWait(makeAbortError('Cancelled by user'));
-      return;
-    }
     const wasActive = this.toolCalls.readCall(toolCallId) !== null;
     this.toolCalls.terminalizeCall(toolCallId, 'cancelled');
     if (wasActive) {

@@ -126,6 +126,14 @@ effective decision or grant payload. The permission response owner resolves the
 stored offer, refuses missing or stale native answers, and applies the native
 decision before reporting success. Application failure leaves the occurrence pending.
 
+In 0.3 development, `denied` refuses one tool call and leaves the turn to the
+Agent; only `abort` ends the turn. This also holds for refusals by policy, such as
+Read only. ACP sends the Agent's offered `reject_once` option, or `cancelled` when
+it offers none, and cancels the prompt only for `abort`. OpenCode ends its turn on
+a refusal without a message, so its plugin always sends one with a denial and none
+with a Stop. OpenCode 1 also refuses the conversation's other waiting requests and
+then ends the turn itself.
+
 In 0.3 development, the host can include a fixed policy code in a declined
 native approval result. Claude includes it in the denial message and OpenCode
 sends it as the native rejection message. The transient result carries the
