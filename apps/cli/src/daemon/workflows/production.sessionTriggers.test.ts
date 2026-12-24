@@ -3,7 +3,7 @@ import { AxiosError, type AxiosResponse } from 'axios';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitHeldWorkflowRunEncryptionV1, type HeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
@@ -908,7 +908,9 @@ describe('scoped workflow claim admission', () => {
         });
         const outcome = await execute({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, acceptedEnvelope });
         await expect.soft(lstat(join(controller, '.dev'))).rejects.toMatchObject({ code: 'ENOENT' });
-        const worktree = join('.dev', 'worktree', 'workflow-guest');
+        const created = (await readdir(join(guest, '.dev', 'worktree'))).filter(name => name.startsWith('workflow-guest-'));
+        expect(created, JSON.stringify(outcome)).toHaveLength(1);
+        const worktree = join('.dev', 'worktree', created[0]!);
         await expect(readFile(join(guest, worktree, 'tracked.txt'), 'utf8'), JSON.stringify(outcome)).resolves.toBe('guest');
         expect(await git(join(guest, worktree), ['rev-parse', 'HEAD'])).toBe(guestHead);
       } finally {

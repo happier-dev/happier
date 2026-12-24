@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type {
   WorkflowAuthoredProducerRef,
@@ -74,8 +75,10 @@ function sameWorkspace(left: WorkflowConversationWorkspace, right: WorkflowConve
     && getPathRemainderWithinBase(left.directory, right.directory) === '';
 }
 
-function creationDisplayName(runId: string, logicalInvocationRecordId: string, slot?: 'frame_project'): string {
-  return `workflow-${runId}-${logicalInvocationRecordId}${slot === 'frame_project' ? '-project' : ''}`;
+/** One worktree for each step of each Run, also under a chosen name: Git gives an existing name its old worktree back. */
+function creationDisplayName(runId: string, logicalInvocationRecordId: string, slot?: 'frame_project', chosenName?: string): string {
+  const own = `workflow-${runId}-${logicalInvocationRecordId}${slot === 'frame_project' ? '-project' : ''}`;
+  return chosenName === undefined ? own : `${chosenName}-${createHash('sha256').update(own).digest('hex').slice(0, 8)}`;
 }
 
 async function canonicalizeExistingPath(path: string): Promise<string> {
@@ -550,7 +553,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
-    creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef, displayName: selection.displayName ?? creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot), branchMode: 'new' };
+    creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef, displayName: creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot, selection.displayName), branchMode: 'new' };
     await input.deps.persistCreationIntent?.(creationIntent);
   }
   if (expectedHeadSha && creationIntent.baseRef !== expectedHeadSha) {

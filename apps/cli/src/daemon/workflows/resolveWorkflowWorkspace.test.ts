@@ -198,21 +198,32 @@ describe('resolveWorkflowWorkspace', () => {
       .toEqual({ ok: false, code: 'workspace_conflict' });
   });
 
-  it('preserves a predecessor worktree name and named base ref through the real SCM boundary', async () => {
+  it('keeps the chosen name and base ref, and gives every Run its own worktree that a Retry finds again', async () => {
     const fixture = await createTemporaryGitProject();
     try {
       const git = createGitWorkflowWorkspaceTestDependencies();
+      const request = {
+        selection: { kind: 'new_worktree' as const, source: { kind: 'workflow' as const }, displayName: 'daily-check', baseRef: 'main' },
+        defaultSelection: { kind: 'project_checkout' as const },
+        projectWorkspace: { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root },
+        logicalInvocationRecordId: 'prompt',
+      };
       let intent: WorkflowWorkspaceCreationIntent | undefined;
       const result = await resolveWorkflowWorkspace({
-        selection: { kind: 'new_worktree', source: { kind: 'workflow' }, displayName: 'daily-check', baseRef: 'main' },
-        defaultSelection: { kind: 'project_checkout' },
-        projectWorkspace: { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root },
-        runId: 'retained-automation', logicalInvocationRecordId: 'prompt',
-        deps: { ...git, persistCreationIntent: async value => { intent = value; } },
+        ...request, runId: 'monday', deps: { ...git, persistCreationIntent: async value => { intent = value; } },
       });
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error(result.code);
-      expect(intent).toMatchObject({ displayName: 'daily-check', baseRef: 'main' });
+      const unsaved = join(result.workspace.checkoutRootPath, 'monday.txt');
+      await writeFile(unsaved, 'not committed');
+      const tuesday = await resolveWorkflowWorkspace({ ...request, runId: 'tuesday', deps: git });
+      if (!tuesday.ok) throw new Error(tuesday.code);
+      expect(tuesday.workspace.checkoutRootPath).not.toBe(result.workspace.checkoutRootPath);
+      await expect(readFile(join(tuesday.workspace.checkoutRootPath, 'monday.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      const retry = await resolveWorkflowWorkspace({ ...request, runId: 'monday', recorded: { creationIntent: intent! }, deps: git });
+      expect(retry).toMatchObject({ ok: true, workspace: { checkoutRootPath: result.workspace.checkoutRootPath } });
+      expect(await readFile(unsaved, 'utf8')).toBe('not committed');
+      expect(intent).toMatchObject({ displayName: expect.stringMatching(/^daily-check-[a-z0-9]+$/u), baseRef: 'main' });
       expect((await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: result.workspace.checkoutRootPath })).stdout.trim())
         .toBe(fixture.revision);
       expect((await execFileAsync('git', ['status', '--short', '--', 'README.md', 'untracked.txt', 'packages/app/index.ts'], { cwd: fixture.root })).stdout)

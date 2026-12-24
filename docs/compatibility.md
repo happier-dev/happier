@@ -11549,7 +11549,8 @@ Launch Profile secret references or synced Session draft fields. Agent-start
 environment policy still applies. For a fresh Session, a requested checkout name
 and base ref use the existing `new_worktree` selection and SCM creation-intent
 owner; omitted values keep the incumbent generated name and committed-revision
-behavior. An existing-Session predecessor checkout draft was a no-op and keeps
+behavior. The checkout name gets a short ending of its own for each Run, so two
+Runs never share a worktree; 0.2 ignored the checkout choice in Automations. An existing-Session predecessor checkout draft was a no-op and keeps
 that Session's actual directory instead of creating a worktree. Separate display
 text stays distinct from the Agent prompt, and unchanged prompts retain their
 exact original bytes.
