@@ -147,6 +147,7 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
   function countFileReads(): Readonly<{
     total: number;
     keyOpens: number;
+    keyLooks: number;
     stateOpens: number;
     markerReads: number;
   }> {
@@ -158,15 +159,18 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
       if (target === keyPath) keyOpens += 1;
       else if (target.includes('state-') && target.endsWith('.sealed')) stateOpens += 1;
     }
+    // This process opened the key while preparing the Runs; asking for it again only looks at the unchanged file.
+    // A pass looks twice, and once more for each working Run it answers from memory; ended Runs add no look.
+    const keyLooks = filesystemBoundary.lstatSpy.mock.calls.filter(([path]) => String(path) === keyPath).length;
     const markerReads = filesystemBoundary.readFileSpy.mock.calls.length;
-    return { total: keyOpens + stateOpens + markerReads, keyOpens, stateOpens, markerReads };
+    return { total: keyOpens + stateOpens + markerReads, keyOpens, keyLooks, stateOpens, markerReads };
   }
 
   for (const scale of [
     { label: 'N=10', expiredEphemeralCount: 5, retainedResumableCount: 3, activeRunningCount: 1, receiptProtectedCount: 1 },
     { label: 'N=40', expiredEphemeralCount: 20, retainedResumableCount: 15, activeRunningCount: 3, receiptProtectedCount: 2 },
   ]) {
-    it(`gcExecutionRunMarkers (${scale.label}): shares 1 readdir and 1 key read, removes O(N^2) receipt scans, coalesces live-work notification, preserves expiry callbacks, and stays quiet at steady state`, async () => {
+    it(`gcExecutionRunMarkers (${scale.label}): shares 1 readdir and opens no key again, removes O(N^2) receipt scans, coalesces live-work notification, preserves expiry callbacks, and stays quiet at steady state`, async () => {
       const { expiredEphemeralCount, retainedResumableCount, activeRunningCount, receiptProtectedCount } = scale;
       const totalCount = expiredEphemeralCount + retainedResumableCount + activeRunningCount + receiptProtectedCount;
 
@@ -289,12 +293,13 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
 
         // Matched real-N cost contracts (invariant across N=10 and N=40):
         expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
-        expect(reads.keyOpens).toBe(1);
+        expect(reads.keyOpens).toBe(0);
+        expect(reads.keyLooks).toBeLessThanOrEqual(2 + activeRunningCount);
         expect(reads.stateOpens).toBeLessThanOrEqual(totalCount + activeRunningCount + expiredEphemeralCount);
         expect(largeArraySomeCalls).toBe(0);
         expect(liveWorkNotifications).toBe(1);
 
-        // Steady-state control (no expired runs remaining): 1 readdir, 1 key read, 0 expiry/live-work churn.
+        // Steady-state control (no expired runs remaining): 1 readdir, no key opened, 0 expiry/live-work churn.
         clearFsSpies();
         liveWorkNotifications = 0;
         expiredRunIds.length = 0;
@@ -309,7 +314,8 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
         expect(expiredRunIds).toEqual([]);
         expect(liveWorkNotifications).toBe(0);
         expect(filesystemBoundary.readdirSpy).toHaveBeenCalledTimes(1);
-        expect(steadyReads.keyOpens).toBe(1);
+        expect(steadyReads.keyOpens).toBe(0);
+        expect(steadyReads.keyLooks).toBeLessThanOrEqual(2 + activeRunningCount);
       } finally {
         someSpy.mockRestore();
         unsubscribeExpiry();
@@ -318,7 +324,7 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
     });
   }
 
-  it('reconciles N settled runs with 1 shared key read, settles dead running runs, and preserves Runtime per-Run onReconciled callbacks', async () => {
+  it('reconciles N settled runs without opening the key again, settles dead running runs, and preserves Runtime per-Run onReconciled callbacks', async () => {
     const settledCount = 40;
     for (let i = 0; i < settledCount; i += 1) {
       await executionRunRegistry.retainExecutionRunState(buildRunState({
@@ -333,7 +339,7 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
       finishedAtMs: undefined,
     }));
 
-    // 1. Without onReconciled: single-pass settled reads + 1 shared key read + settles dead running run.
+    // 1. Without onReconciled: single-pass settled reads + no key opened + settles dead running run.
     clearFsSpies();
     const reconciled = await executionRunRegistry.reconcileRetainedExecutionRunRecords({
       nowMs: 10_000,
@@ -345,11 +351,12 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
     expect(deadSettled?.state.error?.code).toBe('execution_run_host_lost');
 
     const readsWithoutCallback = countFileReads();
-    expect(readsWithoutCallback.keyOpens).toBe(1);
+    expect(readsWithoutCallback.keyOpens).toBe(0);
+    expect(readsWithoutCallback.keyLooks).toBeLessThanOrEqual(3);
     expect(readsWithoutCallback.stateOpens).toBeLessThanOrEqual(settledCount + 2);
 
     // 2. With onReconciled (Runtime 8206219fe29 recovery path): every retained record still installs
-    // under per-Run serialization while sharing 1 key read across the batch.
+    // under per-Run serialization while sharing the opened key across the batch.
     const installedRunIds: string[] = [];
     clearFsSpies();
     const recovered = await executionRunRegistry.reconcileRetainedExecutionRunRecords({
@@ -359,6 +366,8 @@ describe('executionRunRegistry GC & batch reconcile cost contracts', () => {
     });
     expect(recovered).toHaveLength(settledCount + 1);
     expect(installedRunIds).toHaveLength(settledCount + 1);
-    expect(countFileReads().keyOpens).toBe(1);
+    const readsWithCallback = countFileReads();
+    expect(readsWithCallback.keyOpens).toBe(0);
+    expect(readsWithCallback.keyLooks).toBeLessThanOrEqual(2);
   });
 });

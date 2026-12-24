@@ -475,7 +475,7 @@ describe('ApiSessionClient socket write readiness', () => {
         sessionMetadata: { mcpSelectionV1: { v: 1, managedServersEnabled: true,
           forceIncludeServerIds: ['missing-value'], forceExcludeServerIds: [] } },
         includeHappierMcpServer: false,
-        readExecutionSource: async () => ({ kind: 'local_user' }),
+        readExecutionSource: async () => ({ kind: 'local_user' as const }),
       })).rejects.toBeInstanceOf(SessionMutationJournalAdmissionBlockedError);
       expect(transcriptRequests).toBe(0);
       await expect(readFile(queuePath, 'utf8')).rejects.toBeDefined();
@@ -1223,7 +1223,7 @@ describe('ApiSessionClient socket write readiness', () => {
           open: async () => { throw new Error('Native Goal control must not open ACP'); },
           openExecutionRunConversationV1: async () => { throw new Error('Native Goal control must not open ACP'); },
         } },
-        services: { ...createUnavailablePluginServices(), exec, logger: { debug() {}, info() {}, warn() {}, error() {} } }, session: {
+        services: { ...createUnavailablePluginServices(), exec, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } }, session: {
         id: session.id, cwd: directory, activity: 'inactive' as const, providerSessionId: 'fresh-thread', connectedAccounts: [], launchEnvironment,
       } };
       await expect(initialControls.goals.set({ objective: 'Retained B', status: 'paused' }, {

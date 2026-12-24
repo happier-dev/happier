@@ -18,8 +18,15 @@ import { createRequesterSessionControlRuntimeFixture } from '../testkit/requeste
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
+import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { logger } from '@/ui/logger';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 
@@ -56,6 +63,13 @@ it.each([
             recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 0 } };
         if (url.includes('/v2/sessions')) return { status: 200, data: { sessions: [], hasNext: false } };
+        // The requester keeps no Connected Account defaults.
+        if (url.endsWith('/v1/account/entity-rows/connected-accounts/purposes')) return { status: 200,
+            data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+                content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } }) };
+        if (url.endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {
+            ...createAvailableSessionSpawnMachineSnapshot('machine'),
+            access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
         throw new Error(`Unexpected Home read: ${new URL(url).pathname}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
@@ -64,6 +78,33 @@ it.each([
         if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
         throw new Error(`Unexpected Home write: ${new URL(url).pathname}`);
     });
+    // The requester keeps no Automations on Actions; an automation's start is refused while that answer is missing.
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+        const path = new URL(String(url)).pathname;
+        if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+        if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+        throw new Error(`Unexpected Home request: ${path}`);
+    });
+    // The Home socket is routed back to the real folder receiver on this Machine.
+    const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+    registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager });
+    // What is installed on this Machine is its own fact, answered at the transport boundary.
+    const invokeNative = async (request: Parameters<typeof machineRpc.callExactMachineRpc>[0]) => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+        }
+        if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+            return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: {
+                installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+                signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+                install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+        }
+        return await rpcHandlerManager.invokeLocal(request.method, request.prepareRequest ? request.prepareRequest() : request.request,
+            { signal: request.signal });
+    };
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeNative);
+    vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
     let received: AdmittedRequesterSessionBootstrap | undefined;
     let physicalLaunches = 0;
     const lifecycle = createSpawnNewSessionLifecycleActionHandler({ serverId: homeId, spawnSession: async options => {
@@ -72,7 +113,8 @@ it.each([
         expect(await received?.isCurrent()).toBe(true);
         return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Physical child intentionally unavailable' };
     } });
-    const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle });
+    const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) });
     const fixture = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: join(directory, 'daemon'),
         activeServerDir: join(directory, 'daemon', 'servers', homeId), serverId: homeId, serverHttpBaseUrl: endpoint,
         machineId: 'machine', custodianAccountId: 'alice', credentials: { token: custodianToken, encryption: null },
@@ -142,6 +184,8 @@ it.each([
             }
             return;
         }
+        const { prepareRequesterAccountContext } = ingress;
+        const startedAs: unknown[] = [];
         const invoke = (surface?: 'ui') => executeExternalAction({ actionId: 'session.spawn_new', envelope,
             ...(surface ? { surface } : {}),
             principal,
@@ -149,7 +193,14 @@ it.each([
             currentInstallationId: installation.installationId, executionAuthorization: boxed,
             externalActionMachineRequestPrivateKey: decodeBase64(installation.privateKey, 'base64url'),
             verifyExecutionAuthorization: async () => admissionCurrent,
-            prepareRequesterAccountContext: ingress.prepareRequesterAccountContext,
+            prepareRequesterAccountContext: async (...args) => {
+                const prepared = await prepareRequesterAccountContext(...args);
+                const executor = prepared?.executor;
+                return prepared && executor ? { ...prepared, executor: { ...executor, execute: (actionId, actionInput, context) => {
+                    startedAs.push({ surface: context?.surface, authority: context?.authority });
+                    return executor.execute(actionId, actionInput, context);
+                } } } : prepared;
+            },
             resolveTarget: ingress.resolveTarget, resolveEncryption: ingress.resolveEncryption, executor: ingress.executor,
         });
         const outcome = await invoke();
@@ -162,9 +213,13 @@ it.each([
         expect(received?.savedSecretOperationContext.machineAdmission).toEqual({ actorAccountId: 'bob', custodianAccountId: 'alice' });
         expect(await received?.isCurrent()).toBe(false);
         if (authenticationKind === 'terminal') {
+            // Owner decision 2026-11-07 N1: a terminal sign-in that names the UI starts as the CLI it is.
+            startedAs.length = 0;
             const explicitUi = await invoke('ui');
             expect(explicitUi).toMatchObject({ kind: 'response', response: { execution: { ok: false } } });
-            expect(physicalLaunches).toBe(1);
+            expect(startedAs).toEqual([{ surface: 'cli', authority: 'account_automation' }]);
+            expect(received?.credentials.token).toBe(requesterToken);
+            expect(received?.savedSecretOperationContext.machineAdmission).toEqual({ actorAccountId: 'bob', custodianAccountId: 'alice' });
         }
         admissionCurrent = false;
         expect(await received?.isCurrent()).toBe(false);

@@ -88,11 +88,13 @@ describe('executeManagedMachinePolicyAction', () => {
         stored = next;
         return { ok: true as const };
       },
-      approvalsWaitForDecision: (args: Parameters<typeof coordinator.waitForDecision>[0]) =>
-        coordinator.waitForDecision({
+      approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => ({
+        ...await coordinator.waitForDecision({
           ...args,
           readRequest: async () => stored ?? null,
         }),
+        request: stored!,
+      }),
       approvalsResolveBlockingDecision: (args: Parameters<typeof coordinator.resolveBlockingDecision>[0]) =>
         coordinator.resolveBlockingDecision(args),
     };
@@ -235,11 +237,13 @@ describe('executeManagedMachinePolicyAction', () => {
         stored = next;
         return { ok: true as const };
       },
-      approvalsWaitForDecision: (args: Parameters<typeof coordinator.waitForDecision>[0]) =>
-        coordinator.waitForDecision({
+      approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => ({
+        ...await coordinator.waitForDecision({
           ...args,
           readRequest: async () => stored ?? null,
         }),
+        request: stored!,
+      }),
       approvalsResolveBlockingDecision: (args: Parameters<typeof coordinator.resolveBlockingDecision>[0]) =>
         coordinator.resolveBlockingDecision(args),
     };
