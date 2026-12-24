@@ -11,7 +11,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { logger } from '@/ui/logger';
 import { deploymentNoticeRollbackChoice, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
-import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { readDeploymentNoticeMachineLabels, readDeploymentNoticeSubject } from './deploymentNoticeLabels';
 import { readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
 import { createCommittedServiceHealthDelivery } from '@/notifications/activity/committedServiceHealthDelivery';
@@ -78,7 +78,7 @@ export async function publishDeploymentComparisonNoticeForHost(
             subject: { kind: 'environment', environmentId: environment.id }, checkId } },
         page: { kind: 'host', page: 'environment', targetLinkId: environment.runtimeTargetLinkId, deploymentId,
             environment: { serverId: host.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id } },
-        title: `${detail.content?.name ?? environment.id}: ${label} ${recovered ? 'recovered' : 'regressed after a deployment'}`,
+        title: `${await readDeploymentNoticeSubject(host, detail, signal)}: ${label} ${recovered ? 'recovered' : 'regressed after a deployment'}`,
         body: `${recovered ? 'The check after the latest deployment found no regression.'
             : 'The check after the latest deployment found a regression.'}${change}`,
         recovered, protection: environment.protection, controllerMachineId: environment.controllerMachineId, signal,
@@ -123,7 +123,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
                     environmentId: subject.environmentId } };
             protection = detail.environment.protection;
             controllerMachineId = detail.environment.controllerMachineId;
-            name = detail.content.name;
+            name = await readDeploymentNoticeSubject(host, detail, input.signal);
         } else {
             const service = await host.readService(subject, input.signal);
             if (!service || service.serviceId !== subject.serviceId || service.unavailableReason) return unavailable();
@@ -496,8 +496,9 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     if (!currentHealth()) return;
                     if (openKeys && !openKeys.has(serviceHealthSubjectKey(aggregateSubject))) return;
                 }
-                const [alertDelivery, labels] = await Promise.all([
+                const [alertDelivery, labels, subjectName] = await Promise.all([
                     readAlertDelivery(), readMachineLabels(aggregate.members.map(member => member.machineId), signal),
+                    readDeploymentNoticeSubject(input, fresh, signal),
                 ]);
                 const rows = readRows();
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
@@ -507,7 +508,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const outage = aggregate.n > 1 && aggregate.down > 0 ? `${aggregate.down} of ${aggregate.n} servers down`
                     : !serviceNames.length ? 'needs attention'
                         : `${serviceNames.join(', ')} ${affectedRows.every(row => row.health?.reason === 'stopped') ? 'stopped' : 'needs attention'}`;
-                let title = `${fresh.content?.name ?? 'Environment'}: ${recovered ? 'services recovered' : outage}`;
+                let title = `${subjectName}: ${recovered ? 'services recovered' : outage}`;
                 if (aggregate.edgeUnreachable) {
                     const edge = aggregate.members.find(member => member.roles.includes('edge'));
                     const edgeLabel = edge && labels.get(edge.machineId);
@@ -581,10 +582,11 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     if (!isObservationCurrent()) return;
                     if (openKeys && !openKeys.has(serviceHealthSubjectKey(subject))) return;
                 }
-                const [alertDelivery, labels, recovery] = await Promise.all([
+                const [alertDelivery, labels, recovery, subjectName] = await Promise.all([
                     readDelivery(),
                     readMachineLabels([subject.machineId], signal),
                     !recovered ? recoveryChoices(fresh, [row]) : Promise.resolve({}),
+                    readDeploymentNoticeSubject(input, fresh, signal),
                 ]);
                 if (!isObservationCurrent()) return;
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
@@ -593,7 +595,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                         machine: { serverId: input.serverId, machineId: subject.machineId },
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: subject.environmentId } },
-                    title: `${subject.composeService} ${recovered ? 'recovered' : 'needs attention'}`,
+                    title: `${subjectName}: ${subject.composeService} ${recovered ? 'recovered' : 'needs attention'}`,
                     type: !recovered && fresh.environment.protection === 'production' ? 'blocked' : 'update',
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
                     ...recovery,

@@ -13,7 +13,7 @@ import { projectDeploymentReceiptHistoryEntryV1, type DeploymentBackupRunInputV1
 import { projectSavedHealthAlertSelection } from './healthChecks/readSavedHealthCheckSource';
 import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRecoveryChoices,
   deploymentNoticeRollbackChoice, isOlderThanReceipt, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
-import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { readDeploymentNoticeMachineLabels, readDeploymentNoticeSubject } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -71,12 +71,13 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     try {
       const source = { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
         environmentId: environment.environment.id, check: degradedWriters ? 'writer_restart' as const : input.check } };
+      const subjectName = await readDeploymentNoticeSubject(host, environment, signal);
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
         accountId, source,
         page: { kind: 'host', page: 'environment', targetLinkId: input.targetLinkId,
           environment: { serverId: host.serverId, projectSourceId: environment.environment.projectSourceId,
             environmentId: environment.environment.id } },
-        title: `${environment.content?.name ?? environment.environment.id}: backup ${input.check} ${recovered ? 'recovered'
+        title: `${subjectName}: backup ${input.check} ${recovered ? 'recovered'
           : degradedWriters ? 'completed with writer restart failure'
           : input.missedSchedule ? 'missed'
           : input.outcome === 'outcome_unknown' ? 'outcome unknown' : 'failed'}`,
@@ -153,13 +154,14 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       const rollbackHistory = receipt.deployment.state === 'failed' && !needsMigrationRecoveryChoice
         ? createDeploymentNoticeRollbackHistoryStop(environment, receipt, link.activeDeploymentId)
         : null;
-      const [history, labels] = await Promise.all([
+      const [history, labels, subjectName] = await Promise.all([
         rollbackHistory?.needsHistory ? readDeploymentNoticeHistory(host.readBuildHistory?.({
           environmentId: environment.environment.id, targetLinkId: link.id, environment, context,
           skip: rollbackHistory.skip, stopAfter: rollbackHistory.stopAfter, settledBatchSize: 2,
         }), rollbackHistory.stopAfterDetail) : [],
         readDeploymentNoticeMachineLabels({ credentials: host.credentials, token: host.credentials.token,
           serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds: receipt.content.machineResults.map(row => row.machineId), signal }),
+        readDeploymentNoticeSubject(host, environment, signal),
       ]);
       const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;
@@ -182,7 +184,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         ...(needsMigrationRecoveryChoice ? {
           recoveryChoices: ({ artifactId }) => deploymentNoticeMigrationRecoveryChoices(environment, link, receipt, artifactId),
         } : rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
-        title: `${environment.content.name}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
+        title: `${subjectName}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
           ? 'deployment outcome unknown' : 'deployment failed'}`,
         type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',
         healthPhase: recovered ? 'recovered' : 'open', resolved: false,

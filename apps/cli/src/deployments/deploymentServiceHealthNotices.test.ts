@@ -8,7 +8,7 @@ import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/d
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { readDeploymentNoticeMachineLabels } from '@/deployments/deploymentNoticeLabels';
+import { readDeploymentNoticeMachineLabels, readDeploymentNoticeSubject } from '@/deployments/deploymentNoticeLabels';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { createManagedServicesOwner, type ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
@@ -181,6 +181,14 @@ function createHttpHarness(accountId: string, readChanges?: (after: number) => r
         return { status: 404, data: {} };
     });
 
+    const project = { name: 'Field Guide' };
+    const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+        const sourceId = /^\/v1\/projects\/sources\/([^/]+)$/u.exec(new URL(String(config.url)).pathname)?.[1];
+        if (!sourceId) return { status: 404, data: {} };
+        return { status: 200, data: { ok: true, canManage: true, source: { id: sourceId, revision: 1, name: project.name,
+            owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId } } };
+    });
+
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
         const path = new URL(url).pathname;
         if (path === '/v1/machines/read-batch') {
@@ -228,7 +236,7 @@ function createHttpHarness(accountId: string, readChanges?: (after: number) => r
     });
 
     const readStoredHeaders = () => [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
-    return { stored, counts, readStoredHeaders, restore: () => { get.mockRestore(); post.mockRestore(); } };
+    return { stored, counts, project, readStoredHeaders, restore: () => { get.mockRestore(); post.mockRestore(); request.mockRestore(); } };
 }
 
 afterEach(() => {
@@ -424,7 +432,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'open',
                 resolved: false,
-                title: 'app needs attention',
+                title: `Field Guide ${environment.content!.name}: app needs attention`,
             });
 
             // Transition down -> up recovers the alert.
@@ -434,7 +442,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'recovered',
                 resolved: false,
-                title: 'app recovered',
+                title: `Field Guide ${environment.content!.name}: app recovered`,
             });
 
             const writesAfterRecovery = http.counts.artifactWrites;
@@ -478,7 +486,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             // Open an alert for svc-1 only.
             harness.setHealth(harness.handles[0]!, 'down');
             await attachment.settled();
-            expect(http.readStoredHeaders()[0]).toMatchObject({ healthPhase: 'open', title: 'svc-1 needs attention' });
+            expect(http.readStoredHeaders()[0]).toMatchObject({ healthPhase: 'open', title: `Field Guide ${environment.content!.name}: svc-1 needs attention` });
 
             // Simulate daemon crash/restart while svc-1 recovers.
             attachment.dispose();
@@ -499,7 +507,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'recovered',
                 resolved: false,
-                title: 'svc-1 recovered',
+                title: `Field Guide ${environment.content!.name}: svc-1 recovered`,
             });
             expect(http.counts.artifactWrites, 'only the 1 open alert is updated to recovered').toBe(1);
             expect(http.counts.machineLabelReads, 'only the 1 open alert reads machine labels').toBe(1);
@@ -542,7 +550,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             health.adopt(database('down', down, 2));
             await attachment.settled();
             expect(phases()).toEqual(['open']);
-            expect(http.readStoredHeaders()[0]).toMatchObject({ title: `${environment.content!.name}: db ${down === 'stopped' ? 'stopped' : 'needs attention'}` });
+            expect(http.readStoredHeaders()[0]).toMatchObject({ title: `Field Guide ${environment.content!.name}: db ${down === 'stopped' ? 'stopped' : 'needs attention'}` });
 
             harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
             health.adopt(database('unknown', 'running_unverified', 3));
@@ -586,7 +594,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             health.adopt({ environment: environment.environment, targetLink, observations: observations('down', 2) });
             await attachment.settled();
             expect(http.readStoredHeaders()).toEqual([expect.objectContaining({
-                healthPhase: 'open', title: `${environment.content!.name}: 1 of 2 servers down — Edge Gateway West down: app unreachable`,
+                healthPhase: 'open', title: `Field Guide ${environment.content!.name}: 1 of 2 servers down — Edge Gateway West down: app unreachable`,
             })]);
             const [opened] = http.stored.keys();
             health.adopt({ environment: environment.environment, targetLink, observations: observations('up', 3) });
@@ -676,7 +684,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
                 },
                 healthPhase: 'open',
                 resolved: false,
-                title: 'worker needs attention',
+                title: `Field Guide ${environment.content!.name}: worker needs attention`,
             });
 
             // Restart recovers the notice.
@@ -685,7 +693,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'recovered',
                 resolved: false,
-                title: 'worker recovered',
+                title: `Field Guide ${environment.content!.name}: worker recovered`,
             });
         } finally {
             attachment.dispose();
@@ -726,7 +734,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.stored.size, 'profile serverId must not silently drop admission against homeServerIdentityId').toBe(1);
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'open',
-                title: 'worker needs attention',
+                title: `Field Guide ${environment.content!.name}: worker needs attention`,
             });
         } finally {
             attachment.dispose();
@@ -836,7 +844,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             await attachment.settled();
             expect(receiptStreamCalls, 'outage reuses the single admitted receipt stream').toBe(1);
             expect(totalReceiptsConsumed, 'outage drains remaining receipts once without re-reading the first').toBe(allReceipts.length);
-            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ title: `${environment.content!.name}: web needs attention` })]);
+            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ title: `Field Guide ${environment.content!.name}: web needs attention` })]);
         } finally {
             attachment.dispose();
             http.restore();
@@ -905,6 +913,22 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.artifact404Gets).toBe(0);
         } finally {
             attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('names the app and its Environment once, and still names the Environment when the app cannot be read', async () => {
+        const http = createHttpHarness(accountId);
+        const environment = createDeploymentEnvironmentDetailV1();
+        const read = () => readDeploymentNoticeSubject({ credentials: { token, encryption: null }, serverId: environment.environment.serverId,
+            serverHttpBaseUrl }, environment, new AbortController().signal);
+        try {
+            expect(await read()).toBe(`Field Guide ${environment.content!.name}`);
+            http.project.name = environment.content!.name.toUpperCase();
+            expect(await read()).toBe(environment.content!.name);
+            vi.spyOn(axios, 'request').mockRejectedValue(new Error('Home unreachable'));
+            expect(await read()).toBe(environment.content!.name);
+        } finally {
             http.restore();
         }
     });

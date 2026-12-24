@@ -15,6 +15,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCommittedServiceHealthDelivery } from '@/notifications/activity/committedServiceHealthDelivery';
 import { logger } from '@/ui/logger';
+import { readDeploymentNoticeSubject } from './deploymentNoticeLabels';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 
 export type PlatformFailureNoticeHost = Readonly<{
@@ -80,12 +81,13 @@ export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
                 context: { signal: input.signal } });
             const content = receipt.content;
             const provider = content.platform?.observation;
+            const subjectName = await readDeploymentNoticeSubject(host, detail, input.signal);
             const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
                 accountId, source: { kind: 'host', topic: 'service_health', subject: { kind: 'platformTarget',
                     environmentId: environment.id, targetLinkId: link.id } },
                 page: { kind: 'host', page: 'environment', targetLinkId: link.id, environment: { serverId: host.serverId,
                     projectSourceId: environment.projectSourceId, environmentId: environment.id } },
-                title: `${detail.content?.name ?? environment.id}: deployment ${failed ? 'failed' : 'succeeded'}`,
+                title: `${subjectName}: deployment ${failed ? 'failed' : 'succeeded'}`,
                 type: failed && environment.protection === 'production' ? 'blocked' : 'update',
                 healthPhase: succeeded ? 'recovered' : 'open', resolved: false,
                 platformTransition: { transitionId: observation.occurrenceId, observedAtMs: subject.observedAt },
