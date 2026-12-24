@@ -199,8 +199,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         const artifactResponse = instructionsArtifacts.handle(`${requestUrl.pathname}${requestUrl.search}`, init);
         if (artifactResponse) return await artifactResponse;
-        if (managedMachine && new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
-            return Response.json(managedMachine);
+        if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
+            return managedMachine ? Response.json(managedMachine) : Response.json({ code: 'managed_not_found' }, { status: 404 });
         }
         if (new URL(String(url)).pathname === '/v2/account/settings') {
             if (managedDeleteSettings) return Response.json({ content: { t: 'plain', v: { actionsSettingsV1: managedDeleteSettings } }, version: 1 });
@@ -1480,6 +1480,105 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             });
             expect(managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete')).toHaveLength(1);
             expect(spawnRequests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+    it.each(['its answer is lost', 'an earlier press deleted it'] as const)('retires a failed creation whose computer is deleted although %s', async how => {
+        const selection = await createManagedDraft();
+        const failed: ManagedMachineV1 = { id: 'lost-delete', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, machineSetup: { setup: { scripts: [{ body: 'echo setup' }] },
+                state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        managedMachine = failed;
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                managedMachine = { ...failed, desired: 'delete', intentRevision: 5 };
+                throw new TypeError('Network request failed');
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
+            { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const acquisitions: unknown[] = [];
+        const retired = vi.fn();
+        const hook = await mount(inputs, false, {
+            managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'lost-send', selection: selection.selection, managedId: 'lost-delete' },
+            launchUserAttemptId: 'lost-send', onLaunchUserAttemptIdChange: () => {},
+            onManagedMachineAcquisitionChange: value => acquisitions.push(value),
+            onManagedMachineEnrolled: async () => {}, onManagedMachineDeleteRequested: retired,
+        });
+        try {
+            hook.params.promptStore.setPrompt('Held prompt');
+            await act(async () => { await hook.getCurrent().handleCreateSession({ inputTextOverride: 'Held prompt' }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            vi.mocked(Modal.confirm).mockClear();
+            if (how === 'its answer is lost') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            else managedMachine = { ...failed, desired: 'delete', intentRevision: 5 };
+            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedCreation(); });
+            await vi.waitFor(() => expect(retired, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toHaveBeenCalledOnce());
+            expect(managedDeleteRequests).toHaveLength(how === 'its answer is lost' ? 1 : 0);
+            expect(Modal.confirm).toHaveBeenCalledTimes(how === 'its answer is lost' ? 1 : 0);
+            expect(acquisitions.at(-1)).toBeNull();
+            expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
+            expect(hook.params.promptStore.getPrompt()).toBe('Held prompt');
+        } finally { await hook.unmount(); }
+    });
+    it.each([
+        ['an ended computer', 'reopened', 'new'], ['no computer', 'reopened', 'same'], ['a computer', 'reopened', 'joined'],
+        ['an ended computer', 'open', 'new'], ['a computer', 'open', 'same'],
+    ] as const)('sends a Start whose earlier try left %s (%s draft) under the request Home accepts (%s)', async (left, draft, expected) => {
+        const selection = await createManagedDraft();
+        const row: ManagedMachineV1 = { id: 'earlier-try', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, allocation: 'unsubmitted',
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const settle = () => { managedMachine = left === 'no computer' ? null : left === 'a computer' ? row
+            : { ...row, creationState: 'canceled', allocation: 'confirmed-absent', desired: 'delete', intentRevision: 1 }; };
+        const requestIds: Array<string | undefined> = [];
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: (input, { requestId }) => { managedAcquireRequests.push(input); requestIds.push(requestId); settle(); return null; },
+            failure: () => ({ errorCode: 'guest_payload_missing', error: 'guest_payload_missing' }),
+        });
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const acquisitions: unknown[] = [];
+        if (draft === 'reopened') settle();
+        const hook = await mount(null, false, { managedMachineSelection: selection,
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Submitted work',
+                agentTarget: null, permissionMode: 'default', connectedServices: null }),
+            managedMachineAcquisition: draft === 'reopened' ? { requestId: 'earlier-send', selection: selection.selection } : null,
+            selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'earlier-send',
+            promptStore: createNewSessionPromptStore('Submitted work'),
+            onManagedMachineAcquisitionChange: value => acquisitions.push(value),
+            onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        try {
+            if (draft === 'open') {
+                await act(async () => { await hook.getCurrent().handleCreateSession(); });
+                expect(requestIds).toEqual(['earlier-send']);
+                requestIds.length = 0;
+            }
+            await act(async () => { await hook.getCurrent().handleCreateSession(); });
+            if (expected === 'joined') {
+                expect(requestIds).toEqual([]);
+                expect(acquisitions.at(-1)).toMatchObject({ requestId: 'earlier-send', managedId: 'earlier-try' });
+                return;
+            }
+            expect(requestIds, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toHaveLength(1);
+            if (expected === 'same') expect(requestIds[0]).toBe('earlier-send');
+            else expect(requestIds[0]).not.toBe('earlier-send');
+            expect(managedAcquireRequests.at(-1)).toMatchObject({ agentStart: { initialInput: { text: 'Submitted work' } } });
+            expect(acquisitions.at(-1)).toMatchObject({ requestId: requestIds[0] });
         } finally { await hook.unmount(); }
     });
     it('releases a failed creation through the same reviewed Delete before a replacement machine applies', async () => {

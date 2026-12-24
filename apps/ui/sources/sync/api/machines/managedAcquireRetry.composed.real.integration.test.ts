@@ -11,6 +11,7 @@ import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/mana
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { isManagedMachineCreationEnded, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
@@ -110,9 +111,10 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
             agentStart: { creationKey: 'manual:retry', directory: { kind: 'managed' as const }, initialInput: { text },
                 agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } });
         const sent: UiActionSentRequest = {};
-        const press = (text: string, managedAcquireSentRequest: UiActionSentRequest) => createFrontDoorActionExecute().confirmed(acquireId, start(text), {
-            surface: 'ui', authority: 'present_user', serverId: homes.homes.home!.id, expectedAccountId: account.id,
-            actionRequestId: requestId, managedAcquireSentRequest });
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: homes.homes.home!.id, expectedAccountId: account.id };
+        const press = (text: string, managedAcquireSentRequest: UiActionSentRequest, actionRequestId = requestId) => createFrontDoorActionExecute()
+            .confirmed(acquireId, start(text), { ...context, actionRequestId, managedAcquireSentRequest });
+        const readEarlier = (creationRequestId: string) => readManagedMachineCreation(createFrontDoorActionExecute(), { homeId, creationRequestId }, context);
         try {
             const first = await press('Fix the build', sent);
             expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
@@ -130,6 +132,21 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
             expect(changed, JSON.stringify(changed)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
             expect(received).toHaveLength(2);
             expect((await db.managedMachine.findMany({ where: { custodianAccountId: account.id } })).map(row => row.id)).toEqual([managedId]);
+
+            // A reopened draft no longer holds the sealed request: Home says which computer that request left.
+            expect(await readEarlier(randomUUID())).toBeNull();
+            const left = await readEarlier(requestId);
+            expect(left).toMatchObject({ id: managedId, creationState: 'active' });
+            expect(isManagedMachineCreationEnded(left!)).toBe(false);
+            // Its end spends the request: Home refuses even the original, and takes the Start under another one.
+            await db.managedMachine.update({ where: { id: managedId }, data: { creationState: 'canceled', allocation: 'confirmed-absent',
+                desired: 'delete', intentRevision: { increment: 1 } } });
+            expect(isManagedMachineCreationEnded((await readEarlier(requestId))!)).toBe(true);
+            expect(await press('Fix the build', sent)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+            const fresh = await press('Fix the build', {}, randomUUID());
+            expect(fresh, JSON.stringify(fresh)).toMatchObject({ ok: true });
+            expect(received).toHaveLength(3);
+            expect(received[2]!.managedId).not.toBe(managedId);
         } finally {
             await homes.dispose();
             await app.close();

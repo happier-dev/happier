@@ -4,6 +4,8 @@ import {
     type ManagedAcceptedV1,
     type ManagedAcquireInputV1,
     type ManagedMachineActionIdV1,
+    unwrapManagedMachineReadV1,
+    type ManagedMachineActionInputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -129,6 +131,31 @@ export function isManagedMachineEnrollmentRequester(
     return accountId !== undefined && machine.enrollmentAccountId === accountId && machine.custodianAccountId !== accountId;
 }
 
+/** Its creation was cancelled or its Delete accepted: nothing continues it, and Home spends its request with it. */
+export function isManagedMachineCreationEnded(machine: ManagedMachineReadSnapshotV1): boolean {
+    return machine.creationState !== 'active' || machine.allocation === 'confirmed-absent'
+        || machine.desired === 'delete' && machine.desiredWhen === 'now';
+}
+
+/** Reads one creation's row, by its request where no answer named the machine. That lookup never allocates: null says Home holds none. */
+export async function readManagedMachineCreation(
+    execute: FrontDoorActionExecute,
+    target: ManagedMachineActionInputV1<'machines.managed.get'>,
+    context: Parameters<FrontDoorActionExecute>[2],
+): Promise<ManagedMachineReadSnapshotV1 | null> {
+    const outcome = classifyHomeActionOutcome(await execute('machines.managed.get', target, context));
+    if (outcome.kind !== 'completed') {
+        const code = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
+        if ('creationRequestId' in target && code === 'managed_not_found') return null;
+        throw Object.assign(new Error(code), { code });
+    }
+    const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result));
+    if (machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
+        throw Object.assign(new Error('managed_response_invalid'), { code: 'managed_response_invalid' });
+    }
+    return machine;
+}
+
 /** Explicit Run/Send joins managed creation, then reads the actual enrolled target. */
 export async function runManagedMachineCreation(input: Readonly<{
     draft: ManagedMachineCreationDraft;
@@ -239,6 +266,12 @@ export async function runManagedMachineCreation(input: Readonly<{
     const alreadyAdmitted = acquisition.managedId ? await read() : null;
     if (!current()) return fail('continuation_retired');
     if (acquisition.managedId && !alreadyAdmitted) return fail(readFailureCode, undefined, undefined, readFailure);
+    const deletes = input.reviewEnrolledDelete || input.setupRecovery === 'delete';
+    const alreadyDeleted = (machineId: string): ManagedMachineCreationResult => {
+        input.onProgress({ kind: 'idle' });
+        return { kind: 'delete_requested', managedId: machineId };
+    };
+    if (deletes && alreadyAdmitted && isManagedMachineCreationEnded(alreadyAdmitted)) return alreadyDeleted(alreadyAdmitted.id);
     if (alreadyAdmitted?.creationState !== undefined && alreadyAdmitted.creationState !== 'active') return fail('enrollment_retired');
     // A joined computer whose Start failed is asked for that same Start again; Home keeps the computer.
     const startsAgain = Boolean(input.agentStart && acquisition.operation && alreadyAdmitted?.enrolledMachineId && !input.setupRecovery);
@@ -373,6 +406,7 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (!current()) return fail('continuation_retired');
     if (!machine) return fail(readFailureCode, undefined, undefined, readFailure);
     const operationError = observedOperation?.state === 'failed' ? observedOperation.error : undefined;
+    if (deletes && isManagedMachineCreationEnded(machine)) return alreadyDeleted(machine.id);
     if (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
         return fail(operationError?.errorCode ?? 'enrollment_retired');
     }
@@ -380,7 +414,7 @@ export async function runManagedMachineCreation(input: Readonly<{
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
-    if (input.reviewEnrolledDelete || input.setupRecovery === 'delete') {
+    if (deletes) {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
         // A failed creation's Cancel removes what it allocated (owner ruling 2026-12-05): a failed or cancelled
         // installation, a failed bootstrap, or a failed setup. A creation still on its way is never deleted from here.
@@ -402,13 +436,18 @@ export async function runManagedMachineCreation(input: Readonly<{
         if (!deleteInput) return fail('intent_changed');
         const deleted = await executeConfirmed('machines.managed.delete', deleteInput, currentMachine.controller?.machineId);
         if (!current()) return fail('continuation_retired');
-        if (deleted.kind === 'failed') return fail(deleted.code, undefined, undefined, deleted.failure);
+        if (deleted.kind === 'failed') {
+            // The answer can be lost after Home took the Delete: the row says whether it did.
+            const left = await read();
+            if (!current()) return fail('continuation_retired');
+            return left && isManagedMachineCreationEnded(left) ? alreadyDeleted(machine.id)
+                : fail(deleted.code, undefined, undefined, deleted.failure);
+        }
         const result = ManagedMachineActionOutputSchemasV1['machines.managed.delete'].parse(deleted.value);
         if (result.kind === 'conflict') return fail('intent_changed');
         if (result.kind === 'refused') return fail(result.code);
         if (result.managedId !== machine.id) return fail('managed_response_invalid');
-        input.onProgress({ kind: 'idle' });
-        return { kind: 'delete_requested', managedId: machine.id };
+        return alreadyDeleted(machine.id);
     }
     const operationFailure = observedOperation?.state === 'failed' ? operationError?.errorCode ?? 'installation_failed'
         : observedOperation?.state === 'cancelled' ? 'creation_canceled' : null;

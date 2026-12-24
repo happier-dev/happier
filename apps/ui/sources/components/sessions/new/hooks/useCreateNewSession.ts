@@ -218,7 +218,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
-import { isManagedAgentStartFailure, managedCreationThrownFailure, runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
+import { isManagedAgentStartFailure, isManagedMachineCreationEnded, managedCreationThrownFailure, readManagedMachineCreation, runManagedMachineCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -226,7 +226,7 @@ import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/ma
 import { bindNewManagedMachineCreationScope } from '@/sync/ops/actions/managedCreationScopeBinding';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
@@ -1101,11 +1101,36 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                const retained = warmed?.acquisition ?? managedAcquisitionRef.current;
+                let retained = warmed?.acquisition ?? managedAcquisitionRef.current;
                 if (retained && !sameStrictJsonValue(retained.selection, managedDraft.selection)) {
                     progress({ kind: 'failed', code: 'request_conflict' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
+                }
+                const retireAttempt = (requestId: string) => {
+                    managedAcquisitionRef.current = null;
+                    submitted.onManagedMachineAcquisitionChange?.(null);
+                    invalidatedLaunchUserAttemptIdRef.current = requestId;
+                    launchUserAttemptIdForCurrentIntentRef.current = null;
+                    if (submitted.draftScope && submitted.draftId) releaseNewSessionDraftLaunchAttempt({
+                        scope: submitted.draftScope, draftId: submitted.draftId, launchUserAttemptId: requestId,
+                    });
+                    submitted.onLaunchUserAttemptIdChange?.(null);
+                };
+                // Home takes one request per id, exactly as it was sent. An earlier try whose answer named no computer
+                // may have left one: an ended one spent the id, and a reopened draft no longer holds what was sent.
+                if (retained && !retained.managedId) {
+                    const earlier = await readManagedMachineCreation(createFrontDoorActionExecute(),
+                        { homeId: retained.selection.homeId, creationRequestId: retained.requestId },
+                        { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
+                            teamCredentialPresentation: current.teamCredentialPresentation, signal: cancellation.signal });
+                    if (!isCurrent()) return;
+                    if (earlier && isManagedMachineCreationEnded(earlier)) {
+                        retireAttempt(retained.requestId);
+                        retained = null;
+                    } else if (earlier && sentAgentStartRef.current?.requestId !== retained.requestId) {
+                        retained = { ...retained, managedId: earlier.id };
+                    }
                 }
                 // A changed Start is a new Start only when nothing was begun for the last one. Otherwise its computer may
                 // exist, so it is asked for as it was sent.
@@ -1205,18 +1230,9 @@ export function useCreateNewSession(params: Readonly<{
                     && result.kind === 'failed' && result.effectAttempted === false) {
                     sentAgentStartRef.current = { ...sentAgentStart, nothingBegun: true };
                 }
-                // A failed creation's Cancel whose machine is already gone has nothing left to remove: it retires too.
-                if (isCurrent() && (result.kind === 'delete_requested' || opts.managedMachineSetupRecovery === 'delete'
-                    && result.kind === 'failed' && result.code === 'enrollment_retired')) {
+                if (isCurrent() && result.kind === 'delete_requested') {
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.
-                    managedAcquisitionRef.current = null;
-                    submitted.onManagedMachineAcquisitionChange?.(null);
-                    invalidatedLaunchUserAttemptIdRef.current = acquisition.requestId;
-                    launchUserAttemptIdForCurrentIntentRef.current = null;
-                    if (submitted.draftScope && submitted.draftId) releaseNewSessionDraftLaunchAttempt({
-                        scope: submitted.draftScope, draftId: submitted.draftId, launchUserAttemptId: acquisition.requestId,
-                    });
-                    submitted.onLaunchUserAttemptIdChange?.(null);
+                    retireAttempt(acquisition.requestId);
                     submitted.onManagedMachineDeleteRequested?.();
                     const replacement = replacementAfterDeleteRef.current;
                     replacementAfterDeleteRef.current = null;

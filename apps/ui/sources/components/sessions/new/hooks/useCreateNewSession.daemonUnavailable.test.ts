@@ -1299,7 +1299,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
-    const { ManagedAcquireInputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+    const { ManagedAcquireInputV1Schema, managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
     const { getSessionDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const profile = getServerProfileById(scope.serverId);
     if (!profile?.serverIdentityId) throw new Error('Expected the restored Home identity');
@@ -1316,6 +1316,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const managedActionRequests: string[] = [];
     context.additionalBoundary.http = async (url, init) => {
       if (url.pathname.startsWith('/v1/actions/machines.managed.') || url.pathname.startsWith('/v1/actions/action.operations.')) managedActionRequests.push(url.pathname);
+      // These refused tries left no computer at Home.
+      if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json({ code: 'managed_not_found' }, { status: 404 });
       return boundary.handle(url, init);
     };
     const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };

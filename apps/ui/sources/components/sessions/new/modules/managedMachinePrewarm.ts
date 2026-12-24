@@ -1,9 +1,9 @@
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
-import { runManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
+import { readManagedMachineCreation, runManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -91,19 +91,7 @@ export function startManagedMachinePrewarm(
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
         serverId: scope.serverId, expectedAccountId: scope.accountId,
         teamCredentialPresentation: input.teamCredentialPresentation };
-    const read = async (target: ManagedMachineActionInputV1<'machines.managed.get'>) => {
-        const outcome = classifyHomeActionOutcome(await execute('machines.managed.get', target, context));
-        if (outcome.kind !== 'completed') {
-            const code = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
-            if ('creationRequestId' in target && code === 'managed_not_found') return null;
-            throw new Error(code);
-        }
-        const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result));
-        if (machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
-            throw new Error('managed_response_invalid');
-        }
-        return machine;
-    };
+    const read = (target: ManagedMachineActionInputV1<'machines.managed.get'>) => readManagedMachineCreation(execute, target, context);
     // The creation request lookup joins only a retained row. It cannot allocate
     // a guest when the original request never reached Home.
     const recover = () => read({ homeId: seed.selection.homeId, creationRequestId: seed.requestId });
