@@ -798,6 +798,7 @@ vi.mock('@/components/sessions/new/hooks/useCreateNewSession', () => ({
         useCreateNewSessionArgsRef.current = args;
         return {
             handleCreateSession: vi.fn(),
+            managedMachineCreationProgress: { kind: 'idle' },
             // No managed Machine is mounted here, so a failed creation has nothing to release.
             releaseFailedCreationThen: async (apply: () => void) => apply(),
         };

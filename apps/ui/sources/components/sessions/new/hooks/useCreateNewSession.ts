@@ -1307,7 +1307,8 @@ export function useCreateNewSession(params: Readonly<{
                 managedProjectFiles = result.projectFiles;
                 managedAgentUpdate = result.agentUpdate;
                 managedChildSessionId = result.childSessionId;
-                if (startsOnly && !startsOnly.refused && !managedChildSessionId && !createsMachineOnly) {
+                // A computer prepared before Send was never asked for a Session.
+                if (startsOnly && !startsOnly.refused && !warmed && !managedChildSessionId && !createsMachineOnly) {
                     managedChildSessionId = await findManualSessionCreation(account, acquisition.requestId) ?? undefined;
                     if (!isCurrent()) return;
                     if (managedChildSessionId && lastSent?.signature !== signature) {
