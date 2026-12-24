@@ -1,6 +1,5 @@
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import { ReviewCommentPublicationPlanV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type {
@@ -150,17 +149,41 @@ function readConfirmationOperand(row: ConfirmationOperandRow): string {
 }
 
 /**
- * A review publication in the dialog its composer opened: the comments by their count and the summary as plain text.
- * They were read in full in the form; a spoken read-back and a retained approval show them whole.
+ * The question a person answers after composing a review, the same for every service: the words of the button they
+ * pressed, then where it goes and what it is. The publish step behind it shows the comments, the summary and the commit
+ * in full; a spoken read-back and a retained approval still say all of it.
  */
-function shortenComposedReviewPublication(input: unknown): (row: ConfirmationOperandRow) => string | undefined {
+function askComposedReviewPublication(input: unknown, rows: readonly ConfirmationOperandRow[]) {
     const plan = ReviewCommentPublicationPlanV1Schema.safeParse(
         input && typeof input === 'object' && 'publicationPlan' in input ? input.publicationPlan : undefined).data;
-    return row => {
-        if (!plan) return undefined;
-        if (row.path === 'input.publicationPlan.entries.[].body') return String(plan.entries.length);
-        if (row.path !== 'input.publicationPlan.verdict.body' || !plan.verdict) return undefined;
-        return plan.verdict.body.split(/\n{2,}/).map(paragraph => stripMarkdown(paragraph)).filter(Boolean).join('\n');
+    if (!plan) return null;
+    const count = plan.entries.length;
+    const confirmLabel = count === 0 ? t('ui.pluginUi.reviewPublication.publishReview')
+        : count === 1 ? t('ui.pluginUi.reviewPublication.publishOne')
+        : t('ui.pluginUi.reviewPublication.publishMany', { count: String(count) });
+    const remaining = [...rows];
+    const take = (path: string) => {
+        const index = remaining.findIndex(row => row.path === path || row.path.endsWith(`.${path}`));
+        return index < 0 ? undefined : remaining.splice(index, 1)[0];
+    };
+    const say = (row: ConfirmationOperandRow | undefined) => row && `${row.title}: ${readConfirmationOperand(row)}`;
+    const repository = take('routingToken');
+    const item = take('localRef.entryId');
+    const account = take('instance.locator.displayLabel');
+    const comments = take('publicationPlan.entries.[].body');
+    const verdict = take('publicationPlan.verdict.kind');
+    take('publicationPlan.headRevision');
+    take('publicationPlan.verdict.body');
+    const where = [repository && readConfirmationOperand(repository), item && `#${readConfirmationOperand(item)}`].filter(Boolean).join(' ');
+    return {
+        title: t('ui.pluginUi.reviewPublication.publishQuestion', { action: confirmLabel }),
+        confirmLabel,
+        message: [
+            [where, say(account)].filter(Boolean).join(' · '),
+            [comments && `${comments.title}: ${count}`, say(verdict)].filter(Boolean).join(' · '),
+            // Whatever else the service asks the person to decide stays in the question.
+            ...remaining.map(say),
+        ].filter(Boolean).join('\n'),
     };
 }
 
@@ -203,16 +226,19 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
         : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
-    const shorten = input.composedByPerson ? shortenComposedReviewPublication(reviewedInput?.input) : undefined;
-    const operands = reviewedInput
-        ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
-            .map(row => `${row.title}: ${shorten?.(row) ?? readConfirmationOperand(row)}`)
-        : [];
+    const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText) : [];
+    const decision = resolvePluginActionConfirmationDecision(request.action, declaredPresentation, readConfirmationText);
+    const composed = input.composedByPerson ? askComposedReviewPublication(reviewedInput?.input, rows) : null;
+    if (composed) {
+        scoped?.dispose();
+        return { ...decision, ...composed, message: composed.message || composed.title };
+    }
+    const operands = rows.map(row => `${row.title}: ${readConfirmationOperand(row)}`);
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.
     const message = [body, operands.join('\n')].filter(Boolean).join('\n\n') || title;
     scoped?.dispose();
-    return { title, message, ...resolvePluginActionConfirmationDecision(request.action, declaredPresentation, readConfirmationText) };
+    return { title, message, ...decision };
 }
 
 export function createPluginActionCurrentIntentHandler(input: Readonly<{

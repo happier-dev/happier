@@ -4136,6 +4136,7 @@ export const ja: TranslationStructure = {
         publishReview: 'レビューを公開',
         publishOne: 'コメント 1 件を公開',
         publishMany: ({ count }: { count: string }) => `コメント ${count} 件を公開`,
+        publishQuestion: ({ action }: { action: string }) => `${action}しますか？`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `${forge} への判定と概要`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `${forge} に投稿する指摘: ${total} 件中 ${selected} 件`,
         blockedProposalsLoading: '提案された指摘の読み込みが終わるまで公開できません。',

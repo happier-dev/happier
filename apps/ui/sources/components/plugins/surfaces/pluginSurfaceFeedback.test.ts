@@ -66,6 +66,12 @@ const { createPluginActionCurrentIntentHandler, preparePluginActionConfirmation 
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const [{ PluginActionContributionV2Schema}, { PluginJsonValueV2Schema}, { PluginProjectedActionV2Schema}, { normalizeActionsSettingsV1}] = await Promise.all([import('@happier-dev/protocol/plugins/actions/v2'), import('@happier-dev/protocol/plugins/contributions/jsonSchema'), import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/actions/actionSettings')]);
 const { PLUGIN_MANIFEST: githubManifest } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+const { PLUGIN_MANIFEST: gitlabManifest } = await import('../../../../../../packages/plugins/scm-gitlab/src/manifest');
+const { PLUGIN_MANIFEST: azureManifest } = await import('../../../../../../packages/plugins/scm-azure-devops/src/manifest');
+const { PLUGIN_MANIFEST: bitbucketManifest } = await import('../../../../../../packages/plugins/scm-bitbucket/src/manifest');
+const { GITLAB_TRIAGE_MUTATION_ACTION_IDS } = await import('../../../../../../packages/plugins/scm-gitlab/src/triage/contribution');
+const { AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS } = await import('../../../../../../packages/plugins/scm-azure-devops/src/triage/mutationActions');
+const { BITBUCKET_TRIAGE_MUTATION_ACTION_IDS } = await import('../../../../../../packages/plugins/scm-bitbucket/src/triage/source/mutationContracts');
 const { GithubPullRequestMergeInputV1Schema } = await import('../../../../../../packages/plugins/scm-github/src/triage/mutations/contracts');
 const { mapGithubRun } = await import('../../../../../../packages/plugins/scm-github/src/actions/mapping');
 const { ForgeCiActionInputSchemasV1 } = await import('@happier-dev/triage-protocol/ci/v1');
@@ -843,9 +849,14 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         }
     });
 
-    it('asks about a review the person just composed by its count and plain summary, and reads it back in full elsewhere', async () => {
-        const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
-            action => action.id === 'github/pull-request/submit-review',
+    it.each([
+        ['GitHub', githubManifest, 'github/pull-request/submit-review', { routingToken: 'example/project' }],
+        ['GitLab', gitlabManifest, GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview, { routingToken: 'example/project' }],
+        ['Azure DevOps', azureManifest, AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview, { routingToken: 'example/project' }],
+        ['Bitbucket', bitbucketManifest, BITBUCKET_TRIAGE_MUTATION_ACTION_IDS.submitReview, { lastKnownLocator: { v: 1, routingToken: 'example/project' } }],
+    ] as const)('asks one short question about a %s review the person just composed, and reads it back in full elsewhere', async (_name, manifest, actionId, route) => {
+        const declaration = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(
+            action => action.id === actionId,
         ));
         const { host, adapter } = createMountedSurface(undefined, declaration.dangerLevel, declaration.id, undefined, {
             confirmation: declaration.confirmation,
@@ -860,7 +871,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
                 diffContext: { side: 'after', baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40) } },
             body: `**High · Problem ${id}**\n\n<details>\n\n\`\`\`diff\n+fix\n\`\`\`\n\n</details>` });
         const input = PluginJsonValueV2Schema.parse({
-            v: 1, instance, localRef, routingToken: 'example/project',
+            v: 1, instance, localRef, ...route,
             publicationPlan: {
                 target: { providerId: 'github', configuredAccountId: 'account-1', subtarget: null,
                     entryRef: { sourceId: 'happier.scm.github/github-forge', ...localRef } },
@@ -873,11 +884,13 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             const pending = adapter.api.admitAction(declaration.id, input);
             await openedDialog(undefined);
             const asked = modalHarness.readConfig();
-            expect(asked.props.description?.split('\n')).toEqual(expect.arrayContaining([
-                'Repository: example/project', `Reviewed head: ${'a'.repeat(40)}`, 'Comments: 2', 'Verdict: Comment',
-                'Review summary: Review', 'Two problems remain.',
-            ]));
-            expect(asked.props.description).not.toContain('Problem one');
+            // The form behind the question shows every comment, the summary and the commit it was reviewed at.
+            expect(asked.chrome?.title).toBe('Publish 2 comments?');
+            expect(asked.props.confirmLabel).toBe('Publish 2 comments');
+            expect(asked.props.description?.split('\n')).toEqual([
+                expect.stringMatching(new RegExp(`^example/project #1284 · [^:]+: ${instance.locator.displayLabel}$`)),
+                'Comments: 2 · Verdict: Comment',
+            ]);
             asked.props.onCancel();
             await expect(pending).resolves.toBe(false);
         } finally {
@@ -893,6 +906,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         const spoken = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input });
         expect(spoken?.message).toContain('Problem one');
         expect(spoken?.message).toContain('Problem two');
+        expect(spoken?.message).toContain('a'.repeat(40));
     });
 
     it('presents the declared GitHub fork contributor, commit and exact run in one confirmation per invocation', async () => {

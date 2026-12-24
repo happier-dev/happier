@@ -3958,6 +3958,7 @@ export const zhHans: TranslationStructure = {
         publishReview: '发布评审',
         publishOne: '发布 1 条评论',
         publishMany: ({ count }: { count: string }) => `发布 ${count} 条评论`,
+        publishQuestion: ({ action }: { action: string }) => `要${action}吗？`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `${forge} 上的结论和摘要`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `要发布到 ${forge} 的发现：${selected}/${total}`,
         blockedProposalsLoading: '建议的发现加载完成后才能发布。',

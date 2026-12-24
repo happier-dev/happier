@@ -2185,6 +2185,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         publishReview: '發布審查',
         publishOne: '發布 1 則留言',
         publishMany: ({ count }: { count: string }) => `發布 ${count} 則留言`,
+        publishQuestion: ({ action }: { action: string }) => `要${action}嗎？`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `${forge} 上的結論和摘要`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `要發布到 ${forge} 的發現：${selected}/${total}`,
         blockedProposalsLoading: '建議的發現載入完成後才能發布。',

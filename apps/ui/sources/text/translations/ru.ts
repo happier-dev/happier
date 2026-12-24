@@ -3999,6 +3999,7 @@ export const ru: TranslationStructure = {
         publishReview: 'Опубликовать ревью',
         publishOne: 'Опубликовать 1 комментарий',
         publishMany: ({ count }: { count: string }) => `Опубликовать комментарии (${count})`,
+        publishQuestion: ({ action }: { action: string }) => `${action}?`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `Вердикт и итог в ${forge}`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `Замечаний для публикации в ${forge}: ${selected} из ${total}`,
         blockedProposalsLoading: 'Публикация ждёт загрузки предложенных замечаний.',

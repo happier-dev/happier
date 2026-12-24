@@ -3984,6 +3984,7 @@ export const ca: TranslationStructure = {
                 publishReview: 'Publica la revisió',
                 publishOne: 'Publica 1 comentari',
                 publishMany: ({ count }: { count: string }) => `Publica ${count} comentaris`,
+                publishQuestion: ({ action }: { action: string }) => `${action}?`,
                 entryVerdictOnly: ({ forge }: { forge: string }) => `Un veredicte i un resum a ${forge}`,
                 entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `${selected} de ${total} troballes per publicar a ${forge}`,
                 blockedProposalsLoading: 'Per publicar cal esperar que es carreguin les troballes proposades.',

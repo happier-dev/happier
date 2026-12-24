@@ -3996,6 +3996,7 @@ export const pl: TranslationStructure = {
         publishReview: 'Opublikuj przegląd',
         publishOne: 'Opublikuj 1 komentarz',
         publishMany: ({ count }: { count: string }) => `Opublikuj komentarze (${count})`,
+        publishQuestion: ({ action }: { action: string }) => `${action}?`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `Werdykt i podsumowanie w ${forge}`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `Uwagi do opublikowania w ${forge}: ${selected} z ${total}`,
         blockedProposalsLoading: 'Publikacja czeka na wczytanie proponowanych uwag.',

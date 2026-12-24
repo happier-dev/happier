@@ -3986,6 +3986,7 @@ export const fr: TranslationStructure = {
         publishReview: 'Publier la revue',
         publishOne: 'Publier 1 commentaire',
         publishMany: ({ count }: { count: string }) => `Publier ${count} commentaires`,
+        publishQuestion: ({ action }: { action: string }) => `${action} ?`,
         entryVerdictOnly: ({ forge }: { forge: string }) => `Un verdict et un résumé sur ${forge}`,
         entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `${selected} constats sur ${total} à publier sur ${forge}`,
         blockedProposalsLoading: 'La publication attend le chargement des constats proposés.',

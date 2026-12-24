@@ -3460,6 +3460,7 @@ const enUi = {
       publishReview: 'Publish review',
       publishOne: 'Publish 1 comment',
       publishMany: ({ count }: { count: string }) => `Publish ${count} comments`,
+      publishQuestion: ({ action }: { action: string }) => `${action}?`,
       entryVerdictOnly: ({ forge }: { forge: string }) => `A verdict and summary on ${forge}`,
       entryFindings: ({ forge, selected, total }: { forge: string; selected: string; total: string }) => `${selected} of ${total} findings to post on ${forge}`,
       blockedProposalsLoading: 'Publishing waits for the proposed findings to load.',
