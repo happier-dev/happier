@@ -7,6 +7,7 @@ import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client'
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
@@ -39,7 +40,9 @@ export function createTestGitScmBackendRegistry() {
 
 export function createTestRpcManager(params?: { scopePrefix?: string; machineId?: string; workingDirectory?: string; registry?: ScmBackendRegistry;
     actionExecutor?: NonNullable<Parameters<typeof registerScmHandlers>[2]>['actionExecutor'];
-    accessPolicy?: FilesystemAccessPolicy; prepareFileBytesExport?: ScmExportPublisher }) {
+    accessPolicy?: FilesystemAccessPolicy; prepareFileBytesExport?: ScmExportPublisher;
+    /** The receiving computer's own admission, as the daemon installs it. */
+    admissionBoundary?: Parameters<typeof authorizeMachineRpcRequest>[1] }) {
     const encryptionKey = new Uint8Array(32).fill(7);
     const encryptionVariant = 'legacy' as const;
     const scopePrefix = params?.scopePrefix ?? 'machine-test';
@@ -50,6 +53,9 @@ export function createTestRpcManager(params?: { scopePrefix?: string; machineId?
         encryptionKey,
         encryptionVariant,
         logger: () => undefined,
+        ...(params?.admissionBoundary ? {
+            authorizeRequest: request => authorizeMachineRpcRequest(request, params.admissionBoundary),
+        } : {}),
     });
 
     registerScmHandlers(manager, workingDirectory, { registry: params?.registry, accessPolicy: params?.accessPolicy,

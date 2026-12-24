@@ -2,7 +2,7 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, HomeConnectionDescriptorV1Schema, ScmDiffSummaryGenerateOutputSchema, createActionExecutor } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, FeaturesResponseSchema, HomeConnectionDescriptorV1Schema, ScmDiffSummaryGenerateOutputSchema, createActionExecutor } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -52,6 +52,10 @@ describe('original terminal saved-result custody', () => {
         } });
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
         const scm = createTestRpcManager({ machineId: 'machine', workingDirectory: home,
+          scopePrefix: 'machine',
+          admissionBoundary: { machineId: 'machine', resolveInstallationId: () => 'installation',
+            resolveCustodianAccountId: async () => 'owner', resolveHomeServerIdentityId: async () => 'srv_custody',
+            verifyMachineAdmission: async () => { throw new Error('A call by the owner needs no new Machine admission'); } },
           accessPolicy: { kind: 'restrictedRoots', roots: [home] },
           actionExecutor: { execute: (...args) => receiver.execute(...args) } });
         const receiver: ReturnType<typeof createActionExecutor> = createActionExecutor({ ...createCliActionDeps({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
@@ -77,6 +81,14 @@ describe('original terminal saved-result custody', () => {
         });
         const controlApp = app;
         const httpPaths: string[] = [];
+        // Before a signed request leaves, this computer asks the Home who it is.
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+          const path = new URL(String(url)).pathname;
+          httpPaths.push(`FETCH ${path}`);
+          return path === '/v1/features'
+            ? Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_custody' } } }))
+            : new Response(null, { status: 404 });
+        });
         // OS publication and HTTP are boundaries. Both the incumbent local
         // root and Home-signed delivery run real admission, executor and store.
         vi.spyOn(control, 'requestDaemonSignedRootActionExecution').mockImplementation(async request => {

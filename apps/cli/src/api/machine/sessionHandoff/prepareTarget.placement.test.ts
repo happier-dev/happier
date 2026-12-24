@@ -82,6 +82,7 @@ it.skipIf(process.platform !== 'linux')('holds admitted placement before ingress
         const prepared = await prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true,
           prepareAgentIsolationMember: createSessionAgentIsolationMemberPreparation({ machineId: session.bootstrap.attribution.machineId,
             custodianAccountId: session.bootstrap.attribution.accountId,
+            agentIsolation: { read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }) },
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_handoff_placement', machineId: session.bootstrap.attribution.machineId }),
           })(context?.requesterSessionBootstrap ? { bootstrap: context.requesterSessionBootstrap } : null, context!.signal),
 

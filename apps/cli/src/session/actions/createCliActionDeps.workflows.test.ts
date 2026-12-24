@@ -888,9 +888,11 @@ describe('createCliActionDeps workflow boundary', () => {
       if (url.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
       if (url.endsWith('/execution-authorization')) {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        // The Home issues no Start on another person's Machine without the review that person confirmed.
+        if (requesterAccountId !== 'account-1') return { status: 409, data: { error: 'invalid_request',
+          code: 'workflow_requester_confirmation_required' } };
         return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-cli-start', binding: {
           accountId: requesterAccountId, custodianAccountId: 'account-1', authentication: { kind: authenticationKind, tokenEpoch: 0 },
-          ...(requesterAccountId !== 'account-1' ? { admittedMachineRole: 'use' as const } : {}),
           accountEncryptionMode: 'plain', serverIdentityId: 'srv_cli_person', machineId: 'machine-1', installationId: identity.installationId,
           actionId: 'workflow.run.start', requestId: request.envelope.requestId, target: request.envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
@@ -1009,12 +1011,11 @@ describe('createCliActionDeps workflow boundary', () => {
       const transportReads = JSON.stringify({ output, featureReads, requests: http.request.mock.calls.map(([request]) =>
         request.url), gets: http.get.mock.calls.map(([url]) => url) });
       if (actor === 'account_action_member') {
-        // The requester (a Team member) crosses as themselves: the Machine-target
-        // owner judges account-2 against account-1's Machine and refuses a plugin
-        // child's automation authority there with its typed cause, unchanged.
+        // The requester (a Team member) crosses as themselves: the Home asks for the
+        // review a person confirms, which a plugin's child doesn't carry, and its
+        // typed refusal comes back unchanged.
         expect(commandResult, JSON.stringify({ output })).toMatchObject({ ok: false, error: {
-          code: 'requester_account_material_unavailable',
-          details: { failureCause: { phase: 'dispatch.machine_selection' }, effectAttempted: false } } });
+          code: 'workflow_requester_confirmation_required', details: { effectAttempted: false } } });
         expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
         return;
       }
@@ -1117,7 +1118,8 @@ describe('createCliActionDeps workflow boundary', () => {
       await app.close();
       await channel.close();
     }
-  });
+  // The first case loads the whole CLI.
+  }, 60_000);
 
   it.each([401, 403, 400])('keeps permanent feature HTTP %s refusal out of storage retry', async httpStatus => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;

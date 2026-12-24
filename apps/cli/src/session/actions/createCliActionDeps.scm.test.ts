@@ -255,9 +255,11 @@ describe('exact-machine SCM Action targeting', () => {
           .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(await invoke('scm.diffSummary.result.read', request, 'custodian', false))
           .toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope' });
-        expect(await invoke('scm.diffSummary.result.read', request, 'custodian', true, false))
+        const unconfirmedHome = await invoke('scm.diffSummary.result.read', request, 'custodian', true, false);
+        expect(unconfirmedHome, JSON.stringify(unconfirmedHome))
           .toMatchObject({ ok: true, result: { success: false, errorCode: 'result_unavailable' } });
-        expect(await invoke('scm.diffSummary.result.list', { query: { cwd: home, sessionId: 'deleted-session' } }))
+        const listed = await invoke('scm.diffSummary.result.list', { query: { cwd: home, sessionId: 'deleted-session' } });
+        expect(listed, JSON.stringify(listed))
           .toMatchObject({ ok: true, result: { success: true, count: 1, results: [{ resultId: saved.resultId }] } });
         expect(await invoke('scm.diffSummary.result.read', request))
           .toMatchObject({ ok: true, result: { success: true, result: { resultId: saved.resultId } } });

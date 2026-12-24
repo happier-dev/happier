@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client } from "@modelcontextprotocol/client";
 import {
   accountSettingsParse,
   createActionExecutor,
@@ -43,7 +43,7 @@ import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/me
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { readRequesterSessionCredentialsForChild, requesterSessionCredentialPath, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { connectSessionMcpClient } from './sessionMcpLocalClient';
-import { sessionMcpAuthorizationHeaders, sessionMcpTestFetch } from './sessionMcpClient.testkit';
+import { sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from './sessionMcpClient.testkit';
 import { createSessionDaemonAuthorityFixture } from './sessionDaemonAuthority.testkit';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 
@@ -398,9 +398,9 @@ describe('Session-owned Run MCP binding', () => {
           params: { name: 'action_spec_get', arguments: { id: 'browser.view.open' } } }),
       });
       try {
-        const sourceSignal = await entered.promise;
+        await entered.promise;
+        // The catalog read is shared with other callers; only this Run's own request ends.
         lifetime.abort();
-        expect(sourceSignal?.aborted).toBe(true);
         const response = await cancelled;
         expect(response.status).toBe(503);
         expect(await response.json()).toMatchObject({ ok: false, errorCode: 'cancelled' });
@@ -520,6 +520,12 @@ describe('Session-owned Run MCP binding', () => {
     // A holder, not a `let`: narrowing across the MCP request boundary would
     // otherwise collapse the captured binding to `null` for the assertions below.
     const captured: { binding: SessionActionConfirmationRuntimeBinding | null } = { binding: null };
+    // The Action drives the Session's Machine, so its host first reads the current Agent policy from the daemon.
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'session-a', agentStartPolicy: accountSettingsParse({}),
+      execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
+    onTestFinished(() => daemon.close());
+    // The person's own Session on their own computer, signed in with its stored Account.
+    const credentials = { token: 'runtime-test-token', encryption: null, credentialProvenance: 'stored_session' as const };
     const parent: Parameters<typeof resolveRunnerMcpServers>[0]['session'] = {
       sessionId: 'session-a',
       enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }),
@@ -529,6 +535,7 @@ describe('Session-owned Run MCP binding', () => {
       }),
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'session-a', encryptionMode: 'plain' }),
       updateMetadata: () => undefined,
+      getMetadataSnapshot: () => ({}),
       getPermissionMode: () => 'yolo',
       getRuntimeLifetimeSignal: () => parentLifetime.signal,
       getServerFeaturesSnapshot: () => ({
@@ -559,15 +566,15 @@ describe('Session-owned Run MCP binding', () => {
     };
     const binding = await resolveRunnerMcpServers({
       session: parent,
-      credentials: { token: 'runtime-test-token', encryption: null },
+      credentials,
       accountSettings: accountSettingsParse({ actionsSettingsV1: {
         v: 1, actions: { 'session.terminalComposer.clear': { approvalRequiredSurfaces: ['agent'] } },
       } }),
       accountSettingsSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('runtime-test-token'),
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
           catalog: { v: 1, servers: [], bindings: [] } } },
-      machineId: 'machine-a', directory: '/run/a',
+      machineId: 'machine-a', directory: '/run/a', isolationEnabled: false, localWorkflow: true,
       resolvedMcpServers: { extra: { command: 'authorized-tool', env: { SECRET: 'already-resolved' } } },
       executionRun: {
         runId: 'run-a', workDepth: 4, cwd: '/run/a', signal: lifetime.signal,
@@ -579,7 +586,7 @@ describe('Session-owned Run MCP binding', () => {
     });
     const client = new Client({ name: 'run-binding-test', version: '1' }, { capabilities: {} });
     try {
-      await client.connect(new StreamableHTTPClientTransport(new URL(binding.happierMcpServer.url)));
+      await client.connect(sessionMcpTestTransport(binding.happierMcpServer));
       // Bound Session commands retain the Run's transient confirmation owner;
       // persisted activity reads now go through daemon Account admission.
       const result = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.terminalComposer.clear', input: { sessionId: 'session-a' } } });

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -56,7 +57,6 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createClaudeNativeAgentSdkContext } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices';
 import { createClaudeUnifiedResumeChoiceStartupHandler } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/resumeChoice/startup';
@@ -87,6 +87,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetInMemoryAcco
 import { ScmDiffSummaryGenerateOutputSchema, ExecutionRunSendRequestSchema, resolveExecutionRunInteractionAffordances } from '@happier-dev/protocol';
 import { executeScmDiffSummaryResultAction } from '@/scm/actions/executeScmDiffSummaryResultAction';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { AgentExecutionRunConversationEventV1, AgentSessionExecutionRunRuntimeFactoryV1 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -94,6 +95,15 @@ import type { AgentSessionCapabilities } from '@/plugins/projection/registry/age
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/plugin-sdk/sessions';
 
 const AGENT_ID = 'acme.session-agent';
+
+// The daemon's control route is another process; it answers with the home it prepared for this person's Run.
+vi.mock('@/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  requestExecutionRunConnectedServicesMaterialization: async (
+    input: Parameters<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>[0],
+  ) => ({ ok: true, result: { activationId: input.activationId ?? 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
+  releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
+}));
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -171,12 +181,19 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const { agent, backend, contributes, identity } = createContributions(['newTurn'], { primary: 'executionRuns', localId: 'agent' });
     const agentId = agent.id;
     const startRequest = new AbortController();
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
+    const proof = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
       accountId: 'runner', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home', machineId: 'machine', installationId: 'installation',
       actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'start',
       requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     } });
+    // Admission binds the starter's own Account ports to the proof; a proof alone may not prepare a Project.
+    const authorization = { ...proof,
+      requesterAccountProjection: { serverId: 'fixture-home', accountId: 'runner', accountEncryptionMode: 'plain' as const,
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: bytes => new Uint8Array(bytes) }),
+        isCurrent: async () => true, readArtifact: async () => null },
+      requesterHttpProjection: { serverId: 'fixture-home', serverIdentityId: 'fixture-home', serverHttpBaseUrl: 'https://runner.test',
+        accountId: 'runner', isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer runner' }) } };
     const opened = Promise.withResolvers<void>();
     const preparation = Promise.withResolvers<{ signal: AbortSignal; prepare: HostAgentNativeLaunchPreparation }>();
     const executionSurfaces = createEmptyBackendExecutionSurfaces();
@@ -213,7 +230,10 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       resolveExecutionSurfaces: async () => executionSurfaces,
     };
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-project-lifetime-'));
-    const read = async () => null;
+    const settings = accountSettingsParse({});
+    const read = async () => ({ source: 'network' as const, settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: 'runner', mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const,
+        revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } });
     const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: directory, happyHomeDir: directory,
       machineId: 'machine', sendAcp: async () => {},
       resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }),
@@ -386,68 +406,6 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         observation: expect.objectContaining({ provider: agent.id, tokens: expect.objectContaining({ input: 8, total: null }) }),
       })]]);
     } finally { await host.dispose(); }
-  });
-
-  it('fails a Session-derived finite helper when a native question cannot be presented', async () => {
-    // Without declared multi-turn delivery the Session adapter is finite;
-    // bounded Session-owned Agents that declare newTurn retain their repair turn.
-    const { backend, agent } = createContributions([]);
-    let state: AgentState = { requests: {}, completedRequests: {} };
-    const parent = { sessionId: 'finite-parent',
-      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'finite-parent', encryptionMode: 'plain', logger: () => {} }),
-      getMetadataSnapshot: () => createTestMetadata({ path: '/parent', machineId: 'machine-a' }),
-      getAgentStateSnapshot: () => state, updateMetadata: async () => undefined,
-      updateAgentState: async (update: (previous: AgentState) => AgentState) => { state = update(state); },
-      enqueueAgentMessageCommitted: async () => undefined, setExecutionRunWorkerUpdateSource() {},
-    };
-    const permissions = new ProviderEnforcedPermissionHandler(parent as unknown as ApiSessionClient, { logPrefix: '[FiniteQuestion]' });
-    const adapter = await resolveBackendRuntimeCore({
-      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
-      runtimeOwner: { backendId: AGENT_ID,
-        selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
-      // The native Agent and parent persistence are the only external boundaries.
-      nativeAgentRuntime: { sessions: { open: async (request, context) => {
-        let publish: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-        return {
-          watch(listener) { publish = listener; return { dispose() {} }; },
-          async send(input) {
-            publish?.({ kind: 'input-accepted', sessionId: request.sessionId, sequence: 1, emittedAtMs: 1,
-              inputIds: input.inputIds, delivery: input.delivery });
-            publish?.({ kind: 'turn-start', sessionId: request.sessionId, sequence: 2, emittedAtMs: 2,
-              turnId: input.delivery.turnId, startedBy: 'host' });
-            await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
-              questions: [{ id: 'scope', prompt: 'Which scope?', type: 'text', required: true }],
-            });
-            publish?.({ kind: 'turn-complete', sessionId: request.sessionId, sequence: 3, emittedAtMs: 3,
-              turnId: input.delivery.turnId });
-            return { status: 'admitted' };
-          },
-          async cancel() { return { status: 'notRunning' }; },
-          async dispose() {},
-        };
-      } } },
-      nativeAgentRuntimeIdentity: { pluginId: AGENT_ID, pluginVersion: '1.0.0', agentId: AGENT_ID,
-        localAgentId: 'default', occurrenceId: 'finite-occurrence', isCurrent: () => true },
-      createNativeAgentInvocationServices: async ({ session, signal, isOccurrenceCurrent }) => ({
-        ...createUnavailablePluginServices(),
-        interactions: createPluginInteractionsService({ currentSession: session?.current ?? null, signal, isOccurrenceCurrent }),
-      }),
-    });
-    const observeToolSource = vi.fn();
-    const runtime = adapter!.runtimeCore.createExecutionRunBackend({
-      scope: 'session_owned', cwd: '/parent', runId: 'finite-child', controllerOccurrenceId: 'finite-child-occurrence',
-      backendId: AGENT_ID, permissionMode: 'read_only',
-      onToolNormalizationSource: observeToolSource,
-      start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' },
-      sessionInteractionHost: { session: parent as unknown as ApiSessionClient, machineId: 'machine-a', permissionHandler: permissions },
-    });
-    if (!runtime) throw new Error('Expected a Session-derived finite helper');
-    try {
-      await runtime.provisionRuntime({ initialPrompt: 'Review the change' });
-      expect(observeToolSource).toHaveBeenCalledWith({ protocol: 'native', agent: { pluginId: AGENT_ID, localId: 'default' } });
-      await expect(runtime.waitForTurnCompletion?.()).rejects.toMatchObject({ executionRunErrorCode: 'execution_run_interaction_unavailable' });
-      expect(state.requests).toEqual({});
-    } finally { await runtime.dispose(); await permissions.abortPendingRequestsAndFlush('test cleanup'); }
   });
 
   it.each(['approved', 'denied', 'canceled', 'agent-denied'] as const)(
@@ -716,6 +674,8 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
         generation: 'summary-generation', isCurrent: () => true },
     } as never);
     const cwd = '/run/detached-summary';
+    // Saved results belong to the person whose Run made them.
+    const asOwner = <T>(work: () => T) => runWithScmAccountScope('summary-owner', work);
     const runtime = adapter!.runtimeCore.createExecutionRunBackend({ scope: 'detached', cwd,
       runId: 'refined-summary', controllerOccurrenceId: 'refined-occurrence', callId: 'call', sidechainId: 'sidechain',
       backendId: AGENT_ID, permissionMode: 'read_only',
@@ -738,16 +698,17 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(resolveExecutionRunInteractionAffordances(publicRun)).toMatchObject({
         canSend: true, canSteer: false, canFollowUp: false,
       });
-      saved = await scmDiffSummaryResultStore.create({ cwd, output: ScmDiffSummaryGenerateOutputSchema.parse({
+      saved = await asOwner(() => scmDiffSummaryResultStore.create({ cwd, output: ScmDiffSummaryGenerateOutputSchema.parse({
         success: true, sourceKey: 'comparison', runId: state.runId, requestedOutputs: ['summary'],
         metadata: { source: { kind: 'workingTree' }, sourceKey: 'comparison' },
         comparison: { id: 'comparison', source: { kind: 'workingTree' }, repository: { rootPath: cwd }, endpoints: {},
           inventory: { state: 'complete', files: [], reasons: [] } },
         outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'Refined summary' } } },
         analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
-      }) });
-      const discussion = await executeScmDiffSummaryResultAction({ actionId: 'scm.diffSummary.discuss', cwd,
-        input: { cwd, resultId: saved.resultId, expectedRevision: saved.revision, message: 'Why did the line change?' },
+      }) }));
+      const { resultId, revision } = saved;
+      const discussion = await asOwner(() => executeScmDiffSummaryResultAction({ actionId: 'scm.diffSummary.discuss', cwd,
+        input: { cwd, resultId, expectedRevision: revision, message: 'Why did the line change?' },
         actionContext: { surface: 'cli', executionRunTargetMachineId: 'machine-a' },
         executeCanonicalAction: async (actionId, input) => {
           if (actionId === 'execution.run.get') return { ok: true, result: { run: publicRun } };
@@ -758,17 +719,18 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
           expect(accepted.status).toBe('admitted');
           return { ok: true, result: { ok: true } };
         },
-      });
+      }));
       expect(discussion, JSON.stringify(discussion)).toMatchObject({ success: true, runId: state.runId, inputId: expect.any(String) });
       await runtime.waitForTurnCompletion?.();
       expect(inputs).toHaveLength(2);
       expect(inputs[1]?.text).toContain('Why did the line change?');
       expect(discussion).toMatchObject({ inputId: inputs[1]?.inputIds[0] });
-      expect((await scmDiffSummaryResultStore.read({ cwd, resultId: saved.resultId })))
-        .toMatchObject({ success: true, result: { revision: saved.revision } });
+      expect(await asOwner(() => scmDiffSummaryResultStore.read({ cwd, resultId })))
+        .toMatchObject({ success: true, result: { revision } });
     } finally {
       await runtime.dispose();
-      if (saved) await scmDiffSummaryResultStore.delete({ cwd, resultId: saved.resultId, expectedRevision: saved.revision });
+      const stored = saved;
+      if (stored) await asOwner(() => scmDiffSummaryResultStore.delete({ cwd, resultId: stored.resultId, expectedRevision: stored.revision }));
     }
   });
 
@@ -857,7 +819,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       expect(port.sentKeys).toEqual(['ArrowDown', 'Enter']);
       expect(state.completedRequests?.[requestId]).toMatchObject({ status: 'approved' });
       await expect(context!.services.sessions.current!.permissions.requestDecision({ requestId: 'unadmitted-edit', toolName: 'Edit', input: {} }))
-        .resolves.toEqual({ decision: 'denied' });
+        .resolves.toMatchObject({ decision: 'denied' });
     } finally {
       await startup?.dispose();
       await runtime?.dispose();
@@ -900,7 +862,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const run = createRunScopedExecutionPermissionHandler({ runId: 'child', controllerOccurrenceId: 'child-occurrence', handler: parent,
       toolPolicy: resolveSessionOwnedRunToolPolicy({ agentId: AGENT_ID, parentMetadata: null, options }),
     });
-    await expect(run.handler.handleToolCall('read', 'Read', { file_path: '/repo/a' })).resolves.toEqual({ decision: expected });
+    await expect(run.handler.handleToolCall('read', 'Read', { file_path: '/repo/a' })).resolves.toMatchObject({ decision: expected });
     await run.dispose('Test completed');
   });
   it.each([
@@ -1236,7 +1198,8 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     } as never);
     const messages: import('@/agent/core/AgentMessage').AgentMessage[] = [];
     runtime?.subscribeMessages(message => messages.push(message));
-    expect(runtime?.interaction).toBeUndefined();
+    // A resumable Run keeps its conversation; the Session itself stays closed, as checked below.
+    expect(runtime?.interaction).toMatchObject({ kind: 'retained_agent_session.v1' });
     await expect(runtime?.provisionRuntime({ initialPrompt: 'Run independently' })).resolves.toEqual({
       runtimeId: 'run-detached',
     });

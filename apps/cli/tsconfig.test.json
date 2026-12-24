@@ -3816,7 +3816,6 @@
     "src/mcp/runtime/createSessionAccountActionExecutor.test.ts",
     "src/mcp/runtime/createSessionMcpStdioRuntime.test.ts",
     "src/mcp/runtime/heavyMcpTokenSavings.integration.test.ts",
-    "src/mcp/runtime/mcpToolPolicyConfigurationUpdate.test.ts",
     "src/mcp/runtime/pluginMcpServerItems.test.ts",
     "src/mcp/runtime/projectMcpToolLaunchPolicy.test.ts",
     "src/mcp/runtime/projectMcpToolNames.test.ts",

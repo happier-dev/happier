@@ -41,6 +41,15 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
 vi.mock('node:fs', async original =>
     createBundledPluginPublicationFsFixture(await original<typeof import('node:fs')>()));
 
+// The daemon's control route is another process; it answers with the home it prepared for this person's Run.
+vi.mock('@/daemon/controlClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  requestExecutionRunConnectedServicesMaterialization: async (
+    input: Parameters<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>[0],
+  ) => ({ ok: true, result: { activationId: input.activationId ?? 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
+  releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
+}));
+
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
