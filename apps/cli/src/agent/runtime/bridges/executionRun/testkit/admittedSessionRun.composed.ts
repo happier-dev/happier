@@ -1082,6 +1082,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
     { localMachineId: attribution.machineId,
+    // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
+    machineAdmissionTransport: async request => {
+      if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
+      pendingHome.admit(request.recipient.runId, request);
+      return { status: 'accepted', localId: request.localId };
+    },
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
       sessionId: 'admitted-session', agentRuntimeApplicability: 'not_applicable' })],
     metadataAuthority: { kind: 'owner', credentials, readCurrentCredentials: async () => credentials } });

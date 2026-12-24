@@ -56,6 +56,8 @@ export type ExecutionRunHostInputTurn = ExecutionRunInputTurnV1 & Readonly<{
   committedPartialResultLocalId?: string;
   /** The answer is stored here, but Home had not acknowledged it when the Run was ended. */
   resultAwaitsHome?: true;
+  /** The turn ended and its answer is still being read in the form that was asked for. */
+  awaitsResult?: true;
 }>;
 
 export type ExecutionRunBackendController = {

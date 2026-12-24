@@ -5,7 +5,7 @@ import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/m
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { SessionRunPromptContextV1 } from '@happier-dev/protocol';
+import type { ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
@@ -24,6 +24,7 @@ import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../exec
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
+import { readExecutionRunTurnResult } from '../turnResult';
 import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
 
 import type {
@@ -72,6 +73,8 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
         diagnostic: Readonly<{ code: string; message?: string }> }>) => Promise<void>;
     sessionRunContext?: SessionRunPromptContextV1;
     readInitialProfileContext?: () => string;
+    /** The input the Run starts with: the task as the Agent reads it, and the form only this input's turn answers in. */
+    firstInput?: Readonly<{ localId: string; render: (text: string) => string; resultContract?: ExecutionRunResultContractV1 }>;
     /**
      * The incumbent connected-service generation check. It runs immediately before
      * every provider effect; canonical Session admission does not authorize the
@@ -120,6 +123,8 @@ export function createRetainedExecutionRunInputDelivery(
 ): RetainedExecutionRunInputDelivery {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
+    /** Asked for with the input handed to the Agent last, until its turn starts. */
+    let nextResultContract: ExecutionRunResultContractV1 | undefined;
     /** Messages whose refused steer lets them wait instead of settling them. */
     const heldInputIds = new Set<string>();
     const beginTurn = (turnId: string) => {
@@ -128,7 +133,15 @@ export function createRetainedExecutionRunInputDelivery(
         activeTurnId = turnId;
         // A bounded command can be admitted before the Agent emits its first event.
         if (options.prepareNextBoundedTurn && controller.turnInFlight) return;
-        beginExecutionRunTurn(controller);
+        beginExecutionRunTurn(controller, nextResultContract);
+        nextResultContract = undefined;
+    };
+    /** Reads the finished turn's answer in the form that was asked for; until then the turn counts as working. */
+    const settleTurnResult = (turnId: string, rawText: string) => {
+        if (controller.lastInputTurn?.turnId !== turnId || !controller.lastInputTurn.awaitsResult) return;
+        const { awaitsResult: _awaitsResult, ...turn } = controller.lastInputTurn;
+        const answered = readExecutionRunTurnResult(rawText.trim(), controller.turnResultContract);
+        controller.lastInputTurn = { ...turn, ...(answered.error ? { state: 'failed' as const } : {}), ...answered };
     };
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
         if (controller.cancelled || controller.delegatedTurn) return;
@@ -159,7 +172,14 @@ export function createRetainedExecutionRunInputDelivery(
                 const completed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
                     inputIds: acceptedInput?.inputIds };
                 const publication = appendExecutionRunControllerHostBarrier(
-                    controller, () => options.onTurnComplete!({ ...completed, rawText: controller.buffer }), options.onInputTurnUpdated,
+                    controller, async () => {
+                        const rawText = controller.buffer;
+                        try {
+                            await options.onTurnComplete!({ ...completed, rawText });
+                        } finally {
+                            settleTurnResult(completed.turnId, rawText);
+                        }
+                    }, options.onInputTurnUpdated,
                 );
                 controller.pendingHostBarrier = publication;
                 if (acceptedInput) controller.hostCompletionPublication = { turnId: event.turnId, publication };
@@ -176,6 +196,8 @@ export function createRetainedExecutionRunInputDelivery(
                 controller.lastInputTurn = {
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
+                    ...(event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete
+                        && controller.turnResultContract ? { awaitsResult: true as const } : {}),
                     ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(
                         createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId },
                     ) } : {}),
@@ -329,6 +351,7 @@ export function createRetainedExecutionRunInputDelivery(
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
+        const firstInput = options.firstInput?.localId === localId ? options.firstInput : undefined;
         const runtimeInput = {
             text: renderRetainedExecutionRunInputPrompt({
                 inputProvenance: provenance,
@@ -337,7 +360,7 @@ export function createRetainedExecutionRunInputDelivery(
                 ...resolved.promptContext,
                 ...(sessionRunContext ? { sessionRunContext } : {}),
                 ...(profileContext ? { profileContext } : {}),
-                transformedUserText: input.content.text,
+                transformedUserText: firstInput?.render(input.content.text) ?? input.content.text,
             }),
             ...(resolved.structuredInput
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
@@ -376,6 +399,7 @@ export function createRetainedExecutionRunInputDelivery(
                 ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
                 ...(senderLimits ? { senderLimits } : {}),
                 ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
+                ...(firstInput?.resultContract ? { resultContract: firstInput.resultContract } : {}),
             };
             if (sessionRunContext || profileContext) {
                 contextInitialized = true;
@@ -387,6 +411,7 @@ export function createRetainedExecutionRunInputDelivery(
             if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
             const turnEpoch = controller.turnEpoch;
             options.beforeNativeInputDispatch?.(localId, wantsSteer);
+            if (!wantsSteer) nextResultContract = firstInput?.resultContract;
             // The Agent also reports its refusal as an event, which would settle the message as refused for good.
             if (waitsWhenRefused) heldInputIds.add(localId);
             const outcome = await dispatchExecutionRunInput({

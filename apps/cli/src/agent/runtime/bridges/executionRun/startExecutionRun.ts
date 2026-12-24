@@ -1687,6 +1687,8 @@ async function startAdmittedExecutionRunInWorkspace(
             runId,
             sidechainId,
             controller: ctrl,
+            ...(initialInstructions.trim().length > 0 ? { firstInput: { localId: retainedInitialInputLocalId,
+              ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}) } } : {}),
           }) ?? null;
           const releaseOccurrence = ctrl.releaseSessionInputAttachment;
           ctrl.releaseSessionInputAttachment = async () => {

@@ -72,6 +72,7 @@ import {
   type ExecutionRunActionParams,
   type ExecutionRunActionResult,
   type ExecutionRunManagerStartParams,
+  type AttachRetainedRunSessionInput,
   type RetainedRunSessionInputAttachment,
   type ExecutionRunStartResult,
   type ExecutionRunState,
@@ -146,6 +147,8 @@ import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
 import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
+import { buildExecutionRunProfileStartParams } from './profileStart';
+import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
 import {
   acknowledgeExecutionRunWorkerUpdate,
@@ -1144,8 +1147,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string;
     sidechainId: string;
     controller: ExecutionRunBackendController;
+    firstInput?: Parameters<AttachRetainedRunSessionInput>[0]['firstInput'];
   }>): RetainedRunSessionInputAttachment | null {
-    const { controller, runId, sidechainId } = params;
+    const { controller, firstInput, runId, sidechainId } = params;
     const bounded = controller.boundedInput;
     // Explicit bounded recovery already owns this exact target's Pending binding.
     // The ordinary consumer follows once that input is accepted.
@@ -1259,6 +1263,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           start.intent, start.profileId, start.profileSourceCustody);
         return profile.buildInitialInputContext?.({ start, structuredMeta: start.structuredMeta }) ?? '';
       },
+      ...(firstInput ? { firstInput: { ...firstInput, render: (text) => {
+        const start = this.runs.get(runId);
+        // The Agent intent's task has its own input beside the words. A conversation starts with the words themselves.
+        const task = start?.intent === 'agent'
+          ? resolveExecutionRunIntentProfileFromCatalog(profileCatalog, start.intent, start.profileId, start.profileSourceCustody)
+            .buildPrompt({ ...buildExecutionRunProfileStartParams(start), instructions: text })
+          : text;
+        return [task, buildExecutionRunResultContractPrompt(firstInput.resultContract)].filter(Boolean).join('\n\n');
+      } } } : {}),
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
       structuredInputContext: {

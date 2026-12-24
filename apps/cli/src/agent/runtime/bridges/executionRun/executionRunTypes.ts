@@ -410,6 +410,8 @@ export type AttachRetainedRunSessionInput = (params: Readonly<{
   runId: string;
   sidechainId: string;
   controller: ExecutionRunBackendController;
+  /** The input this Run starts with. Only its own turn has to answer in the form the start asked for. */
+  firstInput?: Readonly<{ localId: string; resultContract?: ExecutionRunResultContractV1 }>;
 }>) => RetainedRunSessionInputAttachment | null;
 
 export type ExecutionRunActionParams = Readonly<{

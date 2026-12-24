@@ -24,6 +24,8 @@ type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
  */
 async function withHandedOffTask(
     options: Readonly<{ steer?: true; kept?: boolean; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
+        /** What a kept Run starts with; otherwise its first message is written into its conversation. */
+        first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
         /** The Agent takes the message at once and answers the command only when this settles. */
         answerLate?: (text: string) => Promise<void> | undefined }>,
@@ -44,7 +46,9 @@ async function withHandedOffTask(
 ): Promise<void> {
     const published: ExecutionRunPublicState[] = [];
     const transcript: unknown[] = [];
-    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, verifiedRunPendingSender: 'authenticatedAccount',
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true,
+        // A kept Run's own first message comes from this computer, not from a person at the App.
+        verifiedRunPendingSender: options.first ? 'authenticatedMachine' : 'authenticatedAccount',
         observePublicRunState: state => published.push(state),
         ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true, observeLiveTranscript: () => {},
             observeTranscriptObservation: row => transcript.push(row) } : {}), run: async fixture => {
@@ -65,7 +69,7 @@ async function withHandedOffTask(
             });
             // The same registration the Session client makes for its Run host.
             const unsubscribe = fixture.session.subscribeExecutionRunPendingTarget(id => bridge.reconcilePendingExecutionRunTarget(id));
-            const { runId } = await fixture.start({ instructions: options.kept ? '' : 'Tidy the release notes.', intent: 'delegate',
+            const { runId } = await fixture.start({ instructions: options.kept ? '' : 'Tidy the release notes.', intent: 'delegate', ...options.first,
                 ...(options.kept ? { runClass: 'long_lived', retentionPolicy: 'resumable' } as const
                     : { runClass: 'bounded', retentionPolicy: 'ephemeral' } as const),
                 ioMode: options.kept ? 'request_response' : 'streaming', permissionMode: 'workspace_write',
@@ -91,9 +95,9 @@ async function withHandedOffTask(
                     readRun: () => bridge.getPublic(runId),
                     waitForEnd: async () => { await bridge.waitForTerminal(runId); },
                 };
-                if (options.kept) await task.send('Tidy the release notes.');
+                if (options.kept && !options.first) await task.send('Tidy the release notes.');
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
-                if (options.kept) await task.accepted('Tidy the release notes.');
+                if (options.kept && !options.first) await task.accepted('Tidy the release notes.');
                 await run(task);
             } finally {
                 unsubscribe();
@@ -103,6 +107,31 @@ async function withHandedOffTask(
 }
 
 const answer = (summary: string) => JSON.stringify({ summary, deliverables: [] });
+
+it.each([
+    { reply: '{"fixed":true}', turn: { state: 'completed', result: { kind: 'json', value: { fixed: true } } } },
+    { reply: 'It is fixed.', turn: { state: 'failed', error: { code: 'invalid_output' } } },
+])('gives a kept Run its task and answer form for the first message only ($reply)', { timeout: 90_000 }, async ({ reply, turn }) => {
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Repair the issue.', intentInput: { input: { issue: 42 },
+        resultSchema: { type: 'object', properties: { fixed: { type: 'boolean' } }, required: ['fixed'], additionalProperties: false } } } }, async task => {
+        const [first] = task.native.inputs;
+        expect(first?.input.text).toContain('Repair the issue.');
+        expect(first?.input.text).toContain('{"issue":42}');
+        expect(first?.input.text).toContain('"required":["fixed"]');
+        await task.accepted(first!.inputIds[0]!);
+        task.native.complete(reply);
+        await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ inputIds: first!.inputIds, ...turn }), { timeout: 10_000 });
+
+        await task.send('And in plain words?');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        expect(task.native.inputs[1]?.input.text).not.toContain('"required":["fixed"]');
+        await task.accepted('And in plain words?');
+        task.native.complete('The index was stale.');
+        await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ inputIds: ['And in plain words?'], state: 'completed' }), { timeout: 10_000 });
+        expect(task.readRun()?.inputTurns?.last).not.toHaveProperty('error');
+        expect(task.readRun()).toMatchObject({ status: 'running' });
+    });
+});
 
 it('handles waiting messages in order after the current turn, before the task counts as finished', { timeout: 90_000 }, async () => {
     await withHandedOffTask({}, async task => {
