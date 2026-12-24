@@ -15982,7 +15982,6 @@ settingsSession: {
             citation_vendor_changelog: "供應商更新日誌",
             citation_research_paper: "研究論文",
             citation_price_catalog: "價格目錄",
-            diagnostics: "診斷識別碼",
             observationsTitle: "已記錄的觀察",
             metric_unused_mcp_bindings: (_: { count: number }) => "未使用的 MCP 連線",
             citationsTitle: "來源",
