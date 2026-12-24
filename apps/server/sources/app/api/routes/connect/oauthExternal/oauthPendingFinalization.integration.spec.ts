@@ -1,3 +1,4 @@
+import { signExternalOAuthFinalize } from "../testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import type { Fastify as ServerApp } from "../../../types";
 import tweetnacl from "tweetnacl";
@@ -5,12 +6,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { db } from "@/storage/db";
 import { encryptString } from "@/modules/encrypt";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { registerExternalConnectFinalizeRoute } from "./registerExternalConnectFinalizeRoute";
 import { registerExternalAuthFinalizeRoute } from "./registerExternalAuthFinalizeRoute";
@@ -42,7 +45,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.identityProviderInstance.deleteMany();
         await db.team.deleteMany();
         await db.repeatKey.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
     afterAll(async () => { await harness?.close(); });
 
@@ -65,6 +68,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         const providerId = options.providerId ?? "github";
         const profile = options.profile ?? { id: 987, login: "octocat" };
         harness!.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
             GITHUB_CLIENT_ID: "client",
             GITHUB_CLIENT_SECRET: "secret",
             GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
@@ -95,7 +99,6 @@ describe("OAuth pending finalization mutation boundary", () => {
         const runtime = (await resolveOAuthRuntimeById(process.env, providerId))!;
         const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
         const publicKeyHex = privacyKit.encodeHex(new Uint8Array(keyPair.publicKey));
-        const challenge = new Uint8Array(32).fill(7);
         const proof = "test-proof";
         const hasCurrentKeyChallengeEvidence = options.initiatingEvidence?.some(
             (evidence) => evidence.kind === "home_method" && evidence.methodId === "key_challenge",
@@ -147,18 +150,19 @@ describe("OAuth pending finalization mutation boundary", () => {
                 ...profile, avatar_url: "https://avatar.example.test/image", name: "Octocat" }))),
         }) } });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         // Supply the authenticated transport principal; all catalog and identity logic stays real.
         app.decorate("authenticate", async (request: {
             userId: string;
             authAuthority?: "present_user";
             authTokenKind?: "account";
+            authTokenEpoch?: number;
             authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         }) => {
             request.userId = account.id;
             request.authAuthority = "present_user";
             request.authTokenKind = "account";
+            request.authTokenEpoch = 0;
             request.authTokenAuthenticationEvidence = options.initiatingEvidence;
         });
         if (mode === "connect") registerExternalConnectFinalizeRoute(app);
@@ -167,7 +171,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         apps.push(app);
         await app.ready();
         if (options.freshKeyed) await db.account.delete({ where: { id: account.id } });
-        const submit = () => app.inject({ method: "POST",
+        const submit = async () => app.inject({ method: "POST",
             url: mode === "connect"
                 ? `/v1/connect/external/${providerId}/finalize`
                 : mode === "keyed"
@@ -178,10 +182,9 @@ describe("OAuth pending finalization mutation boundary", () => {
                 ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
                 ...(mode === "connect" ? {} : { proof }),
                 ...(options.providerReset ? { reset: true } : {}),
-                ...(mode === "keyed" ? {
-                publicKey: privacyKit.encodeBase64(new Uint8Array(keyPair.publicKey)), challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(challenge, keyPair.secretKey))),
-                } : {}),
+                ...(mode === "keyed" ? await signExternalOAuthFinalize({ providerId, pending, signingKeyPair: keyPair,
+                    ...(options.omitUsername ? {} : { username: options.username ?? "octocat" }),
+                    ...(options.providerReset ? { reset: true as const } : {}) }) : {}),
             },
         });
         return { account, pending, submit };
