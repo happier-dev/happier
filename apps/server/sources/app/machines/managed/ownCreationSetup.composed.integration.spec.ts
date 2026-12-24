@@ -121,6 +121,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
     }>) => Promise<void>, options: Readonly<{ server?: true;
         /** The person pressed in their App, with this Start; without, a Run needs the computer. */
         press?: object;
+        /** The computer has no Claude yet: called when its installer runs. */
+        install?: () => void;
         /** Stands in for the Agent process, with what setup left behind. */
         spawn?: (birth: () => Promise<string>, setUp: string) => Promise<SpawnSessionResult>;
     }> = {}) {
@@ -222,13 +224,18 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installation.installationId } });
                     machineUpdateHandler(account.id, homeSocket as unknown as Socket, { operationSocketBatchLimits: { ok: true,
                         limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
-                    // Which Agent programs are installed is the computer's own fact; this one has Claude, ready to run.
+                    // Which Agent programs are installed is the computer's own fact; this one has Claude, ready to run,
+                    // unless the test brings an installer.
+                    let installed = !options.install;
                     const installedAgent: Partial<Record<string, unknown>> = {
                         [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
                             familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
-                        [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: { installed: true, version: '9.9.9',
+                        get [RPC_METHODS.CAPABILITIES_DETECT]() { return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: { installed, version: installed ? '9.9.9' : null,
                             latestVersion: '9.9.9', update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-                            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } } };
+                            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } }; },
+                        get [RPC_METHODS.DAEMON_AGENTS_INSTALL_START]() { if (!options.install) return undefined; options.install(); return { ok: true, jobId: 'install-claude' }; },
+                        get [RPC_METHODS.DAEMON_AGENTS_INSTALL_READ]() { if (!options.install) return undefined; installed = true; return { ok: true, steps: [], progress: [], events: [],
+                            nextCursor: 0, done: true, outcome: { kind: 'succeeded', version: '9.9.9' } }; } };
                     /** The Session's row as this computer's daemon gives birth to it; one that names no creation is any other Session there. */
                     const bear = async (spawn: Pick<SpawnSessionOptions, 'sessionCreationTag' | 'sessionCreationCorrespondence'>) => {
                         const { ownerMetadataValue: _value, ...metadataFields } = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
@@ -484,6 +491,21 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             expect(await birthOf(guest.managedId)).toHaveLength(1);
         }, { press, spawn: async (birth, setUp) => {
             order.push(setUp);
+            return { type: 'success', sessionId: await birth(), sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+        } });
+    }, 120_000);
+
+    it('installs the Agent a person pressed for between setup and the first Session, without another question', async () => {
+        const order: string[] = [];
+        await onEnrolledGuest(marker => `printf 'setup\\n' >> ${JSON.stringify(marker)}`, async guest => {
+            await guest.finishPress();
+            expect(order).toEqual(['install', 'start after setup']);
+            expect(guest.started).toHaveLength(1);
+            expect(await birthOf(guest.managedId)).toHaveLength(1);
+            expect(await guest.homeCreation()).toEqual({});
+            expect(await guest.requests()).toEqual([]);
+        }, { press, install: () => { order.push('install'); }, spawn: async (birth, setUp) => {
+            order.push(`start after ${setUp.trim()}`);
             return { type: 'success', sessionId: await birth(), sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
         } });
     }, 120_000);
