@@ -419,22 +419,10 @@ test('daemon source capture derives complete manifests through an alias while th
   // macOS /var/folders aliases /private/var/folders. Exercise the real capture
   // and generator through that filesystem relationship on every platform.
   const repoDir = fileURLToPath(new URL('../../../../', import.meta.url));
-  const publishedSet = resolve(repoDir, 'apps/cli/assets/bundled-plugin-manifests');
-  const readdirSync = fs.readdirSync;
+  const captured = await captureSourceWebBuildInputs({ repoDir,
+    outputDir: join(alias, 'workspace'), component: 'daemon' });
   // A remote mirror can expose no published files during a rename transition.
-  // Model that OS listing boundary; keep inventory, capture and derivation real.
-  t.mock.method(fs, 'readdirSync', (path, ...args) => resolve(String(path)) === publishedSet
-    ? [] : readdirSync(path, ...args));
-  syncBuiltinESMExports();
-  let captured;
-  try {
-    captured = await captureSourceWebBuildInputs({ repoDir,
-      outputDir: join(alias, 'workspace'), component: 'daemon' });
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-  }
-  assert.equal(captured.files.some(path => path.startsWith('apps/cli/assets/bundled-plugin-manifests/')), false);
+  await rm(join(captured.repoDir, 'apps/cli/assets/bundled-plugin-manifests'), { recursive: true, force: true });
   const output = fixture.path('projections');
   await promisify(execFile)(process.execPath, sourceBuildNodeArgs({
     repoDir: captured.repoDir,
@@ -446,7 +434,7 @@ test('daemon source capture derives complete manifests through an alias while th
   const { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: locators } = await import(pathToFileURL(locatorPath));
   assert.ok(locators.length > 0);
   for (const locator of locators) {
-    const manifest = JSON.parse(await readFile(join(output, 'apps/cli', locator.manifestRelativePath), 'utf8'));
+    const [, { manifest }] = JSON.parse(await readFile(join(output, 'apps/cli', locator.manifestRelativePath), 'utf8'));
     assert.equal(manifest.id, locator.pluginId);
   }
 });

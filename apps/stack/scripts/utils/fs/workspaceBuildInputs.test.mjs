@@ -66,6 +66,36 @@ test('server inventory exposes inputs for repair when a viewer import is incompl
   assert.ok(files.includes('apps/ui/sources/viewerText.ts'));
 });
 
+// 2026-12-24: the repo-dev launcher read the inputs of three components on its own thread while it
+// served the Home's proxy, and every connected daemon lost the Home for 47 s.
+test('reading component inputs leaves the caller free to serve requests', async t => {
+  const fixture = await writeServerViewerFixture(t, 'export { copy } from "@/viewerText";');
+  const modules = Array.from({ length: 1_500 }, (_, index) => `apps/server/sources/many/module${index}.ts`);
+  await mkdir(fixture.path('apps/server/sources/many'), { recursive: true });
+  await Promise.all(modules.map((path, index) => writeFile(fixture.path(path),
+    `import { value } from './module${(index + 1) % modules.length}';\n// import and require are only words here\n`.repeat(40))));
+  const started = performance.now();
+  let last = started;
+  let longestStallMs = 0;
+  const tick = () => { const now = performance.now(); longestStallMs = Math.max(longestStallMs, now - last); last = now; };
+  const ticks = setInterval(tick, 5);
+  const { files } = await readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' })
+    .finally(() => { clearInterval(ticks); tick(); });
+  const elapsedMs = last - started;
+  assert.ok(modules.every(path => files.includes(path)));
+  assert.ok(longestStallMs < elapsedMs / 2,
+    `the caller stood still for ${Math.round(longestStallMs)} of ${Math.round(elapsedMs)} ms`);
+});
+
+test('a component input failure keeps the type and code its caller decides on', async t => {
+  const fixture = await writeServerViewerFixture(t, 'export { copy } from "@/viewerText";');
+  await writeFile(fixture.path('apps/server/package.json'), '{"name":');
+  await assert.rejects(readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' }), SyntaxError);
+  await unlink(fixture.path('apps/server/package.json'));
+  await mkdir(fixture.path('apps/server/package.json'));
+  await assert.rejects(readSourceComponentBuildInputs({ repoDir: fixture.root, component: 'server' }), { code: 'EISDIR' });
+});
+
 test('workspace capture retains declared testkit source exports and their local fixture closure', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-exported-testkit-inputs-' });
   const root = fixture.path('package');

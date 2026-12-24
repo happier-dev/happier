@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
 import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuildManifest.cjs';
 import { packageNameOfSpecifier, readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { readBundledPluginPackageNames } from '../../../../cli/scripts/build-owned/bundledPluginMembership.ts';
@@ -258,7 +259,20 @@ export async function readSourcePublicViewerInputs({ repoDir, viewerInventory })
   return readPublicShareViewerSourceInputs({ projectDir, viewers });
 }
 
-export async function readSourceComponentBuildInputs({ repoDir, component, includeAuthoredViewerInputs = true }) {
+/** Everything one component's build reads. This parses every source file of the
+ * component synchronously, for seconds. A launcher asks while it serves its
+ * proxy, so the read has its own thread; failures keep their type and code. */
+export async function readSourceComponentBuildInputs(request) {
+  return await new Promise((resolvePromise, reject) => {
+    // The caller's own preloads (a launcher's lifeline) belong to the caller.
+    const worker = new Worker(new URL(import.meta.url), { workerData: { sourceComponentBuildInputs: request }, execArgv: [] });
+    worker.once('message', resolvePromise);
+    worker.once('error', reject);
+    worker.once('exit', code => reject(new Error(`[workspace-build] reading ${request.component} inputs stopped (code=${code})`)));
+  });
+}
+
+async function collectSourceComponentBuildInputs({ repoDir, component, includeAuthoredViewerInputs = true }) {
   const packages = await readWorkspacePackages(repoDir);
   const project = component === 'expo' ? 'ui' : component === 'daemon' ? 'cli' : 'server';
   // The public share viewer (server) and the web loader generator (expo) both
@@ -668,4 +682,8 @@ export function resolveWorkspaceBuildInputWatchPaths(packageDir, {
       .filter((path) => !membershipRoots.some((root) => path.startsWith(`${root}/`)))
       .map((path) => join(packageDir, path)),
   ])].filter((path) => existsSyncImpl(path));
+}
+
+if (workerData?.sourceComponentBuildInputs) {
+  void collectSourceComponentBuildInputs(workerData.sourceComponentBuildInputs).then(inputs => parentPort.postMessage(inputs));
 }
