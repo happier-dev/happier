@@ -340,6 +340,8 @@ export type PluginUiNewSessionSeedV1 = DeepReadonly<{
     actionDefault?: PluginUiNewSessionActionDefaultV1;
     /** Press-specific copy shown if the host asks the person to confirm Session creation. */
     creationReview?: ProtocolPluginUiOpenNewSessionRequestV1['creationReview'];
+    /** Local ids of this plugin's own skills to include in the Session. The person can still remove them. */
+    skills?: readonly string[];
     sessionName?: string;
     initialSessionFacts?: SessionServerStartSpawnDraftV1['identity'];
     promptStack?: SessionServerStartSpawnDraftV1['promptStack'];

@@ -8,6 +8,7 @@ import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1, type PortableComposerAtta
 import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { buildSessionInputForgeEvidenceAttachmentValueV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
+import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
@@ -19,6 +20,7 @@ import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataSto
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
+import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -95,7 +97,7 @@ export function seedAndOpenNewSession(params: Readonly<{
      * The plugin whose surface asked for the seed. It is the caller identity
      * the composer mount qualifies a seeded attachment's local id against —
      * the same qualification a live `attachment.add` from that plugin gets —
-     * so a seed with attachments or a post-create Action requires this identity.
+     * so a seed with attachments, skills or a post-create Action requires this identity.
      */
     pluginId?: string;
     /** Host-stamped source contribution for the seeded Action's caller context. */
@@ -137,6 +139,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     }
     const postCreateAction = seed.postCreateAction;
     if (postCreateAction && (!pluginId || params.browserTabAttachment)) return { kind: 'invalid', reason: 'seed_invalid' };
+    if (seed.skills && !pluginId) return { kind: 'invalid', reason: 'seed_invalid' };
     if (params.signal?.aborted === true) return { kind: 'unavailable', reason: 'aborted' };
     if (!readIsCurrent(params.isCurrent)) return { kind: 'stale', reason: 'host_retired' };
     if (seed.origin && (seed.origin.accountId !== params.scope.accountId
@@ -224,6 +227,9 @@ export function seedAndOpenNewSession(params: Readonly<{
     });
     if (seededDraftId === null) {
         return { kind: 'invalid', reason: 'seed_empty' };
+    }
+    for (const localId of pluginId ? seed.skills ?? [] : []) {
+        includeSkillInNewSessionDraft({ scope: params.scope, draftId: seededDraftId, skillId: pluginSkillIdV1({ pluginId: pluginId!, localId }) });
     }
     if (media) {
         writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), media.drafts, params.scope);

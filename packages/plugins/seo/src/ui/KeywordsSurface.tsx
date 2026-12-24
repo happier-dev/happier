@@ -32,6 +32,7 @@ import {
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import type { SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
@@ -141,6 +142,7 @@ export function SeoKeywordLibrarySurface(
           sessionName: 'New keyword list',
           prompt:
             'Use the seo-growth skill to create a reusable keyword list with seo_keywords_save from our Search Console queries.',
+          skills: ['seo-growth'],
         })
       }
       onOpenSite={(siteId) =>
@@ -150,6 +152,7 @@ export function SeoKeywordLibrarySurface(
         void host.openNewSession({
           sessionName: `Attach ${selected?.name ?? 'a keyword list'}`,
           prompt: `Use the seo-growth skill to attach the keyword list "${selected?.name ?? ''}" to a site with seo_keywords_save, setting each term's target page for that site only.`,
+          skills: ['seo-growth'],
         })
       }
       aiAdd={
@@ -165,6 +168,7 @@ export function SeoKeywordLibrarySurface(
                 void host.openNewSession({
                   sessionName: `Add keywords to ${selected.name}`,
                   prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review. Then call seo_keywords_save with listId ${selected.id}, operation ${JSON.stringify({ kind: 'append', id })}, and only the approved new terms. Any paid research asks first.`,
+                  skills: ['seo-growth'],
                 });
               },
               added,
@@ -281,7 +285,7 @@ export function SeoSiteKeywordsSurface(
     site: Site;
     searchSyncedAt: number | null;
     onInspect: (url: string) => void;
-    onAgent: (intent: Readonly<{ skill: string; title: string; prompt: string }>) => void;
+    onAgent: (intent: SeoAgentIntent) => void;
   }>,
 ) {
   const { site } = props;

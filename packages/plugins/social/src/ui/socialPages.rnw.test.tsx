@@ -1699,7 +1699,7 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Queued post'));
     await page.press(await page.findByRole('button', { name: 'Edit with an agent' }));
     expect(requests).toEqual([expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
-      prompt: expect.stringContaining('Scheduled post ID: queued.'),
+      prompt: expect.stringContaining('Scheduled post ID: queued.'), skills: ['social-posting'],
     }) })]);
     expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
   });

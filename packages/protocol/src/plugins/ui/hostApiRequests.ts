@@ -927,6 +927,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
 export const PluginUiNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(SessionAuthoringOpenSeedV1Schema, {
   postCreateAction: z.optional(PluginUiNewSessionPostCreateActionV1Schema),
   creationReview: z.optional(PluginUiNewSessionCreationReviewV1Schema),
+  /** The calling plugin's own skills this Session needs. The host qualifies each local id with the caller's plugin. */
+  skills: z.optional(z.readonly(z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.minLength(1)))),
 }));
 export type PluginUiNewSessionSeedV1 = z.infer<typeof PluginUiNewSessionSeedV1Schema>;
 

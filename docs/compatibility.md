@@ -14950,6 +14950,11 @@ older draft supplements may omit the field. The inspected `../0.2` frontier
 at `ba3670d22d5` has no corresponding Plugin UI host request module. The
 additive supplement field needs no migration or wire epoch change.
 
+The same mounted seed may name the calling plugin's own skills in `skills`,
+as local ids. The host qualifies them and writes them into the draft's existing
+Session capability selection, so stored drafts keep their shape. Earlier strict
+mounted readers refuse the field and require matching development source.
+
 Unreleased 0.3 targeted plugin Action form results carry the shared Connected
 Account selection in the existing closed `connectedAccount.ref` field. Personal
 refs keep their existing shape. Actions that declare a Team-capable credential

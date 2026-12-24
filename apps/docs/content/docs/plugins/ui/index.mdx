@@ -312,6 +312,11 @@ export async function openSelectedAuthoringTarget(
 }
 ```
 
+When the prompt relies on a skill your plugin ships, name its local id in
+`skills` (unreleased 0.3), for example `skills: ['review-guide']`. The host
+includes that skill in the Session; the person can still remove it in the
+draft. You can only name your own plugin's skills.
+
 This is still an editable suggestion, not permission to execute there.
 The host owns Account and mount currentness, attachment admission and navigation;
 authors do not supply currentness flags or destination callbacks. See the

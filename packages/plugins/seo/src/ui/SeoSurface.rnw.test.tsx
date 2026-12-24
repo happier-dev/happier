@@ -1062,7 +1062,7 @@ describe('the site surface', () => {
       expect(text).toContain(fact);
     await mounted.pressByName('Fix 3 critical with agent');
     expect(sessions).toHaveLength(1);
-    expect(JSON.stringify(sessions[0])).toContain('seo-regressions');
+    expect(sessions[0]).toMatchObject({ prompt: expect.stringContaining('seo-regressions'), skills: ['seo-regressions'] });
   });
 
   it('uses the rail site result without listing sites again', async () => {
@@ -2247,7 +2247,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
       });
       await mounted.pressByName('Search & add');
-      expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('Find terms for /pricing') })]);
+      expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('Find terms for /pricing'), skills: ['seo-growth'] })]);
       expect(readLibrary).toHaveBeenCalledTimes(1);
       expect.soft(directSiteRead).not.toHaveBeenCalled();
       expect.soft(inventory).toHaveBeenCalledTimes(1);

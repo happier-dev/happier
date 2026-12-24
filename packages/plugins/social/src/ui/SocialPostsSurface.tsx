@@ -239,6 +239,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       : rows.find(row => row.automation?.project)?.automation?.project;
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
+      skills: ['social-posting'],
       ...(project && accountScope ? { placement: {
         kind: 'exactTarget', serverId: accountScope.serverId, machineId: project.machineId, directory: project.directory,
       } } : {}),

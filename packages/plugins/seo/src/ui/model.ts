@@ -776,7 +776,8 @@ export function growthView(
 
 /** What a "… with agent" press asks for; the surface turns it into a New Session through the host. */
 export type SeoAgentIntent = Readonly<{
-  skill: 'seo-growth' | 'seo-regressions' | 'product-marketing' | string;
+  /** Growth's own skill this work uses, given to the Session. A skill from the person's library is already theirs. */
+  skill?: 'seo-growth' | 'seo-regressions' | 'product-marketing';
   title: string;
   prompt: string;
 }>;

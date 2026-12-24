@@ -344,6 +344,7 @@ export function SeoSiteSurface(
       void hostApi.openNewSession({
         sessionName: intent.title,
         prompt: intent.prompt,
+        ...(intent.skill ? { skills: [intent.skill] } : {}),
         ...(site ? { placement: { kind: 'exactTarget' as const, serverId: site.serverId,
           machineId: site.workspaceTarget?.machineId ?? site.homeMachineId,
           ...(site.workspaceTarget ? { directory: site.workspaceTarget.directory } : {}) } } : {}),
@@ -751,7 +752,6 @@ export function SeoSiteSurface(
               context: contextRead.kind === 'ready' ? contextRead.value.context : null,
               onRun: (item) => item.skillId &&
                 openAgent({
-                  skill: item.skillId,
                   title: item.title,
                   prompt: `Use the ${item.skillId} skill for ${header.name}.`,
                 }),
@@ -809,6 +809,7 @@ function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }
             sessionName: 'Connect Deployments to Growth',
             prompt:
               'Use the seo-growth skill to link a deployment environment to an SEO site and enable post-deploy crawls.',
+            skills: ['seo-growth'],
           })
         }
       />

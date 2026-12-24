@@ -733,6 +733,9 @@ describe('plugin UI open and Action components', () => {
         } as const;
 
         expect(PluginUiOpenNewSessionRequestV1Schema.parse(seed)).toEqual(seed);
+        // A plugin names its own skill; the host qualifies it, so another plugin's or a library skill has no spelling.
+        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({ ...seed, skills: ['site-audit'] }).success).toBe(true);
+        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({ ...seed, skills: ['plugin:other.plugin/site-audit'] }).success).toBe(false);
         expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
             hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
             seed,
