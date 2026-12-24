@@ -1641,18 +1641,21 @@ export function createOpenCodeServerRuntime(params: {
     return parts.join(', ');
   };
 
+  const projectSessionControlStatus = (map: Record<string, unknown> | null, targetSessionId: string) => {
+    const raw = map?.[targetSessionId];
+    const record = asRecord(raw);
+    const type = normalizeString(record?.type);
+    const missing = raw == null;
+    return { type, record, missing, isIdle: type === 'idle' || (map !== null && missing) };
+  };
+
   const readSessionControlStatus = async (
     c: OpenCodeServerRuntimeClient,
     targetSessionId: string,
     signal?: AbortSignal,
   ) => {
     signal?.throwIfAborted();
-    const map = asRecord(await c.sessionStatusList(signal));
-    const raw = map?.[targetSessionId];
-    const record = asRecord(raw);
-    const type = normalizeString(record?.type);
-    const missing = raw == null;
-    return { type, record, missing, isIdle: type === 'idle' || (map !== null && missing) };
+    return projectSessionControlStatus(asRecord(await c.sessionStatusList(signal)), targetSessionId);
   };
 
   let nextProviderStatusReadSequence = 0;
@@ -2386,7 +2389,7 @@ export function createOpenCodeServerRuntime(params: {
     child.callRevision += 1;
     retireNativeChildAttention(remoteSessionId);
     // V1 has no execution-start frame. A terminal assistant can prove work before its acknowledgement.
-    if (child.background && !child.usesExecutionEvents) startNativeChildRun(child);
+    if (child.background && !child.usesExecutionEvents && !child.run) startNativeChildRun(child);
     const status = !error ? 'completed' : isAbortLikeError(error) ? 'cancelled' : 'failed';
     await finishNativeChildRun(child, status, error);
   };
@@ -2403,6 +2406,34 @@ export function createOpenCodeServerRuntime(params: {
     if (getActiveNativeChild(remoteSessionId) !== child || child.callRevision !== revision
       || !isTerminalAssistantEvidence(evidence, generation)) return;
     return settleNativeChild(remoteSessionId);
+  };
+
+  const closeLostNativeChildObservations = async (): Promise<void> => {
+    const c = client;
+    const providerSessionId = sessionId;
+    const interruptedObservations: Array<Promise<void>> = [];
+    const legacyObservations: Array<{ child: NativeChildSession; revision: number }> = [];
+    for (const child of activeNativeChildren) {
+      if (!child.run || child.run.observationLost) continue;
+      if (child.usesExecutionEvents) interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
+      else legacyObservations.push({ child, revision: child.callRevision });
+    }
+    if (c && legacyObservations.length > 0) {
+      interruptedObservations.push((async () => {
+        // V1 still exposes a live session as busy even when its assistant events have a gap.
+        const statuses = asRecord(await c.sessionStatusList());
+        if (client !== c || sessionId !== providerSessionId || resetInFlight || !statuses) return;
+        await Promise.all(legacyObservations.map(async ({ child, revision }) => {
+          if (getActiveNativeChild(child.remoteSessionId) !== child || child.callRevision !== revision
+            || !projectSessionControlStatus(statuses, child.remoteSessionId).isIdle) return;
+          // Idle establishes that the witnessed run cannot continue. Its outcome is unproven.
+          await finishNativeChildRun(child, 'unknown');
+        }));
+      })().catch((error) => {
+        logger.warnFile('[OpenCodeServer] Failed to reconcile child activity after reconnect', { error });
+      }));
+    }
+    await Promise.all(interruptedObservations);
   };
 
   const sidechainStreamSeenBySidechainId = new Set<string>();
@@ -2554,24 +2585,26 @@ export function createOpenCodeServerRuntime(params: {
           const items = buildSettledExternalTranscriptItems(raw);
           if (items.length === 0) continue;
           const child = owned.child;
-          let recoveredStreams: Set<string> | undefined;
+          const streamedItems: typeof items = [];
           const imports = child ? items.filter((item) => {
             if (item.role !== 'assistant') return true;
             const observedText = accumulatedTextByPartKey.get(buildTranscriptPartKey(owned.remoteSessionId, item.messageId, 'text'));
             if (!observedText || !item.text.startsWith(observedText)) return true;
-            if (item.text !== observedText) {
-              // Keep the live writer's segmentation and append only the recovered suffix.
-              applyInlinePartTextSnapshot({ text: item.text, partType: 'text', remoteSessionId: owned.remoteSessionId,
-                messageID: item.messageId, sidechainId: child.sidechainId });
-              (recoveredStreams ??= new Set()).add(item.messageId);
-            }
+            // Keep the live writer's segmentation. With an equal snapshot, the same writer
+            // may still own an unacknowledged segment from the previous history read.
+            applyInlinePartTextSnapshot({ text: item.text, partType: 'text', remoteSessionId: owned.remoteSessionId,
+              messageID: item.messageId, sidechainId: child.sidechainId });
+            streamedItems.push(item);
             return false;
           }) : items;
-          if (recoveredStreams) {
-            const recovered = recoveredStreams;
-            await transcriptStreamBridge.flushStreamsMatching({ reason: 'tool-call-boundary', matches: (stream) =>
-              stream.remoteSessionId === owned.remoteSessionId && recovered.has(stream.messageId) });
+          if (streamedItems.length > 0) {
+            const messageIds = new Set(streamedItems.map((item) => item.messageId));
+            const summaries = await transcriptStreamBridge.flushStreamsMatching({ reason: 'tool-call-boundary', matches: (stream) =>
+              stream.remoteSessionId === owned.remoteSessionId && messageIds.has(stream.messageId) });
             if (turnPromptActive || sessionId !== projectionSessionId) return;
+            if (summaries.every(({ assistant }) => !assistant.sawText || assistant.didDurablyFlush)) {
+              markObservedTextHistoryItems(streamedItems);
+            }
           }
           if (imports.length > 0) {
             await importOpenCodeTextHistoryCommitted({
@@ -2582,8 +2615,8 @@ export function createOpenCodeServerRuntime(params: {
               importedFrom: child ? 'acp-sidechain' : 'acp-history',
               ...(child ? { sidechainId: child.sidechainId } : {}),
             });
+            markObservedTextHistoryItems(imports);
           }
-          markObservedTextHistoryItems(items);
         }
       } while (passiveTranscriptProjectionRerunRequested);
     } catch (error) {
@@ -4228,16 +4261,8 @@ export function createOpenCodeServerRuntime(params: {
       // invalidations. Return the publication work to the existing event sequencing owner.
       // A reconnect can skip a terminal and a subsequent start for the same child. Keep
       // its sidechain and attention, and close only the observation whose continuity was lost.
-      const interruptedObservations = [];
-      if (reconcileTranscriptOnConnect) {
-        for (const child of activeNativeChildren) {
-          if (child.usesExecutionEvents && child.run && !child.run.observationLost) {
-            interruptedObservations.push(finishNativeChildRun(child, 'unknown'));
-          }
-        }
-      }
       return Promise.all([
-        ...interruptedObservations,
+        ...(reconcileTranscriptOnConnect ? [closeLostNativeChildObservations()] : []),
         refreshLiveKnownOpenCodeStateFromControlPlaneBestEffort(),
         publishDynamicSessionOptionsBestEffort(),
       ]).then(() => {});

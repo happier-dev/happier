@@ -12581,7 +12581,46 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['', ' and recovered suffix'])('only imports the missing V2 child text on reconnect (suffix: %j)', async (suffix) => {
+  it.each([2, 20])('closes non-running V1 observations with one activity read for %i children', async (childCount) => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const sendTask = (childId: string) => client.__emitAndWait({ directory: '/tmp', payload: {
+      type: 'message.part.updated', properties: { part: {
+        id: childId, type: 'tool', sessionID: 'ses_1', messageID: 'parent', callID: childId, tool: 'task',
+        state: { status: 'completed', input: { prompt: childId }, metadata: { sessionId: childId, background: true } },
+      } },
+    } });
+    const childStates = () => sentAgentMessagesOfType(session, 'tool-result')
+      .map((result) => (result as { output?: { sidechainId?: string; status?: string } }).output)
+      .filter((output) => output?.sidechainId && output.status !== 'async_launched');
+    try {
+      const activeChildren = Array.from({ length: childCount - 1 }, (_, index) => `busy-child-${index}`);
+      await sendTask('idle-child');
+      for (const childId of activeChildren) await sendTask(childId);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
+      await promptPromise;
+      client.sessionStatusList.mockClear();
+      client.sessionStatusList.mockResolvedValue(Object.fromEntries(activeChildren.map((childId) => [childId, { type: 'busy' }])));
+      await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(childStates).toEqual([{ sidechainId: 'idle-child', status: 'unknown' }]);
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(1);
+
+      await emitAssistantMessageUpdated(client, { sessionId: 'idle-child', messageId: 'late-idle-child', finish: 'stop' });
+      await emitAssistantMessageUpdated(client, { sessionId: 'busy-child-0', messageId: 'observed-child', finish: 'stop' });
+      await expect.poll(childStates).toEqual([
+        { sidechainId: 'idle-child', status: 'unknown' },
+        { sidechainId: 'busy-child-0', status: 'completed' },
+      ]);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([
+    { suffix: '', failFirstRecovery: false },
+    { suffix: ' and recovered suffix', failFirstRecovery: false },
+    { suffix: ' and recovered suffix', failFirstRecovery: true },
+  ])('only imports the missing V2 child text on reconnect ($suffix, initial write failure: $failFirstRecovery)', async ({ suffix, failFirstRecovery }) => {
     vi.stubEnv('HAPPIER_STREAM_INITIAL_CHECKPOINT_MS', '1000000');
     const session = createFakeSession();
     session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
@@ -12592,8 +12631,19 @@ describe('createOpenCodeServerRuntime', () => {
     const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
       directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
     });
-    const childText = () => Array.from(new Map(getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
-      .map((row) => [row.localId, row.body.message])).values());
+    const childRows = new Map<string, string>();
+    const failRecovery = createDeferred<void>();
+    let recoveryWritable = !failFirstRecovery;
+    type CommitAgentMessage = Parameters<typeof createOpenCodeServerRuntimeProduction>[0]['session']['sendAgentMessageCommitted'];
+    session.sendAgentMessageCommitted = vi.fn<CommitAgentMessage>(async (_provider, body, options) => {
+      if (body.type !== 'message' || body.sidechainId !== childId) return;
+      if (body.message === suffix && !recoveryWritable) {
+        failRecovery.resolve();
+        throw new Error('test transcript write failure');
+      }
+      childRows.set(options.localId, body.message);
+    });
+    const childText = () => [...childRows.values()];
     try {
       const task = { sessionID: 'ses_1', assistantMessageID: 'parent-task', id: 'launch-checkpoint' };
       await emit('session.tool.input.started', { ...task, name: 'subagent' });
@@ -12614,8 +12664,17 @@ describe('createOpenCodeServerRuntime', () => {
           parts: [{ type: 'text', text: 'Missed entirely' }] },
       ] : []);
       await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
-      await expect.poll(childText).toContain('Missed entirely');
-      expect(childText()).toEqual([text, ...(suffix ? [suffix] : []), 'Missed entirely']);
+      if (failFirstRecovery) {
+        await failRecovery.promise;
+        await expect.poll(childText).toContain('Missed entirely');
+        expect(childText()).toEqual([text, 'Missed entirely']);
+        recoveryWritable = true;
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+        await expect.poll(childText, { timeout: 500 }).toEqual([text, 'Missed entirely', suffix]);
+      } else {
+        await expect.poll(childText).toContain('Missed entirely');
+        expect(childText()).toEqual([text, ...(suffix ? [suffix] : []), 'Missed entirely']);
+      }
     } finally {
       vi.unstubAllEnvs();
       await runtime.reset();
@@ -12818,6 +12877,7 @@ describe('createOpenCodeServerRuntime', () => {
           info: { id: 'child-truncated', role: 'assistant', sessionID: 'ses_child', finish: 'length', time: { created: 1_010, completed: 1_020 } },
           parts: [{ id: 'child-truncated-text', type: 'text', text: 'Recovered child truncation' }],
         }] : []);
+        client.sessionStatusList.mockResolvedValue({ ses_child: { type: 'busy' } });
         await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
         await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
           .some((row) => row.body.message === 'Recovered child truncation')).toBe(true);
