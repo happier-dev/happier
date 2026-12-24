@@ -102,9 +102,11 @@ export async function readSharedTeamUsage(
 /** The fold of the member's own usage page, cut to what the Totals level shows. */
 async function foldSharedUsage(accountId: string, sharing: TeamUsageSharingV1,
     input: Parameters<typeof readSharedTeamUsage>[0]): Promise<TeamSharedUsageV1> {
+    // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
+    const today = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+    const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
     const query = UsageAnalyticsQueryRequestSchema.parse({
-        // Whole UTC days only: a finer or shifted period would show single turns.
-        dateRange: { startMs: Math.max(0, Date.parse(input.firstDay)), endMs: Math.max(0, Date.parse(input.lastDay) + DAY_MS) },
+        dateRange: { startMs: toFinishedDay(Date.parse(input.firstDay)), endMs: toFinishedDay(Date.parse(input.lastDay) + DAY_MS) },
         timeZoneOffsetMinutes: 0, granularity: 'day',
         breakdowns: ['agent'], topLimit: Number.MAX_SAFE_INTEGER,
         // `unknown` is not proof of Happier, so it needs the same consent as use outside it.

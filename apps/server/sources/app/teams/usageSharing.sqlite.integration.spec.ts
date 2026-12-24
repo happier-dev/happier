@@ -1,6 +1,6 @@
 import { TeamSharedUsageResponseV1Schema, type TeamSharedUsageMemberV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { UsageAnalyticsQueryBatchResponseSchema, readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -150,6 +150,48 @@ describe('Team usage sharing', () => {
         for (const finer of [range, { ...days, timeZoneOffsetMinutes: 1 }, { ...days, firstDay: '2026-11-02T10:00:00Z' }]) {
             const refused = await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId, ...finer });
             expect([refused.statusCode, refused.json().error]).toEqual([400, 'invalid_team_input']);
+        }
+    });
+
+    it('counts a day only once it is over, so today\'s single turns do not show', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: START + 2 * DAY + DAY / 2 });
+        try {
+            const [owner, member] = [await account(), await account()];
+            const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });
+            await share(member.id, teamId, 'totals', true);
+            const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: member.id, metadata: '{}' } });
+            const record = async (observedAt: number, total: number) => {
+                const response = await post('/v2/usage-events', member.id, { source: 'codex-native', isCumulative: false, observedAt,
+                    agentId: 'codex', modelId: 'gpt-5.4', scope: 'turn_delta', externalKey: `import-${total}`,
+                    subject: { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                        sourceRootKey: 'root', nativeSessionKey: `thread-${total}` },
+                    tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+                    cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const today = { firstDay: days.lastDay, lastDay: days.lastDay };
+            const periods = [days, today, { firstDay: days.lastDay, lastDay: '2027-01-31' }];
+            const readAll = () => Promise.all(periods.map(async period =>
+                (await readShared(owner.id, teamId, period)).members.get(member.id)!.usage!));
+
+            const before = await readAll();
+            // The first moment of today, and half a day later.
+            await record(START + 2 * DAY, 10);
+            await record(START + 2 * DAY + DAY / 2, 1);
+            expect(await readAll()).toEqual(before);
+            expect(before.map(usage => [usage.totals.tokens.total, usage.agents])).toEqual(periods.map(() => [0, []]));
+            vi.setSystemTime(START + 3 * DAY - 1);
+            expect(await readAll()).toEqual(before);
+
+            vi.setSystemTime(START + 3 * DAY);
+            for (const usage of await readAll()) {
+                expect(usage.totals.tokens.total).toBe(11);
+                expect(usage.days.map(day => day.tokens.total)).toEqual([11]);
+                expect(usage.agents.map(agent => [agent.key, agent.tokens.total])).toEqual([['codex', 11]]);
+                expect(usage.coverage.reasons).toContain('incomplete_history');
+            }
+        } finally {
+            vi.useRealTimers();
         }
     });
 

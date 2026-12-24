@@ -25,7 +25,10 @@ export const TeamUsageSharingSetInputV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type TeamUsageSharingSetInputV1 = z.infer<typeof TeamUsageSharingSetInputV1Schema>;
 
-/** Whole UTC days, both included. A finer or shifted period would show single turns, so it can't be asked for. */
+/**
+ * Whole UTC days, both included. A finer or shifted period would show single turns, so it can't be asked for.
+ * The Home counts only days that are over by its own clock; today is left out until tomorrow.
+ */
 export const TeamSharedUsageInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamRefInputV1Schema.shape,
   firstDay: z.iso.date(),

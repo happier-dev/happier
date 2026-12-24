@@ -771,9 +771,11 @@ the Team cannot. `readSharedTeamUsage` takes the current choices on every read
 and folds each sharing member with `queryUsageAnalyticsBatch`, the owner behind
 the member's own usage page. Nothing is stored, so withdrawing also hides past
 days. The Home answers totals, whole UTC days and agents with their coverage. A finer
-or shifted period cannot be asked for, because it would show single turns.
-Owners and admins see a member's totals for each day, and today's numbers update
-as the member works. The answer leaves out every Session, Machine, project and record. A member who shares nothing
+or shifted period cannot be asked for, because it would show single turns. For
+the same reason only days that are over count: whatever period is asked for, the
+Home cuts it at the start of today (UTC) by its own clock, so today appears
+tomorrow. A period without a finished day answers zero totals and no days or
+agents. The answer leaves out every Session, Machine, project and record. A member who shares nothing
 answers `usage: null`, never zero. Records without proof of running in Happier
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.

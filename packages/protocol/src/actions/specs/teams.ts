@@ -973,7 +973,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     outputSchema: TeamSharedUsageResponseV1Schema,
     inputHints: { description: 'Read the usage this Team\'s members chose to share.', fields: [
       TEAM_ID_FIELD, approvalField('firstDay', 'First day (UTC)', { required: true }),
-      approvalField('lastDay', 'Last day (UTC), included', { required: true }),
+      approvalField('lastDay', 'Last day (UTC), included; today counts once it is over', { required: true }),
     ] },
   }),
   homeDomainActionRow({
