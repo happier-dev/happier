@@ -2158,11 +2158,12 @@ export async function executeSpawnSessionRequest(
                     }
                     // Without a copied folder there is no origin to bring changes back to.
                     if (!sessionTargetOrigin && committedLaunchSession && launch.workspace.targetRoot !== managedPlacement.workspaceRoot
-                        && !managedPlacement.projectFilesSource && !managedPlacement.projectFilesSourceWorkspace
+                        && (managedPlacement.projectFilesSourceWorkspace || !managedPlacement.projectFilesSource)
                         && (projectFiles === undefined || projectFiles?.kind === 'copy_once')) {
                         const bootstrap = requesterRuntime?.bootstrap;
                         sessionTargetOrigin = await retainImplicitManagedProjectFilesOrigin({ credentials: params.credentials,
                             recipe: committedRecipe, workspace: launch.workspace,
+                            ...(managedPlacement.projectFilesSourceWorkspace ? { sourceWorkspace: managedPlacement.projectFilesSourceWorkspace } : {}),
                             ...(bootstrap ? { sessionCustody: {
                                 accountId: bootstrap.attribution.accountId,
                                 serverId: bootstrap.homeServerIdentityId ?? bootstrap.attribution.serverId,

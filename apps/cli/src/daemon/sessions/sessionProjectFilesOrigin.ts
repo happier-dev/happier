@@ -21,6 +21,8 @@ export async function retainImplicitManagedProjectFilesOrigin(input: Readonly<{
   credentials: StoredCredentials;
   recipe: Pick<SessionCreationCorrespondenceV1['recipe'], 'managedCreation'> | undefined;
   workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
+  /** The chosen source folder; absent when it is the controller's own folder. */
+  sourceWorkspace?: SessionProjectFilesOriginV1['sourceWorkspace'];
   sessionCustody?: ProjectAccountSessionCustody;
   signal?: AbortSignal;
 }>): Promise<SessionProjectFilesOriginV1 | undefined> {
@@ -32,10 +34,10 @@ export async function retainImplicitManagedProjectFilesOrigin(input: Readonly<{
   let origin: SessionProjectFilesOriginV1 | undefined;
   const result = await mutate(snapshot => {
     const nowMs = Date.now();
-    const source = materializeWorkspaceRefForMachineRoot(snapshot.workspaceRefs, { serverId,
+    const source = input.sourceWorkspace ? undefined : materializeWorkspaceRefForMachineRoot(snapshot.workspaceRefs, { serverId,
       machineId: controller.machineId, rootPath: input.workspace.hostRoot, nowMs, createId: randomUUID });
-    const sourceWorkspace = workspaceAddressFromRefV1(source.workspaceRef);
-    const target = materializeWorkspaceRefForManagedRoot(source.workspaceRefs, { serverId, managedId, controller,
+    const sourceWorkspace = input.sourceWorkspace ?? workspaceAddressFromRefV1(source!.workspaceRef);
+    const target = materializeWorkspaceRefForManagedRoot(source?.workspaceRefs ?? snapshot.workspaceRefs, { serverId, managedId, controller,
       rootPath: input.workspace.targetRoot, parentWorkspace: sourceWorkspace, nowMs, createId: randomUUID });
     origin = { sourceWorkspace, targetWorkspace: workspaceAddressFromRefV2(target.workspaceRef) };
     return { ...snapshot, workspaceRefs: target.workspaceRefs };

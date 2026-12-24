@@ -422,6 +422,30 @@ describe('Session placement on a managed target at spawn', () => {
         expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('unsaved');
     });
 
+    it('starts a new Session in the work a kept sandbox already holds for the same folder', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-kept-')); directories.push(root);
+        const sourceWorkspace = { serverId: 'home', machineId: 'source', workspaceId: 'source', rootPath: '/source/project' };
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home: root,
+            exec: async (command: string, signal: AbortSignal) => ({ status: 0, ...await promisify(execFileCallback)('sh', ['-c', command], { signal }) }) };
+        const copies: string[] = [];
+        const start = async (sessionKey: string) => await deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/requested' }, onSessionEnd: () => undefined,
+            projectFiles: { activeServerDir: root, selection: { kind: 'copy_once' }, projectFilesSourceWorkspace: sourceWorkspace,
+                prepareSource: async ({ targetRootPath }) => {
+                    copies.push(sessionKey);
+                    await mkdir(targetRootPath, { recursive: true });
+                    await writeFile(join(targetRootPath, 'work.txt'), 'from the computer');
+                    return { targetRootPath, baseline: null };
+                } } });
+        const first = await start('first');
+        await writeFile(join(first.workspace.targetRoot, 'work.txt'), 'edited in the sandbox');
+        const second = await start('second');
+        expect(second.workspace).toEqual(first.workspace);
+        expect(copies).toEqual(['first']);
+        expect(await readFile(join(second.workspace.targetRoot, 'work.txt'), 'utf8')).toBe('edited in the sandbox');
+    });
+
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {
         const root = await mkdtemp(join(tmpdir(), 'stp-files-')); directories.push(root);
         const hostRoot = join(root, 'host');
@@ -704,12 +728,16 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
 
     it('asks the target for the helper programs that lie beside this Machine\'s own Agent CLI', async () => {
         const { guest, target } = await localGuest();
-        const { mkdir: mkdirAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
-        const command = join(guest, 'host', 'bin', 'fakerel');
+        const { mkdir: mkdirAsync, symlink, writeFile: writeFileAsync } = await import('node:fs/promises');
+        const installed = join(guest, 'host', 'bin');
+        await mkdirAsync(installed, { recursive: true });
+        await writeFileAsync(join(installed, 'fakerel'), macho(target.platform.arch));
+        await writeFileAsync(join(installed, 'fakerel-helper'), 'helper-bytes', { mode: 0o755 });
+        await writeFileAsync(join(installed, 'unrelated'), 'not part of it');
+        // Installers put only a link to the program on PATH.
+        const command = join(guest, 'path-bin', 'fakerel');
         await mkdirAsync(dirname(command), { recursive: true });
-        await writeFileAsync(command, macho(target.platform.arch));
-        await writeFileAsync(join(dirname(command), 'fakerel-helper'), 'helper-bytes', { mode: 0o755 });
-        await writeFileAsync(join(dirname(command), 'unrelated'), 'not part of it');
+        await symlink(join(installed, 'fakerel'), command);
         const runtimeSpec = { id: 'fakerel', title: 'Fake release CLI', binaryName: 'fakerel', knownUserBinDirSuffixes: null,
             sourcePreferenceDefault: 'system-first' as const, manualInstallKind: null, manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
             managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: 'v1', binaryName: 'fakerel',

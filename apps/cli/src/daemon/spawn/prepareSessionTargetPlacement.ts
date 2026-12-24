@@ -629,15 +629,16 @@ async function prepareSessionTargetWorkspace(
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;
-            const { retainedCopyRoot } = input.projectFiles;
-            // Only a new Session may read its selected source again. A sync relationship outlives the Session by itself.
-            if (retainedCopyRoot && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
-                .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: retainedCopyRoot, signal }) === 'reused') {
-                workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: retainedCopyRoot };
+            const targetRootPath = targetPathForRoot(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
+            // A reopened Session goes on in its copy, and a new one in the work a kept target already holds for this folder.
+            // A sync relationship outlives the Session by itself.
+            const keptRoot = input.projectFiles.retainedCopyRoot ?? (input.projectFiles.selection?.kind === 'sync' ? undefined : targetRootPath);
+            if (keptRoot && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
+                .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: keptRoot, signal }) === 'reused') {
+                workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: keptRoot };
                 assertSessionTargetWorkspaceUnambiguous(workspace);
                 return workspace;
             }
-            const targetRootPath = targetPathForRoot(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
             workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: targetRootPath };
             // The SOURCE owner carries admitted original-Machine bytes; the
             // controller must never interpret that root as its own local path.
@@ -687,9 +688,11 @@ async function readOwnAgentCliRelease(
 ): Promise<AgentCliRelease> {
     const install = runtime?.managedInstall;
     const declared = install?.kind === 'github_release_binary' ? (install.archiveEntriesByPlatform?.[os] ?? []).map(entry => entry.destinationPath) : [];
-    const own = declared.find(file => command.split(sep).join('/').endsWith(`/${file}`));
+    // Installers put only a link on PATH; the helpers lie beside the program itself.
+    const program = await realpath(command);
+    const own = declared.find(file => program.split(sep).join('/').endsWith(`/${file}`));
     if (!own) return { root: dirname(command), files: [basename(command)], command: basename(command) };
-    const root = command.slice(0, -own.length - 1);
+    const root = program.slice(0, -own.length - 1);
     const installed = await Promise.all(declared.map(async file =>
         (await stat(join(root, ...file.split('/'))).catch(() => null))?.isFile() ? file : null));
     return { root, files: installed.filter(file => file !== null).sort(), command: own };

@@ -181,6 +181,10 @@ describe('native copied Project files retained by the existing Session recipe ow
         expect.objectContaining({ key: { kind: 'workspace-ref', serverId, id: retained.origin.targetWorkspace.workspaceId } }),
       ]));
       expect(retained.origin.baseline).toBeUndefined();
+      // A folder of another computer keeps that computer as the place its changes go back to.
+      const sourceWorkspace = { serverId, workspaceId: 'selected-source', machineId: 'original', rootPath: '/original/project' };
+      expect(await retainImplicitManagedProjectFilesOrigin({ credentials, recipe, workspace, sourceWorkspace }))
+        .toMatchObject({ sourceWorkspace, targetWorkspace: { managedId: 'sandbox', rootPath: workspace.targetRoot } });
     } finally { withdrawActiveProjectAccountRowsSnapshot(); }
   });
 
