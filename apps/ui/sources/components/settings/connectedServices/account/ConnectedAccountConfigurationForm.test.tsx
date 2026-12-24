@@ -290,13 +290,13 @@ describe('ConnectedAccountConfigurationForm', () => {
             (node) => node.type === ('TextInput' as never) && node.props.testID === 'connected-account-configuration:endpoint',
         );
         expect(endpoint.props.accessibilityLabel)
-            .toBe('Endpoint: connectedServices.account.configurationInvalid');
+            .toBe('Endpoint: pluginRuntime.requiredFieldMissing');
         expect(endpoint.props.accessibilityHint)
-            .toBe('connectedServices.account.configurationInvalid');
+            .toBe('pluginRuntime.requiredFieldMissing');
         const secretError = tree.find(
-            (node) => node.props.testID === 'connected-account-configuration:clientSecret.error',
+            (node) => node.props.testID === 'connected-account-configuration:clientSecret.error'
+                && node.props.accessibilityRole === 'alert',
         );
-        expect(secretError.props.accessibilityRole).toBe('alert');
         expect(secretError.props.accessibilityLiveRegion).toBe('polite');
     });
 

@@ -439,17 +439,19 @@ export function useConnectedAccountConfigurationFields(
         }
         const multiline = control === 'textarea' || control === 'json';
         const fieldDraft = draft[field.id];
+        const text = typeof fieldDraft === 'string' ? fieldDraft : '';
+        const problem = invalid
+            ? t(text.trim() === '' ? 'pluginRuntime.requiredFieldMissing' : 'connectedServices.account.configurationInvalid')
+            : null;
         const editor = (
             <SchemaFieldControl
                 control="text"
                 inputProps={{
                     testID: `connected-account-configuration:${field.id}`,
                     ref: registerInvalidFieldTarget(field.id),
-                    accessibilityLabel: invalid
-                        ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
-                        : title,
-                    error: invalid ? t('connectedServices.account.configurationInvalid') : null,
-                    value: typeof fieldDraft === 'string' ? fieldDraft : '',
+                    accessibilityLabel: problem ? `${title}: ${problem}` : title,
+                    error: problem,
+                    value: text,
                     onChangeText: (value) => updateDraft(field.id, value),
                     editable: !disabled,
                     secureTextEntry: field.secret === true,
