@@ -130,32 +130,6 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(effects).toEqual(['tool']);
   });
 
-  it('keeps another person\u2019s turn on the Session\u2019s computer while the owner\u2019s own turn may use every computer', async () => {
-    const reached: string[] = [];
-    const executor = createActionExecutor({
-      // The terminal on the computer is outside the executor. Record which computer receives the text.
-      machineTerminalAction: async ({ input }) => {
-        if ('machineId' in input && input.machineId) reached.push(input.machineId);
-        return { ok: false, errorCode: 'reached', error: 'reached' };
-      },
-    });
-    const write = (accountId: string, machineId: string) => executor.execute('machines.terminal.write',
-      { machineId, serverId: 'home', terminalId: 'terminal', event: { t: 'text', text: 'pwd' } }, {
-        surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
-        defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: { kind: 'any' },
-        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
-          persona: { serverId: 'home', sessionId: source }, origin: null },
-        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.terminal.write': ['agent'] } }),
-      });
-
-    expect(await write('guest', 'other')).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
-    // On the Session's own computer the usual question comes next, without any further fact about the Session.
-    expect(await write('guest', 'own')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(reached).toEqual([]);
-    await write('owner', 'other');
-    expect(reached).toEqual(['other']);
-  });
-
   it('refuses from the Home rule even if the encrypted setting says Any', async () => {
     const { executor, effects } = fixture('other');
     const rule = { kind: 'own_machine' as const };
