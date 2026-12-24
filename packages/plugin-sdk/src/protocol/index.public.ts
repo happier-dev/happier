@@ -290,7 +290,7 @@ export type {
     OpenedDeploymentArtifactV1,
 } from './deployment.js';
 export { ProtocolDeploymentDomainHeaderV1Schema, ProtocolDeploymentEnvironmentCapabilitiesV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema,
-    ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentStateV1Schema,
+    ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentReceiptHeaderV1Schema, ProtocolDeploymentStateV1Schema, deploymentSettledReceiptStateV1,
     ProtocolDeploymentTargetLinkHeaderV1Schema } from './deploymentHeaders.js';
 export type { DeploymentDomainHeaderV1, DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1,
     DeploymentStateV1, DeploymentTargetLinkHeaderV1 } from './deploymentHeaders.js';

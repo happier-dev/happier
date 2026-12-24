@@ -76,9 +76,10 @@ describe('After Deploy Receipt recovery (real database)', () => {
             ...await artifact('deployment-receipt.v1') } }));
         const running = await createRunningReceipt();
         let transitionTime = 0;
-        const settle = (receipt: typeof running, expectedRevision: number, state: 'outcome_unknown' | 'failed' | 'cancelled') => {
+        const settle = (receipt: typeof running, expectedRevision: number, state: 'outcome_unknown' | 'failed' | 'cancelled' | 'running_unverified',
+            expectedTargetLinkRevision?: number) => {
             const body = { serverId, environmentId, deploymentId: receipt.id, actionOperationId: receipt.actionOperationId,
-                ...controller, expectedRevision, kind: 'settle', state } satisfies Omit<DeploymentTransitionInputV1, 'proof'>;
+                ...controller, expectedRevision, kind: 'settle', state, ...(expectedTargetLinkRevision === undefined ? {} : { expectedTargetLinkRevision }) } satisfies Omit<DeploymentTransitionInputV1, 'proof'>;
             return inTx(async tx => {
                 const result = await transitionDeploymentInTx(tx, accountId, { ...body,
                     proof: signMachineInstallationProof({ payload: { version: 1, ...controller, accountId,
@@ -228,6 +229,15 @@ describe('After Deploy Receipt recovery (real database)', () => {
             const settled = await db.deployment.findUniqueOrThrow({ where: { id: direct.id } });
             expect(admitted[1]).toEqual({ kind: 'admitted', outcome: 'failed', occurredAt: settled.settledAt?.getTime() });
             expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(runsBeforeDirectFailure + 1);
+
+            // An app without health checks settles unverified. It is deployed, so After Deploy runs once.
+            const unverified = await createRunningReceipt();
+            const { revision: linkRevision } = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: link.id } });
+            expect(await settle(unverified, 2, 'running_unverified', linkRevision)).toMatchObject({ ok: true, state: 'running_unverified' });
+            const unverifiedWake = takeReceiptWake();
+            await deliver(unverifiedWake);
+            await deliver(unverifiedWake);
+            expect(admitted.splice(2)).toMatchObject([{ kind: 'admitted', outcome: 'succeeded' }, { kind: 'rejoined', outcome: 'succeeded' }]);
         } finally {
             subscription?.dispose();
             wake.mockRestore();

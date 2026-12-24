@@ -1,4 +1,6 @@
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/plugin-sdk/protocol';
+import { deploymentSettledReceiptStateV1, type DeploymentReceiptHeaderV1 } from '@happier-dev/plugin-sdk/protocol';
+
+export { deploymentSettledReceiptStateV1 };
 
 type ReceiptState = DeploymentReceiptHeaderV1['state'];
 type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
@@ -85,11 +87,6 @@ export const DEPLOYMENT_RECEIPT_STATE_COPY_EN = {
     skipped: 'Skipped',
     outcome_unknown: 'Outcome unknown',
 } satisfies Record<SettledState, string>;
-
-/** Historical receipts describe the recorded operation independently of live health. */
-export function deploymentSettledReceiptStateV1(state: ReceiptState): SettledState {
-    return state === 'running_unverified' ? 'succeeded' : state;
-}
 
 /** Running the release that already served again replaces nothing older: it reads as a deploy, not a rollback. */
 function readTitledOperation(receipt: TitledReceipt): ReceiptOperation {

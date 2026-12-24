@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { classifyAcceptedDeploymentObservationFailureV1, isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, deploymentSettledReceiptStateV1, isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -35,6 +35,11 @@ function projectReadReceipt(read: ReceiptRead, header = read.deployment): Receip
         ...header,
         failureSummary: read.failureSummary,
     };
+}
+/** The outcome a watcher hears. Without a deploying computer, a platform only acknowledged the deploy: nothing
+ * confirmed that this version took traffic, so an unverified one is not announced. */
+function readReceiptOutcome(receipt: Receipt): Receipt['state'] {
+    return receipt.acceptedExecution ? deploymentSettledReceiptStateV1(receipt.state) : receipt.state;
 }
 function readPreviewStatusTemplateId(environment: Environment): string | null {
     return environment.purpose === 'preview' ? environment.previewTemplateEnvironmentId ?? null : null;
@@ -219,7 +224,7 @@ function projectReceiptObservation(input: Readonly<{
     const payload = event === DEPLOYMENT_FAILED_EVENT
         ? failedSchema.parse({ ...identity, operation: receipt.operation, state: 'failed',
             phase: receipt.failureSummary?.phase ?? null, failureCode: receipt.failureSummary?.code ?? null })
-        : outcomes[event].schema.parse({ ...identity, operation: receipt.operation, state: input.completion?.state ?? receipt.state });
+        : outcomes[event].schema.parse({ ...identity, operation: receipt.operation, state: input.completion?.state ?? (event === changedEvent ? receipt.state : readReceiptOutcome(receipt)) });
     return { eventRef: { pluginId, localId: event }, sourceInstanceId: input.sourceInstanceId, sourceContractVersion: 1,
         occurrenceId: computeCanonicalDomainSeparatedDigest('happier.deployment.receipt-event.v1',
             [input.serverId, receipt.environmentId, receipt.id, event, ...(input.previewStatus
@@ -568,12 +573,12 @@ async function mapWithConcurrency<TInput, TOutput>(
                         || source.targetLinkId && (receipt.targetLinkId !== source.targetLinkId || receipt.operation === 'teardown')
                         || event === DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId && receipt.operation === 'teardown'
                         || event !== changedEvent && (observedAt === undefined || observedAt < source.observingSince
-                            || (completion?.state ?? receipt.state) !== outcome.state || outcome.operation !== null && receipt.operation !== outcome.operation)) return null;
+                            || (completion?.state ?? readReceiptOutcome(receipt)) !== outcome.state || outcome.operation !== null && receipt.operation !== outcome.operation)) return null;
                     let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
                     let domainless: true | undefined;
                     if (event === changedEvent && source.previewChildren) {
                         let serving: PreviewServing | null = 'pending';
-                        if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
+                        if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
                             if (receipt.previewServing === undefined) {
                                 const child = await readMemoizedEnvironment(receipt.environmentId);
                                 receipt.previewServing = readPreviewServing(receipt, child, runtimeLinks.get(child.id),
@@ -680,7 +685,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                 const environment = nativeReceipt.environment
                     ?? (await readReceiptEnvironment(completionContext, event.payload.serverId, nativeReceipt.environmentId)).environment;
                 for (const candidate of Object.keys(outcomes) as EventId[]) {
-                    if (!outcomes[candidate].completesActionIds || outcomes[candidate].state !== (completion?.state ?? nativeReceipt.state)
+                    if (!outcomes[candidate].completesActionIds || outcomes[candidate].state !== (completion?.state ?? readReceiptOutcome(nativeReceipt))
                         || outcomes[candidate].operation !== null) continue;
                     await admitNativeActionCompletionObservation(completionContext, projectReceiptObservation({
                         receipt: nativeReceipt, environment, event: candidate, serverId: address.serverId, observationReceivedAt: now(), ...(completion ? { completion } : {}),

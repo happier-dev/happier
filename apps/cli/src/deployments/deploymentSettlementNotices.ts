@@ -16,6 +16,7 @@ import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRec
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 /** Capture saved selection at native admission. An unavailable read is never legacy absence. */
@@ -115,6 +116,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
     const signal = host.signal ?? new AbortController().signal;
     const context = { signal };
     const admit = ({ environment, receipt }: typeof admitted) => {
+      const outcome = deploymentSettledReceiptStateV1(receipt.deployment.state);
       const owner = environment.environment;
       const link = environment.targetLinks.find(value => value.targetLink.id === request.input.targetLinkId)?.targetLink;
       if (signal.aborted || owner.id !== admitted.environment.environment.id || owner.serverId !== host.serverId
@@ -124,11 +126,11 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         || link.source.kind !== 'host' || link.targetKind !== 'ownServer'
         || receipt.deployment.id !== admitted.receipt.deployment.id || receipt.deployment.environmentId !== owner.id
         || receipt.deployment.targetLinkId !== link.id || receipt.deployment.actionOperationId !== admitted.receipt.deployment.actionOperationId
-        || !['failed', 'outcome_unknown', 'succeeded'].includes(receipt.deployment.state)) return null;
+        || !['failed', 'outcome_unknown', 'succeeded'].includes(outcome)) return null;
       // Success is authoritative for this condition only when the settlement
       // owner's uniform pointer selects this exact receipt.
-      if (receipt.deployment.state === 'succeeded' && link.activeDeploymentId !== receipt.deployment.id) return null;
-      return { environment: { ...environment, content: environment.content }, receipt, link };
+      if (outcome === 'succeeded' && link.activeDeploymentId !== receipt.deployment.id) return null;
+      return { environment: { ...environment, content: environment.content }, receipt, link, outcome };
     };
     const readCurrent = async () => {
       if (signal.aborted) return null;
@@ -143,8 +145,8 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       // A failed/missing retention read still uses the notice's own opener.
       const current = settled ? admit(settled) : await readCurrent();
       if (!current) return;
-      const { environment, receipt, link } = current;
-      const recovered = receipt.deployment.state === 'succeeded';
+      const { environment, receipt, link, outcome } = current;
+      const recovered = outcome === 'succeeded';
       const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
         && receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy === 'ask'
         && receipt.content.steps.some(step => step.id === MIGRATION_STEP && (step.state === 'succeeded' || step.state === 'failed'));
@@ -184,7 +186,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
           ? 'deployment outcome unknown' : 'deployment failed'}`,
         type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',
         healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-        body: [`${deploymentLabel ? `Deployment: ${deploymentLabel}` : 'Deployment'}. Outcome: ${receipt.deployment.state}.`,
+        body: [`${deploymentLabel ? `Deployment: ${deploymentLabel}` : 'Deployment'}. Outcome: ${outcome}.`,
           ...(delivery.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${delivery.code}).`] : []),
           ...[...receipt.content.machineResults].sort((left, right) => left.machineId.localeCompare(right.machineId)).map(row =>
             `${labels.get(row.machineId) ?? 'Machine name unavailable'}: ${row.health}${row.restoration ? `; restoration ${row.restoration}` : ''}.`),

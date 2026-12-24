@@ -11,6 +11,11 @@ export const DeploymentEffectStateV1Schema = lazyZodSchema(() => z.enum(effectSt
 export const DeploymentStateV1Schema = lazyZodSchema(() => z.enum([...effectStates, DEPLOYMENT_SKIPPED_STATE_V1]));
 export type DeploymentStateV1 = z.infer<typeof DeploymentStateV1Schema>;
 
+/** An app without health checks is deployed as much as a checked one; its live health is reported separately. */
+export function deploymentSettledReceiptStateV1(state: DeploymentStateV1): Exclude<DeploymentStateV1, 'running_unverified'> {
+    return state === 'running_unverified' ? 'succeeded' : state;
+}
+
 /** Receipt operation vocabulary also consumed by provider observation inputs. */
 export const DeploymentReceiptOperationV1Schema = lazyZodSchema(() => z.enum(['deploy', 'rollback', 'promote', 'teardown']));
 

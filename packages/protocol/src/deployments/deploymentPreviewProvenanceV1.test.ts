@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
 
-import { applyDeploymentPreviewHeadV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewStateV1 } from './deploymentPreviewProvenanceV1.js';
+import { applyDeploymentPreviewHeadV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1 } from './deploymentPreviewProvenanceV1.js';
 
 it('requires an active Domain on the exact preview runtime before a succeeded receipt reads as deployed', () => {
     const runtime = { id: 'runtime', environmentId: 'preview' };
@@ -13,6 +13,13 @@ it('requires an active Domain on the exact preview runtime before a succeeded re
     const receipt = { operation: 'deploy', state: 'succeeded' } as const;
     assert.equal(projectDeploymentPreviewStateV1(receipt, null), 'deploying');
     assert.equal(projectDeploymentPreviewStateV1(receipt, 'https://preview.example.test/'), 'ready');
+});
+
+it('reads a deploy of an app without health checks as a finished preview', () => {
+    const receipt = { operation: 'deploy', state: 'running_unverified' } as const;
+    assert.equal(projectDeploymentPreviewStateV1(receipt, 'https://preview.example.test/'), 'ready');
+    assert.equal(projectDeploymentPreviewPublicationStatusV1(receipt, null, true), 'ready');
+    assert.equal(projectDeploymentPreviewPublicationStatusV1(receipt, null), 'pending');
 });
 
 it('hides the preview URL once the observed pull request head is newer', () => {

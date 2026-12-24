@@ -222,6 +222,23 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
         expect(listDomains).toHaveBeenCalledTimes(1);
     });
 
+    it('serves the address of a preview whose app has no health checks', async () => {
+        const detail = makeReceiptDetail();
+        if (!detail.ok) throw new Error('Expected ok receipt');
+        const result = await readDeploymentPreviewStatusForHost(
+            { serverId: 'srv-1', deploymentId: 'dep-1', environmentId: 'env-preview' },
+            { ...detail, deployment: { ...detail.deployment, state: 'running_unverified' } },
+            context,
+            {
+                readEnvironment: async () => makeOpenedEnvironment(),
+                open: async () => makeReceiptArtifact(),
+                listDomains: async () => ({ ok: true as const, environmentId: 'env-preview', revision: 1, domains: [], nextCursor: null }),
+                assertCurrent: async () => undefined,
+            } as never,
+        );
+        expect(result).toMatchObject({ ok: true, previewStatus: { deployedSha: SHA, domainless: true } });
+    });
+
     it('projects unhealthy when any member reports unhealthy', async () => {
         const detail = makeReceiptDetail();
         if (!detail.ok) throw new Error('Expected ok receipt');

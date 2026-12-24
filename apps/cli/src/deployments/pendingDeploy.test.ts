@@ -60,7 +60,7 @@ describe('waitForPlatformDeploymentReceiptForHost unattended observation', () =>
         vi.useRealTimers();
     });
 
-    it('settles a pending Machine platform receipt to succeeded without any trigger or invalidation event', async () => {
+    it.each(['succeeded', 'running_unverified'] as const)('settles a pending Machine platform receipt recorded as %s without any trigger or invalidation event', async recorded => {
         const events = createStablePluginEventsBroker();
         const controller = new AbortController();
         const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
@@ -104,7 +104,7 @@ describe('waitForPlatformDeploymentReceiptForHost unattended observation', () =>
                         },
                     };
                 }
-                current = createDeploymentReceiptHeaderV1({ ...header, state: 'succeeded', revision: 3, settledAtMs: 2500 });
+                current = createDeploymentReceiptHeaderV1({ ...header, state: recorded, revision: 3, settledAtMs: 2500 });
                 return {
                     ok: true,
                     result: {
@@ -113,7 +113,7 @@ describe('waitForPlatformDeploymentReceiptForHost unattended observation', () =>
                         revision: 1,
                         deploymentId: header.id,
                         deploymentRevision: 3,
-                        state: 'succeeded',
+                        state: recorded,
                     },
                 };
             },

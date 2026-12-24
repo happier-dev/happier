@@ -16,6 +16,7 @@ export const ProtocolDeploymentEnvironmentCapabilitiesV1Schema: ProtocolComposab
 export const ProtocolDeploymentStateV1Schema: ProtocolComposableSchema<unknown, DeploymentStateV1> =
     projectZodProtocolSchema(DeploymentStateV1Schema);
 export type { DeploymentStateV1 };
+export { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 
 export const ProtocolDeploymentDomainHeaderV1Schema: ProtocolComposableSchema<unknown, DeploymentDomainHeaderV1> =
     projectZodProtocolSchema(DeploymentDomainHeaderV1Schema);

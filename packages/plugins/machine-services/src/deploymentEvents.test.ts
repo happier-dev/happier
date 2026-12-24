@@ -40,7 +40,7 @@ function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = fa
     let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution'> & {
         acceptedExecution?: typeof receipt.acceptedExecution;
         id: string;
-        state: 'running' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
+        state: 'running' | 'running_unverified' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
         operation: 'deploy' | 'rollback' | 'promote' | 'teardown'; targetLinkId: string; environmentId: string } = { ...receipt };
     const environment: { id: string; purpose: 'standard' | 'preview'; projectSourceId: string; runtimeTargetLinkId: string; previewTemplateEnvironmentId?: string } = { id: config.environmentId, purpose: previewChildren ? 'preview' : 'standard', projectSourceId: 'source-a', runtimeTargetLinkId: config.targetLinkId as string,
         ...(previewChildren ? { previewTemplateEnvironmentId: 'preview-template' } : {}) };
@@ -488,6 +488,23 @@ it.each(['deploy', 'rollback', 'promote', 'teardown'] as const)('emits the gener
     expect(h.execute.mock.calls.some(([id]) => id === 'deployments.receipts.observe')).toBe(false);
 });
 
+it('emits one succeeded Event for a deploy without health checks, but none when a platform only acknowledged a Home-run deploy', async () => {
+    const h = fixture(undefined, 'deployment-succeeded', false, 'ownServer');
+    h.setReceipt({ state: 'running_unverified', settledAtMs: 1100 });
+    const source = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    await runCheckpointedPluginEventObserverV1({ context: h.context, source, mode: 'once', now: () => 1200 });
+    expect(h.admissions).toHaveLength(1);
+    expect(h.admissions[0]).toMatchObject({ eventRef: { pluginId, localId: 'deployment-succeeded' },
+        payload: { operation: 'deploy', state: 'succeeded' } });
+
+    // Without a deploying computer, unverified means the Home never confirmed that this version took traffic.
+    const hosted = fixture(undefined, 'deployment-succeeded');
+    hosted.setReceipt({ state: 'running_unverified', settledAtMs: 1100, acceptedExecution: undefined });
+    await runCheckpointedPluginEventObserverV1({ context: hosted.context,
+        source: createDeploymentReceiptEventSourceAdapter(hosted.context.services.events.host, () => 1200), mode: 'once', now: () => 1200 });
+    expect(hosted.admissions).toEqual([]);
+});
+
 // Provider declarations flow into enrollment's existing periodMs; the runner owns the only clock.
 it.each([vercel, cloudflare, railway].flatMap(manifest => (manifest.contributes.deploymentTargets ?? []).flatMap(target =>
     (['failed', 'succeeded', 'cancelled', 'outcome_unknown'] as const).map(terminal => ({ target, terminal })))))(
@@ -555,7 +572,7 @@ it('admits the first pending preview from the committed receipt wake before Acco
     }
 });
 
-it('adopts 2 and 20 successful previews with the same Home reads', async () => {
+it.each(['succeeded', 'running_unverified'] as const)('adopts 2 and 20 previews deployed as %s with the same Home reads', async state => {
     const readsFor = async (count: number) => {
         const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
         const ids = Array.from({ length: count }, (_, index) => `preview-${index}`);
@@ -567,7 +584,7 @@ it('adopts 2 and 20 successful previews with the same Home reads', async () => {
             return { ok: true, coverage: 'complete', nextCursor: null,
                 items: ids.map(id => ({ ...h.environment, id, runtimeTargetLinkId: `link-${id}` })),
                 currentDeployments: ids.map(id => ({ ...receipt, id: `receipt-${id}`, environmentId: id,
-                    targetLinkId: `link-${id}`, state: 'succeeded', settledAtMs: 1100 })),
+                    targetLinkId: `link-${id}`, state, settledAtMs: 1100 })),
                 // The last child is still serving an earlier receipt.
                 runtimeTargetLinks: ids.map((id, index) => ({ id: `link-${id}`, environmentId: id, role: 'runtime', targetKind: 'ownServer',
                     source: { kind: 'host', id: 'own-server' },

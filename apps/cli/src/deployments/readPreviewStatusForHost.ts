@@ -12,6 +12,7 @@ import {
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
@@ -184,7 +185,7 @@ export async function readDeploymentPreviewStatusForHost(
 
     let targetUrl: string | null = null;
     let domainless = false;
-    if (receipt.operation !== 'teardown' && receipt.state === 'succeeded') {
+    if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
         if (link.activeDeploymentId !== receipt.id) return detail;
         domainless = true;
         let cursor: string | undefined;

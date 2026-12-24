@@ -265,7 +265,8 @@ describe('settlement notice admission and arrival cost', () => {
     history = [receipt, restored, previous];
     await arrive();
     expect(mutations, 'same-revision rollback remains absent').toBe(2);
-    receipt.deployment.state = 'succeeded'; receipt.deployment.revision++;
+    // An app without health checks settles unverified; it closes the alert as a checked one does.
+    receipt.deployment.state = 'running_unverified'; receipt.deployment.revision++;
     link.activeDeploymentId = receipt.deployment.id;
     await arrive();
     expect(mutations).toBe(3);

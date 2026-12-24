@@ -184,6 +184,7 @@ export { ProtocolDeploymentReceiptOperationV1Schema } from './deploymentHeaders.
 export { ProtocolDeploymentSecretBindingSourceV1Schema } from './deployment.js';
 export { ProtocolDeploymentSourceIntentV1Schema } from './deployment.js';
 export { ProtocolDeploymentStateV1Schema } from './deploymentHeaders.js';
+export { deploymentSettledReceiptStateV1 } from './deploymentHeaders.js';
 export { ProtocolDeploymentTargetLinkHeaderV1Schema } from './deploymentHeaders.js';
 export { ProtocolDeploymentTargetLinkV1Schema } from './deploymentTargetContracts.js';
 export { ProtocolDeploymentTargetV1Schema } from './deploymentTargetContracts.js';

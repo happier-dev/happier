@@ -963,7 +963,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, loaded.row.revision, undefined, false, accountIds);
     }
     const deploymentRevision = input.expectedRevision + 1;
-    const completion = projectDeploymentReceiptCompletionV1(currentState,
+    // A Home-run platform deploy settles unverified when the provider only acknowledged it, without serving this version.
+    const completion = hosted && input.state === 'running_unverified' ? null : projectDeploymentReceiptCompletionV1(currentState,
         { state: input.state, settledAt, cancelRequestedAt: row.cancelRequestedAt },
         deploymentRevision, now.getTime());
     if (row.operation === 'deploy' && completion?.state === 'succeeded' && row.requestedByAccountId) {

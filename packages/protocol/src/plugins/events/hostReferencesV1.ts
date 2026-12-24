@@ -13,7 +13,7 @@ import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { PluginWebhookHeartbeatReceiptHintV1Schema } from '../webhooks/endpointV1.js';
 import { AutomationActionOutcomeV1Schema } from '../../automations/automationActionIdentityV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
-import type { DeploymentStateV1 } from '../../deployments/deploymentStateV1.js';
+import { deploymentSettledReceiptStateV1, type DeploymentStateV1 } from '../../deployments/deploymentStateV1.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from '../../machines/machinePresenceTransitionsV1.js';
 
 export const HAPPIER_RUNTIME_HOST_EVENT_PREFIX_V1 = '@happier/runtime/' as const;
@@ -47,7 +47,7 @@ function isDeploymentReceiptCompletionV1(receipt: DeploymentReceiptOutcomeSnapsh
 export function projectDeploymentReceiptCompletionV1(previous: DeploymentStateV1,
     next: DeploymentReceiptOutcomeSnapshotV1, revision: number, occurredAt: number): DeploymentReceiptCompletionV1 | null {
     if (previous === next.state || !isDeploymentReceiptCompletionV1(next)) return null;
-    const outcome = AutomationActionOutcomeV1Schema.safeParse(next.state);
+    const outcome = AutomationActionOutcomeV1Schema.safeParse(deploymentSettledReceiptStateV1(next.state));
     return outcome.success ? { state: outcome.data, revision, occurredAt: next.settledAt?.getTime() ?? occurredAt } : null;
 }
 
