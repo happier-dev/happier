@@ -39,6 +39,7 @@ import {
   sameQualifiedConnectedAccountRef,
 } from '@happier-dev/protocol';
 import type {
+  AgentConversationOpener,
   AgentExecutionRunOpenRequest,
   AgentRuntime,
   AgentSessionOpenRequest,
@@ -3260,8 +3261,8 @@ describe('composed finite Run model recovery', () => {
           const runtime = await lease.createRuntime({
             signal: lease.retirementSignal,
           });
-          if (!runtime.sessions?.executionRunContextV1)
-            throw new Error('Admitted Codex Run facet unavailable');
+          const open = runtime.sessions?.open as AgentConversationOpener | undefined;
+          if (!open) throw new Error('Admitted Codex opener unavailable');
           processBoundary = await createCodexProcessBoundary(
             scenario.prepareAgentNativeLaunch,
             rejectCount > 0 && openedMembers.length <= rejectCount,
@@ -3323,12 +3324,10 @@ describe('composed finite Run model recovery', () => {
                 ).toBeTypeOf('function');
                 expect(context).not.toHaveProperty('session');
                 requests.push(request);
-                return runtime.sessions!.executionRunContextV1!.openConversation(
-                  request,
-                  context,
-                );
+                return open(request, context);
               },
             },
+            retainedConversation: true,
             services: Promise.resolve(boundaryServices),
             lease,
             createExecutionRunContext: contextFactory,

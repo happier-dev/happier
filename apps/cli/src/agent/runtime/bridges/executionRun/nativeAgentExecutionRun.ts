@@ -1927,7 +1927,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 }
                 if (opened.kind === 'conversation' && request.kind === 'create') {
                     const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal });
-                    if (result.status !== 'admitted') {
+                    // A rejected account keeps its typed refusal below: the pool then tries the next one.
+                    if (result.status !== 'admitted' && !rejectedStart) {
                         throw createExecutionRunDiagnosticError(
                             result.diagnostic ?? { code: 'agent_execution_run_input_rejected', severity: 'error' },
                             Date.now(), params.lease.agentId,

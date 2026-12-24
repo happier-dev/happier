@@ -96,7 +96,11 @@ export function createNativeAgentRunConversation(params: Readonly<{
     operations.subscribeRuntimeEvents(event => {
         if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') return;
         const { sessionId: _sessionId, sequence: _sequence, ...evidence } = event;
-        params.publish(evidence, evidence.kind === 'runtime-ended' && runtimeEndedDuringTurn);
+        // As for a failed turn, this projection removed the account facts that let a pool try its next member.
+        const refused = evidence.kind === 'input-rejected' ? dispatch?.outcome : undefined;
+        params.publish(evidence.kind === 'input-rejected' && refused?.kind === 'rejected_before_effect'
+            ? { ...evidence, diagnostic: refused.diagnostic } : evidence,
+        evidence.kind === 'runtime-ended' && runtimeEndedDuringTurn);
     });
     operations.setOnPromptDeliveryOutcome(evidence => {
         if (!dispatch) return;
