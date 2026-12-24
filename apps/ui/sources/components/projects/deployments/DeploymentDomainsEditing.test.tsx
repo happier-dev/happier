@@ -1528,7 +1528,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     { route: { provider: 'cloudflareQuick', audience: 'public', testOnly: true }, refusal: 'cloudflared_setup_required',
       words: () => t('localServices.publicPreview.temporary.cloudflareSetup'), offersOther: true },
     { route: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false }, refusal: 'temporary_domain_origin_unavailable',
-      words: () => t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: 'web' }), offersOther: false },
+      words: () => t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: 'web', port: 3000 }), offersOther: false },
   ] as const)('reviews $route.provider on the workload and adds through ordinary Domain Add', async ({ route, refusal, words, offersOther }) => {
     const detail = createDeploymentEnvironmentDetailV1();
     const receipt = createDeploymentReceiptDetailV1();

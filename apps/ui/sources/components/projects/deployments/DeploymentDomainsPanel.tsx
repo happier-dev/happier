@@ -829,7 +829,7 @@ function DomainAddForm(
           {temporaryOffer?.status === 'unavailable' ? <SurfaceStateCard testID={`${TEMPORARY_AT}.unavailable`} size="line" kind="unavailable"
             title={temporaryOffer.reason === 'origin_unreachable' ? t('projects.deployments.domainTemporaryOriginUnreachable')
               : temporaryOffer.reason === 'temporary_domain_origin_unavailable'
-                ? t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: service.trim() })
+                ? t('projects.deployments.editors.domainTemporaryServiceNotRunning', { service: service.trim(), port: containerPort })
               : resolveLocalServicePublicPreviewPolicyReasonText(temporaryOffer.reason) ?? t('localServices.publicPreview.temporary.providerUnavailable')}
             diagnosticCode={temporaryOffer.reason}
             // Its next step: the provider's own approval page when it gave one, otherwise the other provider.

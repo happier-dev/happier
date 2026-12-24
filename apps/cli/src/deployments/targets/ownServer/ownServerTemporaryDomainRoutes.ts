@@ -11,7 +11,7 @@ import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contribu
 import type { EnsureEnvironmentServices } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
-import { readOwnServerLoopbackPublishedPort } from './dockerEndpoint';
+import { readOwnServerTemporaryOriginEndpoint } from './dockerEndpoint';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
@@ -80,8 +80,9 @@ async function readOrigin(host: NativeHost, input: OriginSelection, signal: Abor
             if (lifetime.aborted) return unavailable;
             const docker = await service.readNativeDocker?.({ signal: probeSignal });
             if (!docker) return unavailable;
-            const endpoint = await readOwnServerLoopbackPublishedPort({ docker, ports: facts.configuration.ports,
-                containerPort: input.target.containerPort, signal: probeSignal });
+            const endpoint = await readOwnServerTemporaryOriginEndpoint({ docker, ports: facts.configuration.ports,
+                containers: service.readNativeContainers?.() ?? [], containerPort: input.target.containerPort,
+                platform: process.platform, signal: probeSignal });
             if (endpoint.kind !== 'ready' || lifetime.aborted) return unavailable;
             const literal = endpoint.host === '::1' ? '[::1]' : endpoint.host;
             retained = true;

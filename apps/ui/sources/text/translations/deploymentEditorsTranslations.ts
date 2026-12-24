@@ -145,7 +145,7 @@ type DeploymentEditorsTranslations = Readonly<{
   domainWildcardSuffix: string;
   addressesTitle: string;
   addAddress: string;
-  domainTemporaryServiceNotRunning: (params: { service: string }) => string;
+  domainTemporaryServiceNotRunning: (params: { service: string; port: number }) => string;
   audienceAnyone: string;
   audienceTailnet: string;
   audienceOwnDomain: string;
@@ -211,7 +211,7 @@ const generatedAddressCopy = {
 const addressChoiceCopy = {
   en: {
     addressesTitle: 'Addresses',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier can’t see ${service} running on this machine right now. Deploy it, or check again once it’s up.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier can’t reach ${service} on port ${port} on this machine. Check that it’s running and uses this port. On a Mac or Windows PC, the Compose file also has to publish the port.`,
     addAddress: 'Add an address',
     audienceAnyone: 'Anyone on the internet',
     audienceTailnet: 'People in your tailnet',
@@ -231,7 +231,7 @@ const addressChoiceCopy = {
   },
   ru: {
     addressesTitle: 'Адреса',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier сейчас не видит, что ${service} работает на этой машине. Разверните его или проверьте снова, когда он запустится.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier не может подключиться к ${service} на порту ${port} на этой машине. Проверьте, что сервис запущен и использует этот порт. На Mac и ПК с Windows файл Compose также должен публиковать порт.`,
     addAddress: 'Добавить адрес',
     audienceAnyone: 'Все в интернете',
     audienceTailnet: 'Люди в вашем tailnet',
@@ -251,7 +251,7 @@ const addressChoiceCopy = {
   },
   pl: {
     addressesTitle: 'Adresy',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier nie widzi teraz, żeby ${service} działał na tej maszynie. Wdróż go albo sprawdź ponownie, gdy się uruchomi.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier nie może połączyć się z ${service} na porcie ${port} na tej maszynie. Sprawdź, czy usługa działa i używa tego portu. Na Macu i komputerze z Windows plik Compose musi też publikować port.`,
     addAddress: 'Dodaj adres',
     audienceAnyone: 'Każdy w internecie',
     audienceTailnet: 'Osoby w twoim tailnecie',
@@ -271,7 +271,7 @@ const addressChoiceCopy = {
   },
   es: {
     addressesTitle: 'Direcciones',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier no ve ${service} en marcha en esta máquina ahora mismo. Despliégalo o vuelve a comprobarlo cuando esté en marcha.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier no puede conectar con ${service} en el puerto ${port} de esta máquina. Comprueba que esté en marcha y use ese puerto. En un Mac o un PC con Windows, el archivo Compose también debe publicar el puerto.`,
     addAddress: 'Añadir una dirección',
     audienceAnyone: 'Cualquiera en internet',
     audienceTailnet: 'Personas de tu tailnet',
@@ -291,7 +291,7 @@ const addressChoiceCopy = {
   },
   fr: {
     addressesTitle: 'Adresses',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier ne voit pas ${service} tourner sur cette machine pour le moment. Déploie-le, ou vérifie à nouveau une fois qu’il tourne.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier ne parvient pas à joindre ${service} sur le port ${port} de cette machine. Vérifie qu’il tourne et utilise ce port. Sur un Mac ou un PC Windows, le fichier Compose doit aussi publier le port.`,
     addAddress: 'Ajouter une adresse',
     audienceAnyone: 'Tout le monde sur Internet',
     audienceTailnet: 'Les personnes de votre tailnet',
@@ -311,7 +311,7 @@ const addressChoiceCopy = {
   },
   it: {
     addressesTitle: 'Indirizzi',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier non vede ${service} in esecuzione su questa macchina in questo momento. Distribuiscilo o ricontrolla quando è attivo.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier non riesce a raggiungere ${service} sulla porta ${port} di questa macchina. Controlla che sia in esecuzione e usi questa porta. Su un Mac o un PC Windows il file Compose deve anche pubblicare la porta.`,
     addAddress: 'Aggiungi un indirizzo',
     audienceAnyone: 'Chiunque su internet',
     audienceTailnet: 'Persone nella tua tailnet',
@@ -331,7 +331,7 @@ const addressChoiceCopy = {
   },
   pt: {
     addressesTitle: 'Endereços',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `O Happier não vê ${service} a correr nesta máquina neste momento. Implemente-o ou verifique de novo quando estiver ativo.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `O Happier não consegue chegar a ${service} na porta ${port} desta máquina. Verifique se está a correr e usa essa porta. Num Mac ou PC com Windows, o ficheiro Compose também tem de publicar a porta.`,
     addAddress: 'Adicionar um endereço',
     audienceAnyone: 'Qualquer pessoa na internet',
     audienceTailnet: 'Pessoas na sua tailnet',
@@ -351,7 +351,7 @@ const addressChoiceCopy = {
   },
   ca: {
     addressesTitle: 'Adreces',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `El Happier ara no veu ${service} en marxa en aquesta màquina. Desplega’l o torna-ho a comprovar quan estigui en marxa.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `El Happier no pot arribar a ${service} al port ${port} d’aquesta màquina. Comprova que estigui en marxa i faci servir aquest port. En un Mac o un PC amb Windows, el fitxer Compose també ha de publicar el port.`,
     addAddress: 'Afegeix una adreça',
     audienceAnyone: 'Qualsevol a internet',
     audienceTailnet: 'Persones de la teva tailnet',
@@ -371,7 +371,7 @@ const addressChoiceCopy = {
   },
   de: {
     addressesTitle: 'Adressen',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier sieht ${service} gerade nicht auf diesem Rechner laufen. Deploye ihn oder prüfe erneut, sobald er läuft.`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier erreicht ${service} auf Port ${port} dieses Rechners nicht. Prüfe, ob der Dienst läuft und diesen Port nutzt. Auf einem Mac oder Windows-PC muss die Compose-Datei den Port außerdem veröffentlichen.`,
     addAddress: 'Adresse hinzufügen',
     audienceAnyone: 'Alle im Internet',
     audienceTailnet: 'Personen in deinem Tailnet',
@@ -391,7 +391,7 @@ const addressChoiceCopy = {
   },
   'zh-Hans': {
     addressesTitle: '地址',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier 目前看不到 ${service} 在这台机器上运行。请部署它，或在它运行后再检查。`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier 无法在这台机器的端口 ${port} 上连接 ${service}。请确认它正在运行并使用此端口。在 Mac 或 Windows 电脑上，Compose 文件还需要发布该端口。`,
     addAddress: '添加地址',
     audienceAnyone: '互联网上的任何人',
     audienceTailnet: '你的 tailnet 中的人',
@@ -411,7 +411,7 @@ const addressChoiceCopy = {
   },
   'zh-Hant': {
     addressesTitle: '位址',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier 目前看不到 ${service} 在這台機器上執行。請部署它，或在它執行後再檢查。`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier 無法在這台機器的連接埠 ${port} 上連線到 ${service}。請確認它正在執行並使用此連接埠。在 Mac 或 Windows 電腦上，Compose 檔案也需要發佈該連接埠。`,
     addAddress: '新增位址',
     audienceAnyone: '網際網路上的任何人',
     audienceTailnet: '你的 tailnet 中的人',
@@ -431,7 +431,7 @@ const addressChoiceCopy = {
   },
   ja: {
     addressesTitle: 'アドレス',
-    domainTemporaryServiceNotRunning: ({ service }: { service: string }) => `Happier には今、${service} がこのマシンで動いているのが見えません。デプロイするか、動き出してからもう一度確認してください。`,
+    domainTemporaryServiceNotRunning: ({ service, port }: { service: string; port: number }) => `Happier はこのマシンのポート ${port} で ${service} に接続できません。サービスが動作し、このポートを使っているか確認してください。Mac や Windows PC では、Compose ファイルでポートを公開する必要もあります。`,
     addAddress: 'アドレスを追加',
     audienceAnyone: 'インターネット上の誰でも',
     audienceTailnet: 'あなたの tailnet の人',

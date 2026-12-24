@@ -634,8 +634,8 @@ the connector must be available on the Environment's Machines.
 
 To use Cloudflare Quick Tunnel for a temporary test address, apply the
 **Cloudflare Quick Tunnel** recipe in Machine Setup on the Machine serving the
-Environment. Choose a service whose selected TCP port is published on loopback
-by that Machine's local Docker engine. Cloudflare assigns an HTTPS address that
+Environment. On Linux, any running service works. On macOS and Windows, the
+Compose file must publish the selected port. Cloudflare assigns an HTTPS address that
 anyone with the link can open. Removing the Domain or stopping the service
 ends the route.
 

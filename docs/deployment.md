@@ -697,8 +697,9 @@ An own-server Environment can offer a temporary Cloudflare Quick Tunnel or
 Tailscale Serve Domain for a selected service, container port and workload
 Machine. Draft Verify inspects the selected provider and workload without
 starting a connector. Add requires review of the audience and starts the provider
-only from the admitted installation's retained service through its current
-loopback TCP publication on a local Docker engine. The installed workload owns
+only from the admitted installation's retained service on a local Docker engine:
+through its published TCP port, or on a native Linux engine through its container
+address when it publishes none. The installed workload owns
 the connector. The Environment controller settles its result through the
 ordinary Domain registry and stores the assigned hostname and audience in the
 protected Domain content. Home stores the controller and workload identities

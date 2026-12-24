@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readOwnServerDatabaseEndpointForHost } from './databaseEndpoint';
+import { readOwnServerTemporaryOriginEndpoint } from './dockerEndpoint';
 import { normalizeActionExecutorThrownError, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 
@@ -35,5 +36,32 @@ describe('selected native database endpoint', () => {
             await expect(readOwnServerDatabaseEndpointForHost({ docker: docker('npipe:////./pipe/docker_engine'),
                 ports, containerPort: 5432, signal })).rejects.toMatchObject({ code: 'database_transport_unavailable' });
         }
+    });
+});
+
+describe('origin of a temporary address', () => {
+    const web = { target: 80, protocol: 'tcp', published: null, bindAddress: null };
+    const container = { id: 'a'.repeat(64), composeProject: 'project', service: 'web' };
+    const engine = (facts: Partial<ProjectNativeDockerPort>, address = '172.23.0.3'): ProjectNativeDockerPort => ({
+        engineId: 'selected-engine', ...facts, async run(args) {
+            return { exitCode: 0, stdout: JSON.stringify(args[0] === 'context' ? 'unix:///var/run/docker.sock'
+                : { project_default: { IPAddress: address } }) };
+        } });
+    const read = (docker: ProjectNativeDockerPort, ports: Parameters<typeof readOwnServerTemporaryOriginEndpoint>[0]['ports'],
+        platform: NodeJS.Platform = 'linux') => readOwnServerTemporaryOriginEndpoint({ docker, ports, containers: [container],
+        containerPort: 80, platform, signal });
+
+    it('uses the port that Compose opens on every address, over loopback', async () => {
+        expect(await read(engine({ engineKind: 'dockerDesktop' }), [{ ...web, published: 8080, bindAddress: '0.0.0.0' },
+            { ...web, published: 8080, bindAddress: '::' }], 'darwin')).toEqual({ kind: 'ready', host: '127.0.0.1', port: 8080 });
+    });
+    it('reaches a service without any published port through its container on a native Linux engine', async () => {
+        expect(await read(engine({ engineKind: 'native' }), [web])).toEqual({ kind: 'ready', host: '172.23.0.3', port: 80 });
+    });
+    it('stays unavailable where the host cannot reach a container directly', async () => {
+        expect(await read(engine({ engineKind: 'dockerDesktop' }), [web])).toEqual({ kind: 'unavailable' });
+        expect(await read(engine({ engineKind: 'native', engineRootless: true }), [web])).toEqual({ kind: 'unavailable' });
+        expect(await read(engine({ engineKind: 'native' }), [web], 'darwin')).toEqual({ kind: 'unavailable' });
+        expect(await read(engine({ engineKind: 'native' }, ''), [web])).toEqual({ kind: 'unavailable' });
     });
 });
