@@ -77,7 +77,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
    * A point the restore Action can't admit yet is listed but not selectable.
    */
   loadChoices?: (signal: AbortSignal) => Promise<readonly DeploymentRestoreChoice[]>;
-  /** A capture with its own receipt can still be offered when inventory is unavailable. */
+  /** A backup the page already knows: offered at once while the inventory is read, and still when it can't be read. */
   fallbackChoice?: DeploymentRestoreChoice;
 }>;
 
@@ -445,24 +445,21 @@ function DeploymentRestoreSheet(
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
     const registry = registryRecovery(loadFailure);
     const availableChoices = choices.status === 'ready' ? choices.choices
-      : choices.status === 'failed' && props.fallbackChoice ? [props.fallbackChoice] : [];
+      : props.fallbackChoice ? [props.fallbackChoice] : [];
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.restore" style={deploymentSheetStyles.body}>
           <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.restoreChooseLead', { name: props.name })}</Text>
           {/* The repository's own backups lead, newest first; a file from elsewhere is the rarer way in (R15-D3). */}
           <ItemGroup testID="project-deployments.restore.choices" title={t('projects.deployments.restoreChooseTitle')}>
-            {choices.status === 'loading' ? (
-              <SurfaceStateCard testID="project-deployments.restore.choices.loading" size="line" kind="loading"
-                title={t('common.loading')} />
-            ) : choices.status === 'failed' ? (
+            {choices.status === 'failed' ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.failed" size="line" kind="error"
                 title={t('projects.deployments.restoreChooseFailed')}
                 reason={registry?.remedy ?? (loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment').reason ?? undefined : undefined)}
                 diagnosticCode={loadFailure?.errorCode}
                 action={registry && openRegistry ? { label: registry.nextAction.label, onPress: openRegistry }
                   : { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
-            ) : availableChoices.length === 0 ? (
+            ) : choices.status === 'ready' && availableChoices.length === 0 ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.empty" size="line" kind="empty"
                 title={t('projects.deployments.databaseRestoreNone')} />
             ) : null}
@@ -489,6 +486,11 @@ function DeploymentRestoreSheet(
                 />
               );
             })}
+            {/* Under the known backup, so the row stays where it is when the rest arrives. */}
+            {choices.status === 'loading' ? (
+              <SurfaceStateCard testID="project-deployments.restore.choices.loading" size="line" kind="loading"
+                title={t('common.loading')} />
+            ) : null}
           </ItemGroup>
           {uploadForm}
           {setChrome ? null : footer}

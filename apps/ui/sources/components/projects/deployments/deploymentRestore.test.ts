@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { deploymentBackupCaptureChoices, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation } from './deploymentRestore';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentRestorePreparationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBackupInventoryResultV1Schema, type DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -88,6 +88,28 @@ describe('database copy restore operands', () => {
         origin: { environmentId: source.environment.id, targetLinkId: source.runtimeTargetLink!.id } },
       destination: { kind: 'database', service: 'database', database: 'moved_shop' },
     });
+  });
+});
+
+describe('last backup known before the inventory answers', () => {
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: createDeploymentTargetLinkHeaderV1() };
+  const target = deploymentDataTargetOperands(detail)!;
+  const files = { kind: 'volume', sourceId: 'files', service: 'app', volume: 'app-data', consistency: 'stopDuringCopy' } as const;
+  const lastBackup = { operationId: 'backup-run', completedAt: Date.parse('2026-11-10T10:00:00Z'), configRevision: 2, snapshotIds: ['a'.repeat(64)] };
+  const read = (over: Partial<Parameters<typeof deploymentLastBackupChoice>[0]> = {}) => deploymentLastBackupChoice({
+    lastBackup, configRevision: 2, target, deploymentId: 'current-deploy', backupSources: [files], ...over });
+
+  it('restores the exact snapshot of the exact run into its volume', () => {
+    expect(read()).toMatchObject({ snapshotId: 'a'.repeat(64), takenAtMs: lastBackup.completedAt, backupSource: files,
+      restore: { operands: { ...target, deploymentId: 'current-deploy',
+        source: { kind: 'repository', snapshotId: 'a'.repeat(64), backupOperationId: 'backup-run' } } } });
+  });
+
+  it('waits for the inventory when history alone cannot say what the snapshot holds', () => {
+    expect(read({ backupSources: [files, { ...files, sourceId: 'media', volume: 'media' }] })).toBeNull();
+    expect(read({ backupSources: [{ kind: 'dump', sourceId: 'db', service: 'mysql', consistency: 'logical' }] })).toBeNull();
+    expect(read({ configRevision: 3 })).toBeNull();
+    expect(read({ lastBackup: null })).toBeNull();
   });
 });
 

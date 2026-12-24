@@ -55,7 +55,7 @@ import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
 import { databaseEngineTitle } from './databasePresentation';
-import type { DeploymentRetainedBackup } from './deploymentRestore';
+import type { DeploymentRestoreOpen, DeploymentRetainedBackup } from './deploymentRestore';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { DeploymentTabState } from './DeploymentTabState';
 import { DeploymentPrivateServiceExports } from './DeploymentPrivateServiceExports';
@@ -189,7 +189,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       onCheckPreviewRepositoryAccess?: () => void;
       /** The backup the serving deploy kept before its migration, with the restore sheet that replaces data with it. */
       retainedBackup?: DeploymentRetainedBackup | null;
-      onRestore?: (() => void) | null;
+      onRestore?: DeploymentRestoreOpen | null;
       /** The captured Home/Account the template's preview list reads under; absent while it is not current. */
       lifetime?: ServerAccountScopeLifetime | null;
       /** The Project's Environments, which Private sharing names as the places that can point at a shared service. */
@@ -685,7 +685,7 @@ type SectionProps = Readonly<{
   retainedBackup?: DeploymentRetainedBackup | null;
   /** Opens a Machine's Services page (health checks); absent where no Home is known. */
   onOpenMachineServices?: ((machineId: string) => void) | null;
-  onRestore?: (() => void) | null;
+  onRestore?: DeploymentRestoreOpen | null;
   lifetime?: ServerAccountScopeLifetime | null;
   review?: DeploymentReviewHandle;
   editing?: DeploymentEnvironmentEditing | null;
@@ -860,6 +860,9 @@ function BackupRows(props: SectionProps) {
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
     actions: manager && props.review ? actions : null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
+  const { onRestore } = props;
+  // Restore opens with the last backup named below, not with an empty list until the repository answers.
+  const openRestore = onRestore ? () => onRestore(attention.lastGood) : null;
   const retentionChange = useDeploymentChangePress(editing?.review ?? null, noop);
   const [retentionResult, setRetentionResult] = React.useState<DeploymentBackupConfigureResultV1 | null>(null);
   const saveRetention = React.useMemo(() => editing && configured && actions
@@ -891,7 +894,7 @@ function BackupRows(props: SectionProps) {
       title={t('projects.deployments.sectionBackups')}
       description={t('projects.deployments.sectionBackupsDescription')}
       action={restore && operationsHere && (props.onRestore || backupOperations.run) ? (
-        <DeploymentBackupSectionActions operations={backupOperations} onRestore={props.onRestore ?? null}
+        <DeploymentBackupSectionActions operations={backupOperations} onRestore={openRestore}
           more={NO_MORE_BACKUP_ACTIONS} testID={`${props.testID}.operations`} />
       ) : undefined}
     >

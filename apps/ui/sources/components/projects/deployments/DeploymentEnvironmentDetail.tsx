@@ -165,7 +165,7 @@ import type { PlatformInspectOutcome } from './platformTargetLink';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
-import { deploymentBackupCaptureChoices, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import {
@@ -1180,21 +1180,23 @@ export const DeploymentEnvironmentDetail = React.memo(
     // made a minute earlier was missing and only an upload was offered).
     const backupConfigRevision = detail.content.backup && 'configRevision' in detail.content.backup
       ? detail.content.backup.configRevision : null;
+    const retainedChoice: DeploymentRestoreChoice | null = retainedBackup && restoreOperands ? { snapshotId: retainedBackup.restoreBackupId,
+      takenAtMs: retainedBackup.takenAtMs, kind: 'beforeMigration', restore: { backup: retainedBackup, operands: restoreOperands } } : null;
     const loadRestoreChoices = previewActions && restoreTarget && activeId && backupConfigRevision !== null
       ? async (): Promise<readonly DeploymentRestoreChoice[]> => deploymentBackupCaptureChoices({
         inventory: await previewActions.backupInventory({ ...restoreTarget, deploymentId: activeId, configRevision: backupConfigRevision }),
         target: restoreTarget, deploymentId: activeId, sourceId: null, service: retainedBackup?.service ?? '',
-        database: retainedBackup?.database ?? '', backupSources,
-        retainedChoice: retainedBackup && restoreOperands ? { snapshotId: retainedBackup.restoreBackupId,
-          takenAtMs: retainedBackup.takenAtMs, kind: 'beforeMigration', restore: { backup: retainedBackup, operands: restoreOperands } } : null,
+        database: retainedBackup?.database ?? '', backupSources, retainedChoice,
       }) : null;
-    const openRestore = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async () => {
+    const openRestore: DeploymentRestoreOpen | null = restoreAction && (retainedBackup && restoreOperands || uploadTarget || loadRestoreChoices) ? async (lastBackup) => {
+      const knownChoice = restoreTarget && activeId && backupConfigRevision !== null ? deploymentLastBackupChoice({
+        lastBackup, configRevision: backupConfigRevision, target: restoreTarget, deploymentId: activeId, backupSources }) ?? retainedChoice : retainedChoice;
       const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
       showDeploymentRestoreSheet({
         serverId: detail.environment.serverId,
         name: detail.content.name,
         machine: machineName(restoreOperands?.machineId ?? uploadTarget?.operands.machineId ?? restoreTarget!.machineId),
-        ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices } : {}),
+        ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices, ...(knownChoice ? { fallbackChoice: knownChoice } : {}) } : {}),
         ...(retainedBackup && restoreOperands ? { backup: retainedBackup, operands: restoreOperands } : {}),
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),

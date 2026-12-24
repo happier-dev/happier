@@ -3,6 +3,7 @@ import { DeploymentRestorePreparationV1Schema, type DeploymentBackupSourceV1, ty
 import { DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
@@ -149,7 +150,8 @@ export type DeploymentBackupCaptureChoice = DeploymentRestoreChoice & Readonly<{
 }>;
 
 export function deploymentBackupCaptureChoices(input: Readonly<{
-  inventory: DeploymentBackupInventoryResultV1;
+  inventory: Readonly<{ snapshots: readonly Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number], 'source' | 'verification'>
+    & { snapshot: Readonly<Pick<DeploymentBackupInventoryResultV1['snapshots'][number]['snapshot'], 'snapshotId' | 'time'>> }>[] }>;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId?: string | null;
   sourceId: string | null;
@@ -190,6 +192,33 @@ export function deploymentBackupCaptureChoices(input: Readonly<{
   const all = input.retainedChoice && !listed.some(choice => choice.snapshotId === input.retainedChoice?.snapshotId)
     ? [{ ...input.retainedChoice, copyFrom: null }, ...listed] : listed;
   return all.sort((left, right) => right.takenAtMs - left.takenAtMs);
+}
+
+/** Opens Restore; the caller passes the last successful backup it already shows. */
+export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null) => void;
+
+/**
+ * The last successful backup the page already holds from history, as a restore choice before the inventory answers.
+ * History doesn't say which source a snapshot is of, so only a lone volume source makes that certain (a dump's engine
+ * decides where it restores, and only the inventory names it).
+ */
+export function deploymentLastBackupChoice(input: Readonly<{
+  lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null;
+  configRevision: number;
+  target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
+  deploymentId: string;
+  backupSources: readonly DeploymentBackupSourceV1[];
+}>): DeploymentBackupCaptureChoice | null {
+  const { lastBackup, backupSources, target, deploymentId } = input;
+  const [source] = backupSources;
+  if (!lastBackup || lastBackup.configRevision !== input.configRevision || backupSources.length !== 1 || source?.kind !== 'volume') return null;
+  const [choice] = deploymentBackupCaptureChoices({ target, deploymentId, backupSources, sourceId: null, service: source.service, database: '',
+    inventory: { snapshots: lastBackup.snapshotIds.map(snapshotId => ({
+      snapshot: { snapshotId, time: new Date(lastBackup.completedAt).toISOString() },
+      source: { sourceId: source.sourceId, kind: source.kind },
+      verification: { kind: 'verified', backupOperationId: lastBackup.operationId, configRevision: lastBackup.configRevision },
+    })) } });
+  return choice ?? null;
 }
 
 /** What the prepare step checked, read from the evidence its Action operation retained. */

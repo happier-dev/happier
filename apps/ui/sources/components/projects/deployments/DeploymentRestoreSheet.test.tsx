@@ -394,6 +394,32 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.getTextContent()).toContain('db · orders-data');
   });
 
+  it('offers the backup the page already knows while the full list is still being read', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    const choice = (id: string, time: string) => ({ snapshotId: id, takenAtMs: Date.parse(time), kind: 'scheduled' as const,
+      backupSource: { kind: 'volume' as const, sourceId: 'data', service: 'app', volume: 'app-data', consistency: 'stopDuringCopy' as const },
+      restore: { backup: { restoreBackupId: id, takenAtMs: Date.parse(time), service: 'app', database: '', versionLabel: null },
+        operands: { environmentId: 'environment', targetLinkId: 'link', machineId: 'machine', installationId: 'installation',
+          expectedRevision: 1, source: { kind: 'repository' as const, snapshotId: id, backupOperationId: 'backup-op' } } } });
+    const known = choice(snapshotId, snapshotTime);
+    const older = choice('9'.repeat(64), '2026-01-01T00:00:00Z');
+    let answer!: (choices: readonly ReturnType<typeof choice>[]) => void;
+    await act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server', fallbackChoice: known,
+      loadChoices: () => new Promise(resolve => { answer = resolve; }),
+      onApproval() {},
+      restore: async () => { throw new Error('Not pressed'); },
+    }));
+    expect(screen.findByTestId(`project-deployments.restore.choice.${snapshotId}`)).not.toBeNull();
+    expect(screen.findByTestId('project-deployments.restore.choices.loading')).not.toBeNull();
+    await act(async () => answer([known, older]));
+    expect(screen.findByTestId('project-deployments.restore.choices.loading')).toBeNull();
+    expect(screen.findByTestId(`project-deployments.restore.choice.${older.snapshotId}`)).not.toBeNull();
+    await screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+    expect(screen.findByTestId('project-deployments.restore.fact.volume')).not.toBeNull();
+  });
+
   it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {
     const bytes = new TextEncoder().encode('PGDMP-local-backup');
     const file = Object.assign(new Blob([bytes]), { name: 'backup.dump', lastModified: 0, webkitRelativePath: '' });
