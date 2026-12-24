@@ -148,7 +148,7 @@ import { projectDeploymentConnections, type DeploymentConnection } from './deplo
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import { DeploymentRailpackFields, readDeploymentRailpackDraft, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
-import { readDeploymentRailpackRecovery } from './deploymentRailpackRecovery';
+import { readDeploymentRailpackRecovery, readMissingComposeFileText } from './deploymentRailpackRecovery';
 import type { DeploymentRailpackOverridesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import { DeploymentActivityTimeline } from './DeploymentActivityTimeline';
@@ -385,6 +385,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       ? [item.content.hostname] : []);
     const maintenanceOn = ownDomains.some((item) => item.content.maintenancePage === true);
     const maintenanceChange = useDeploymentChangePress(props.review, domains.retry);
+    const buildChange = useDeploymentChangePress(props.review, environment.refresh);
     const openRailpackSetup = useOpenDeploymentRailpackSetup();
     const settings = tab === 'settings';
     // The header still uses recent attempts for Roll back, Build logs, removal review and first-deploy placement.
@@ -1337,7 +1338,21 @@ export const DeploymentEnvironmentDetail = React.memo(
           run: () => checkDomainHealth({ environmentId, domainId: liveDomain.id, targetLinkId: liveDomain.targetLinkId,
             preferCertificate: liveDomain.preferCertificate }) } : null} />
     );
-    const railpackRecovery = (code: string | undefined, id: string) => {
+    const buildRecovery = (code: string | undefined, id: string, refusal?: Readonly<{ details?: unknown; failureCause?: Parameters<typeof readMissingComposeFileText>[3] }>) => {
+      const source = detail.content?.definition;
+      const text = code && source?.kind === 'repository' && source.compose
+        ? readMissingComposeFileText(source.compose.path, code, refusal?.details, refusal?.failureCause) : null;
+      if (text && source?.kind === 'repository') {
+        // Another build of the same branch, saved to this Environment, then its own Deploy.
+        const buildAutomatically = previewActions && detail.environment.capabilities.manage && ready ? () => void (async () => {
+          if (await buildChange.press(() => previewActions.updateEnvironment(detail.environment,
+            { definition: { from: 'repository', ref: source.ref, railpack: {} } }))) await pressDeploy();
+        })() : null;
+        return { text, editor: buildChange.outcome
+          ? <DeployOutcomeBanner controller={buildChange.banner} machine={machineLabel} copy="setting" placement="inline" /> : null,
+        action: buildAutomatically ? { label: t('projects.deployments.preparation.railpack.buildAutomatically'),
+          testID: 'project-deployments.environment.run.railpack.fix', onPress: buildAutomatically } : null };
+      }
       if (!railpack) return null;
       const remedy = readDeploymentRailpackRecovery(code);
       if (!remedy) return null;
@@ -1395,7 +1410,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         };
       }
       // The cause's own fix when the receipt names one, else the receipt.
-      const railpackFix = railpackRecovery(failure?.code, runId);
+      const railpackFix = buildRecovery(failure?.code, runId, { details: failure, failureCause: failure?.failureCause });
       const cause = failure && !railpackFix ? readDeploymentRefusalRecovery(failure.code, failure) : null;
       const fix = cause && banner.openRecovery && cause.nextAction.destination !== 'logs'
         && cause.nextAction.destination !== 'deploy' ? cause.nextAction : null;
@@ -1470,7 +1485,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           );
         case 'actionRefused':
         case 'approvalWaiting': {
-          const fix = outcome?.kind === 'refused' ? railpackRecovery(outcome.code, outcome.code) : null;
+          const fix = outcome?.kind === 'refused' ? buildRecovery(outcome.code, outcome.code, outcome.failure) : null;
           if (fix) return <>
             <AttentionBanner testID="project-deployments.outcome.railpack" tone="warning"
               title={t('projects.deployments.deployFailedTitle')} description={fix.text} action={fix.action ?? undefined} />

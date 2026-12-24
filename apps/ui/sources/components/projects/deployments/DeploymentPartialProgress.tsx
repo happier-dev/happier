@@ -29,6 +29,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 export function DeploymentPartialProgress(props: Readonly<{
   progress: DeploymentPartialResult;
   failure: ApprovalFailureDiagnostics;
+  /** The host's own words for a cause it offers the way on from. */
+  remedy?: string;
   testID: string;
   /** The saved Environment's name, as the person gave it. */
   environmentTitle?: string;
@@ -191,7 +193,7 @@ export function DeploymentPartialProgress(props: Readonly<{
   // producer made (a branch, a pull request, saved variables) stays listed under it.
   const saved = progress.environmentId
     ? t('projects.deployments.deployEnvironmentSaved', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') }) : null;
-  const remedy = registry?.remedy ?? outcome.reason ?? null;
+  const remedy = props.remedy ?? registry?.remedy ?? outcome.reason ?? null;
   const skippedRestores = progress.unattemptedRestores?.length
     ? t('projects.deployments.copy.restoreSkipped', { names: progress.unattemptedRestores.join(', ') }) : null;
   const made = [

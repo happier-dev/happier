@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentFailureRecoveryV1Schema, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -43,6 +43,19 @@ it('recovers the missing Compose file from the typed cause retained on a failed 
     expect(recovery?.nextAction).toMatchObject({ destination: 'source', label: 'Choose a revision' });
     expect(recovery?.remedy).toContain('Compose file');
     expect(recovery?.remedy).not.toBe(broad.remedy);
+});
+
+it('tells a repository without its Compose file from a folder and from a file that cannot be read', () => {
+    const missing = (details?: unknown, phase?: string) => isDeploymentRepositoryComposeFileMissingV1('deployment_source_unavailable', details,
+        phase ? { phase, errorCode: null, errorClass: 'Error', httpStatus: null } : undefined);
+    const file = { kind: 'deploymentSourceFileUnavailable', path: 'compose.yaml', reason: 'absent' };
+    expect(missing(file)).toBe(true);
+    expect(missing(undefined, 'deployment.source.compose_file.absent')).toBe(true);
+    expect(missing({ failureCause: { phase: 'deployment.source.compose_file.absent' } })).toBe(true);
+    expect(missing({ ...file, source: 'folder' })).toBe(false);
+    expect(missing(undefined, 'deployment.source.folder_compose_file.absent')).toBe(false);
+    expect(missing({ ...file, reason: 'unreadable' })).toBe(false);
+    expect(isDeploymentRepositoryComposeFileMissingV1('deployment_failed', file)).toBe(false);
 });
 
 it('names a Compose file that cannot be read from the typed parse cause, not as an incomplete request', () => {

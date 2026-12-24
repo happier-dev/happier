@@ -340,6 +340,20 @@ const supersededRemedies: ReadonlySet<string> = new Set([legacyGenericRemedy,
     'Deploy the app so it is running on this Machine, then add the domain']);
 const transactionRollbackRecovery = recovery('The Home could not record this change and rolled it back. Review the deployment and try again.', 'review', 'Review deployment');
 const nativeConflictRecovery = recovery('Happier could not identify one running service generation for this change. Check the services on the serving machine before trying again.', 'machines', 'Check running services');
+/**
+ * Whether the chosen revision of a repository has no Compose file where the Environment looks for it, so building it
+ * without one is a way on. A folder's missing file, and one that can't be read, are not this.
+ */
+export function isDeploymentRepositoryComposeFileMissingV1(errorCode: string, details?: unknown, cause?: ActionFailureCauseV1): boolean {
+    if (errorCode !== 'deployment_source_unavailable') return false;
+    const record = isRecord(details) ? details : {};
+    const phase = cause?.phase ?? (isRecord(record.failureCause) ? record.failureCause.phase : undefined);
+    return repositoryComposeFileAbsent(record, phase);
+}
+function repositoryComposeFileAbsent(details: Record<string, unknown>, phase: unknown): boolean {
+    return phase === 'deployment.source.compose_file.absent'
+        || (details.kind === 'deploymentSourceFileUnavailable' && details.source !== 'folder' && details.reason === 'absent');
+}
 // The daemon's file boundary names the Compose file the selected revision lacks; the generic Source setup would send
 // the person to fix a Repository that is fine.
 function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
@@ -349,7 +363,7 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
     if (!file && !composeCause && !folder) return null;
     if (folder) return details.reason === 'absent' || phase === 'deployment.source.folder_compose_file.absent'
         ? cases.folder_compose_missing : cases.folder_compose_unreadable;
-    const missing = details.reason === 'absent' || phase === 'deployment.source.compose_file.absent';
+    const missing = repositoryComposeFileAbsent(details, phase);
     const remedy = (path: string) => missing
         ? `This revision is missing ${path}. Add it to the branch, or choose a revision that contains it.`
         : `Happier could not read ${path} in this revision. Check the file in the repository, or choose another revision.`;

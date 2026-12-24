@@ -4546,13 +4546,55 @@ describe('Project deployments page', () => {
           accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} review={noReview} onOpenReceipt={() => {}} />,
       );
       await screen.pressByTestIdAsync('project-deployments.environment.deploy');
-      const banner = 'project-deployments.outcome.refused.other';
+      const banner = 'project-deployments.outcome.railpack';
       await vi.waitFor(() => expect(screen.findByTestId(banner)).not.toBeNull());
       if (screen.findByTestId(`${banner}.details`)) await screen.pressByTestIdAsync(`${banner}.details`);
       const text = screen.getTextContent();
       expect(text).toContain('compose.yaml');
       expect(text).not.toContain(generic);
     } finally { controller.retire(); }
+  });
+
+  it.each([['compose.yaml', 'noComposeFile'], ['deploy/compose.yaml', 'source_file_missing']] as const)(
+    'builds a repository without its Compose file (%s) automatically from the refused Deploy', async (path, sentence) => {
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ content: { ...base.content,
+      definition: { kind: 'repository', ref: 'main', compose: { path, profiles: [], services: [] } } } });
+    const { controller } = controllerFor({ detail });
+    await answerExistingDeploymentCheckout(detail);
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine-a', installationId: 'installation-a', activeAt: Date.now() })]);
+    homes.answer(scope.serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: {
+      ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const saved: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: 'machine-a', installationId: 'installation-a',
+      actionId: 'deployments.environments.update', tokenEpoch: 0, execute: input => {
+        saved.push(DeploymentActionInputSchemasV1['deployments.environments.update'].parse(input).patch);
+        return DeploymentActionOutputSchemasV1['deployments.environments.update'].parse({ ok: true, environmentId: detail.environment.id, revision: 2 });
+      } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    // A daemon keeps only the cause's phase on the refusal, without the path.
+    const deploy = vi.fn(async () => { throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
+      failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'HappyError', errorCode: null } }); });
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+      deploy={deploy} review={noReview} lifetime={account.accountLifetime} onOpenReceipt={() => {}} /></ModalProvider>);
+    try {
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const fix = 'project-deployments.environment.run.railpack.fix';
+      const { t } = await import('@/text');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence === 'noComposeFile'
+        ? t('projects.deployments.preparation.railpack.noComposeFile', { path }) : t('deploymentRecovery.remedy.source_file_missing', { path })));
+      await screen.pressByTestIdAsync(fix);
+      await vi.waitFor(() => expect(deploy, screen.getTextContent()).toHaveBeenCalledTimes(2));
+      expect(saved).toEqual([{ definition: { from: 'repository', ref: 'main', railpack: {} } }]);
+    } finally { await screen.unmount(); controller.retire(); account.dispose(); }
   });
 
   it.each([
@@ -4771,7 +4813,7 @@ describe('Project deployments page', () => {
         composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [] } } });
     const { controller } = controllerFor({ detail });
     const calls: unknown[] = [];
-    const environmentActions = { updateEnvironment: async (_environment: unknown, patch: { definition?: { document?: string } }) => {
+    const environmentActions = { updateEnvironment: async (_environment: unknown, patch: { definition?: { from: string; document?: string } }) => {
       calls.push(patch.definition?.document);
       return answer === 'saved' ? { ok: true as const, environmentId: detail.environment.id, revision: 2 }
         : { ok: false as const, error: 'deployment_access_denied' };

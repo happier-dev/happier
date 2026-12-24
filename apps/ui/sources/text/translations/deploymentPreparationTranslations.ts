@@ -4,6 +4,9 @@ type RailpackCopy = Readonly<{
   buildStrategy: string;
   /** The choice beside a Compose file: Railpack (named by the lead and hints) works the build out. */
   automatic: string;
+  /** The press that switches a repository without its Compose file to that choice and deploys. */
+  buildAutomatically: string;
+  noComposeFile: (params: Readonly<{ path: string }>) => string;
   chooseRailpack: string;
   root: string;
   start: string;
@@ -31,6 +34,8 @@ const railpackTranslations = {
   en: {
     buildStrategy: 'Build with',
     automatic: 'Automatic',
+    buildAutomatically: 'Build it automatically',
+    noComposeFile: ({ path }) => `This repository has no ${path}.`,
     chooseRailpack: 'Prepare with Railpack',
     root: 'Repository folder',
     start: 'Start command',
@@ -56,6 +61,8 @@ const railpackTranslations = {
   ru: {
     buildStrategy: 'Способ сборки',
     automatic: 'Автоматически',
+    buildAutomatically: 'Собрать автоматически',
+    noComposeFile: ({ path }) => `В этом репозитории нет ${path}.`,
     chooseRailpack: 'Подготовить с Railpack',
     root: 'Папка в репозитории',
     start: 'Команда запуска',
@@ -81,6 +88,8 @@ const railpackTranslations = {
   pl: {
     buildStrategy: 'Metoda kompilacji',
     automatic: 'Automatyczna',
+    buildAutomatically: 'Zbuduj automatycznie',
+    noComposeFile: ({ path }) => `W tym repozytorium nie ma ${path}.`,
     chooseRailpack: 'Przygotuj z Railpack',
     root: 'Folder w repozytorium',
     start: 'Polecenie uruchomienia',
@@ -106,6 +115,8 @@ const railpackTranslations = {
   es: {
     buildStrategy: 'Compilar con',
     automatic: 'Automático',
+    buildAutomatically: 'Compilar automáticamente',
+    noComposeFile: ({ path }) => `Este repositorio no tiene ${path}.`,
     chooseRailpack: 'Preparar con Railpack',
     root: 'Carpeta del repositorio',
     start: 'Comando de inicio',
@@ -131,6 +142,8 @@ const railpackTranslations = {
   fr: {
     buildStrategy: 'Compiler avec',
     automatic: 'Automatique',
+    buildAutomatically: 'Compiler automatiquement',
+    noComposeFile: ({ path }) => `Ce dépôt n’a pas de ${path}.`,
     chooseRailpack: 'Préparer avec Railpack',
     root: 'Dossier du dépôt',
     start: 'Commande de démarrage',
@@ -156,6 +169,8 @@ const railpackTranslations = {
   it: {
     buildStrategy: 'Compila con',
     automatic: 'Automatico',
+    buildAutomatically: 'Compila automaticamente',
+    noComposeFile: ({ path }) => `Questo repository non ha ${path}.`,
     chooseRailpack: 'Prepara con Railpack',
     root: 'Cartella del repository',
     start: 'Comando di avvio',
@@ -181,6 +196,8 @@ const railpackTranslations = {
   pt: {
     buildStrategy: 'Compilar com',
     automatic: 'Automático',
+    buildAutomatically: 'Compilar automaticamente',
+    noComposeFile: ({ path }) => `Este repositório não tem ${path}.`,
     chooseRailpack: 'Preparar com Railpack',
     root: 'Pasta do repositório',
     start: 'Comando de início',
@@ -206,6 +223,8 @@ const railpackTranslations = {
   ca: {
     buildStrategy: 'Compila amb',
     automatic: 'Automàtic',
+    buildAutomatically: 'Compila-ho automàticament',
+    noComposeFile: ({ path }) => `Aquest repositori no té ${path}.`,
     chooseRailpack: 'Prepara amb Railpack',
     root: 'Carpeta del repositori',
     start: 'Ordre d’inici',
@@ -231,6 +250,8 @@ const railpackTranslations = {
   de: {
     buildStrategy: 'Erstellen mit',
     automatic: 'Automatisch',
+    buildAutomatically: 'Automatisch bauen',
+    noComposeFile: ({ path }) => `Dieses Repository hat keine ${path}.`,
     chooseRailpack: 'Mit Railpack vorbereiten',
     root: 'Ordner im Repository',
     start: 'Startbefehl',
@@ -256,6 +277,8 @@ const railpackTranslations = {
   'zh-Hans': {
     buildStrategy: '构建方式',
     automatic: '自动',
+    buildAutomatically: '自动构建',
+    noComposeFile: ({ path }) => `此仓库中没有 ${path}。`,
     chooseRailpack: '用 Railpack 准备',
     root: '仓库文件夹',
     start: '启动命令',
@@ -281,6 +304,8 @@ const railpackTranslations = {
   'zh-Hant': {
     buildStrategy: '建置方式',
     automatic: '自動',
+    buildAutomatically: '自動建置',
+    noComposeFile: ({ path }) => `此儲存庫中沒有 ${path}。`,
     chooseRailpack: '用 Railpack 準備',
     root: '儲存庫資料夾',
     start: '啟動指令',
@@ -306,6 +331,8 @@ const railpackTranslations = {
   ja: {
     buildStrategy: 'ビルド方法',
     automatic: '自動',
+    buildAutomatically: '自動でビルド',
+    noComposeFile: ({ path }) => `このリポジトリに ${path} がありません。`,
     chooseRailpack: 'Railpack で準備',
     root: 'リポジトリのフォルダー',
     start: '起動コマンド',

@@ -102,7 +102,7 @@ describe('Deploy an app: a failed first deploy of a pasted repository (finding 8
         deploy: async input => {
           deploys.push(input);
           if (deploys.length === 1) throw new HappyError('deployment_invalid', false, { code: 'deployment_invalid', effectAttempted: false });
-          if (deploys.length === 2) throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
+          if (deploys.length < 5) throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
             effectAttempted: false, failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'HappyError', errorCode: null } });
           return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'third-try', deploymentRevision: 1, state: 'running' };
         } };
@@ -144,14 +144,36 @@ describe('Deploy an app: a failed first deploy of a pasted repository (finding 8
         expect(updates).toEqual([['created-environment', { definition: { from: 'repository', ref: 'main',
           compose: { path: 'deploy/compose.yaml', profiles: [], services: [] } } }]]);
 
-        // A second failure changes the same Environment again: only what the person changed is written.
+        // The repository lacks the typed file: named with its advice, and Back leaves the person's path as they typed it.
+        const buildAutomatically = { title: t('projects.deployments.preparation.railpack.buildAutomatically'), disabled: false };
+        await settle(() => expect(frame().primary).toMatchObject(buildAutomatically));
+        expect(frame().secondary?.title).toBe(openEnvironment);
+        expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.source_file_missing', { path: 'deploy/compose.yaml' }));
         await act(async () => frame().back());
         await settle(() => expect(frame().handedOff).toBe(false));
-        await act(async () => { buildStrategy().props.onChange('railpack'); });
-        await settle(() => expect(frame().primary.disabled).toBe(false));
+        expect(buildStrategy().props.value).toBe('compose');
+        await act(async () => { composePath().props.onCommit('compose.yaml'); });
+        await settle(() => expect(frame().primary).toMatchObject({ title: t('newApp.deploy.deploy'), disabled: false }));
         await act(async () => frame().press());
         await settle(() => expect(deploys).toHaveLength(3));
-        expect(updates[1]).toEqual(['created-environment', { definition: { from: 'repository', ref: 'main', railpack: {} }, buildMachineId: 'runtime' }]);
+
+        // It has no Compose file at all: said so, and Back has Automatic picked.
+        await settle(() => expect(frame().primary).toMatchObject(buildAutomatically));
+        expect(screen.getTextContent()).toContain(t('projects.deployments.preparation.railpack.noComposeFile', { path: 'compose.yaml' }));
+        await act(async () => frame().back());
+        await settle(() => expect(frame().handedOff).toBe(false));
+        expect(buildStrategy().props.value).toBe('railpack');
+        await act(async () => { buildStrategy().props.onChange('compose'); });
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(deploys).toHaveLength(4));
+
+        // The one press switches the same Environment and goes on with its deploy: only the change is written.
+        await settle(() => expect(frame().primary).toMatchObject(buildAutomatically));
+        await act(async () => frame().press());
+        await settle(() => expect(deploys).toHaveLength(5));
+        expect(updates.slice(2)).toEqual([['created-environment',
+          { definition: { from: 'repository', ref: 'main', railpack: {} }, buildMachineId: 'runtime' }]]);
         expect(creates).toHaveLength(1);
         expect(deploys.every(input => 'environmentId' in input && input.environmentId === 'created-environment')).toBe(true);
         await settle(() => expect(frame().step).toBe('deploying'));

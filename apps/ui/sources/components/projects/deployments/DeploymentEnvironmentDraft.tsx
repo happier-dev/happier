@@ -114,6 +114,7 @@ import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { DeploymentCheckoutLocation, useDeploymentCheckoutLocation } from './DeploymentCheckoutLocation';
+import { DEFAULT_COMPOSE_PATH, readMissingComposeFileText } from './deploymentRailpackRecovery';
 import { findWizardEnvironment, readWizardEnvironment, readWizardEnvironmentDeploy, type WizardEnvironmentMatch } from './findWizardEnvironment';
 import { readLoadedProjectEnvironmentCollection } from './useDeploymentProject';
 import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
@@ -338,7 +339,6 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
   return { title: named[0]!, reason: rest.length > 0 ? rest.join(' · ') : null };
 }
 
-const DEFAULT_COMPOSE_PATH = 'compose.yaml';
 const COMPOSE_PLACEHOLDER = 'services:\n  web:\n    image: nginx';
 /** The own-server target is the catalog's own identity, so a suggested `targetId` resolves to the Machine card as is. */
 const OWN_SERVER_TARGET = OWN_SERVER_DEPLOYMENT_TARGET_V1.id;
@@ -569,6 +569,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     }> | null>(null);
     const [savedDraft, setSavedDraft] = React.useState<SavedDraft | null>(null);
     const [editingSaved, setEditingSaved] = React.useState(false);
+    const [deployingRevised, setDeployingRevised] = React.useState(false);
     // Setup is back on the Environment an earlier press saved.
     const revising = editingSaved ? savedDraft : null;
     // The settled deploy a redeploy's hand-off card first read (the one before the press), held here so a remounted card
@@ -1601,7 +1602,11 @@ export const DeploymentEnvironmentDraft = React.memo(
         },
       });
     });
+    // "Build it automatically" is Setup's own Deploy, pressed once Setup stands on the saved Environment with that build.
+    const deployRevised = useEventCallback(() => { setDeployingRevised(false); void save(); });
+    React.useEffect(() => { if (deployingRevised) deployRevised(); }, [deployingRevised, deployRevised]);
     const pressStep = useEventCallback(() => {
+      if (missingCompose && reviseSaved) { reviseSaved(true); setDeployingRevised(true); return; }
       // The deploy card is the step now: Close leaves it running (it keeps going), as closing the dialog does. A failed or
       // unconfirmed deploy's primary is the Environment, where its log, its fix and Deploy again are (R6 D13).
       if (draftStep === 'deploying') { if (handoffFooter?.primary === 'openEnvironment') openHandoffEnvironment(); else props.onDiscard(); return; }
@@ -1621,7 +1626,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     const failedSavedDeploy = draftStep === 'deploying'
       ? (handoffPhase?.phase === 'failed' || handoffPhase?.phase === 'cancelled') && handoff?.environmentId === savedDraft?.saved.environmentId
       : partialEnvironment && !linkRecovery && partial?.environmentId === savedDraft?.saved.environmentId;
-    const reviseSaved = savedDraft !== null && failedSavedDeploy ? () => {
+    // The repository has no such Compose file: the main press builds it automatically instead, and Back has that picked
+    // unless the person typed the path themselves.
+    const missingCompose = stepped && savedDraft && failedSavedDeploy && !createOutcomeUnknown && refusal?.kind === 'refused'
+      && savedDraft.authored.definition?.from === 'repository' && savedDraft.authored.definition.compose
+      ? readMissingComposeFileText(savedDraft.authored.definition.compose.path, refusal.code, refusal.failure?.details, refusal.failure?.failureCause)
+      : null;
+    const reviseSaved = savedDraft !== null && failedSavedDeploy ? (
+      automatic = missingCompose !== null && composePath.trim() === DEFAULT_COMPOSE_PATH) => {
+      if (automatic) setRepositoryBuild('railpack');
       if (draftStep === 'deploying') setSavedDraft({ ...savedDraft, attempted: true });
       setHandoff(null);
       setRunHead(null);
@@ -1720,6 +1733,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       && nameConflict.environment.protection === (production ? 'production' : 'nonProduction') ? nameConflict.environment : null;
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
+      : missingCompose ? { title: t('projects.deployments.preparation.railpack.buildAutomatically'), disabled: false, loading: false,
+        testID: 'project-deployments.draft.buildAutomatically' }
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
         ? { title: reviewingCheckout || checkoutLocation.request ? checkoutTitle : reviewingDeploy ? t('newApp.deploy.deployWithTheseAction')
@@ -1835,7 +1850,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const deployCancel = handoffFooter?.secondary === 'cancelDeploy' ? runHead?.cancel ?? null : null;
     const leaveHandoff = useEventCallback(() => props.onDiscard());
     const openRevisedEnvironment = useEventCallback(() => {
-      if (revising) openSavedEnvironment(revising.saved.environmentId, revising.saved.projectSourceId);
+      if (savedDraft) openSavedEnvironment(savedDraft.saved.environmentId, savedDraft.saved.projectSourceId);
     });
     const savedNote = revisingSetup ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() }) : null;
     const canGoBack = draftStep === 'deploying' ? reviseSaved !== null
@@ -1871,11 +1886,11 @@ export const DeploymentEnvironmentDraft = React.memo(
           : { title: t('projects.deployments.openEnvironment'), testID: 'project-deployments.draft.openEnvironment', press: openHandoffEnvironment }
         : discardTitle ? { title: discardTitle,
           testID: 'project-deployments.draft.deployAsk.discard', press: pressDiscard }
-        : savedNote ? { title: t('projects.deployments.openEnvironment'), testID: 'project-deployments.draft.openEnvironment',
+        : savedNote || missingCompose ? { title: t('projects.deployments.openEnvironment'), testID: 'project-deployments.draft.openEnvironment',
           press: openRevisedEnvironment } : null,
       revealAsk: askShown ? revealAsk : null,
       press: pressStep, back: backStep, canGoBack, savedNote, toWhere,
-    }), [canGoBack, savedNote, openRevisedEnvironment, handoffPhase, handoffFooter?.primary, handoffFooter?.secondary, deployCancel, leaveHandoff, stopTitle, handedOffRefused, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
+    }), [canGoBack, savedNote, missingCompose, openRevisedEnvironment, handoffPhase, handoffFooter?.primary, handoffFooter?.secondary, deployCancel, leaveHandoff, stopTitle, handedOffRefused, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview, copyRestore,
       discardTitle, pressDiscard, askShown, revealAsk, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
@@ -1946,6 +1961,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformOutcome = platformRefusal?.failure ? presentActionFailureOutcome(platformRefusal.failure, 'deployment') : null;
     const partialProgress = !createOutcomeUnknown && partial && refusal?.kind === 'refused' && refusal.failure && !platformRefusal && !refusedDiscard
       ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure} framedInModal={stepped}
+        remedy={missingCompose ?? undefined}
         environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
     // target refusal and the setup failure that both come from it (journey-deploy revFail).
@@ -1972,7 +1988,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
     const stepRefusalReason = draftRefusal ? withSaved(refusedVariableKey
       ? t('session.actionsDraft.validation.requiredField', { field: refusedVariableKey })
-      : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(draftRefusal.code, definition)) : undefined;
+      : missingCompose ?? refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(draftRefusal.code, definition)) : undefined;
     // The recovery owner names where a refusal is fixed: a Machine cause, or the unavailable target, is that Machine.
     const machineCausedRefusal = awayMachine !== null && draftRefusal !== null && (draftRefusal.code === 'target_unavailable'
       || refusalRecovery?.nextAction.destination === 'machines');
