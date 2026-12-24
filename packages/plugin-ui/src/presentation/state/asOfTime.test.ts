@@ -15,6 +15,12 @@ describe('resolveHappierFreshnessText: one text policy for host and plugin fresh
     expect(formatHappierAsOfTime(afternoon, new Date(2026, 8, 30).getTime(), 'en-US')).toBe('Sep 29, 3:30 PM');
   });
 
+  it('says the year of a moment in another year, before or after', () => {
+    const newYear = new Date(2027, 0, 3, 9, 0).getTime();
+    expect(formatHappierAsOfTime(newYear, now, 'en-US')).toBe('Jan 3, 2027, 9:00 AM');
+    expect(formatHappierAsOfTime(now, newYear, 'en-US')).toBe('Sep 29, 2026, 11:00 AM');
+  });
+
   it('says when the retained content was read, then why it may be behind', () => {
     expect(resolveHappierFreshnessText({ asOf, now, reason: 'devbox isn’t answering', formatAsOf }))
       .toMatch(/^As of 10:42.* · devbox isn’t answering$/u);

@@ -11,8 +11,8 @@ export const HAPPIER_CLOCK_TIME_FORMAT: Readonly<Pick<Intl.DateTimeFormatOptions
 
 /**
  * When cached facts were read, as a person says it: the time for a read made today ("10:42"), the
- * day and time for an older one ("26 Sep, 18:44"), in the viewer's own locale clock like every other time
- * on the page. Never seconds or the year.
+ * day and time for another one ("26 Sep, 18:44"), with the year when it isn't this one, in the viewer's own
+ * locale clock like every other time on the page. Never seconds.
  *
  * The one "as of" formatter: Happier core's freshness line and the public plugin `FreshnessLine`
  * both say it through here, so a stale pane reads the same whoever drew it.
@@ -21,6 +21,7 @@ const AS_OF_DAY_MONTH_FORMAT: Readonly<Pick<Intl.DateTimeFormatOptions, 'day' | 
   day: 'numeric',
   month: 'short',
 });
+const AS_OF_DAY_MONTH_YEAR_FORMAT = Object.freeze({ ...AS_OF_DAY_MONTH_FORMAT, year: 'numeric' as const });
 const AS_OF_FORMATTER_CACHE_MAX = 32;
 let cachedAsOfDateTimeFormatCtor: typeof Intl.DateTimeFormat | null = null;
 const asOfTimeFormatters = new Map<string, Intl.DateTimeFormat | null>();
@@ -47,7 +48,7 @@ function getAsOfDateTimeFormatter(
     asOfTimeFormatters.clear();
     asOfDateFormatters.clear();
   }
-  const key = locale ?? '';
+  const key = `${locale ?? ''} ${options.year ?? ''}`;
   if (cache.has(key)) {
     return cache.get(key) ?? null;
   }
@@ -76,10 +77,11 @@ export function formatHappierAsOfTime(at: number, now: number = Date.now(), loca
     && read.getMonth() === today.getMonth()
     && read.getDate() === today.getDate();
   if (sameDay) return time;
-  const dateFormatter = getAsOfDateTimeFormatter(asOfDateFormatters, locale, AS_OF_DAY_MONTH_FORMAT);
+  const dateFormat = read.getFullYear() === today.getFullYear() ? AS_OF_DAY_MONTH_FORMAT : AS_OF_DAY_MONTH_YEAR_FORMAT;
+  const dateFormatter = getAsOfDateTimeFormatter(asOfDateFormatters, locale, dateFormat);
   const date = dateFormatter
     ? dateFormatter.format(read)
-    : read.toLocaleDateString(locale === undefined ? [] : [locale], AS_OF_DAY_MONTH_FORMAT);
+    : read.toLocaleDateString(locale === undefined ? [] : [locale], dateFormat);
   return `${date}, ${time}`;
 }
 
