@@ -38,7 +38,7 @@ await vi.hoisted(async () => {
 // The real store, catalog, host presentation and public plugin component, below the network/platform boundaries.
 const { SavedSecretChoiceList } = await import('@happier-dev/plugin-ui/components');
 const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../../packages/plugin-ui/src/presentationHost/context');
-const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { SavedSecretReferenceChoice } = await import('./SavedSecretPickerModal');
 let home: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
 
@@ -59,7 +59,7 @@ afterEach(async () => {
 describe('plugin saved-secret choice', () => {
     it('embeds database secret creation with a connection-string field and the enclosing form’s Cancel', async () => {
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createPluginUiPrivatePresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
                 <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={null} onSelect={vi.fn()}
                     connectionStringLabel="Connection string" />
             </PluginUiPresentationHostProviderInternal>,
@@ -209,7 +209,7 @@ describe('plugin saved-secret choice', () => {
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: true });
         const onSelect = vi.fn();
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createPluginUiPrivatePresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
                 <SavedSecretChoiceList testIDPrefix="author" selectedRef={null} onSelect={onSelect} />
             </PluginUiPresentationHostProviderInternal>,
         );
@@ -247,7 +247,7 @@ describe('plugin saved-secret choice', () => {
                 onSelect={({ ref }) => setSelectedRef(ref)} />;
         }
         const screen = await renderScreen(
-            <PluginUiPresentationHostProviderInternal host={createPluginUiPrivatePresentationHost(undefined)}>
+            <PluginUiPresentationHostProviderInternal host={createMountedPluginUiPresentationHost(undefined)}>
                 <InlineChoice />
             </PluginUiPresentationHostProviderInternal>,
         );

@@ -24,7 +24,7 @@ import {
   internalTaskLocalRefV1,
 } from '../../../../../../packages/plugins/triage/src/internalTasks/source';
 import { TriageTaskStory } from '../../../../../../packages/plugins/triage/src/ui/detail/taskStory';
-import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from '@/components/plugins/surfaces/mountedPluginUiPresentationHost';
 import { ModalProvider } from '@/modal/ModalProvider';
 import { WorkspaceBrowserPresentation } from './WorkspaceBrowserPresentation';
 
@@ -149,7 +149,7 @@ function ColdTaskDetail() {
     />
   );
   const host = React.useMemo(
-    () => createPluginUiPrivatePresentationHost(undefined, {
+    () => createMountedPluginUiPresentationHost(undefined, {
       renderTargetedSurface: () => <ColdTargetedChild>{body}</ColdTargetedChild>,
     }),
     // The body is this page's one constant element.

@@ -1,0 +1,75 @@
+import * as React from 'react';
+import { View, type ViewStyle } from 'react-native';
+import { Button as PluginButton } from '@happier-dev/plugin-ui';
+import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
+import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
+
+import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
+import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { t } from '@/text';
+import { PluginInlineActionControl } from './MountedPluginActionControls';
+import {
+    createPluginUiPrivatePresentationHost,
+    type PluginUiPresentationBrand,
+    type PluginUiPrivatePresentationHostOptions,
+} from './pluginUiPrivatePresentationHost';
+
+const SAVED_SECRET_ADD_INLINE: ViewStyle = { alignSelf: 'flex-start' };
+
+/** A plugin's saved-secret choice reads the signed-in Account's catalog, as Happier's own picker does. */
+function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps): React.ReactElement {
+    const scope = useAccountSettingsScope();
+    if (input.onConnect) {
+        const onConnect = input.onConnect;
+        // Adding a key is a step inside a form, not the form's lead action: one ordinary inline secondary button.
+        return <View style={SAVED_SECRET_ADD_INLINE}><PluginButton testID={`${input.testIDPrefix}-open`} variant="secondary"
+            title={t('connectedServicesSetup.keyTitle')}
+            onPress={() => {
+                void presentConnectSheet({ scope, intent: 'link', service: { kind: 'key', keyKind: 'other' },
+                    current: input.selectedRef ?? undefined }).then(result => {
+                    if (result.kind !== 'dismissed') onConnect(result.secretRef);
+                });
+            }} /></View>;
+    }
+    return <SavedSecretReferenceChoice scope={scope} selectedRef={input.selectedRef} onSelect={input.onSelect}
+        testIDPrefix={input.testIDPrefix} connectionStringLabel={input.connectionStringLabel} />;
+}
+
+/**
+ * The presentation host of a mounted plugin surface: the shared host, plus the parts only a plugin asks its host for.
+ * Core sheets and pages draw with the shared host and pass such parts explicitly, so these load with the first plugin
+ * surface and never with the App's first screen.
+ */
+export function createMountedPluginUiPresentationHost(
+    brand: PluginUiPresentationBrand | undefined,
+    options?: PluginUiPrivatePresentationHostOptions,
+) {
+    const host = createPluginUiPrivatePresentationHost(brand, options);
+    const automations = options?.automations;
+    const actionControls = options?.actionControls;
+    return Object.freeze({
+        ...host,
+        shareSheet: SHARE_SHEET_HOST,
+        renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
+            return <PluginUiPrivateSavedSecretChoice {...input} />;
+        },
+        useWaitingMachine(machineId: string | null) {
+            return useWaitingMachine(automations?.accountLifetime?.scope.serverId ?? null, machineId);
+        },
+        ...(automations ? {
+            databaseWorkbench: {
+                ...host.databaseWorkbench,
+                renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
+                renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
+            },
+        } satisfies Pick<PluginUiPresentationHost, 'databaseWorkbench'> : {}),
+        ...(actionControls ? {
+            renderActionControl: ({ control, presentation, reviewedInput }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
+                <PluginInlineActionControl controls={actionControls} control={control} presentation={presentation} reviewedInput={reviewedInput} />,
+        } : {}),
+    });
+}

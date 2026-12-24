@@ -29,7 +29,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
-const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('./hostApi');
 const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
 const { buildConversationConnectionEndpointRequiredResult, mintConversationConnectionWebhookEndpointAttemptIdentity, resolveConversationConnectionWebhookSetup } =
@@ -150,7 +150,7 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true) {
     });
     function Page() {
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
-        const presentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost({ displayName: 'Channels' }, {
+        const presentationHost = React.useMemo(() => createMountedPluginUiPresentationHost({ displayName: 'Channels' }, {
             pluginId: 'happier.channels',
             automations: { accountLifetime: binding ?? undefined, target: { kind: 'app' }, isCurrent: () => true,
                 context: { externalActionTarget: { kind: 'machine', machineId: MACHINE.machineId } } },

@@ -23,7 +23,7 @@ import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/plugin
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
-import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from './mountedPluginUiPresentationHost';
 import { MountedPluginActionControls } from './MountedPluginActionControls';
 
 vi.mock('react-native', async () =>
@@ -85,7 +85,7 @@ describe('host Action control placement in a same-realm author tree', () => {
     const screen = await renderScreen(
       <PluginHostApiProvider hostApi={adapter.api} surfaceActivity={{ active: true }}>
         <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context)}
-          presentationHost={createPluginUiPrivatePresentationHost(undefined, { actionControls: controls })}>
+          presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
           <Action.Control action={action} title="Apply to Production" reviewedInput={reviewed}
             controller={{ prepare: () => ({ input: prepared }), onSettled }} />
         </PluginUiHostPresentationScope>
@@ -156,7 +156,7 @@ describe('host Action control placement in a same-realm author tree', () => {
       >
         <PluginUiHostPresentationScope
           environment={projectHappierUiEnvironment(context)}
-          presentationHost={createPluginUiPrivatePresentationHost(undefined, {
+          presentationHost={createMountedPluginUiPresentationHost(undefined, {
             actionControls: controls,
           })}
         >

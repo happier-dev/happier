@@ -18,7 +18,7 @@ import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/plugin
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
-import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from './mountedPluginUiPresentationHost';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -74,7 +74,7 @@ it('opens the existing Environment review for the selected database on Enable af
     });
     const mounted = await renderScreen(<PluginHostApiProvider hostApi={adapter.api}>
         <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(surface)}
-            presentationHost={createPluginUiPrivatePresentationHost(undefined, { actionControls: controls })}>
+            presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
             <WorkbenchProvider instance={instance}>
                 <InsightsSetup observation={{ status: 'unavailable', engineId: 'postgresql', group: 'statements', reason: 'preload_restart_required' }}
                     descriptor={descriptor} />

@@ -21,7 +21,7 @@ import { createBundledPluginUiAppExactArtifactSourceFromInventory } from '@/sync
 import { createPluginReactNativeBundleCache, type PluginReactNativeBundleCacheIdentity } from '@/components/plugins/reactNative/bundleCache';
 import { loadPluginReactNativeBundleModule } from '@/components/plugins/reactNative/loader';
 import type { PluginReactNativeSurfaceModule } from '@/components/plugins/reactNative/PluginReactNativeSurface';
-import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from '@/components/plugins/surfaces/mountedPluginUiPresentationHost';
 import {
   recordPluginActionControlPlacement,
   type PluginSurfaceActionControls,
@@ -269,7 +269,7 @@ export function BundledPluginSurfaceMount(
     /** The page location a page surface opens at, as the host's page route would deliver it. */
     subPath?: string;
     presentation?: Omit<
-      Parameters<typeof createPluginUiPrivatePresentationHost>[1],
+      Parameters<typeof createMountedPluginUiPresentationHost>[1],
       'palette' | 'typography'
     >;
     /** Workbench facts the live App reads from its Machines, for a state no Machine here is in. */
@@ -279,7 +279,7 @@ export function BundledPluginSurfaceMount(
   const { theme } = useUnistyles();
   const presentationHost = React.useMemo(
     () => {
-      const host = createPluginUiPrivatePresentationHost(
+      const host = createMountedPluginUiPresentationHost(
         { displayName: props.displayName },
         {
           palette: projectPluginUiHostPalette(theme),

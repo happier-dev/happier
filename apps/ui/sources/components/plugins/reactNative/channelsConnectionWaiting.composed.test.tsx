@@ -23,7 +23,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
-const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { createMountedPluginUiPresentationHost } = await import('@/components/plugins/surfaces/mountedPluginUiPresentationHost');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('./hostApi');
 const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -113,7 +113,7 @@ async function mountConnection(selectedTransport: 'durablePush' | 'checkpointedP
     /** Lends the page what `PluginSurfaceHost` lends it: the app's own presentation for the signed-in Account. */
     function Page() {
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
-        const presentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost({ displayName: 'Channels' }, {
+        const presentationHost = React.useMemo(() => createMountedPluginUiPresentationHost({ displayName: 'Channels' }, {
             pluginId: 'happier.channels',
             automations: { accountLifetime: binding ?? undefined, target: { kind: 'app' }, isCurrent: () => true },
         }), [binding]);

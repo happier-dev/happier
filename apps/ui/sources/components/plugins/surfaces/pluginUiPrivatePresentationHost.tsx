@@ -1,7 +1,6 @@
 import { SelectionBarVerbStrip } from '@/components/ui/selection/SelectionBarVerbStrip';
 import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/useCollectionColumnPreferences';
 import type { HappierCodeEditorRequest } from '@happier-dev/plugin-ui/presentation';
-import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { PluginModalCardFooterSlotContext } from './pluginModalCardFooterSlot';
 import { PluginFlowSheet } from './PluginFlowSheet';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
@@ -15,7 +14,6 @@ import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceSc
 import { normalizeRelativeLocalPath } from '@/utils/path/resolvePathRelativeToRoot';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 import type { WorkflowActionCallerContext } from '@/sync/domains/workflows/callWorkflowAction';
-import { PluginInlineActionControl } from './MountedPluginActionControls';
 import { PluginPageHostSection } from '../shared/PluginPageHostSection';
 import { createPluginUiActionBindingPresentation } from '@happier-dev/plugin-ui/advanced';
 import {
@@ -34,7 +32,6 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanCh
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
-import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -43,7 +40,6 @@ import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeD
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
-import { DeploymentWorkbenchAccessObserver, DeploymentWorkbenchAccessSettings } from '@/components/projects/deployments/DeploymentWorkbenchAccess';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
 import type { PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
@@ -142,13 +138,9 @@ import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { HorizontalScrollEdgeMask } from '@/components/ui/scroll/HorizontalScrollEdgeMask';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { BotFaceProps, PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '@happier-dev/plugin-ui/components';
-import type { ExecutableParticipantPickerProps, SavedSecretChoiceListProps, SecretValueControlsProps, SecretValueTextProps } from '@happier-dev/plugin-ui/components';
+import type { ExecutableParticipantPickerProps, SecretValueControlsProps, SecretValueTextProps } from '@happier-dev/plugin-ui/components';
 import type { ConnectedAccountPurposeTargetChooserProps } from '@happier-dev/plugin-ui/components';
 import { SecretValueControls, SecretValueText } from '@/components/ui/copy/SecretValueDisclosure';
-import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
-import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
-import { Button as PluginButton } from '@happier-dev/plugin-ui';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
 import { resolveScopedPluginSettingsTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
@@ -480,27 +472,6 @@ function PluginUiPrivateQRCode(props: Readonly<{ data: string; size: number; tes
     );
 }
 
-const SAVED_SECRET_ADD_INLINE: ViewStyle = { alignSelf: 'flex-start' };
-
-/** A plugin's saved-secret choice reads the signed-in Account's catalog, as Happier's own picker does. */
-function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps): React.ReactElement {
-    const scope = useAccountSettingsScope();
-    if (input.onConnect) {
-        const onConnect = input.onConnect;
-        // Adding a key is a step inside a form, not the form's lead action: one ordinary inline secondary button.
-        return <View style={SAVED_SECRET_ADD_INLINE}><PluginButton testID={`${input.testIDPrefix}-open`} variant="secondary"
-            title={t('connectedServicesSetup.keyTitle')}
-            onPress={() => {
-                void presentConnectSheet({ scope, intent: 'link', service: { kind: 'key', keyKind: 'other' },
-                    current: input.selectedRef ?? undefined }).then(result => {
-                    if (result.kind !== 'dismissed') onConnect(result.secretRef);
-                });
-            }} /></View>;
-    }
-    return <SavedSecretReferenceChoice scope={scope} selectedRef={input.selectedRef} onSelect={input.onSelect}
-        testIDPrefix={input.testIDPrefix} connectionStringLabel={input.connectionStringLabel} />;
-}
-
 /**
  * A details pane's "Open as page". Where no pane fits beside the page (a phone, panes off) the detail is already shown
  * as the page, behind Back, so there is nothing to open.
@@ -574,7 +545,6 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
         return <React.Suspense fallback={null}><LazyCodeEditor {...props} ref={editorRef} /></React.Suspense>;
     },
     useShareGrantRowPresentation,
-    shareSheet: SHARE_SHEET_HOST,
     taskShareSheet: {
         open({ taskRef, title, anchor }) {
             showTaskShareSheet({ ...taskRef, title,
@@ -607,9 +577,6 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     renderSecretValueControls({ unavailableLabel: _unavailable, ...input }: SecretValueControlsProps) {
         return <SecretValueControls {...input} />;
-    },
-    renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
-        return <PluginUiPrivateSavedSecretChoice {...input} />;
     },
     renderVoiceMarkArt(input: Omit<VoiceMarkArtProps, 'fallback'>) {
         // Only explicit art props: no live energy acquisition or attempt data.
@@ -809,7 +776,6 @@ export type PluginUiPrivatePresentationHost = Readonly<
         readMachineResourceRecovery?: PluginUiPresentationHost['readMachineResourceRecovery'];
         renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
-        useWaitingMachine: NonNullable<PluginUiPresentationHost['useWaitingMachine']>;
         useMachineRoleOff: NonNullable<PluginUiPresentationHost['useMachineRoleOff']>;
         useHomeChannelApps: NonNullable<PluginUiPresentationHost['useHomeChannelApps']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
@@ -1006,9 +972,6 @@ export function createPluginUiPrivatePresentationHost(
             const scope = React.useSyncExternalStore(subscribeProjectAudienceScope, readProjectAudienceScope, readProjectAudienceScope);
             return useResourceGrantGroupDisplayNames({ scope, grants });
         },
-        useWaitingMachine(machineId) {
-            return useWaitingMachine(lifetime?.scope.serverId ?? null, machineId);
-        },
         useMachineRoleOff(machine, roleId) {
             const page = automations?.context?.externalActionTarget;
             return useMachineRoleOff(lifetime?.scope.serverId ?? null,
@@ -1057,8 +1020,6 @@ export function createPluginUiPrivatePresentationHost(
                         return useWorkbenchActivityRefreshInterval(pluginId, automations.accountLifetime, presented);
                     },
                 } : {}),
-                renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
-                renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
                 renderProductionBackup: target => <React.Suspense fallback={null}>
                     <LazyDeploymentWorkbenchProductionBackup target={target} scope={automations} />
                 </React.Suspense>,
@@ -1149,8 +1110,6 @@ export function createPluginUiPrivatePresentationHost(
         ...(options?.runPress ? { runPress: options.runPress } : {}),
         ...(options?.actionControls ? {
             ...createPluginUiActionBindingPresentation(options.actionControls.commit),
-            renderActionControl: ({ control, presentation, reviewedInput }: Parameters<NonNullable<PluginUiPresentationHost['renderActionControl']>>[0]) =>
-                <PluginInlineActionControl controls={options.actionControls!} control={control} presentation={presentation} reviewedInput={reviewedInput} />,
             renderPopover: (input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => input.menu
                 ? <PluginUiMenuPresentation input={{ ...input, menu: input.menu }} controls={options.actionControls} />
                 : PLUGIN_UI_PRIVATE_PRESENTATION_RENDERERS.renderPopover(input),

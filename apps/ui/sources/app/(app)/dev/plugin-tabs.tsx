@@ -15,7 +15,7 @@ import {
     usePublishedPaneHeaderContent,
 } from '@/components/appShell/panes/paneHeaderSlot';
 import { createPluginSurfaceContext, usePluginSurfaceEnvironment } from '@/components/plugins/surfaces/pluginSurfaceContext';
-import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from '@/components/plugins/surfaces/mountedPluginUiPresentationHost';
 import { projectPluginUiHostPalette } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
@@ -283,7 +283,7 @@ function FixtureSurface(props: Readonly<{ tab: 'channels' | 'triage'; state: Fix
             points: [],
         },
     } as Parameters<typeof createPluginSurfaceContext>[0]), [environment, props.tab]);
-    const presentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost(
+    const presentationHost = React.useMemo(() => createMountedPluginUiPresentationHost(
         { displayName: props.tab === 'channels' ? 'Channels' : 'PRs & Issues' },
         {
             palette: projectPluginUiHostPalette(theme),

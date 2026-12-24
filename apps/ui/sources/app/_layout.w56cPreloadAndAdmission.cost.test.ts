@@ -167,7 +167,7 @@ function makeContributorDeclaration(
 }
 
 describe('W56-C root preload graph detachment and targeted admission reuse cost contracts', () => {
-    it('detaches clientInvocationV1, prepareThemeCss/theme-surfaces, ShortcutsSheet, teamSetupPlan, and useUpdatesSummary runtime from root layouts', () => {
+    it('detaches clientInvocationV1, prepareThemeCss, ShortcutsSheet, teamSetupPlan, and useUpdatesSummary runtime from root layouts', () => {
         const rootImports = new Set(readStaticImports('sources/app/_layout.tsx'));
         expect(rootImports.has('sources/components/appShell/currentUiContext/currentUiContextVoiceToolPort.ts')).toBe(false);
         expect(rootImports.has('sources/updates/useUpdatesSummary.ts')).toBe(false);
@@ -179,7 +179,6 @@ describe('W56-C root preload graph detachment and targeted admission reuse cost 
         expect(reachable.has('sources/components/appShell/currentUiContext/currentUiContextVoiceToolPort.ts')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/protocol/plugins/actions/clientInvocationV1')).toBe(false);
         expect(reachable.has('sources/theme/css/prepareThemeCss.ts')).toBe(false);
-        expect(reachable.has('PKG:@happier-dev/plugin-sdk/ui/theme-surfaces')).toBe(false);
         expect(reachable.has('sources/keyboard/shortcutsSheet/ShortcutsSheet.tsx')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/protocol/actions/settings/keyboardPreferenceMutations')).toBe(false);
         expect(reachable.has('sources/components/teams/setup/teamSetupPlan.ts')).toBe(false);

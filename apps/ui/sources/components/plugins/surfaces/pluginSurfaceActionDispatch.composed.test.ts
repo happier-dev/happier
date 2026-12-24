@@ -1407,7 +1407,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
         { DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DatabaseReadAccessCreateInputV1Schema, DatabaseReadAccessSetupResultV1Schema },
         { databaseActionLocalIdV1 }, { ActionInvokeInputSchema }, { createExternalActionAccountHttpBoundary },
         { createHydratedPlainMachineFixture }, { publishMachineInventoryForTest },
-        { publishCommittedAppShellPluginUiProjection }, { createPluginUiPrivatePresentationHost },
+        { publishCommittedAppShellPluginUiProjection }, { createMountedPluginUiPresentationHost },
         { PluginUiProvider }, { Action },
     ] = await Promise.all([
         import('../../../../../../packages/plugins/database-workbench/src/ui/surface/ReadAccessSetup'),
@@ -1420,7 +1420,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
         import('@/dev/testkit/fixtures/machineFixtures'),
         import('@/dev/testkit/harness/machinePresence'),
         import('@/components/appShell/plugins/committedPluginUiProjection'),
-        import('./pluginUiPrivatePresentationHost'),
+        import('./mountedPluginUiPresentationHost'),
         import('@happier-dev/plugin-ui/advanced'),
         import('@happier-dev/plugin-ui'),
     ]);
@@ -1554,7 +1554,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
     const onSettled = vi.fn();
     const reference = { pluginId, localId: mount === 'undeclared' ? 'undeclared' : localId };
     const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
-        presentationHost: createPluginUiPrivatePresentationHost(undefined, { actionControls: controller.actionControls }),
+        presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controller.actionControls }),
     }, mount === 'own' ? React.createElement(ReadAccessSetup, { target, onConfigured: configure })
         : React.createElement(Action.Control, { action: reference, title: 'Preview', controller: {
             prepare: () => ({ input: { target, mode: 'preview' } }), onSettled,
@@ -1606,7 +1606,7 @@ it('settles Viewed writes through the native mount without an AppShell Action or
     const { PluginHostApiProvider, PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
     const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
     const { useScmFileViewed } = await import('@happier-dev/plugin-ui/hostApi');
-    const { createPluginUiPrivatePresentationHost } = await import('./pluginUiPrivatePresentationHost');
+    const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
     const lifetime = clientAccountLifetime();
     let viewed = false;
     const activation = createClientActionActivation({ localId: 'file-viewed', accountLifetime: lifetime,
@@ -1645,7 +1645,7 @@ it('settles Viewed writes through the native mount without an AppShell Action or
     const screen = await renderScreen(React.createElement(PluginHostApiProvider,
         { hostApi: adapter.api, surfaceActivity: { active: true } },
         React.createElement(PluginUiHostPresentationScope, { environment: projectHappierUiEnvironment(surface),
-            presentationHost: createPluginUiPrivatePresentationHost(undefined) }, React.createElement(Files))));
+            presentationHost: createMountedPluginUiPresentationHost(undefined) }, React.createElement(Files))));
     try {
         await vi.waitFor(() => expect({ status: source?.getSnapshot(), file: source?.getFile('a.ts') }).toEqual({
             status: { status: 'ready', headOid: 'head', errorCode: null },
@@ -1745,7 +1745,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { createDaemonExternalActionContributedInvoker } = await import('../../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker');
         const { executeExternalAction } = await import('../../../../../cli/src/daemon/externalActions/executeExternalAction');
         const { createTargetActionCurrentIntentAdapter } = await import('../../../../../cli/src/session/actions/approvals/targetActionCurrentIntent');
-        const { createPluginUiPrivatePresentationHost } = await import('./pluginUiPrivatePresentationHost');
+        const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
         const home = rpcHomes.get('server-client-action')!;
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
         const addressed = change === 'addressed-default' || change === 'addressed-ask';
@@ -2200,7 +2200,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 } } });
         }
         const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
-            ...(usesInlineReview && controller.actionControls ? { presentationHost: createPluginUiPrivatePresentationHost(undefined, {
+            ...(usesInlineReview && controller.actionControls ? { presentationHost: createMountedPluginUiPresentationHost(undefined, {
                 actionControls: controller.actionControls,
             }) } : {}),
         },
@@ -8096,8 +8096,8 @@ describe('Account Action placement through the executable dispatcher', () => {
 });
 
 it('refreshes only the Project checkout named by a successful daemon file write', async () => {
-    const [{ createPluginUiPrivatePresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 }] = await Promise.all([
-        import('./pluginUiPrivatePresentationHost'), import('@happier-dev/plugin-sdk/testing'),
+    const [{ createMountedPluginUiPresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 }] = await Promise.all([
+        import('./mountedPluginUiPresentationHost'), import('@happier-dev/plugin-sdk/testing'),
         import('@happier-dev/plugins-design'), import('@happier-dev/plugin-sdk/resources'),
     ]);
     const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
@@ -8113,7 +8113,7 @@ it('refreshes only the Project checkout named by a successful daemon file write'
     onTestFinished(() => getStorage().setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows }));
     const changes: string[] = [];
     for (const workspace of [checkout, neighbor, otherMachine]) {
-        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+        const host = createMountedPluginUiPresentationHost(undefined, { automations: {
             accountLifetime: lifetime, target: { kind: 'project', projectKey: workspace.id, checkout: workspace },
             isCurrent: lifetime.isCurrent,
         } });
@@ -8165,9 +8165,9 @@ it('refreshes only the Project checkout named by a successful daemon file write'
 });
 
 it('refreshes the destination Project when an Account copy returns from its runtime Machine', async () => {
-    const [{ createPluginUiPrivatePresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 },
+    const [{ createMountedPluginUiPresentationHost }, { createPluginTestkit }, design, { DESIGN_WORK_ARTIFACT_KIND_V1 },
         { createExternalActionAccountHttpBoundary }, { publishCommittedAppShellPluginUiProjection }, module] = await Promise.all([
-        import('./pluginUiPrivatePresentationHost'), import('@happier-dev/plugin-sdk/testing'), import('@happier-dev/plugins-design'),
+        import('./mountedPluginUiPresentationHost'), import('@happier-dev/plugin-sdk/testing'), import('@happier-dev/plugins-design'),
         import('@happier-dev/plugin-sdk/resources'), import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
         import('@/components/appShell/plugins/committedPluginUiProjection'), import('@happier-dev/plugins-design/manifest'),
     ]);
@@ -8186,7 +8186,7 @@ it('refreshes the destination Project when an Account copy returns from its runt
     onTestFinished(() => getStorage().setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows }));
     const changes: string[] = [];
     for (const workspace of [checkout, other]) {
-        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+        const host = createMountedPluginUiPresentationHost(undefined, { automations: {
             accountLifetime: lifetime, target: { kind: 'project', projectKey: workspace.id, checkout: workspace },
             isCurrent: lifetime.isCurrent,
         } });

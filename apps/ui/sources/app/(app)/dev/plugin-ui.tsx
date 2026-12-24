@@ -94,7 +94,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { t } from '@/text';
-import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
+import { createMountedPluginUiPresentationHost } from '@/components/plugins/surfaces/mountedPluginUiPresentationHost';
 import {
     createPluginSurfaceContext,
     usePluginSurfaceAccountEncryptionMode,
@@ -198,7 +198,7 @@ function useDemoSurfaceContext(): DemoSurfaceContext {
 
 type DemoSurfaceHost = Readonly<{
     renderContext: RenderContext;
-    presentationHost: ReturnType<typeof createPluginUiPrivatePresentationHost>;
+    presentationHost: ReturnType<typeof createMountedPluginUiPresentationHost>;
     push: (context: SurfaceContext) => void;
 }>;
 
@@ -361,7 +361,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
     } satisfies RenderContext;
     return {
         renderContext: Object.freeze(renderContext),
-        presentationHost: createPluginUiPrivatePresentationHost({ displayName: 'Happier Dev' }, { pluginId: 'dev.happier.gallery' }),
+        presentationHost: createMountedPluginUiPresentationHost({ displayName: 'Happier Dev' }, { pluginId: 'dev.happier.gallery' }),
         push(next: SurfaceContext) {
             current = next;
             for (const listener of listeners) listener(next);
@@ -810,7 +810,7 @@ function CollectionBesideDetailsPaneSample(props: Readonly<{ host: DemoSurfaceHo
     const { theme } = useUnistyles();
     const columnMaxWidthPx = useLayoutMaxWidth();
     const detailsPane = useDetailsPaneSlotBinding();
-    const presentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost(
+    const presentationHost = React.useMemo(() => createMountedPluginUiPresentationHost(
         { displayName: 'Happier Dev' },
         {
             palette: projectPluginUiHostPalette(theme),
@@ -853,7 +853,7 @@ export default function PluginUiSharedPresentationScreen() {
     // The configuration-page side-by-side mounts its plugin half with the same same-realm facts a
     // production mount installs (`PluginSurfaceHost`): the host palette and page chrome.
     const columnMaxWidthPx = useLayoutMaxWidth();
-    const anatomyPresentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost(
+    const anatomyPresentationHost = React.useMemo(() => createMountedPluginUiPresentationHost(
         { displayName: 'Happier Dev' },
         {
             palette: projectPluginUiHostPalette(theme),

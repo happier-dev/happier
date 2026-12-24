@@ -292,8 +292,8 @@ import {
     type DeclarativeDocumentSourcePresentation,
     type DeclarativeDocumentSourceMountScope,
 } from './DeclarativeDocumentSource';
+import { createMountedPluginUiPresentationHost } from './mountedPluginUiPresentationHost';
 import {
-    createPluginUiPrivatePresentationHost,
     type PluginDestinationRowInput,
     type PluginUiPrivateBrandTarget,
     type PluginUiPresentationBrand,
@@ -1385,7 +1385,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     }), [canonicalRenderIdentity.pluginId, destinationRowRenderer]);
     const supporterRingsEnabled = useSupporterRingsForHome(canonicalAccountLifetime?.scope.serverId);
     const canonicalPrivatePresentationHost = React.useMemo(
-        () => createPluginUiPrivatePresentationHost(
+        () => createMountedPluginUiPresentationHost(
             canonicalRenderIdentity.brand,
             {
                 pluginId: canonicalRenderIdentity.pluginId,
@@ -3559,7 +3559,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const entityDragBinding = entityDragBindingRef.current;
     const { theme: entityDragTheme } = useUnistyles();
     const entityDragTypography = readPluginUiHostTypography(entityDragTheme);
-    const entityDragPresentationHost = React.useMemo(() => createPluginUiPrivatePresentationHost(undefined, {
+    const entityDragPresentationHost = React.useMemo(() => createMountedPluginUiPresentationHost(undefined, {
         typography: entityDragTypography,
         ...(entityDragBinding ? {
         renderDragSource: dragInput => <PluginEntityDragSourceView binding={entityDragBinding} {...dragInput} />,
