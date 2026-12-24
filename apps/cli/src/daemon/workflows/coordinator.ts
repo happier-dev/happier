@@ -271,6 +271,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** Physical attempt row; exact input identities change across retries. */
   invocationRecordId?: string;
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
+  /** The person asked for another version of a reviewed result, so the previous attempt had finished. */
+  reviewGeneration?: true;
   recoveryPreviousWorkspace?: WorkflowWorkspaceDescriptorV1;
   input: MaterializedWorkflowStepInput;
   execution: WorkflowStepExecutionSelection;
@@ -4276,6 +4278,7 @@ async function executeStepBlock(
       ...(recoveryPrevious?.workspace?.descriptor
         ? { recoveryPreviousWorkspace: recoveryPrevious.workspace.descriptor }
         : {}),
+      ...(isReviewGeneration ? { reviewGeneration: true as const } : {}),
       input: executionInput,
       ...(effectiveStep.decisionMode !== undefined ? { tools: [] as const } : {}),
       execution: selectedExecution,

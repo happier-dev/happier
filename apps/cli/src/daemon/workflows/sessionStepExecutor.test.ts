@@ -3294,7 +3294,8 @@ describe('workflow Session step executor', () => {
     { name: 'a blocked prompt is replaced', state: 'blocked', sent: 1 },
     { name: 'a prompt the Agent takes as Resume is pressed is followed', state: 'delivering', sent: 0 },
     { name: 'a prompt whose turn starts as Resume is pressed is followed', state: 'started', sent: 0 },
-  ] as const)('runs the work of a resumed step once: $name', async ({ state, sent }) => {
+    { name: 'a changed instruction is sent although the Agent has the earlier one', state: 'started', sent: 1, changed: true },
+  ] as const)('runs the work of a resumed step once: $name', async ({ state, sent, ...scenario }) => {
     // Home delivers a Session's queue in order; a blocked prompt holds up every later one.
     const queue: { localId: string; deliveryState: 'blocked' | 'delivering' | null }[] = state === 'started' ? []
       : [{ localId: 'earlier-input', deliveryState: state }];
@@ -3335,7 +3336,9 @@ describe('workflow Session step executor', () => {
       runId: 'run-1',
       step: { kind: 'step', id: 'work', document: { text: 'Implement', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '1',
-        logicalInvocationRecordId: 'logical', recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+        logicalInvocationRecordId: 'logical', recovery: { conversation: 'same_conversation', input: 'changed' in scenario
+          ? { kind: 'replacement', value: { document: { text: 'Implement', references: [], attachments: [] }, input: [] } }
+          : { kind: 'original' } } },
       recoveryPreviousExecution: { kind: 'session', sessionId: 'step-session', localInputId: 'earlier-input' },
       recoveryPreviousWorkspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       input: { text: 'Implement', references: [], attachments: [], values: [] },

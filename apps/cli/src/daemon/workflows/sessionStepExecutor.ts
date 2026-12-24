@@ -1125,10 +1125,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }
     await params.beforeInputAdmission(text);
     assertWorkflowAdmissionSignal(params.signal);
-    // The step's earlier attempt may still have its prompt in this Session. Left waiting, it holds up the
-    // new one; once the Agent took it, a new one would run the same work twice.
+    // A resumed step's earlier attempt may still have its prompt in this Session. Left waiting, it holds up the
+    // new one; once the Agent took it, sending it again would run the same work twice. A changed instruction is
+    // new work and is always sent.
     const earlier = params.recoveryPreviousExecution;
-    if (earlier?.kind === 'session' && earlier.sessionId === conversation.sessionId && await agentHasEarlierInput(earlier)) {
+    if (!params.reviewGeneration && earlier?.kind === 'session' && earlier.sessionId === conversation.sessionId
+      && await agentHasEarlierInput(earlier) && params.invocation.recovery?.input.kind !== 'replacement') {
       const resumedAtMs = Date.now();
       await params.onInputAccepted(earlier, resumedAtMs);
       return await execute({ ...params, invocation: { ...params.invocation, execution: earlier,
