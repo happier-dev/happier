@@ -2919,7 +2919,7 @@ describe('createPublicAcpSession', () => {
         const runtime = await createHostDeclarativeAcpAgentRuntimeFactory(runtimeOptions, { executionRunContextV1: true })({
           plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agentId }, signal: fixture.dependencies.signal,
         });
-        const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1,
+        const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
           retainedConversation: true, supportsResume: false, generationSignal: fixture.dependencies.signal,
           lease: { pluginId, pluginVersion: '0.0.0', agentId: `${pluginId}/${agentId}`, localAgentId: agentId,
             occurrenceId: runId, isCurrent: () => true },
@@ -3812,7 +3812,7 @@ describe('createPublicAcpSession', () => {
         } },
       });
       try {
-        const run = await openFiniteAgentConversation(factory.sessions!.executionRunContextV1!, { kind: 'create', runId, cwd: dir,
+        const run = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(factory.sessions)!, { kind: 'create', runId, cwd: dir,
           profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
             mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},

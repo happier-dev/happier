@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type {
   AgentAcpRuntimeOptions, AgentExecutionRunRuntime, AgentExecutionRunRuntimeContextV1,
@@ -40,13 +41,13 @@ it.each(['subscription', 'api-key'] as const)('uses selected %s for registered S
     workState: { publisher: () => ({ publish: async () => ({ status: 'applied' }) }) },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
-  const runs = sessions?.executionRunContextV1;
-  if (!sessions || !runs) throw new Error('Grok Session and finite Run runtimes unavailable');
+  const openRun = readAgentConversationOpener(sessions);
+  if (!sessions || !openRun) throw new Error('Grok Session and finite Run runtimes unavailable');
   const launchEnvironment = { values: { GROK_CONNECTED_ACCOUNT_MODE: mode, XAI_API_KEY: 'fake-ambient-c' }, unset: [] };
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);
   await sessions.open({ kind: 'resume', sessionId: 'fake-resume', cwd: '/fake-workspace',
     providerSessionId: 'fake-native-session', launchEnvironment }, context);
-  await runs.openConversation({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
+  await openRun({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
     profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'grok' }, input: { text: 'fake finite request' }, launchEnvironment },
   context as unknown as AgentExecutionRunRuntimeContextV1);
   expect(selected).toEqual(Array.from({ length: 3 }, () => ({

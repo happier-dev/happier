@@ -135,12 +135,14 @@ host reports missing open or delivery support with
 `execution_run_protocol_unsupported`. The Agent owns native conversation
 opening and event mapping. The host owns Run completion and cleanup.
 
-A Session Agent can declare the optional detached `executionRunContextV1`
-facet. Its required `openConversation` member opens a conversation without
-submitting input. The host derives finite execution from that conversation or
-keeps it open for subsequent turns according to the Run's lifecycle. Authors
-using `createAcpAgentRuntime` can prepare launch options from the context and
-request in one resolver. If a provider stop has a different finite outcome,
+An ACP Agent opens Sessions and detached Runs with one function: set
+`sessions.open` to `createAcpConversationOpener(prepare)`. `prepare` receives
+the request and the context of either and returns how the process starts.
+`createAcpAgentRuntime` does this for Agents that only need launch options.
+Other Agents can still supply `executionRunContextV1` with an
+`openConversation` member. Opening submits no input. The host derives finite
+execution from that conversation or keeps it open for subsequent turns
+according to the Run's lifecycle. If a provider stop has a different finite outcome,
 its terminal conversation event can carry the finite failure diagnostic. The
 host projects that diagnostic for the finite Run and preserves the native
 retained turn outcome. The host watches the conversation before submitting its

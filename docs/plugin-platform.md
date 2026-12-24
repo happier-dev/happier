@@ -179,7 +179,7 @@ list after a gap. Restart a service through the existing reviewed action when it
 needs to rebind an unavailable listener.
 
 When local Capture supplies the OTLP endpoint, it defaults `OTEL_SERVICE_NAME`
-to `<project>/<worktree>[:service]` and fills `happier.worktree.id` in
+to the declared service's name, or the checkout folder's name, and fills `happier.worktree.id` in
 `OTEL_RESOURCE_ATTRIBUTES`. An authored service name or Worktree attribute takes
 precedence. Other authored attributes are preserved.
 
@@ -220,7 +220,11 @@ token-hash admission through the same receiver callback.
 The shared PostgreSQL observation normalizer owns SQL classification and masking.
 It masks SQL literals, sensitive parameter fields, exported OTLP database
 parameter values, and credential URLs, including URLs in binary wire parameters,
-before persistence. Database span names use the normalized shape.
+before persistence. Database span names use the normalized shape. Only a span
+with a statement or an operation is a query; a client's connect and pool spans stay
+ordinary steps. A request without `http.route` is named by its method and path in
+local Capture only, without the query string, and by its span name in a deployed
+Environment.
 Unsupported SQL retains timing with an unknown classification. Summary reads
 exclude detail bodies; detail is loaded only on demand and visibly truncated
 against daemon-database input/result bounds. `read.ts` pages selected-worktree
@@ -9051,14 +9055,14 @@ The shared predicate also checks explicitly forwarded model, Provider-connection
 attachment, source and idempotency operands. It never changes the actual caller's
 public-versus-Plugin input schema or grants authority to author protected fields.
 
-In 0.3 development source, a Session-primary Agent can declare the optional
-`executionRunContextV1` facet. Its required `openConversation(request, context)`
-member returns `AgentExecutionRunConversationRuntimeV1` under the same detached
-Run context. The host derives finite execution from the conversation or keeps it
+In 0.3 development source, a Session-primary Agent opens detached Runs with the
+same `sessions.open` as its Sessions when that function carries the
+`acceptsExecutionRunContextV1` mark. ACP Agents get such a function from
+`createAcpConversationOpener`. Agents that have not moved supply the separate
+`executionRunContextV1.openConversation(request, context)` instead. Both return
+`AgentExecutionRunConversationRuntimeV1` for a Run. The host derives finite execution from the conversation or keeps it
 open for retained input. Run-primary review tools implement `executionRuns.open`.
-ACP Agent leaves use `context.protocols.acp.openExecutionRunConversationV1`.
-`createAcpAgentRuntime` passes the admitted context and open request to the same
-launch options resolver for Sessions and detached Runs.
+`createAcpAgentRuntime` uses that opener with one launch options resolver.
 
 When a retained send supplies `permissionIntent`, apply that native policy
 before input effects or refuse the input. The option carries the host-resolved

@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,8 +95,8 @@ runAgentSkillDeliveryContract({
 
 describe('Grok detached Run skills declaration', () => {
   it('K10 delivers skills through the actual registered Run leaf', async () => {
-    const openRun = agentRuntime.sessions?.executionRunContextV1?.openConversation;
-    if (!openRun) throw new Error('Grok detached Run facet is missing.');
+    const openRun = readAgentConversationOpener(agentRuntime.sessions);
+    if (!openRun) throw new Error('Grok does not open background Runs.');
     const request: AgentExecutionRunOpenRequest = {
       kind: 'create', runId: 'grok-run', cwd: home,
       profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'grok' },
@@ -105,7 +106,7 @@ describe('Grok detached Run skills declaration', () => {
     (observer.boundaries as AgentLaunchObserverBoundaries).reset();
     const runtime = await openRun(request, context as unknown as AgentExecutionRunRuntimeContextV1);
     try {
-      expect(observedRequest).toBe(request);
+      expect(observedRequest).toEqual(request);
       expect(observer.observeLaunch().argv).toEqual(['--no-auto-update', 'agent', '--plugin-dir', request.skills!.pluginRoot, 'stdio']);
       expect(observer.observeLaunch().filesWritten).toEqual([]);
     } finally { await runtime.dispose(); }

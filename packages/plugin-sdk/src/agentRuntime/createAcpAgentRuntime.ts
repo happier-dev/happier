@@ -99,19 +99,11 @@ export function createAcpAgentRuntime(
     context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
     request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   ) => AgentAcpRuntimeOptions | Promise<AgentAcpRuntimeOptions>),
-  options: Readonly<{ executionRunContextV1: boolean }>,
+  options: Readonly<{ executionRunContextV1: boolean; openCloudSession?: OpenCloudSession }>,
 ): AgentRuntime {
   const resolveRuntime = typeof runtime === 'function' ? runtime : () => runtime;
-  const sessions: AgentSessionRuntimeFactory = {
-    open: async (request, context) => context.protocols.acp.open(request, await resolveRuntime(context, request)),
-  };
-  if (!options.executionRunContextV1) return Object.freeze({ sessions: Object.freeze(sessions) });
-
-  const executionRunContextV1: NonNullable<AgentSessionRuntimeFactory['executionRunContextV1']> = {
-    openConversation: async (request, context) =>
-      requireAcpExecutionRunConversation(context.protocols.acp)(request, await resolveRuntime(context, request)),
-  };
-  return Object.freeze({
-    sessions: Object.freeze({ ...sessions, executionRunContextV1: Object.freeze(executionRunContextV1) }),
-  });
+  const open = createAcpConversationOpener(async (request, context) => ({ options: await resolveRuntime(context, request) }), options);
+  // Without its mark the opener takes no background Runs.
+  const openSession: AgentSessionRuntimeFactory['open'] = (request, context) => open(request, context);
+  return Object.freeze({ sessions: Object.freeze({ open: options.executionRunContextV1 ? open : openSession }) });
 }

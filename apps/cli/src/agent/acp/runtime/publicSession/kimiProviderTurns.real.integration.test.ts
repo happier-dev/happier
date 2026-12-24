@@ -1,3 +1,4 @@
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { describe, expect, it } from 'vitest';
@@ -218,7 +219,7 @@ it.skipIf(!executable || process.platform === 'win32')('opens the official Kimi 
       },
     } } });
     try {
-      native = await openFiniteAgentConversation(factory.sessions!.executionRunContextV1!, { kind: 'create', runId: 'kimi-run', cwd: model.workspace,
+      native = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(factory.sessions)!, { kind: 'create', runId: 'kimi-run', cwd: model.workspace,
         profile: { pluginId: 'happier.agent.kimi', localId: 'kimi' }, input: { text: 'Complete this isolated run.' },
         localInputId: 'run-input', launchEnvironment: createKimiLoopbackEnvironment(model.home),
       }, contextFixture.context);

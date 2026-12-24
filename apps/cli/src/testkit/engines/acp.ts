@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 
@@ -207,7 +207,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             write(socket, { id, error: { code: -32602, message: messageRefusal } });
             messageRefusal = null;
           } else if (method === 'session/prompt') {
-            const turnId = prompts.length;
+            // Kimi also numbers the turns it starts by itself; they are in its journal.
+            const turnId = Math.max(prompts.length, wire.journal === 'kimi' ? readFileSync(journalPath(params.sessionId), 'utf8').split('"turn.ended"').length - 1 : 0);
             live = { socket, sessionId: params.sessionId, promptId: id, turnId };
             prompts.push({ text: promptText(params.prompt),
               model: choices.model!, effort: choices.effort!, conversation: params.sessionId, resumed });
