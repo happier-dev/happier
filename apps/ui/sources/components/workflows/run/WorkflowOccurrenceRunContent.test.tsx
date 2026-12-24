@@ -1318,6 +1318,40 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findAllByProps({ testID: 'automation-run-holds-schedule' }).length > 0).toBe(says);
     });
 
+    it.each(['found', 'refused'] as const)('leads from a Run its preset has no room for to that preset, only for a person who may open it (%s)', async answer => {
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const homeId = getServerProfileById(serverId)!.serverIdentityId!;
+        const preset = createPlainManagedMachinePresetFixture({ id: 'cloud', homeId, revision: 1, name: 'Cloud', owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud', choices: {} } });
+        const fixture = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 1, triggerId: 'daily' });
+        const rows = [AutomationDefinitionDetailSchema.parse({ ...fixture, assignments: [], executionRecipe: { ...fixture.executionRecipe, workflow: { t: 'plain', v: {
+            workspace: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } }, executionTarget: { kind: 'session' },
+            inlineDefinition: createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } } }) } } } })];
+        harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body: input !== null && typeof input === 'object'
+            && 'details' in input && input.details === true ? selectWorkflowAutomationDetailsFixture(rows, input)
+            : selectWorkflowAutomationListFixture(rows, input) }) });
+        harness.answer(serverId, 'POST /v1/machines/presets/get', { body: answer === 'found' ? { kind: 'found', preset } : { kind: 'refused', code: 'permission_denied' } });
+        harness.answer(serverId, DETAIL_PATH, { body: detail(run({}), { workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }) });
+        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const target = { kind: 'occurrence' as const, automationId: 'a1', runId: 'run-1' };
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active managedRunState="queued" waitsForPresetRoom />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findAllByProps({ title: 'Cause' }).length).toBeGreaterThan(0);
+            expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(1);
+        });
+        if (answer === 'refused') return expect(screen.findByTestId('automation-run-open-preset')).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('automation-run-open-preset')?.props.detail).toBe('Cloud'));
+        await screen.pressByTestIdAsync('automation-run-open-preset');
+        expect(routerPushSpy).toHaveBeenCalledWith(`/settings/machines/presets/cloud?serverId=${homeId}`);
+        await screen.update(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active managedRunState="running" />);
+        expect(screen.findByTestId('automation-run-open-preset')).toBeNull();
+    });
+
     it('reads the selected Event body only when its disclosure opens', async () => {
         await harness.setActionPolicy(serverId, ['workflow.run.get'], 'ui', 'allowed');
         const retained = privateDetail(run({ updatedAt: 12 }));

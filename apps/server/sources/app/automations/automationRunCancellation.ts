@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { AUTOMATION_RUN_CANCELLED_AFTER_DISPATCH_PERMITTED_CAUSE_V1, AUTOMATION_RUN_CANCELLED_WHILE_RUNNING_CAUSE_V1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
-import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { Tx } from "@/storage/inTx";
 import { retireAutomationPendingInputInTx } from "@/app/session/pending/pendingMessageService";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
@@ -11,7 +11,7 @@ import { resolveAutomationPendingInputSessionIdTx } from "./automationRunSession
 /** Only the fields the pre-Workflow-custody cancellation transition consumes. */
 export const automationRunCancellationSelect = {
     ...automationRunCauseSelect,
-    id: true, automationId: true, state: true, revision: true,
+    id: true, automationId: true, state: true, revision: true, errorCode: true,
     executionDispatchState: true, executionInputEnvelope: true,
 } satisfies Prisma.AutomationRunSelect;
 
@@ -54,6 +54,7 @@ export async function cancelAutomationRunRowTx(params: Readonly<{
                 executionDispatchDueAt: null,
                 errorCode: dispatchPermitted ? "execution_run_cancelled_outcome_unknown" : "execution_run_outcome_unknown",
             } : {}),
+            ...(previousRun.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 && !outcomeUncertain ? { errorCode: null } : {}),
             ...(params.stoppedByMachineOwner ? { errorCode: WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } : {}),
             finishedAt: now, revision: { increment: 1 }, updatedAt: now,
         },

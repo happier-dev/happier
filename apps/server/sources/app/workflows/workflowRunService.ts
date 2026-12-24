@@ -44,7 +44,7 @@ import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1
     type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { WorkflowRunExecutionAdmissionV1, WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -519,6 +519,21 @@ async function markWorkflowRunChangedTx(
         await invalidateRunFollowDestinationsInTx(tx, { kind: 'workflow_run', runId });
     }
     return ownerCursor;
+}
+
+/** Says on a waiting Run why no computer was made for it, or takes that back. A Run that moved on keeps its own state. */
+export async function setQueuedWorkflowRunWaitInTx(tx: Tx, params: Readonly<{
+    accountId: string; runId: string; revision: number; errorCode: typeof WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 | null;
+}>): Promise<boolean> {
+    const changed = await tx.automationRun.updateMany({
+        where: { id: params.runId, accountId: params.accountId, revision: params.revision, state: "queued",
+            claimedByMachineId: null, assignments: { none: {} } },
+        data: { errorCode: params.errorCode, revision: { increment: 1 } },
+    });
+    if (changed.count !== 1) return false;
+    await markWorkflowRunChangedTx(tx, params.accountId, params.runId, undefined, false,
+        { summaryChanged: true, attentionChanged: false }, { skipLifecycleAdmission: true });
+    return true;
 }
 
 export type AdmitWorkflowRunInput = Readonly<{
@@ -4464,6 +4479,7 @@ export async function cancelWorkflowRunTx(
                 : params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
                 ? { errorCode: params.cause }
                 : settlesNow && current.state === "interrupted" && current.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
+                    || settlesNow && current.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1
                     ? { errorCode: null } : {}),
             revision: { increment: 1 },
             workflowResumeRequestedRevision: null,

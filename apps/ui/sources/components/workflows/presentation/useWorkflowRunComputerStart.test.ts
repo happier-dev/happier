@@ -58,6 +58,14 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         await push(row({ allocation: 'bound', resource, enrolledMachineId: 'guest', preset,
             machineSetup: { setup: { scripts: [] }, state: 'running' } as unknown as ManagedMachineV1['machineSetup'] }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.setup'))));
+        // No room on its preset is a reason only while no computer is on its way, and only for a Run that waits.
+        const full = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, errorCode: 'preset_limit_reached' }, true));
+        const noRoom = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, id: 'run-3', errorCode: 'preset_limit_reached' }, true));
+        const ended = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...waiting, id: 'run-3', state: 'cancelled', errorCode: 'preset_limit_reached' }, true));
+        await waitForHomeGovernance(() => expect(full.getCurrent()).toBe(joinHappierFacts(starting, t('managedMachines.creation.setup'))));
+        expect(noRoom.getCurrent()).toBe(t('workflows.run.waitsForPresetRoom'));
+        expect(ended.getCurrent()).toBeNull();
+        for (const hook of [full, noRoom, ended]) await hook.unmount();
         await push(row({ creationState: 'canceled', allocation: 'confirmed-absent' }));
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
         expect(other.getCurrent()).toBeNull();

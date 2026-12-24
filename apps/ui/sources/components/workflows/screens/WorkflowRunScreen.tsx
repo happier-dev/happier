@@ -153,7 +153,7 @@ import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifica
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
-import { WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
+import { isWaitingForPresetRoom, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkflowPluginSource } from '../library/workflowLibraryReads';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
@@ -429,7 +429,7 @@ const selectMachineName = (machine: Machine | null): string | null | undefined =
     isMachineDisplayNamePending(machine) ? undefined : getMachineDisplayName(machine);
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (state: WorkflowRunSummaryV1['state']) => React.ReactNode;
+function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
     originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
@@ -2589,9 +2589,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         >
             <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
-                occurrenceDetails={props.occurrenceDetails?.(summary.state) ?? (summary.origin.kind === 'automation'
+                occurrenceDetails={props.occurrenceDetails?.(summary) ?? (summary.origin.kind === 'automation'
                     ? <WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: summary.origin.automationId, runId: summary.id }}
-                        serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state} />
+                        serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
+                        waitsForPresetRoom={isWaitingForPresetRoom(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}
                 embedded={props.embedded === true}

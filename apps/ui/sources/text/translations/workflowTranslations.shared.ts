@@ -950,6 +950,7 @@ export const en = {
         stopWhenMachineReconnects: ({ machine }: { machine: string }) => `Stops when ${machine} reconnects`,
         waitsForMachineOnline: ({ machine }: { machine: string }) => `Waits for ${machine} to come online`,
         waitsForMachineOnlineUnknown: 'Waits for its Machine to come online',
+        waitsForPresetRoom: 'Waits for a free place: its cloud preset already has as many machines as it may',
         waitsForMachineStartSlot: ({ machine }: { machine: string }) => `Waits for a free start slot on ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelled · ${machine ?? 'the Machine'} was offline, so any cleanup steps didn’t run`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'The Machine'} was stopped or removed before this finished`,

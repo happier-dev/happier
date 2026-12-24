@@ -25544,6 +25544,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         stopWhenMachineReconnects: ({ machine }) => `S’aturarà quan ${machine} es torni a connectar`,
         waitsForMachineOnline: ({ machine }) => `Espera que ${machine} es connecti`,
         waitsForMachineOnlineUnknown: 'Espera que la seva màquina es connecti',
+        waitsForPresetRoom: 'Espera un lloc lliure: el seu preajust al núvol ja té tantes màquines com pot',
         waitsForMachineStartSlot: ({ machine }) => `Espera una plaça d’inici lliure a ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancel·lat · ${machine ?? 'La màquina'} estava fora de línia i no s’han executat els passos de neteja que hi pogués haver`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La màquina'} es va aturar o eliminar abans que acabés`,

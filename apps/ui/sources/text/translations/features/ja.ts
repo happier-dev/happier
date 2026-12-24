@@ -25463,6 +25463,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         stopWhenMachineReconnects: ({ machine }) => `${machine} が再接続すると停止します`,
         waitsForMachineOnline: ({ machine }) => `${machine} がオンラインになるのを待っています`,
         waitsForMachineOnlineUnknown: '割り当て先のマシンがオンラインになるのを待っています',
+        waitsForPresetRoom: '空きを待っています：クラウドプリセットのマシン数が上限に達しています',
         waitsForMachineStartSlot: ({ machine }) => `${machine} の起動枠が空くのを待っています`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `キャンセル済み · ${machine ?? 'マシン'}がオフラインだったため、クリーンアップ手順があっても実行されませんでした`,
         machineEnded: ({ machine }: { machine?: string }) => `完了する前に${machine ?? 'マシン'}が停止または削除されました`,

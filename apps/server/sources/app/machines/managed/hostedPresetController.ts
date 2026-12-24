@@ -206,6 +206,7 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
             accountId: true,
             dueAt: true,
             revision: true,
+            errorCode: true,
             admittedPresetPlacement: true,
             automation: input.legacy ? { select: { templateCiphertext: true } } : false,
         },
@@ -223,6 +224,7 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
             requesterAccountId: row.accountId,
             presetId: placement.presetId,
             revision: row.revision,
+            errorCode: row.errorCode,
         }];
     });
     const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;

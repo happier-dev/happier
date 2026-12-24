@@ -1,3 +1,4 @@
+import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -246,7 +247,7 @@ async function openServerJourney(name: HostedServerProviderName, options: Readon
     const request: typeof fetch = async (url, init) => String(url).startsWith('https://home.example.test/')
         ? new Response(archive) : await web.fetch(url, init);
     const startWorker = () => startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError, fallbackPollMs: 50 });
-    const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true, assignments: { select: { machineId: true } } } });
+    const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true, revision: true, assignments: { select: { machineId: true } } } });
     return { web, ssh, preset, onError, startWorker, runState,
         computers: () => db.managedMachine.findMany({ where: { presetId: preset.presetId } }),
         placed: async (id: string) => {
@@ -336,10 +337,25 @@ it('gives the next Run the server that is on and has nothing to do, and makes on
         const third = await preset.admitRun();
         worker.wake();
         await worker.settled();
-        expect(await runState(third.id)).toMatchObject({ state: 'queued', assignments: [] });
+        // It says what it waits for, once: the tries after that write nothing.
+        const waiting = await runState(third.id);
+        expect(waiting).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached', assignments: [] });
+        worker.wake();
+        await worker.settled();
+        expect(await runState(third.id)).toEqual(waiting);
+        // One that is stopped while it waits was stopped, nothing else.
+        const stopped = await preset.admitRun();
+        worker.wake();
+        await worker.settled();
+        const { errorCode, revision } = await runState(stopped.id);
+        expect(errorCode).toBe('preset_limit_reached');
+        await cancelWorkflowRun({ accountId: preset.account.id, runId: stopped.id, expectedRevision: revision });
+        expect(await runState(stopped.id)).toMatchObject({ state: 'cancelled', errorCode: null });
+
         await report('idle');
         worker.wake();
         expect(await placed(third.id)).toBe(machineId);
+        expect(await runState(third.id)).toMatchObject({ state: 'queued', errorCode: null });
         expect(web.creates()).toBe(1);
         await finish(third.id);
 
@@ -350,6 +366,24 @@ it('gives the next Run the server that is on and has nothing to do, and makes on
         worker.wake();
         expect(await placed(fourth.id)).not.toBe(machineId);
         expect(web.creates()).toBe(2);
+
+        // The limit is raised: the waiting Run gets a computer of its own, and its reason is gone before that one is ready.
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 2 } });
+        const fifth = await preset.admitRun();
+        worker.wake();
+        await worker.settled();
+        expect(await runState(fifth.id)).toMatchObject({ errorCode: 'preset_limit_reached', assignments: [] });
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 3 } });
+        // There is room now, but the next try fails for another cause: it no longer says that there is none.
+        await db.$executeRawUnsafe(`CREATE TRIGGER refuse_machine BEFORE INSERT ON "ManagedMachine" BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+        worker.wake();
+        await worker.settled();
+        expect(await runState(fifth.id)).toMatchObject({ state: 'queued', errorCode: null, assignments: [] });
+        await db.$executeRawUnsafe('DROP TRIGGER refuse_machine');
+        worker.wake();
+        await vi.waitFor(async () => { expect(await db.managedMachine.count({ where: { admittedActionRequestId: fifth.id } })).toBe(1); }, { timeout: 10_000 });
+        await vi.waitFor(async () => { expect(await runState(fifth.id)).toMatchObject({ state: 'queued', errorCode: null }); });
+        await placed(fifth.id);
     } finally { await worker.stop(); await ssh.close(); }
 }, 120_000);
 

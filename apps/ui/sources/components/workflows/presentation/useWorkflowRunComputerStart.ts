@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -26,10 +26,11 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
  * What happens to the computer a waiting Run needs, for every place that shows the Run. A computer the Home makes for the
  * Run speaks in the creation owner's words ("Starting Always on · Install Happier"); a saved computer the Run is assigned
  * to says that it is starting or that the Run waits for it to come online. Null for every other Run, once that computer is
- * there, and for a person the Home does not tell which computer it is.
+ * there, and for a person the Home does not tell which computer it is. A Run whose preset has no room for another
+ * computer says so to everybody who may see the Run.
  */
 export function useWorkflowRunComputerStart(serverId: string | null | undefined,
-    run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId'> | null | undefined, active: boolean): string | null {
+    run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId' | 'errorCode'> | null | undefined, active: boolean): string | null {
     const waiting = active && serverId && run?.state === 'queued' ? run : null;
     const assigned = useMachinePresenceSummary(serverId, waiting?.machineId ?? null);
     const runId = waiting?.machineId === null ? waiting.id : null;
@@ -40,7 +41,7 @@ export function useWorkflowRunComputerStart(serverId: string | null | undefined,
         return assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name })
             : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : null;
     }
-    if (!machine) return null;
+    if (!machine) return waiting?.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? t('workflows.run.waitsForPresetRoom') : null;
     const progress = readComputerStartProgress(machine);
     const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
     return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running')?.label) : null;

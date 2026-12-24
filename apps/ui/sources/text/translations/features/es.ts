@@ -25466,6 +25466,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         stopWhenMachineReconnects: ({ machine }) => `Se detendrá cuando ${machine} se vuelva a conectar`,
         waitsForMachineOnline: ({ machine }) => `Espera a que ${machine} esté en línea`,
         waitsForMachineOnlineUnknown: 'Espera a que su máquina se conecte',
+        waitsForPresetRoom: 'Espera un hueco: su preajuste en la nube ya tiene tantas máquinas como puede',
         waitsForMachineStartSlot: ({ machine }) => `Espera una plaza de inicio libre en ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelado · ${machine ?? 'La máquina'} estaba sin conexión y no se ejecutaron los pasos de limpieza que pudiera haber`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'La máquina'} se detuvo o se eliminó antes de que terminara`,

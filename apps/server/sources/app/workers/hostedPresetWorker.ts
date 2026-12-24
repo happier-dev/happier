@@ -103,6 +103,8 @@ import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
+import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { submitPrivateProvisionLifecycle, throwPrivateProvisionRefusal } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
@@ -1624,6 +1626,12 @@ export function startHostedPresetWorker(options: Readonly<{
 
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
+        /** The retries of a waiting Run write only when what it waits for changed. */
+        const setWait = async (errorCode: typeof WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 | null): Promise<void> => {
+            if (candidate.errorCode === errorCode) return;
+            if (await inTx(tx => setQueuedWorkflowRunWaitInTx(tx, { accountId: candidate.requesterAccountId,
+                runId: candidate.runId, revision: candidate.revision, errorCode }))) candidate = { ...candidate, revision: candidate.revision + 1, errorCode };
+        };
         try {
             const { job, reusableCandidate, claimed } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
@@ -1747,6 +1755,7 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             const admitted = await admitHostedPresetSandbox({ job });
             managedId = admitted.machine.id;
+            await setWait(null);
             if (signal.aborted) return;
             if (job.privateProvisionArm) {
                 const binding = { homeId, managedId, runId: candidate.runId,
@@ -1874,6 +1883,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     return;
                 } catch (settlementError) { onError(settlementError); }
             }
+            await setWait(error instanceof ManagedMachineError && error.code === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 ? error.code : null).catch(onError);
             retryPending = true;
             scheduleRecovery();
         }

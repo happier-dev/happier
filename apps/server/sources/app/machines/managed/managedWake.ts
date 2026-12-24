@@ -571,6 +571,8 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
         },
         data: {
             managedCreationId: input.managedId,
+            // It waits no longer.
+            errorCode: null,
             revision: { increment: 1 },
         },
     });

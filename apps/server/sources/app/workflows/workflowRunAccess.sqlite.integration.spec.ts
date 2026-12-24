@@ -30,7 +30,7 @@ import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/work
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
+import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, setQueuedWorkflowRunWaitInTx, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { executeHomeAccountRead, resolveHomeAccountRead } from "@/app/api/routes/actions/executeHomeAccountRead";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
@@ -706,6 +706,20 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(pauseWorkflowRun({ accountId: f.viewer.id, runId: f.runId, expectedRevision: 0 })).rejects.toMatchObject({ code: "run_access_denied" });
         await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
         await expect(getWorkflowRun({ accountId: f.viewer.id, runId: f.runId })).rejects.toMatchObject({ code: "run_not_found" });
+    });
+
+    it('tells a Team viewer why a Run waits for a cloud computer, but not on which preset', async () => {
+        const f = await fixture();
+        await db.automationRunAssignment.deleteMany({ where: { runId: f.runId } });
+        await db.automationRun.update({ where: { id: f.runId }, data: { admittedPresetPlacement: { kind: 'hosted', homeId: 'home', presetId: 'preset-of-owner', templateVersion: 1 } } });
+        expect(await inTx(tx => setQueuedWorkflowRunWaitInTx(tx, { accountId: f.owner.id, runId: f.runId, revision: 0, errorCode: 'preset_limit_reached' }))).toBe(true);
+        for (const accountId of [f.owner.id, f.viewer.id]) {
+            const { runs } = await listWorkflowRuns({ accountId, pageByteLimit: 64_000 });
+            expect(runs).toMatchObject([{ id: f.runId, state: 'queued', errorCode: 'preset_limit_reached', failureUnseen: false, attentionRequired: false }]);
+            expect(JSON.stringify([runs, await getWorkflowRun({ accountId, runId: f.runId })])).not.toContain('preset-of-owner');
+        }
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await expect(getWorkflowRun({ accountId: outsider.id, runId: f.runId })).rejects.toMatchObject({ code: 'run_not_found' });
     });
 
     it("uses native Team ownership as the exact frozen source audience without a self-grant", async () => {

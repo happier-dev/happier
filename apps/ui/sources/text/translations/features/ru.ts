@@ -25566,6 +25566,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         stopWhenMachineReconnects: ({ machine }) => `Остановится, когда ${machine} снова подключится`,
         waitsForMachineOnline: ({ machine }) => `Ждёт, когда ${machine} будет в сети`,
         waitsForMachineOnlineUnknown: 'Ожидает подключения назначенной машины',
+        waitsForPresetRoom: 'Ждёт свободного места: у облачного пресета уже столько машин, сколько разрешено',
         waitsForMachineStartSlot: ({ machine }) => `Ждёт свободного места для запуска на ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Отменено · ${machine ?? 'Машина'} была не в сети, поэтому шаги очистки, если они были, не выполнились`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'Машина'}: остановлена или удалена до завершения`,

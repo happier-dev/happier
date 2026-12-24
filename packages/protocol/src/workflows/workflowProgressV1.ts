@@ -271,6 +271,8 @@ export const WorkflowRunStepProgressCurrentnessV1Schema = lazyZodSchema(() => z.
 export type WorkflowRunStepProgressCurrentnessV1 = z.infer<typeof WorkflowRunStepProgressCurrentnessV1Schema>;
 
 export const WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 = 'machine_start_capacity';
+/** The `errorCode` of a queued Run while its preset already has as many Machines as it may. The state stays `queued`. */
+export const WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 = 'preset_limit_reached';
 export const WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 = 'workflow_cleanup_machine_offline';
 export const WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 = 'stopped_by_machine_owner';
 /** The Run's Machine was removed or stopped for good, so nothing can finish the Run. */

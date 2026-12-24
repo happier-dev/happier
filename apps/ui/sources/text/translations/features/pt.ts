@@ -25512,6 +25512,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         stopWhenMachineReconnects: ({ machine }) => `Vai parar quando ${machine} se reconectar`,
         waitsForMachineOnline: ({ machine }) => `Aguarda ${machine} ficar online`,
         waitsForMachineOnlineUnknown: 'Aguarda que a máquina atribuída fique online',
+        waitsForPresetRoom: 'Aguarda uma vaga: a predefinição na nuvem já tem todas as máquinas permitidas',
         waitsForMachineStartSlot: ({ machine }) => `Aguarda uma vaga para iniciar em ${machine}`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `Cancelado · ${machine ?? 'A máquina'} estava offline, pelo que eventuais etapas de limpeza não foram executadas`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? 'A máquina'} foi parada ou removida antes de terminar`,

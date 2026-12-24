@@ -25403,6 +25403,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         stopWhenMachineReconnects: ({ machine }) => `${machine} 重新连接后停止`,
         waitsForMachineOnline: ({ machine }) => `等待 ${machine} 上线`,
         waitsForMachineOnlineUnknown: '等待分配的机器上线',
+        waitsForPresetRoom: '正在等待空位：其云端预设的机器数量已达上限',
         waitsForMachineStartSlot: ({ machine }) => `等待 ${machine} 上的启动名额空出`,
         cleanupSkippedOffline: ({ machine }: { machine?: string }) => `已取消 · ${machine ?? '机器'}当时离线，因此未运行任何清理步骤`,
         machineEnded: ({ machine }: { machine?: string }) => `${machine ?? '机器'}在完成之前已停止或被移除`,
