@@ -13733,6 +13733,9 @@ values. Home admits the retained Machine's custodian or a requester with guest
 Manage. The signed controller starts an auto-stopped guest through the shared
 wake owner and executes as the guest identity recorded at enrollment. The guest
 can have its Happier daemon offline. The invocation has no command timeout.
+A Machine the Home made has no controller, so nothing can carry the command: its
+page leaves out Diagnostics **Run** and offers the terminal while the Machine is
+online.
 
 Diagnostics **Run** is direct confirmation. An Ask is recorded in the requester's
 Account. Exit status and bounded stdout and stderr belong to that requester's

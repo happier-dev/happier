@@ -316,7 +316,10 @@ describe('managed Machine detail', () => {
         { enrolled: false, availability: 'present', checkAvailable: true, guestActivityRole: 'use' },
         { enrolled: true, availability: 'unavailable', checkAvailable: true, guestActivityRole: 'use' },
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage' },
-    ] as const)('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability)', async ({ enrolled, availability, checkAvailable, guestActivityRole }) => {
+        // The Home made it: no computer manages it, so nothing could carry the command. Its page keeps the terminal.
+        { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage', homeMade: true },
+    ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade }: {
+        enrolled: boolean; availability: 'present' | 'unavailable'; checkAvailable: boolean; guestActivityRole: 'use' | 'manage'; homeMade?: boolean }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-shared-use.test', scope: 'tab' });
         const homeId = 'srv_managed_shared_use';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -324,7 +327,7 @@ describe('managed Machine detail', () => {
         const provider = { pluginId: 'custom.provisioner', localId: 'native' };
         const controller = { machineId: 'shared-controller', installationId: 'installation' };
         const launch = { provider, schemaVersion: 1, name: 'Shared sandbox', choices: {} };
-        const machine: ManagedMachineFullV1 = { id: 'shared-created', homeId, custodianAccountId: 'owner', launch, controller, guestActivityRole,
+        const machine: ManagedMachineFullV1 = { id: 'shared-created', homeId, custodianAccountId: 'owner', launch, ...(homeMade ? {} : { controller }), guestActivityRole,
             allocation: 'bound', creationState: 'active', ...(enrolled ? { enrolledMachineId: 'shared-guest' } : {}),
             observation: availability === 'present' ? { observedAt: 1, availability, power: 'running' } : { observedAt: 1, availability },
             resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
@@ -360,7 +363,7 @@ describe('managed Machine detail', () => {
             expect(screen.findByTestId('managed-machine.cancel')).toBeNull();
             expect(screen.findByTestId('managed-machine.policy.keep')).toBeNull();
             expect(screen.findByTestId('managed-machine.policy.whenUnused')).not.toBeNull();
-            expect(screen.findByTestId('managed-machine.command.open') !== null).toBe(guestActivityRole === 'manage');
+            expect(screen.findByTestId('managed-machine.command.open') !== null).toBe(guestActivityRole === 'manage' && !homeMade);
             expect(screen.findByTestId('managed-machine.logs.read')).toBeNull();
             const policyRow = screen.tree.findAllByType(Item).find(item => item.props.testID === 'managed-machine.policy.whenUnused');
             expect(policyRow?.props.mode).toBe('info');

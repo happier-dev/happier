@@ -160,7 +160,8 @@ export function ManagedMachineResizeResult({ output }: Readonly<{ output: Manage
 function ManagedMachineFullSections(props: FullSectionProps) {
     const { machine, binding } = props;
     const canReadGuestLogs = binding?.accountId === machine.custodianAccountId;
-    const canRunGuestCommand = binding !== undefined && machine.archivedAt === undefined
+    // The managing computer carries the command. One the Home made has none; its page offers the terminal while it is online.
+    const canRunGuestCommand = binding !== undefined && machine.archivedAt === undefined && machine.controller !== undefined
         && (canReadGuestLogs || machine.guestActivityRole === 'manage');
     const { theme } = useUnistyles();
     const router = useRouter();
