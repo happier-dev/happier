@@ -188,17 +188,18 @@ describe('buildNewSessionScreenVariantModel', () => {
         expect(actions.cancel).toHaveBeenCalledOnce();
     });
 
-    it.each([false, true])('draws nothing after retirement or once the machine is ready, the Session taking over (wizard=%s)', (wizard) => {
+    it.each([false, true])('draws nothing after retirement and keeps the ready line until the Session takes over (wizard=%s)', (wizard) => {
         const draft: NewSessionManagedMachineDraftModel = {
             selection, acquisition: null, select: vi.fn(), retryInstallation: vi.fn(), progress: { kind: 'idle' },
         };
         for (const managed of [draft, { ...draft, selection: null,
-            progress: { kind: 'enrollment_pending' as const, managedId: 'paid' } },
-            { ...draft, progress: { kind: 'ready' as const, managedId: 'paid', machineId: 'guest' } }]) {
+            progress: { kind: 'enrollment_pending' as const, managedId: 'paid' } }]) {
             const props = buildVariant(wizard, managed);
             expect(props.managedRun).toBeNull();
             expect(props.statusBadges?.map(badge => badge.key)).toEqual(['ordinary']);
         }
+        expect(buildVariant(wizard, { ...draft, progress: { kind: 'ready', managedId: 'paid', machineId: 'guest' } }).managedRun)
+            .toMatchObject({ kind: 'ready' });
     });
 
     it('preserves wizard section presentation and column settings in wizard props', () => {

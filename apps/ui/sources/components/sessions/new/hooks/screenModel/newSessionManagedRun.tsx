@@ -55,7 +55,7 @@ function rowStages(machine: ManagedMachineV1 | undefined, running: boolean) {
  * The one-off creation a New Session draft holds, as the run surface directly above its composer (owner ruling
  * 2026-12-05, machine-pick-1204 G visuals). No Session exists until the machine is ready, so the draft keeps its text;
  * a failure offers Retry, Change machine, Edit settings and Cancel (which removes what the creation allocated), plus
- * Continue without setup when only an optional setup stage failed. Ready hands off to the ordinary Session (null here).
+ * Continue without setup when only an optional setup stage failed. Ready stays as its one line until the Session opens.
  */
 export function presentNewSessionManagedRun(
   draft: NewSessionManagedMachineDraftModel | undefined,
@@ -119,7 +119,7 @@ export function presentNewSessionManagedRun(
     };
   }
   // A sandbox Session's start is its own flow, already a Session (`buildSessionIsolationProgressBadge`).
-  if (progress.kind === 'ready' || progress.kind === 'session_starting') return null;
+  if (progress.kind === 'session_starting') return null;
   const localRecipe =
     device !== null && progress.kind === 'acquiring' && !progress.operation;
   const run = presentManagedCreationRun(

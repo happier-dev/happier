@@ -149,7 +149,8 @@ function draftCreationSteps(
   described: ReturnType<typeof describeManagedCreationProgress>,
   localStages?: Readonly<{ create: ManagedCreationProgressStep['state']; install: ManagedCreationProgressStep['state'] }>,
 ): ManagedCreationProgressStep[] {
-  if (progress.kind === 'idle' || progress.kind === 'ready' || progress.kind === 'session_starting') return [];
+  if (progress.kind === 'idle' || progress.kind === 'session_starting') return [];
+  if (progress.kind === 'ready') return DRAFT_CREATION_STAGES.map(id => ({ id, state: 'done' }));
   if (progress.kind === 'approval') return DRAFT_CREATION_STAGES.map(id => ({ id, state: 'upcoming' }));
   const { setup, operation, failed } = described;
   const phaseStage = creationStageId(operation?.progress?.kind === 'phase' ? operation.progress.phase : undefined);

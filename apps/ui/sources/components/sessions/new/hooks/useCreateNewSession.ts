@@ -3490,9 +3490,11 @@ export function useCreateNewSession(params: Readonly<{
         void prewarm?.abandon();
         latestParamsRef.current.setIsCreating(false);
     }, []);
-    const visibleManagedProgress: ManagedMachineCreationProgress = managedProgress.signature === launchIntentSignature
-        ? managedProgress.value : { kind: 'idle' };
     const retainedManagedId = params.managedMachineAcquisition?.managedId;
+    // A ready computer stays ready when the sent text leaves the draft before its Session opens.
+    const visibleManagedProgress: ManagedMachineCreationProgress = managedProgress.signature === launchIntentSignature
+        || managedProgress.value.kind === 'ready' && managedProgress.value.managedId === retainedManagedId
+        ? managedProgress.value : { kind: 'idle' };
     const recoveredManagedProgress: ManagedMachineCreationProgress = visibleManagedProgress.kind === 'idle' && retainedManagedId && managedOperation
         ? managedOperation.snapshot.state === 'failed' || managedOperation.snapshot.state === 'cancelled'
             ? { kind: 'failed', managedId: retainedManagedId, operation: managedOperation.snapshot,

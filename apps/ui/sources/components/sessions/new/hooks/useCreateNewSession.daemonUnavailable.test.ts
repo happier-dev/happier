@@ -1134,6 +1134,17 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       const diagnostics = JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress,
         startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()], alerts: context.modalAlertSpy.mock.calls });
       expect(hook.getCurrent().managedMachineCreationProgress, diagnostics).toMatchObject({ kind: 'ready' });
+      if (delayedRetry) {
+        // The sent text leaves the composer before the Session opens; the card doesn't fall back to an earlier step.
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        await act(async () => {
+          actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(readAcquisition().operation)] });
+          params.promptStore.setPrompt('');
+        });
+        await hook.rerender();
+        expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'ready', managedId: machine.id });
+      }
       expect(afterCreated, diagnostics).toHaveBeenCalledWith(expect.objectContaining({ sessionId: childSessionId }));
       expect({ startAdmissions, sessionPosts, persistedSessionIds: [...persistedSessions.keys()] }, diagnostics).toEqual({
         startAdmissions: [childSessionId], sessionPosts: [childSessionId], persistedSessionIds: [childSessionId],
