@@ -125,6 +125,17 @@ function readCommandExecutionToolResult(item: Readonly<Record<string, unknown>>)
   };
 }
 
+const SIGTERM_EXIT_CODE = 143;
+
+/** A command that outlived its turn and was then ended with SIGTERM was stopped, it didn't fail: Stop ends it so. */
+function readStoppedCommandResult(event: CodexAppServerProjectedToolEvent): CodexAppServerProjectedToolEvent {
+  if (event.type !== 'tool-result') return event;
+  const output = asRecord(event.output);
+  if (output?.type !== 'commandExecution' || output.exitCode !== SIGTERM_EXIT_CODE) return event;
+  const { isError: _failed, ...stopped } = event;
+  return { ...stopped, output: { ...output, status: 'interrupted' } };
+}
+
 function readMcpToolCallName(item: Readonly<Record<string, unknown>>): string | null {
   const name = readFirstString(item, ['tool', 'toolName', 'tool_name', 'name']);
   if (!name) return null;
@@ -713,7 +724,8 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       for (const native of projectCodexAppServerToolEventsWithInvertedKeys(params, resolveInvertedMcpServerKeys(params.mcpServerKeys))) {
         const refused = native.type === 'tool-result' ? refusedReviews.get(scopeId)?.get(native.callId) : undefined;
         const event = refused && native.type === 'tool-result' ? { ...native, isError: true,
-          output: { ...(asRecord(native.output) ?? { output: native.output }), errorMessage: refused.errorMessage } } : native;
+          output: { ...(asRecord(native.output) ?? { output: native.output }), errorMessage: refused.errorMessage } }
+          : params.lateResultOnly ? readStoppedCommandResult(native) : native;
         if (refused) refusedReviews.get(scopeId)?.delete(native.callId);
         if (params.lateResultOnly) {
           if (event.type === 'tool-call') continue;

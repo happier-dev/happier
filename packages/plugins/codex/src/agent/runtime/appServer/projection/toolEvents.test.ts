@@ -182,6 +182,18 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
     expect(events.filter(event => event.callId !== 'exec')).toHaveLength(40);
   });
 
+  // Codex 0.177.3 keeps such a command running past its turn; Stop asks it to end the command with SIGTERM.
+  it.each([[143, 'interrupted', undefined], [1, 'failed', true]])('says how a command ended after its turn (exit code %s)', (exitCode, status, isError) => {
+    const projector = createCodexAppServerToolEventProjector();
+    const command = { type: 'commandExecution', id: 'server', command: 'npm start', status: 'inProgress', exitCode: null };
+    projector.project({ method: 'item/started', scopeId: 'turn', notificationParams: { item: command } });
+    projector.project({ method: 'turn/interrupted', scopeId: 'turn', notificationParams: null });
+    const [result] = projector.project({ method: 'item/completed', scopeId: 'turn', lateResultOnly: true,
+      notificationParams: { item: { ...command, status: 'failed', exitCode } } });
+    expect(result).toMatchObject({ type: 'tool-result', callId: 'server', output: { status, exitCode } });
+    expect(result?.type === 'tool-result' && result.isError).toBe(isError);
+  });
+
   it('flushes completed non-yielding Script before the next script and streams a relayed command live before turn/completed', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({
