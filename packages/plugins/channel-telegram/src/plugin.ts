@@ -181,6 +181,8 @@ function createTelegramPluginDefinition() {
       resultSchema: providers.operations.webhookRegistration.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.webhookRegistration.declaration.surfaces,
       dangerLevel: providers.operations.webhookRegistration.declaration.dangerLevel,
+      // Creating the connection is the wish; its press answers for this step too.
+      confirmationWhen: { presentUserUi: false },
       secretInputPaths: ['secretToken'],
       approvalInputCustody: 'live_only',
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],

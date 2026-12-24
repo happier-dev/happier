@@ -4,6 +4,7 @@ import { CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1, ConversationProvidersC
 import { assertConversationProviderContributionV1 } from '@happier-dev/channels-protocol/testing/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginActionContributionV2Schema, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';
@@ -93,6 +94,14 @@ function coreContext(services: Readonly<{
 }
 
 describe('Telegram Channel plugin activation', () => {
+  it('registers the webhook on the press that creates the connection, and asks everybody else', () => {
+    const register = PluginActionContributionV2Schema.parse(
+      PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister));
+    expect(pluginActionRequiresPresentUserIntent(register, 'ui', undefined, 'present_user')).toBe(false);
+    expect(pluginActionRequiresPresentUserIntent(register, 'ui', undefined, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(register, 'agent')).toBe(true);
+  });
+
   it('publishes the BotFather guide before setup or Connected Account materialization', () => {
     const declaration = PLUGIN_MANIFEST.contributes.targetedPluginContributions?.find(entry => entry.id === TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID);
     const descriptor = ConversationProviderDescriptorV1Schema.parse(declaration?.descriptor);
