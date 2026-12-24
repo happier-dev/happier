@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "運行 Inspector 自檢",
   "plugins.inspector.surface.executeSelfCheck": "執行 Inspector 自我檢查",
   "plugins.inspector.surface.selfCheckDescription": "驗證 Inspector 操作橋。",
-  "plugin.inspector.description": "顯示已安裝外掛的狀態和重新載入診斷。"
+  "plugin.inspector.description": "顯示已安裝外掛的狀態和重新載入診斷。",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "外掛檢查器的本機顯示偏好設定。"
 }

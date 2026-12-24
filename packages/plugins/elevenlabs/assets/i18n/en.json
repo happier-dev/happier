@@ -16,5 +16,18 @@
   "settingsVoice.realtimeProviders.elevenLabs.groups.voice": "Voice",
   "settingsVoice.realtimeProviders.elevenLabs.groups.conversation": "Conversation",
   "settingsVoice.realtimeProviders.elevenLabs.privacyDisclosure": "Audio and conversation content are sent from this device to ElevenLabs through the ElevenLabs client connection. Depending on the selected setup, Happier may also send ElevenLabs bounded agent instructions, client-tool definitions and results, and authentication or provisioning requests needed for the feature. Happier’s server may participate in hosted authentication and usage accounting, but neither Happier’s server nor relay carries the live conversation audio. ElevenLabs may process and retain received data under your ElevenLabs account settings and its terms. Voice context-sharing controls are separate from this provider processing.",
-  "plugin.elevenlabs.name": "ElevenLabs Voice"
+  "plugin.elevenlabs.name": "ElevenLabs Voice",
+  "plugins.elevenlabs.text.elevenlabsVoice": "ElevenLabs Voice",
+  "plugins.elevenlabs.text.legacyHappierHosted": "Legacy Happier hosted",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Bring your own ElevenLabs account",
+  "plugins.elevenlabs.text.textToSpeechConfiguration": "Text-to-speech configuration",
+  "plugins.elevenlabs.text.elevenlabsAgentId": "ElevenLabs Agent ID",
+  "plugins.elevenlabs.text.createHappierVoiceAgent": "Create Happier Voice agent",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion": "Create ElevenLabs agent?",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts": "Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent": "Update Happier Voice agent",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "Update ElevenLabs agent?",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.",
+  "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs API key",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "Used only for BYO conversation authentication, voice catalogs, and explicit agent settings actions."
 }

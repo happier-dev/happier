@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "Запустите самопроверку инспектора",
   "plugins.inspector.surface.executeSelfCheck": "Выполнить самопроверку инспектора",
   "plugins.inspector.surface.selfCheckDescription": "Проверьте мост действий инспектора.",
-  "plugin.inspector.description": "Показывает состояние установленных плагинов и диагностику перезагрузки."
+  "plugin.inspector.description": "Показывает состояние установленных плагинов и диагностику перезагрузки.",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "Локальные настройки отображения для Plugin Inspector."
 }

@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "インスペクターのセルフチェックを実行する",
   "plugins.inspector.surface.executeSelfCheck": "インスペクターのセルフチェックを実行",
   "plugins.inspector.surface.selfCheckDescription": "Inspector アクション ブリッジを確認します。",
-  "plugin.inspector.description": "インストール済みプラグインの状態と再読み込みの診断を表示します。"
+  "plugin.inspector.description": "インストール済みプラグインの状態と再読み込みの診断を表示します。",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "Plugin Inspectorのローカル表示設定。"
 }

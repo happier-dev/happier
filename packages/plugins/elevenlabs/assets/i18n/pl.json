@@ -16,5 +16,18 @@
   "settingsVoice.realtimeProviders.elevenLabs.groups.voice": "Głos",
   "settingsVoice.realtimeProviders.elevenLabs.groups.conversation": "Rozmowa",
   "settingsVoice.realtimeProviders.elevenLabs.privacyDisclosure": "Dźwięk i treść rozmowy są wysyłane z tego urządzenia do ElevenLabs przez połączenie klienta ElevenLabs. W zależności od wybranej konfiguracji Happier może również wysyłać do ElevenLabs ograniczone instrukcje agenta, definicje i wyniki narzędzi klienckich oraz żądania uwierzytelniania lub provisioningu wymagane przez tę funkcję. Serwer Happier może uczestniczyć w hostowanym uwierzytelnianiu i rozliczaniu użycia, ale ani serwer Happier, ani przekaźnik nie przesyłają dźwięku rozmowy na żywo. ElevenLabs może przetwarzać i przechowywać otrzymane dane zgodnie z ustawieniami Twojego konta ElevenLabs i jego warunkami. Kontrolki udostępniania kontekstu głosowego są odrębne od przetwarzania przez tego dostawcę.",
-  "plugin.elevenlabs.name": "Głos ElevenLabs"
+  "plugin.elevenlabs.name": "Głos ElevenLabs",
+  "plugins.elevenlabs.text.elevenlabsVoice": "Głos ElevenLabs",
+  "plugins.elevenlabs.text.legacyHappierHosted": "Dawny hosting Happier",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Użyj własnego konta ElevenLabs",
+  "plugins.elevenlabs.text.textToSpeechConfiguration": "Konfiguracja zamiany tekstu na mowę",
+  "plugins.elevenlabs.text.elevenlabsAgentId": "ID agenta ElevenLabs",
+  "plugins.elevenlabs.text.createHappierVoiceAgent": "Utwórz agenta Happier Voice",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion": "Utworzyć agenta ElevenLabs?",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts": "Tworzy agenta Happier Voice i jego narzędzia klienckie na wybranym koncie ElevenLabs.",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent": "Zaktualizuj agenta Happier Voice",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "Zaktualizować agenta ElevenLabs?",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "Uzgadnia skonfigurowanego agenta Happier Voice i jego narzędzia klienckie na wybranym koncie ElevenLabs.",
+  "plugins.elevenlabs.text.elevenlabsApiKey": "Klucz API ElevenLabs",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "Używany tylko do uwierzytelniania rozmów BYO, katalogów głosów i jawnych działań w ustawieniach agenta."
 }

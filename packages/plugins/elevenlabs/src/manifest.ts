@@ -48,7 +48,7 @@ export const ELEVENLABS_PLUGIN = definePlugin({
   voiceProviders: {
     [ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION_ID]: {
       declaration: {
-        title: 'ElevenLabs Voice',
+        title: { key: 'plugins.elevenlabs.text.elevenlabsVoice', fallback: 'ElevenLabs Voice' },
         description: { key: 'settingsVoice.realtimeProviders.elevenLabs.description', fallback: 'Talk with ElevenLabs voices.' },
         mark: { kind: 'icon', name: 'waveform' },
         kind: 'conversation',
@@ -78,7 +78,7 @@ export const ELEVENLABS_PLUGIN = definePlugin({
           fields: [
             {
               id: 'billingMode',
-              title: 'Billing mode',
+              title: { key: 'bundledPlugins.shared.billingMode', fallback: 'Billing mode' },
               schema: {
                 type: 'string',
                 enum: ['happier', 'byo'],
@@ -87,14 +87,14 @@ export const ELEVENLABS_PLUGIN = definePlugin({
               presentation: {
                 control: 'select',
                 options: [
-                  { value: 'happier', title: 'Legacy Happier hosted' },
-                  { value: 'byo', title: 'Bring your own ElevenLabs account' },
+                  { value: 'happier', title: { key: 'plugins.elevenlabs.text.legacyHappierHosted', fallback: 'Legacy Happier hosted' } },
+                  { value: 'byo', title: { key: 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount', fallback: 'Bring your own ElevenLabs account' } },
                 ],
               },
             },
             {
               id: 'tts',
-              title: 'Text-to-speech configuration',
+              title: { key: 'plugins.elevenlabs.text.textToSpeechConfiguration', fallback: 'Text-to-speech configuration' },
               schema: {
                 type: 'object',
                 properties: {
@@ -151,7 +151,7 @@ export const ELEVENLABS_PLUGIN = definePlugin({
             },
             {
               id: 'agentId',
-              title: 'ElevenLabs Agent ID',
+              title: { key: 'plugins.elevenlabs.text.elevenlabsAgentId', fallback: 'ElevenLabs Agent ID' },
               schema: {
                 type: 'string',
                 minLength: 0,
@@ -170,25 +170,25 @@ export const ELEVENLABS_PLUGIN = definePlugin({
           actions: [
             {
               id: 'create-agent',
-              title: 'Create Happier Voice agent',
+              title: { key: 'plugins.elevenlabs.text.createHappierVoiceAgent', fallback: 'Create Happier Voice agent' },
               placement: { kind: 'afterField', fieldId: 'agentId' },
               confirmation: {
                 kind: 'required',
-                title: 'Create ElevenLabs agent?',
-                description: 'Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.',
+                title: { key: 'plugins.elevenlabs.text.createElevenlabsAgentQuestion', fallback: 'Create ElevenLabs agent?' },
+                description: { key: 'plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts', fallback: 'Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.' },
                 confirmLabel: 'Create agent',
               },
               patchFieldIds: ['agentId'],
             },
             {
               id: 'update-agent',
-              title: 'Update Happier Voice agent',
+              title: { key: 'plugins.elevenlabs.text.updateHappierVoiceAgent', fallback: 'Update Happier Voice agent' },
               placement: { kind: 'afterField', fieldId: 'agentId' },
               enabledWhen: { kind: 'setting_nonempty', settingId: 'agentId' },
               confirmation: {
                 kind: 'required',
-                title: 'Update ElevenLabs agent?',
-                description: 'Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.',
+                title: { key: 'plugins.elevenlabs.text.updateElevenlabsAgentQuestion', fallback: 'Update ElevenLabs agent?' },
+                description: { key: 'plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd', fallback: 'Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.' },
                 confirmLabel: 'Update agent',
               },
               patchFieldIds: ['agentId'],
@@ -199,8 +199,8 @@ export const ELEVENLABS_PLUGIN = definePlugin({
           slot: {
             id: ELEVENLABS_API_KEY_VOICE_CREDENTIAL_SLOT_ID,
             purpose: 'voice.client-auth.elevenlabs',
-            title: 'ElevenLabs API key',
-            description: 'Used only for BYO conversation authentication, voice catalogs, and explicit agent settings actions.',
+            title: { key: 'plugins.elevenlabs.text.elevenlabsApiKey', fallback: 'ElevenLabs API key' },
+            description: { key: 'plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice', fallback: 'Used only for BYO conversation authentication, voice catalogs, and explicit agent settings actions.' },
           },
           requirement: {
             kind: 'when_setting_equals',

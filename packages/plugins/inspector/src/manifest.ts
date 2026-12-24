@@ -34,7 +34,7 @@ export const runInspectorSelfCheck: ActionHandler = async () => ({ ok: true });
 export const INSPECTOR_SETTINGS = {
   id: INSPECTOR_SETTINGS_ID,
   title: { key: 'plugins.inspector.title', fallback: 'Plugin Inspector' },
-  description: 'Local presentation preferences for the Plugin Inspector.',
+  description: { key: 'plugins.inspector.text.localPresentationPreferencesForThePluginInspector', fallback: 'Local presentation preferences for the Plugin Inspector.' },
   target: { kind: 'plugin' },
   scope: 'daemon',
   fields: [

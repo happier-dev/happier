@@ -16,5 +16,18 @@
   "settingsVoice.realtimeProviders.elevenLabs.groups.voice": "聲音",
   "settingsVoice.realtimeProviders.elevenLabs.groups.conversation": "對話",
   "settingsVoice.realtimeProviders.elevenLabs.privacyDisclosure": "音訊和對話內容會透過 ElevenLabs 用戶端連線從此裝置傳送至 ElevenLabs。根據所選設定，Happier 也可能向 ElevenLabs 傳送受限的代理程式指示、用戶端工具定義和結果，以及此功能所需的驗證或佈建請求。Happier 伺服器可能參與代管驗證和使用量核算，但 Happier 伺服器和轉送均不傳輸即時對話音訊。ElevenLabs 可能會根據您的 ElevenLabs 帳戶設定和其條款處理並保留收到的資料。語音脈絡共用控制項獨立於此提供者的處理。",
-  "plugin.elevenlabs.name": "ElevenLabs 語音"
+  "plugin.elevenlabs.name": "ElevenLabs 語音",
+  "plugins.elevenlabs.text.elevenlabsVoice": "ElevenLabs 語音",
+  "plugins.elevenlabs.text.legacyHappierHosted": "舊版 Happier 代管",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "使用你自己的 ElevenLabs 帳戶",
+  "plugins.elevenlabs.text.textToSpeechConfiguration": "文字轉語音設定",
+  "plugins.elevenlabs.text.elevenlabsAgentId": "ElevenLabs 代理 ID",
+  "plugins.elevenlabs.text.createHappierVoiceAgent": "建立 Happier 語音代理",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion": "建立 ElevenLabs 代理？",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts": "在所選 ElevenLabs 帳戶中建立 Happier 語音代理及其用戶端工具。",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent": "更新 Happier 語音代理",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "更新 ElevenLabs 代理？",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "在所選 ElevenLabs 帳戶中，使已設定的 Happier 語音代理及其用戶端工具保持一致。",
+  "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs API 金鑰",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "僅用於自備帳戶（BYO）的對話驗證、語音目錄和明確的代理設定操作。"
 }

@@ -16,5 +16,18 @@
   "settingsVoice.realtimeProviders.elevenLabs.groups.voice": "Голос",
   "settingsVoice.realtimeProviders.elevenLabs.groups.conversation": "Разговор",
   "settingsVoice.realtimeProviders.elevenLabs.privacyDisclosure": "Аудио и содержимое разговора отправляются с этого устройства в ElevenLabs через клиентское подключение ElevenLabs. В зависимости от выбранной настройки Happier также может отправлять в ElevenLabs ограниченные инструкции агента, определения и результаты клиентских инструментов, а также запросы аутентификации или подготовки, необходимые для функции. Сервер Happier может участвовать в размещённой аутентификации и учёте использования, но ни сервер Happier, ни ретранслятор не передают аудио живого разговора. ElevenLabs может обрабатывать и хранить полученные данные в соответствии с настройками вашей учётной записи ElevenLabs и его условиями. Элементы управления обменом голосовым контекстом отделены от обработки этим провайдером.",
-  "plugin.elevenlabs.name": "Голос ElevenLabs"
+  "plugin.elevenlabs.name": "Голос ElevenLabs",
+  "plugins.elevenlabs.text.elevenlabsVoice": "Голос ElevenLabs",
+  "plugins.elevenlabs.text.legacyHappierHosted": "Прежний хостинг Happier",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Использовать свой аккаунт ElevenLabs",
+  "plugins.elevenlabs.text.textToSpeechConfiguration": "Настройка синтеза речи",
+  "plugins.elevenlabs.text.elevenlabsAgentId": "ID агента ElevenLabs",
+  "plugins.elevenlabs.text.createHappierVoiceAgent": "Создать агента Happier Voice",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion": "Создать агента ElevenLabs?",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts": "Создаёт агента Happier Voice и его клиентские инструменты в выбранном аккаунте ElevenLabs.",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent": "Обновить агента Happier Voice",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "Обновить агента ElevenLabs?",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "Приводит настроенного агента Happier Voice и его клиентские инструменты в выбранном аккаунте ElevenLabs в соответствие с настройками.",
+  "plugins.elevenlabs.text.elevenlabsApiKey": "API-ключ ElevenLabs",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "Используется только для аутентификации разговоров BYO, каталогов голосов и явных действий в настройках агента."
 }

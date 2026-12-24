@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "Run Inspector self-check",
   "plugins.inspector.surface.executeSelfCheck": "Execute Inspector self-check",
   "plugins.inspector.surface.selfCheckDescription": "Verify the Inspector action bridge.",
-  "plugin.inspector.description": "First-party Plugin SDK inspector for installed plugin state and reload diagnostics."
+  "plugin.inspector.description": "First-party Plugin SDK inspector for installed plugin state and reload diagnostics.",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "Local presentation preferences for the Plugin Inspector."
 }

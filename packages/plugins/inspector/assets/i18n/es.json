@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "Ejecute la autocomprobación del Inspector",
   "plugins.inspector.surface.executeSelfCheck": "Ejecutar la autocomprobación del Inspector",
   "plugins.inspector.surface.selfCheckDescription": "Verifique el puente de acción del Inspector.",
-  "plugin.inspector.description": "Muestra el estado de los plugins instalados y los diagnósticos de recarga."
+  "plugin.inspector.description": "Muestra el estado de los plugins instalados y los diagnósticos de recarga.",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "Preferencias locales de presentación del Plugin Inspector."
 }

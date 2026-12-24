@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "Selbsttest des Inspektors ausführen",
   "plugins.inspector.surface.executeSelfCheck": "Selbsttest des Inspektors ausführen",
   "plugins.inspector.surface.selfCheckDescription": "Aktionsbrücke des Inspektors überprüfen.",
-  "plugin.inspector.description": "Zeigt den Zustand installierter Plugins und Diagnosen beim Neuladen."
+  "plugin.inspector.description": "Zeigt den Zustand installierter Plugins und Diagnosen beim Neuladen.",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "Lokale Darstellungseinstellungen für den Plugin-Inspektor."
 }

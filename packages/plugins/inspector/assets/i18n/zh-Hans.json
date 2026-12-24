@@ -60,5 +60,6 @@
   "plugins.inspector.surface.selfCheck": "运行 Inspector 自检",
   "plugins.inspector.surface.executeSelfCheck": "执行 Inspector 自检",
   "plugins.inspector.surface.selfCheckDescription": "验证 Inspector 操作桥。",
-  "plugin.inspector.description": "显示已安装插件的状态和重新加载诊断。"
+  "plugin.inspector.description": "显示已安装插件的状态和重新加载诊断。",
+  "plugins.inspector.text.localPresentationPreferencesForThePluginInspector": "插件检查器的本地显示偏好。"
 }

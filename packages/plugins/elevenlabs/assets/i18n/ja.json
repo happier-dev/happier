@@ -16,5 +16,18 @@
   "settingsVoice.realtimeProviders.elevenLabs.groups.voice": "音声",
   "settingsVoice.realtimeProviders.elevenLabs.groups.conversation": "会話",
   "settingsVoice.realtimeProviders.elevenLabs.privacyDisclosure": "音声と会話内容は、このデバイスから ElevenLabs クライアント接続を通じて ElevenLabs に送信されます。選択した設定に応じて、Happier は限定されたエージェント指示、クライアントツールの定義と結果、およびこの機能に必要な認証またはプロビジョニング要求も ElevenLabs に送信することがあります。Happier のサーバーはホスト型認証と使用量計測に関与する場合がありますが、Happier のサーバーもリレーもライブ会話音声を転送しません。ElevenLabs は、受信したデータをお客様の ElevenLabs アカウント設定およびその規約に従って処理・保持する場合があります。音声コンテキスト共有の制御は、このプロバイダーによる処理とは別です。",
-  "plugin.elevenlabs.name": "ElevenLabs 音声"
+  "plugin.elevenlabs.name": "ElevenLabs 音声",
+  "plugins.elevenlabs.text.elevenlabsVoice": "ElevenLabs 音声",
+  "plugins.elevenlabs.text.legacyHappierHosted": "従来のHappierホスト型",
+  "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "自分のElevenLabsアカウントを使う",
+  "plugins.elevenlabs.text.textToSpeechConfiguration": "音声合成の設定",
+  "plugins.elevenlabs.text.elevenlabsAgentId": "ElevenLabs エージェントID",
+  "plugins.elevenlabs.text.createHappierVoiceAgent": "Happier音声エージェントを作成",
+  "plugins.elevenlabs.text.createElevenlabsAgentQuestion": "ElevenLabsエージェントを作成しますか？",
+  "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts": "選択したElevenLabsアカウントに、Happier音声エージェントとそのクライアントツールを作成します。",
+  "plugins.elevenlabs.text.updateHappierVoiceAgent": "Happier音声エージェントを更新",
+  "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "ElevenLabsエージェントを更新しますか？",
+  "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "選択したElevenLabsアカウントで、設定済みのHappier音声エージェントとそのクライアントツールを最新の状態に揃えます。",
+  "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs APIキー",
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "BYOの会話認証、音声カタログ、エージェント設定の明示的な操作にのみ使われます。"
 }
