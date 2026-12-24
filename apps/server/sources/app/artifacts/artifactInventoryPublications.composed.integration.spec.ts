@@ -87,15 +87,30 @@ describe('Artifact inventory publications through SQLite, HTTP and UI Sync', () 
             } });
             const disconnect = await home.restoreActiveConnection();
             let off: (() => void) | undefined;
+            let closeInventory: (() => void) | undefined;
+            let releaseBodies: (() => void) | undefined;
             try {
-                const { sync } = await import('../../../../ui/sources/sync/sync');
+                const { sync, retainArtifactBodies } = await import('../../../../ui/sources/sync/sync');
+                const { captureActiveServerAccountScopeLifetime } = await import('../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
                 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
                 const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
                 const { fetchArtifactReadBatch } = await import('../../../../ui/sources/sync/api/artifacts/apiArtifacts');
                 const credentials = await TokenStorage.getCredentialsForServerUrl('https://artifact-publications.test');
                 if (!credentials) throw new Error('Expected the composed Home credential');
+                // The App reads the whole list only while something on screen shows it.
+                const scope = storage.getState().profileScope;
+                if (!scope) throw new Error('Expected the active Account');
+                closeInventory = sync.observeArtifactInventory(scope, undefined, { includeProvenance: true, refreshOnAdmission: true });
                 await waitForHomeGovernance(() => {
                     expect(storage.getState().artifactsLoaded).toBe(true);
+                    expect(storage.getState().artifacts[artifact.id]).toBeDefined();
+                });
+                // The list brings headers; a shown approval asks for its own body, as its card does.
+                const lifetime = captureActiveServerAccountScopeLifetime();
+                if (!lifetime) throw new Error('Expected the active Account lifetime');
+                releaseBodies = retainArtifactBodies([artifact.id], lifetime);
+                await sync.hydrateArtifactBodies([artifact.id], lifetime);
+                await waitForHomeGovernance(() => {
                     expect(storage.getState().artifacts[artifact.id]?.body).toBe(JSON.stringify(approval));
                 });
                 let publications = 0;
@@ -160,15 +175,18 @@ describe('Artifact inventory publications through SQLite, HTTP and UI Sync', () 
                     body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(revised) })) } });
                 const beforeRevision = publications;
                 await refresh();
+                // A changed head withdraws the previous body until the card has read the new one.
+                expect(storage.getState().artifacts[artifact.id]).toMatchObject({ bodyVersion: 2 });
+                expect(storage.getState().artifacts[artifact.id]?.body).toBeUndefined();
+                await sync.hydrateArtifactBodies([artifact.id], lifetime);
                 expect(storage.getState().artifacts[artifact.id]).toMatchObject({ bodyVersion: 2, body: JSON.stringify(revised) });
-                // A changed head withdraws the previous body before the independent exact read completes.
                 expect(publications - beforeRevision).toBe(2);
                 await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: artifact.id, accountId: viewer.id } });
                 const beforeRevocation = publications;
                 await refresh();
                 expect(storage.getState().artifacts[artifact.id]).toBeUndefined();
                 expect(publications - beforeRevocation).toBe(1);
-            } finally { off?.(); await disconnect(); await home.dispose(); }
+            } finally { off?.(); releaseBodies?.(); closeInventory?.(); await disconnect(); await home.dispose(); }
         });
     });
 });
