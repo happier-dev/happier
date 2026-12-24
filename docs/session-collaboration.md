@@ -175,7 +175,10 @@ predates this.
 A message somebody typed gives the Session a turn with its sender's rights, also when it waited. A turn
 nobody typed (a finished Run, a Workflow step, a schedule, an Automation, a followed Session, another
 Session's Agent, an answered question) has at most the rights of the person who started that work and at
-most those of the person who typed last. `createTurnRequester`
+most those of the person who typed last. An input that names nobody, such as the end of
+something the Session follows, keeps the limits of the last other person whose Agent sent a message, as in a
+Session that Agent started, until somebody types. A message from the owner's own Agent doesn't end them.
+`createTurnRequester`
 (`apps/cli/src/agent/runtime/session/turn/turnRequester.ts`) decides this once for the prompt loop, before
 the turn begins. Who typed is read from Home's receipt and the message's provenance
 (`apps/cli/src/session/services/transcript/typedSender.ts`). A process in which nobody typed yet reads it

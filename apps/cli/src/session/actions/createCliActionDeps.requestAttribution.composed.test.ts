@@ -10,17 +10,22 @@ import { createCliBrowserRuntimeActionExecutor } from '@/daemon/browser/actions/
 import {
   ApprovalRequestV2Schema, SessionInputRequestV1Schema, ActionsSettingsV1Schema, FeaturesResponseSchema,
   buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, withSessionInputAuthorityV1,
-  type ApprovalRequest, type SessionInputAdmissionReceiptV1,
+  accountSettingsParse, type ActionExecutorDeps, type ApprovalRequest, type SessionInputAdmissionReceiptV1,
 } from '@happier-dev/protocol';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionDeps } from './createCliActionDeps';
-import { UserMessageSchema, SessionMessageContentSchema } from '@/api/types';
+import { UserMessageSchema, SessionMessageContentSchema, type UserMessage } from '@/api/types';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -129,6 +134,33 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
     rawSession = { ...rawSession, active: true, metadata: mode === 'plain' ? JSON.stringify(launched)
       : encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: launched }) };
   } };
+}
+
+const preparedTarget = { ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null } as const;
+
+function installBirthMachine() {
+  // Session birth asks the Machine to preflight a path folder (49abd3d602d)
+  // and to describe its Agents; only that authenticated network hop is replaced.
+  const birthMachine = async (request: Readonly<{ machineId: string; method: string; request?: unknown }>) => {
+    expect(request.machineId).toBe(machineId);
+    if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+      expect(request.request).toMatchObject({ directory: { kind: 'path', path: '/workspace' }, prepareAgentIsolationMember: true });
+      return preparedTarget;
+    }
+    if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
+      projection: { v: 2, generation: 1, familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+    // Agent readiness reads the installed, signed-in Codex detection.
+    if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.codex': {
+      ok: true, checkedAt: Date.now(), data: { installed: true, available: true, resolvedPath: '/agent/codex',
+        version: null, latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
+        platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] },
+    } } };
+    throw new Error(`Unexpected Machine RPC ${request.method}`);
+  };
+  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(birthMachine as typeof machineRpc.callExactMachineRpc);
+  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(birthMachine as typeof machineRpc.callMachineRpc);
 }
 
 describe('CLI input requester through protected custody and danger approval', () => {
@@ -364,7 +396,6 @@ describe('CLI input requester through protected custody and danger approval', ()
   ])('retains the $senderKind sender on $surface $mode input through $toolSurface for $effect.actionId and executes Allow only once', async ({ mode, surface, toolSurface, senderKind, effect }) => {
     const { credentials, accept, accepted, acceptedLocalIds, spawned } = installHomeBoundary(mode);
     await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
-    const preparedTarget = { ok: true, directory: '/workspace', directoryKind: 'path', directoryCreationRequired: false, checkout: null } as const;
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null, serverId,
       sessionSpawnDirectTargetTransport: { machineId,
         prepare: async () => preparedTarget,
@@ -381,28 +412,7 @@ describe('CLI input requester through protected custody and danger approval', ()
       } });
     // The public Action owner builds the CLI request; only Home HTTP and the
     // authenticated Machine socket are replaced. Encryption/admission stay real.
-    // Session birth asks the Machine to preflight a path folder (49abd3d602d)
-    // and to describe its Agents; only that authenticated network hop is replaced.
-    const birthMachine = async (request: Readonly<{ machineId: string; method: string; request?: unknown }>) => {
-      expect(request.machineId).toBe(machineId);
-      if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
-        expect(request.request).toMatchObject({ directory: { kind: 'path', path: '/workspace' }, prepareAgentIsolationMember: true });
-        return preparedTarget;
-      }
-      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
-        projection: { v: 2, generation: 1, familiesById: {}, agentsById: { codex: { id: 'codex', title: 'Codex',
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
-      // Agent readiness reads the installed, signed-in Codex detection.
-      if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.codex': {
-        ok: true, checkedAt: Date.now(), data: { installed: true, available: true, resolvedPath: '/agent/codex',
-          version: null, latestVersion: null, update: { supported: false, command: null },
-          signIn: { status: 'signedIn', loginSupport: 'login_terminal' },
-          platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] },
-      } } };
-      throw new Error(`Unexpected Machine RPC ${request.method}`);
-    };
-    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(birthMachine as typeof machineRpc.callExactMachineRpc);
-    vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(birthMachine as typeof machineRpc.callMachineRpc);
+    installBirthMachine();
     const sender = createActionExecutor(deps);
     const firstInputHandoff = buildSessionSpawnInitialInputAdmissionForLocalIdV1({
       actionCaller: { kind: 'host' }, callerSurface: surface, callerAuthority: 'present_user', localId,
@@ -553,6 +563,107 @@ describe('CLI input requester through protected custody and danger approval', ()
   });
 
 
+  // A fork starts without a message: what the guest's Agent sends there next is its first input.
+  it.each(['session.spawn_new', 'session.input.handoff', 'session.message.send'] as const)('keeps the guest\u2019s limits in a Session their Agent starts, until the owner types there (%s)', async actionId => {
+    const { credentials, accept, accepted, acceptedLocalIds, spawned } = installHomeBoundary('e2ee');
+    await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
+    const leadId = 'cmv3guestledsessionaaaaaa';
+    // Home also knows the Session the guest writes in, and that it leads the new one.
+    const lead = createSessionRecordFixture({ id: leadId, active: true, encryptionMode: 'e2ee', machineId, dataEncryptionKey: null,
+      metadata: encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: { machineId, permissionMode: 'default', permissionModeUpdatedAt: 1 } }) });
+    installBirthMachine();
+    const [readHome, writeHome] = [vi.mocked(axios.get).getMockImplementation()!, vi.mocked(axios.post).getMockImplementation()!];
+    vi.mocked(axios.get).mockImplementation(async (url, options) => String(url).includes(`/v2/sessions/${leadId}`) ? { status: 200, data: { session: lead } } : await readHome(url, options));
+    vi.mocked(axios.post).mockImplementation(async (url, body, options) => String(url).endsWith('/v2/sessions/read-batch')
+      ? { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions: [lead, createSessionRecordFixture({ id: sessionId, active: true, manager: { sessionId: leadId } })] }) }
+      : await writeHome(url, body, options));
+    const caller = { kind: 'session' as const, sessionId: leadId, starterDepth: 0, turnDepth: 0 };
+    const asked = (requester: string, requestRef: string) => ({ requestRef, requester: { serverId, accountId: requester },
+      persona: { serverId, sessionId: leadId }, origin: null });
+    const agentStartContext = resolveCliAgentStartContextV1({ sessionId: leadId, machineId, directory: '/workspace', metadata: {},
+      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, starterDepth: 0, turnDepth: 0,
+      callerPermissionMode: 'default', settings: accountSettingsParse({}), roles: {} });
+    if (!agentStartContext || 'ok' in agentStartContext) throw new Error('Missing Agent start context');
+    const deps = createCliActionDeps({ token, credentials, sessionId: leadId, mode: 'plain', ctx: null, serverId,
+      getCurrentTurnWorkDepth: () => 0, getCurrentSessionWorkDepth: () => 0,
+      sessionSpawnDirectTargetTransport: { machineId, prepare: async () => preparedTarget,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        spawnedSession: {
+          spawn: async options => { spawned(options); return { type: 'success', sessionId,
+            sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } }; },
+          resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+        } },
+      machineAdmissionTransport: async request => { accept(request.content, request.localId); return { status: 'accepted', localId: request.localId }; } });
+    const start = { executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/workspace' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false };
+    const text = 'Read the owner\u2019s documents';
+    const input = actionId === 'session.spawn_new' ? { creationKey: localId, ...start, initialInput: { text } }
+      : actionId === 'session.message.send' ? { sessionId, localId, message: text, requestedAction: { v: 1, kind: 'enqueue' } }
+      : { v: 1, sessionChoice: { kind: 'configured' }, delivery: 'send', idempotencyKey: localId, input: { text },
+        defaults: { delivery: 'send', destination: { kind: 'new', seed: {}, spawn: start } } };
+    const sent = await createActionExecutor(deps).execute(actionId, input, { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId,
+      defaultSessionId: leadId, defaultSessionMachineId: machineId, actionCaller: caller, agentStartContext, bypassApprovals: true,
+      callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      sessionInputSource: { sourceSessionId: leadId, sourceTurnId: 'guest-turn', via: 'action' }, actionRequestAttributionV1: asked('guest', 'guest-message') });
+    if (actionId === 'session.input.handoff') {
+      // It creates the Session and sends the first message separately. The guest has to confirm that send; unconfirmed, nothing arrives.
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { kind: 'failed', phase: 'send', failure: { errorCode: 'approval_requester_unavailable' } } });
+      expect(accepted).toEqual([]);
+      return;
+    }
+    expect(accepted, JSON.stringify(sent)).toHaveLength(1);
+
+    // The new Session's own intake, queue and turn. Only the Home that hands it the stored message is replaced.
+    let receive: ((message: UserMessage) => unknown) | undefined;
+    const state = createPermissionModeQueueState({ agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default',
+      session: createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({}),
+        overrides: { onUserMessage: handler => { receive = handler; }, createdHere: true, ownAccountId: accountId } }) });
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
+    let seq = 0;
+    const receiveMessage = (record: UserMessage, id: string, inputAdmissionReceipt: SessionInputAdmissionReceiptV1) => {
+      const request = record.meta?.happierInputRequestV1 === undefined ? null : SessionInputRequestV1Schema.parse(record.meta.happierInputRequestV1);
+      const meta = request ? withSessionInputAuthorityV1(record.meta, settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt })) : record.meta;
+      seq += 1;
+      handleSessionNewMessageUpdate({ ...crypto, sessionId, serverId, update: { id: `update-${seq}`, seq, createdAt: seq, body: { t: 'new-message', delivery: 'full' as const, sid: sessionId,
+        message: { id: `committed-${seq}`, seq, localId: id, messageRole: 'user', inputAdmissionReceipt, content: sealSessionStoredContent({ ...crypto, payload: { ...record, meta } }), createdAt: seq, updatedAt: seq } } },
+        receivedMessageIds: new Set(), lastObservedMessageSeq: seq - 1, lastObservedUserMessageSeq: seq - 1,
+        emit: (event, message) => { if (event === 'user-message') receive!(UserMessageSchema.parse(message)); }, debug: () => {}, debugLargeJson: () => {} });
+    };
+    const nextTurn = async () => await state.turnRequester.resolve((await state.messageQueue.waitForMessagesAndGetAsString())!.message);
+    /** What an Agent's turn for this person gets for the owner's content, settings, outside accounts and sharing. */
+    const refused = async (actionRequestAttributionV1: Awaited<ReturnType<typeof nextTurn>>) => {
+      const reached: string[] = [];
+      const executor = createActionExecutor(new Proxy({}, { get: (_target, port) => port === 'actionAutomations' ? createEmptyActionAutomationPort(accountId)
+        : typeof port !== 'string' || ['interceptActionExecution', 'observeActionExecution', 'getCurrentWorkspaceWrites', 'readActionApprovalProfileId', 'readSessionApprovalConsents', 'runActionOperation'].includes(port) ? undefined
+        : port === 'readActionsSettings' ? () => ActionsSettingsV1Schema.parse({ v: 1 })
+        : async () => { reached.push(port); return { ok: false, errorCode: 'reached', error: 'reached' }; } }) as ActionExecutorDeps);
+      const answers: Record<string, boolean> = {};
+      for (const [id, value] of [['prompts.library.list', {}], ['settings.set', { anchor: 'usage.coachPreferences', value: {} }], ['connectedServices.pools.selection.get', {}],
+        ['scm.remote.push', { cwd: '/workspace' }], ['session.access.grant.set', { sessionId }]] as const) {
+        const result = await executor.execute(id as ActionId, value, { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId,
+          defaultSessionId: sessionId, defaultSessionMachineId: machineId, actionRequestId: id, bypassApprovals: true,
+          actionCaller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 0 }, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
+        answers[id] = !result.ok && result.errorCode === 'permission_denied' && /Ask the Session owner to send this request/u.test(result.error);
+      }
+      return answers;
+    };
+    const all = (value: boolean) => ({ 'prompts.library.list': value, 'settings.set': value, 'connectedServices.pools.selection.get': value, 'scm.remote.push': value, 'session.access.grant.set': value });
+
+    receiveMessage(accepted[0]!, acceptedLocalIds[0]!, { v: 1, issuer: 'authenticatedMachine' });
+    const first = await nextTurn();
+    expect(first).toMatchObject({ requester: { serverId, accountId: 'guest' } });
+    expect(await refused(first)).toEqual(all(true));
+    // Work the Agent goes on with by itself, and a Session it follows that ended and names nobody.
+    expect(await refused(state.turnRequester.limit(first)!.person)).toEqual(all(true));
+    const wake = async () => await state.turnRequester.resolve({ text: '', localId: 'follow-wake', hostContextOnly: {} as never });
+    expect(await refused(await wake())).toEqual(all(true));
+
+    receiveMessage(UserMessageSchema.parse({ role: 'user', content: { type: 'text', text: 'Go on.' }, meta: { happierProvenanceV1: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } } } }),
+      'owner-message', { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'owner' });
+    expect(await refused(await nextTurn())).toEqual(all(false));
+    expect(await refused(await wake())).toEqual(all(false));
+  });
   it.each(['ui', 'voice'] as const)('keeps causal permission authority for an existing %s Session send', async surface => {
     const { credentials, accept, accepted, acceptedLocalIds } = installHomeBoundary('e2ee');
     const deps = createCliActionDeps({ token, credentials, sessionId: 'cli-global', mode: 'e2ee', ctx: null, serverId,

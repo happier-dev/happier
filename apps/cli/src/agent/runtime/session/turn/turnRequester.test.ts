@@ -5,7 +5,7 @@ import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follo
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
-import type { TypedSender } from '@/session/services/transcript/typedSender';
+import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
@@ -13,7 +13,7 @@ const askedBy = (accountId: string, requestRef: string): ActionRequestAttributio
   requester: { serverId: 'srv_turn_requester', accountId }, persona: { serverId: 'srv_turn_requester', sessionId: 'session-1' }, origin: null });
 
 /** The real intake and queue of a Session of `owner`; only its connection to the Home is replaced. */
-function openSession(readLastTypedSender: () => Promise<TypedSender | null> = async () => null, createdHere = false) {
+function openSession(readLastTypedSender: () => Promise<StoredSender | null> = async () => null, createdHere = false) {
   let receive: ((message: UserMessage) => unknown) | undefined;
   const stored = vi.fn(readLastTypedSender);
   const session = createMutableApiSessionClientFixture({ sessionId: 'session-1', metadata: createTestMetadata({}),
@@ -29,6 +29,7 @@ function openSession(readLastTypedSender: () => Promise<TypedSender | null> = as
       const batch = await state.messageQueue.waitForMessagesAndGetAsString();
       return this.turnOf(batch!.message);
     },
+    goesOnFor: state.turnRequester.limit,
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
     } };
@@ -72,6 +73,35 @@ it('keeps the sender of a typed message that waited, and never widens another pe
   expect(await session.turnOf({ text: '', localId: 'guest-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('guest', 'guest-run') })).toBe('guest');
   expect(await session.turnOf({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe('the Session\u2019s own Account');
   expect(session.stored).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('keeps the guest\u2019s limits in a Session their Agent started, until the owner types there (this process created it: %s)', async createdHere => {
+  const stored: { current: StoredSender | null } = { current: { relayed: askedBy('guest', 'first-input') } };
+  const session = openSession(async () => stored.current, createdHere);
+  const relayed = (accountId: string, localId: string) => session.send(localId, { actionRequestAttributionV1: askedBy(accountId, localId), meta: { happierProvenanceV1: fromHost } as never });
+  /** Something the Session follows ended. It names nobody. */
+  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'follow-wake', hostContextOnly: {} as never };
+  if (createdHere) {
+    relayed('guest', 'first-input');
+    expect(await session.next()).toBe('guest');
+  }
+  expect(await session.turnOf(wake)).toBe('guest');
+  // The owner's own request through another Session keeps its rights. The guest's work there still goes on for the guest.
+  relayed('owner', 'owner-asked');
+  expect(await session.next()).toMatch(/owner|own Account/u);
+  expect(await session.turnOf(wake)).toBe('guest');
+  // The owner typed here, and later the guest's Agent sent something again.
+  session.typed('owner', 'owner-message');
+  expect(await session.next()).toBe('owner');
+  expect(await session.turnOf(wake)).toMatch(/own Account/u);
+  relayed('guest', 'guest-again');
+  expect(await session.next()).toBe('guest');
+  expect(await session.turnOf(wake)).toBe('guest');
+  // Work the owner's own turn started goes on for the owner; its witness names nobody either.
+  expect(session.goesOnFor(undefined)).toEqual({ person: undefined });
+  session.typed('owner', 'owner-again');
+  expect(await session.next()).toBe('owner');
+  expect(await session.turnOf(wake)).toMatch(/own Account/u);
 });
 
 it('asks the stored messages once after a restart, and holds the input while the Home can\u2019t answer', async () => {

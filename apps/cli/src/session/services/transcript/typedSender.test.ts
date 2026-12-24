@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 
@@ -20,7 +21,7 @@ const asked = (seq: number, meta: Record<string, unknown> | null, stored: Partia
   content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work on it.' }, ...(meta ? { meta } : {}) } }, ...stored });
 const provenance = (value: Record<string, unknown>) => ({ happierProvenanceV1: { v: 1, ...value } });
 
-async function readWho(rowsNewestFirst: readonly ReturnType<typeof asked>[], pageSize = 50): Promise<string | null> {
+async function readStored(rowsNewestFirst: readonly ReturnType<typeof asked>[], pageSize = 50) {
   http.get.mockImplementation(async (url: string) => {
     const before = Number(new URL(url).searchParams.get('beforeSeq') ?? Infinity);
     const older = rowsNewestFirst.filter(row => row.seq < before);
@@ -28,7 +29,11 @@ async function readWho(rowsNewestFirst: readonly ReturnType<typeof asked>[], pag
     const hasMore = older.length > messages.length;
     return { status: 200, data: { messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null, nextAfterSeq: null } };
   });
-  const sender = await readLastStoredTypedSender({ mode: 'plain', ctx: null, token, sessionId, ownAccountId: 'owner', readServerIdentityId: () => 'srv_typed_sender' });
+  return await readLastStoredTypedSender({ mode: 'plain', ctx: null, token, sessionId, ownAccountId: 'owner', readServerIdentityId: () => 'srv_typed_sender' });
+}
+
+async function readWho(...stored: Parameters<typeof readStored>): Promise<string | null> {
+  const sender = await readStored(...stored);
   return sender && (sender.person?.requester?.accountId ?? 'the Session\u2019s own Account');
 }
 
@@ -49,6 +54,23 @@ it('finds who typed last behind everything nobody typed', async () => {
   expect(await readWho([...untyped, guest, owner], 2)).toBe('guest');
   expect(await readWho([...untyped, { ...owner, seq: 3 }, guest])).toBe('the Session\u2019s own Account');
   expect(await readWho(untyped)).toBeNull();
+});
+
+it('says for whom another Session\u2019s Agent sent the last message, when nobody typed after it', async () => {
+  const cause = (accountId: string) => ({ requestRef: 'asked', requester: { serverId: 'srv_typed_sender', accountId }, persona: { serverId: 'srv_typed_sender', sessionId }, origin: null });
+  /** The message a new Session starts with, as its Session host settles it. */
+  const relayed = (seq: number, accountId: string) => {
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp', cause(accountId));
+    return asked(seq, withSessionInputAuthorityV1({ happierProvenanceV1: provenance }, settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' })), { inputAdmissionReceipt });
+  };
+  const owner = (seq: number) => asked(seq, provenance({ kind: 'happierApp', actor: { kind: 'owner' } }), { inputAdmissionReceipt: from('owner') });
+  const schedule = asked(9, provenance({ kind: 'host', producer: 'sessionAction' }));
+  expect(await readStored([schedule, relayed(1, 'guest')])).toEqual({ relayed: cause('guest') });
+  expect(await readStored([schedule, relayed(4, 'guest'), owner(3)], 1)).toEqual({ person: null, relayed: cause('guest') });
+  expect(await readStored([owner(5), relayed(4, 'guest')])).toEqual({ person: null });
+  expect(await readStored([relayed(5, 'owner'), relayed(4, 'guest')])).toEqual({ relayed: cause('guest') });
+  expect(await readStored([relayed(5, 'owner')])).toBeNull();
 });
 
 it('takes the sender from Home\u2019s receipt, never from what the message says about itself', async () => {

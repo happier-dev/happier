@@ -11,6 +11,12 @@ import { openSessionMessageContent, type SessionStoredContentCryptoContext } fro
 /** Who typed a Session's message. `person: null` is the Session's own Account. */
 export type TypedSender = Readonly<{ person: ActionRequestAttributionV1 | null }>;
 
+/**
+ * What the stored messages say. `person` is absent when nobody typed yet. `relayed` is another person for whom an Agent
+ * sent something after that, such as the first message of a Session their Agent started.
+ */
+export type StoredSender = Readonly<{ person?: ActionRequestAttributionV1 | null; relayed?: ActionRequestAttributionV1 }>;
+
 const STORED_PAGE_SIZE = 50;
 
 function readRecordProperty(value: unknown, key: string): unknown {
@@ -46,18 +52,24 @@ export function readTypedSender(input: StoredInput, ownAccountId: string | null)
   return cameFrom === 'happierApp' || cameFrom === 'cli' || cameFrom === 'voice' || cameFrom === 'voiceInput' ? { person: other } : null;
 }
 
+/** Another person for whom an Agent sent a message nobody typed. The owner's Agents don't take a guest's work over; only typing does. */
+export function readRelayedSender({ actionRequestAttributionV1: attribution }: StoredInput, ownAccountId: string | null): ActionRequestAttributionV1 | undefined {
+  return attribution?.requester && attribution.requester.accountId !== ownAccountId ? attribution : undefined;
+}
+
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
 export function keepsItsSender(input: StoredInput, ownAccountId: string | null): boolean {
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;
 }
 
-/** The last person who typed, from the Session's stored messages. Null when nobody typed yet. */
+/** The last person who typed, from the Session's stored messages. Null when nobody typed yet and no other person's Agent sent anything. */
 export async function readLastStoredTypedSender(params: SessionStoredContentCryptoContext & Readonly<{
   token: string; sessionId: string; ownAccountId: string | null; signal?: AbortSignal;
   /** Asked only for a message another person sent. Null for a Home without an identity. */
   readServerIdentityId: () => string | null | Promise<string | null>;
-}>): Promise<TypedSender | null> {
+}>): Promise<StoredSender | null> {
   const { token, sessionId, ownAccountId, signal } = params;
+  let relayed: ActionRequestAttributionV1 | undefined;
   let beforeSeq: number | undefined;
   for (;;) {
     const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', role: 'user', limit: STORED_PAGE_SIZE,
@@ -71,13 +83,15 @@ export async function readLastStoredTypedSender(params: SessionStoredContentCryp
       const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt });
       const serverId = author && author !== ownAccountId ? await params.readServerIdentityId() : null;
       const persona = serverId ? { serverId, sessionId } : null;
-      const sender = readTypedSender({ localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
+      const input = { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
         actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,
           messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(meta, 'stored'),
-          origin: persona ? { kind: 'session', session: persona, messageId: row.id } : null }) }, ownAccountId);
-      if (sender) return sender;
+          origin: persona ? { kind: 'session', session: persona, messageId: row.id } : null }) };
+      const sender = readTypedSender(input, ownAccountId);
+      if (sender) return relayed ? { ...sender, relayed } : sender;
+      relayed ??= readRelayedSender(input, ownAccountId);
     }
-    if (!page.hasMore || page.nextBeforeSeq === null) return null;
+    if (!page.hasMore || page.nextBeforeSeq === null) return relayed ? { relayed } : null;
     beforeSeq = page.nextBeforeSeq;
   }
 }
