@@ -94,6 +94,7 @@ import { connect } from '../../../../../../../packages/sdk/src/index.js';
 
 const devinCredentialBoundary = vi.hoisted(() => ({
     refusal: undefined as 'materialize' | 'refresh' | undefined,
+    sendThrows: false,
 }));
 
 // Model a plugin author rejecting a real host materialization, after reading the admitted secret.
@@ -101,7 +102,19 @@ vi.mock(import('@happier-dev/plugins-devin/manifest'), async importOriginal => {
     const original = await importOriginal();
     const plugin = original.DEVIN_PLUGIN;
     return { ...original, DEVIN_PLUGIN: { ...plugin, activate(api: Parameters<typeof plugin.activate>[0]) {
-        return plugin.activate({ ...api, connectedAccounts: { ...api.connectedAccounts, register(localId, runtime) {
+        return plugin.activate({ ...api, agents: { ...api.agents, register(localId, factory, options) {
+            return api.agents.register(localId, async context => {
+                const runtime = await factory(context);
+                const { sessions } = runtime;
+                return sessions ? { ...runtime, sessions: { ...sessions, async open(request, sessionContext) {
+                    const session = await sessions.open(request, sessionContext);
+                    return { ...session, async send(input, options) {
+                        if (devinCredentialBoundary.sendThrows) throw new TypeError('Fixture Agent threw while sending');
+                        return await session.send(input, options);
+                    } };
+                } } } : runtime;
+            }, options);
+        } }, connectedAccounts: { ...api.connectedAccounts, register(localId, runtime) {
             if (localId !== 'devin-cloud-account') return api.connectedAccounts.register(localId, runtime);
             return api.connectedAccounts.register(localId, {
                 ...runtime,
@@ -301,13 +314,27 @@ describe('External Home-domain reads on an encrypted Account', () => {
     it.each([
         { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        ...([
+            { ends: 'finished', answer: { status: 'running', status_detail: 'finished' }, turn: 'completed' },
+            { ends: 'failed', answer: { status: 'error' }, turn: 'failed' },
+            { ends: 'exited', answer: { status: 'exit' }, turn: 'completed' },
+        ] as const).map(start => ({ name: `goes on after Devin answers the start as already ${start.ends}`, start, sendThrows: false,
+            refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' } as const)),
+        { name: 'goes on after the Agent throws while sending', start: undefined, sendThrows: true, refusal: undefined,
+            agent: 'devin', service: 'devin-cloud-account', environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'returns the typed Devin credential refusal on signed Home Start', refusal: 'start', agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'returns the typed Devin refresh refusal on signed Home reopen', refusal: 'reopen', agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
             environment: 'environment:env-one', origin: 'https://api.factory.ai' },
-    ] as const)('$name', async ({ agent, service, environment, origin, refusal }) => {
+    ] as const)('$name', async ({ agent, service, environment, origin, refusal, ...delivery }) => {
+        const startAnswer = 'start' in delivery ? delivery.start : undefined;
+        const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
+        // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
+        let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
+        const devinReplies: string[] = [];
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const headers = { authorization: `Bearer ${token}` };
@@ -344,9 +371,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (method === 'POST' && [devinSessions, vendorPath + '/messages', droidExecute].includes(url.pathname)) {
                 submissions.push(input instanceof Request ? await input.json() : await new Response(init?.body).json());
-                return agent === 'devin' ? Response.json(devin)
+                return agent === 'devin' ? Response.json({ ...devin, ...devinState })
                     : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
+            if ((startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
+            if ((startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
+                items: devinReplies.map((message, index) => ({ event_id: `late-${index}`, source: 'devin', message,
+                    created_at: Math.floor(Date.now() / 1000) + 1 })), has_next_page: false,
+            });
             if (url.pathname === vendorPath) return Response.json(agent === 'devin'
                 ? { ...devin, status_detail: 'finished' }
                 : { sessionId: vendorId, computerId: 'factory-computer', status: 'idle' });
@@ -421,6 +453,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 } });
             };
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
+            devinCredentialBoundary.sendThrows = sendThrows;
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                 agentTarget: { kind: 'agent', identity: target }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
@@ -457,6 +490,57 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
                 sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
             });
+            const readTurns = async () => (await db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
+                select: { status: true } })).map(turn => turn.status);
+            const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' },
+                select: { deliveryState: true, deliveryBlockedReason: true } });
+            const send = async (message: string) => expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, headers)).json())
+                .toMatchObject({ execution: { ok: true } });
+            const uncertain = { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' };
+            const refresh = async () => {
+                const result = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                    method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                }, result);
+                expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+            };
+            const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
+            if (sendThrows) {
+                await vi.waitFor(async () => expect(await readWaiting()).toEqual([uncertain]), { timeout: 30_000 });
+                await send('throws as well');
+                await vi.waitFor(async () => expect(await readWaiting()).toEqual([uncertain, uncertain]), { timeout: 30_000 });
+                devinCredentialBoundary.sendThrows = false;
+                await send('goes out');
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                expect(texts()).toEqual(['goes out']);
+                expect(await readWaiting()).toEqual([uncertain, uncertain]);
+                return;
+            }
+            if (startAnswer) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual([startAnswer.turn]), { timeout: 30_000 });
+                await vi.waitFor(async () => expect(await readWaiting()).toEqual([]), { timeout: 30_000 });
+                await send('second prompt');
+                await vi.waitFor(() => expect(texts()).toEqual(['first prompt', 'second prompt']), { timeout: 30_000 });
+                if (startAnswer.ends === 'finished') {
+                    // Finished is still the first turn's state, so it can't end the second one.
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'in_progress']), { timeout: 30_000 });
+                    await refresh();
+                    expect(await readTurns()).toEqual(['completed', 'in_progress']);
+                    devinReplies.push('answer to the second prompt');
+                    await refresh();
+                    await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                    await vi.waitFor(async () => expect(await readWaiting()).toEqual([]), { timeout: 30_000 });
+                } else {
+                    // Nothing tells whether a Devin Session that had ended took this message.
+                    await vi.waitFor(async () => expect(await readWaiting()).toEqual([uncertain]), { timeout: 30_000 });
+                    expect(await readTurns()).toEqual([startAnswer.turn]);
+                }
+                devinState = { status: 'running', status_detail: 'working' };
+                await send('third prompt');
+                await vi.waitFor(async () => expect((await readTurns()).at(-1)).toBe('in_progress'), { timeout: 30_000 });
+                expect(texts()).toEqual(['first prompt', 'second prompt', 'third prompt']);
+                return;
+            }
             const observe = async (count: number) => {
                 await vi.waitFor(async () => {
                     const turns = await db.sessionTurn.findMany({ where: { sessionId }, select: { status: true } });
@@ -526,6 +610,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).resolves.toEqual({ active: false });
         } finally {
             devinCredentialBoundary.refusal = undefined;
+            devinCredentialBoundary.sendThrows = false;
             try { await stop?.(); } finally {
                 vi.unstubAllGlobals();
                 vi.unstubAllEnvs();

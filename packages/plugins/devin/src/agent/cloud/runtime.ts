@@ -25,6 +25,8 @@ type ActiveTurn = {
     submittedAt: number;
     /** Devin has said something since this prompt, so its wait for the person ends the turn. */
     replied: boolean;
+    /** The finished state Devin gave with this prompt's receipt. It may still be the previous turn's. */
+    endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
     echo: { kind: 'pending'; text: string; submittedAt: number; acceptedAt: number }
         | { kind: 'matched'; eventId: string }
         | null;
@@ -68,6 +70,13 @@ function readSessionState(session: RestSession) {
     if (session.status === 'error') return { kind: 'terminal', outcome: 'failed' } as const;
     if (session.status === 'exit' || session.statusDetail === 'finished') return { kind: 'terminal', outcome: 'complete' } as const;
     return { kind: 'pending' } as const;
+}
+
+function describeTurnEnd(turnId: string, outcome: 'failed' | 'complete') {
+    return outcome === 'failed' ? {
+        kind: 'turn-failed', turnId,
+        diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
+    } as const : { kind: 'turn-complete', turnId } as const;
 }
 
 export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
@@ -127,6 +136,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     try {
                         const client = await clientForEffect(signal);
                         const submittedAt = Math.floor(Date.now() / 1000);
+                        const followsUp = providerSessionId !== null;
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
                             : await client.start({ text: input.input.text, repo: environment.repo }, signal);
@@ -135,14 +145,25 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             providerSessionId = session.sessionId;
                             emit({ kind: 'provider-session-id', providerSessionId });
                         }
+                        const state = readSessionState(session);
+                        // The POST has no individual vendor message receipt. A Session that had
+                        // already failed or exited doesn't tell whether it took this message.
+                        if (followsUp && (session.status === 'error' || session.status === 'exit')) {
+                            activeTurn = null;
+                            publishAgentSessionInputCustody(input, { kind: 'unknown',
+                                diagnostic: issue('custody_unknown', 'Check Devin before sending this message again.') }, emit);
+                            return { status: 'admitted' };
+                        }
                         publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
-                        // The POST has no individual vendor message receipt. Only
-                        // a nonterminal response gives a later terminal read a transition to observe.
-                        activeTurn = readSessionState(session).kind === 'terminal' ? null : {
-                            id: input.delivery.turnId, submittedAt, replied: false,
+                        const id = input.delivery.turnId;
+                        activeTurn = {
+                            id, submittedAt, replied: false,
+                            endedBefore: followsUp && state.kind === 'terminal' ? session : null,
                             echo: { kind: 'pending', text: input.input.text, submittedAt, acceptedAt },
                         };
-                        if (activeTurn) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurn.id });
+                        emit({ kind: 'turn-start', startedBy: 'host', turnId: id });
+                        // A new Session has only this prompt, so its end is this turn's end.
+                        if (!followsUp && state.kind === 'terminal') emit(describeTurnEnd(id, state.outcome));
                     } catch (error) {
                         if (isPluginError(error) && (error.data.effectAttempted === false
                             || error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
@@ -186,6 +207,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         const observed = readSessionState(session);
                         const state = observed.kind === 'waiting' && observedTurn?.replied
                             ? { kind: 'terminal', outcome: 'complete' } as const : observed;
+                        if (observedTurn?.endedBefore && (observedTurn.replied || session.status !== observedTurn.endedBefore.status
+                            || session.statusDetail !== observedTurn.endedBefore.statusDetail)) observedTurn.endedBefore = null;
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         if (observedTurn && observedTurn === activeTurn) correlatePromptEcho(observedTurn, history);
@@ -206,11 +229,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs,
                         }];
-                        const terminalTurn = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn ? {
-                            ...turn.stamp(state.outcome === 'failed' ? {
-                                kind: 'turn-failed', turnId: observedTurn.id,
-                                diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
-                            } : { kind: 'turn-complete', turnId: observedTurn.id }),
+                        const terminalTurn = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn && !observedTurn.endedBefore ? {
+                            ...turn.stamp(describeTurnEnd(observedTurn.id, state.outcome)),
                             emittedAtMs,
                         } : null;
                         return {
