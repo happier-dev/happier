@@ -202,9 +202,9 @@ type Computer = Readonly<{
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
 }>;
 
-async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings) {
+async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded') {
   const started = await ask('execution.run.start', { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
-    modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+    modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass,
     ioMode: 'request_response', ...(connectedServices ? { connectedServices } : {}) });
   const parsed = ExecutionRunStartResponseSchema.safeParse(started);
   if (!parsed.success) throw new Error(`The Run did not start: ${JSON.stringify(started)}`);
@@ -224,9 +224,9 @@ const prompted = (ask: Ask, engine: SimulatedEngine, runId: string, times: numbe
 const turnResult = (run: Awaited<ReturnType<typeof readRun>>['run']) => run.inputTurns?.last?.result;
 
 /** Starts a Run on the person's pool and lets the first login reach its limit; resolves once the work goes on. */
-async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, accountId: string, ask = computer.as(accountId)) {
+async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, accountId: string, ask = computer.as(accountId), runClass?: 'bounded' | 'long_lived') {
   const { vendor } = engine;
-  const runId = await startRun(ask, engine, claudeModelPoolBindings);
+  const runId = await startRun(ask, engine, claudeModelPoolBindings, runClass);
   await prompted(ask, engine, runId, 1);
   await vendor.say('Half the build is repaired');
   await vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
@@ -277,6 +277,16 @@ it('schedules a plain 429 retry for the same login without consuming the backup 
       { timeout: 5_000 });
     expect(computer.daemon.readChanges(OWNER)).toEqual([]);
   })), 60_000);
+
+/** The work stands still until the same login may be asked again. */
+async function startAndWaitForRetry(computer: Computer, engine: SimulatedEngine, runClass: 'bounded' | 'long_lived') {
+  const ask = computer.as(OWNER);
+  const runId = await startRun(ask, engine, claudeModelPoolBindings, runClass);
+  await prompted(ask, engine, runId, 1);
+  await replayPlainRateLimit(engine);
+  await vi.waitFor(() => expect(computer.daemon.readRetry(OWNER, runId)).toMatchObject({ profileId: 'primary' }), { timeout: 5_000 });
+  return { ask, runId };
+}
 
 /** Lets Claude finish; the Run then has this one answer, wherever the person looks. */
 async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answer: string) {
@@ -440,4 +450,55 @@ it('ends for good when the person presses Stop after the login changed', () =>
     expect(vendor.prompts).toHaveLength(2);
     expect(computer.logins).toHaveLength(2);
     expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+  })), 60_000);
+
+const recoveries = [
+  ['while it waits to try again', startAndWaitForRetry],
+  ['after the login changed', (computer: Computer, engine: SimulatedEngine, runClass: 'bounded' | 'long_lived') =>
+    startAndHitLimit(computer, engine, OWNER, undefined, runClass)],
+] as const;
+const shapes = [['one task', 'bounded'], ['a kept Run', 'long_lived']] as const;
+const cases = recoveries.flatMap(([when, reach]) => shapes.map(([shape, runClass]) => ({ when, reach, shape, runClass })));
+
+it.each(cases)('stops only the current message $when ($shape)', ({ reach, runClass }) =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { vendor } = engine;
+    const { ask, runId } = await reach(computer, engine, runClass);
+    const asked = vendor.prompts.length;
+    const { inputTurns } = (await readRun(ask, runId)).run;
+    expect(await ask('execution.run.cancelTurn.v1', { runId, occurrenceId: inputTurns!.occurrenceId, turnId: inputTurns!.current!.turnId }))
+      .toMatchObject({ ok: true });
+    if (runClass === 'bounded') {
+      // The task had only this message, so it ends here, and never as done.
+      expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: expect.not.stringMatching(/succeeded|running/) });
+      expect(turnResult((await readRun(ask, runId)).run)).toBeUndefined();
+      expect(vendor.prompts).toHaveLength(asked);
+      return;
+    }
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({ status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'cancelled' } } }), { timeout: 5_000 });
+    expect(turnResult((await readRun(ask, runId)).run)).toBeUndefined();
+    expect(await ask('execution.run.send', { runId, message: 'Also run the tests', delivery: 'prompt', localInputId: 'next' })).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, asked + 1);
+    expect(vendor.prompts.at(-1)).toMatchObject({ text: 'Also run the tests', conversation: vendor.prompts[0]!.conversation });
+    await vendor.say('The tests pass');
+    await vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({ status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'The tests pass' } } } }), { timeout: 5_000 });
+  })), 60_000);
+
+it.each(cases)('stops the message and sends the next one $when ($shape)', ({ reach, runClass }) =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { vendor } = engine;
+    const { ask, runId } = await reach(computer, engine, runClass);
+    const asked = vendor.prompts.length;
+    expect(await sendWhileBusy(ask, runId, 'interrupt')).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, asked + 1);
+    expect(vendor.prompts.at(-1)).toMatchObject({ text: expect.stringMatching(/Also run the tests$/), conversation: vendor.prompts[0]!.conversation });
+    if (runClass === 'bounded') return await finishWith(ask, engine, runId, 'The tests pass');
+    await vendor.say('The tests pass');
+    await vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({ status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'The tests pass' } } } }), { timeout: 5_000 });
+    expect(vendor.prompts).toHaveLength(asked + 1);
   })), 60_000);

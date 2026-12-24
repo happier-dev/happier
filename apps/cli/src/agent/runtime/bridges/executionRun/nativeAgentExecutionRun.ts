@@ -1236,6 +1236,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let rejectedStart: ExecutionRunRejectedStartError | null = null;
     let checkpointId: string | null = null;
     let recovery: AbortController | null = null;
+    /** Settles once a recovery that was stopped no longer touches the conversation. */
+    let recoverySettled: Promise<void> = Promise.resolve();
+    /** The message a continuation goes on with. The Run's turn keeps naming it, not the continuation. */
+    let continuedInputId: string | null = null;
     let admittedInputMeta: (NonNullable<Parameters<AgentExecutionRunRuntime['send']>[1]> & Readonly<{
         effectiveCallerPermissionMode?: string;
         actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -1390,12 +1394,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         attempt: AbortController,
     ): Promise<void> {
         const recoverySignal = AbortSignal.any([signal, attempt.signal]);
+        const interruptedOriginId = admittedInputMeta?.localInputId ?? params.options.start?.localInputId ?? `${runId}-initial-input`;
         try {
             const continued = await continueNativeRuntimeAfterFailure({
                 input: {
                     diagnostic: failure.diagnostic!,
                     providerSessionId: nativeIdentity,
-                    interruptedOriginId: admittedInputMeta?.localInputId ?? params.options.start?.localInputId ?? `${runId}-initial-input`,
+                    interruptedOriginId,
                     signal: recoverySignal,
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
@@ -1403,6 +1408,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 resumeNative: environment => resumeNative(nativeIdentity, environment),
                 async sendContinuation(input) {
                     recovery = null;
+                    continuedInputId ??= interruptedOriginId;
                     admittedInputMeta = {
                         ...admittedInputMeta,
                         localInputId: `runtime-continuation:${randomUUID()}`,
@@ -1428,6 +1434,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 : failure.diagnostic;
             settleEvent({ ...failure, ...(diagnostic ? { diagnostic } : {}) });
         }
+    }
+
+    /** Stop while nothing runs and the work waits to go on: this input ends as stopped, as if its turn had been running. */
+    function cancelRecovery(attempt: AbortController): void {
+        recovery = null;
+        attempt.abort(new Error('Execution Run recovery cancelled'));
+        settleEvent({ kind: 'run-cancelled', runId, sequence: ++lastSequence, emittedAtMs: Date.now() });
     }
 
     function handleEvent(event: AgentExecutionRunEvent, allowRecovery = true): void {
@@ -1491,7 +1504,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && !recovery) {
             const attempt = new AbortController();
             recovery = attempt;
-            void recoverNativeFailure(normalizedEvent, checkpointId, attempt);
+            recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt);
             return;
         }
         settleEvent(normalizedEvent);
@@ -2014,6 +2027,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 resetTurnCompletion();
                 await resumeNative(nativeIdentity, environment);
             }
+            if (!recovery) {
+                await recoverySettled;
+                // The stopped recovery had closed the conversation already. The next message goes on in it.
+                if (!nativeRuntimePromise && openRequest && checkpointId) await resumeNative(checkpointId, openRequest.launchEnvironment);
+                assertUsable();
+            }
+            continuedInputId = null;
             const localId = meta?.localId ?? params.options.start?.localInputId ?? `${runId}-input`;
             // Only deferred creation may use the Start payload. An opened
             // conversation, including a resume, consumes this input's payload.
@@ -2109,23 +2129,27 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             };
         },
         get cancelActiveTurn() {
+            const attempt = recovery;
+            if (attempt && usesSharedConversation) return async (runtimeId: string) => {
+                assertUsable();
+                if (runtimeId !== runId || recovery !== attempt) return false;
+                cancelRecovery(attempt);
+                return true;
+            };
             const opened = nativeRuntime;
             if (opened?.kind !== 'conversation' || !opened.runtime.cancel) return undefined;
             return async (runtimeId: string, inputIds: readonly string[]) => {
                 assertUsable();
                 if (runtimeId !== runId || nativeRuntime !== opened) return false;
-                return await cancelNative(opened, inputIds);
+                const continuation = inputIds.length === 1 && inputIds[0] === continuedInputId ? admittedInputMeta?.localInputId : undefined;
+                return await cancelNative(opened, continuation ? [continuation] : inputIds);
             };
         },
         async cancel(runtimeId) {
             assertUsable();
             if (!provisionPromise || runtimeId !== runId) return;
             if (recovery) {
-                recovery.abort(new Error('Execution Run recovery cancelled'));
-                recovery = null;
-                terminal = true;
-                emit({ type: 'status', status: 'stopped' });
-                resolveTerminal();
+                cancelRecovery(recovery);
                 return;
             }
             const opened = nativeRuntime ?? (nativeRuntimePromise ? await nativeRuntimePromise : null);
