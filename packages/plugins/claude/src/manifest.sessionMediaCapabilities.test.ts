@@ -30,7 +30,7 @@ describe('Claude plugin AgentRuntime capabilities', () => {
     const agent = PLUGIN_MANIFEST.contributes?.agents?.find((entry) => entry.id === 'claude');
 
     expect(agent?.capabilities?.sessions).toMatchObject({
-      open: ['create', 'resume'],
+      open: ['create', 'resume', 'fork'],
       delivery: ['newTurn', 'steer', 'followUp'],
       cancel: true,
       configuration: true,

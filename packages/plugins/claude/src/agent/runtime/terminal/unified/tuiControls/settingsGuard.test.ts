@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, writeFile, symlink, rm, stat, lstat, utimes, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   createClaudeSettingsGuard,
@@ -68,7 +68,9 @@ describe('resolveClaudeConfigRootFromEnv', () => {
     expect(resolveClaudeConfigRootFromEnv({ HOME: '/home/u' })).toBe(join('/home/u', '.claude'));
   });
 
-  it('resolves USERPROFILE when HOME is absent (Windows launch envs)', () => {
+  it('resolves USERPROFILE on Windows', () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    onTestFinished(() => platform.mockRestore());
     expect(resolveClaudeConfigRootFromEnv({ USERPROFILE: '/Users/win' })).toBe(join('/Users/win', '.claude'));
   });
 });

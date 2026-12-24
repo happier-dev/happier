@@ -87,7 +87,7 @@ async function createTranscript(params: Readonly<{
 
 describe('Claude native External Sessions contribution', () => {
 
-    it('reports explicit Account policy as read-only, and writes local changes only without one', async () => {
+    it('keeps an explicit Account policy as the shortest period a local change may set', async () => {
         const configDir = await mkdtemp(join(tmpdir(), 'claude-account-policy-'));
         roots.push(configDir);
         const settings = join(configDir, 'settings.json');
@@ -100,9 +100,10 @@ describe('Claude native External Sessions contribution', () => {
             readAccountSettings: async () => ({ [CLAUDE_SESSION_RETENTION_SETTING_ID]: { mode: 'days', days: 90 } }),
         };
         await expect(retention.read(request)).resolves.toMatchObject({ ok: true, value: {
-            currentDays: 90, writable: false, blockedReason: 'managed',
+            currentDays: 90, minDays: 90, writable: true,
         } });
-        await expect(retention.write({ ...request, days: 'never' })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
+        await expect(retention.write({ ...request, days: 30, expectedCurrentDays: 90 }))
+            .resolves.toMatchObject({ ok: false, code: 'invalid_request' });
         expect(await readFile(settings, 'utf8')).toBe(contents);
 
         const unset = { ...request, readAccountSettings: async () => ({}) };

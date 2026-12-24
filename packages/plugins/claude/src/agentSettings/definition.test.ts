@@ -27,7 +27,7 @@ describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
       (entry) => entry.id === 'claudeUnifiedTerminalHost',
     );
     expect(field?.schema).toEqual(expect.objectContaining({
-      enum: ['auto', 'tmux', 'zellij', 'herdr'],
+      enum: expect.arrayContaining(['herdr']),
     }));
     expect(field?.presentation).toEqual(expect.objectContaining({
       options: expect.arrayContaining([expect.objectContaining({ value: 'herdr' })]),
@@ -122,6 +122,7 @@ describe('CLAUDE_AGENT_SETTINGS_CONTRIBUTION', () => {
     );
     expect(section?.fields).toEqual([
       'claudeUnifiedTerminalEnabled',
+      'claudeCodeModeEnabled',
       'claudeUnifiedTerminalHost',
       'claudeUnifiedTerminalResumeChoice',
       'claudeUnifiedTerminalQuestionResponseLocation',

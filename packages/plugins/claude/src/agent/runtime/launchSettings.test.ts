@@ -163,7 +163,6 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     });
     expect(result.launchEnv).toEqual({
       KEEP: 'yes',
-      CLAUDE_CODE_ENTRYPOINT: 'happier',
       CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: minContextTokens === undefined ? 'existing' : String(minContextTokens),
     });
   });
@@ -205,7 +204,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       });
     },
   );
-  it.each([false, true])('defaults terminal and SDK launches to Happier attribution unless disabled (%s)', async (includeAdvancedOptions) => {
+  it.each([false, true])('gives terminal and SDK launches Happier attribution only when it is turned on (%s)', async (includeAdvancedOptions) => {
     for (const value of [undefined, false, 'false', true]) {
       const launchEnv = { EXISTING_ENV: 'kept' };
       const result = await resolveClaudeNativeLaunchSettings({
@@ -216,8 +215,8 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         launchEnv,
         includeAdvancedOptions,
       });
-      expect(result.launchEnv).toEqual(value === false
-        ? launchEnv : { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' });
+      expect(result.launchEnv).toEqual(value === true
+        ? { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' } : launchEnv);
       expect(launchEnv).toEqual({ EXISTING_ENV: 'kept' });
     }
   });
@@ -437,7 +436,6 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     })).resolves.toEqual({
       launchEnv: {
         EXISTING_ENV: 'kept',
-        CLAUDE_CODE_ENTRYPOINT: 'happier',
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       },
       advancedOptions: {
@@ -481,7 +479,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       launchEnv,
       includeAdvancedOptions: false,
     })).resolves.toEqual({
-      launchEnv: { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' },
+      launchEnv,
       advancedOptions: {},
       settingSources: ['user', 'project', 'local'],
     });

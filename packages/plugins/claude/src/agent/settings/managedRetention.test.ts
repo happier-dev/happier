@@ -13,11 +13,11 @@ describe('Claude local administrative retention declarations', () => {
       await mkdir(dropIns);
       await writeFile(join(root, 'managed-settings.json'), JSON.stringify({ model: 'sonnet' }));
       await writeFile(join(dropIns, '.hidden.json'), JSON.stringify({ cleanupPeriodDays: 1 }));
-      expect(await readClaudeManagedRetention(root)).toBe('absent');
+      expect(await readClaudeManagedRetention(root)).toEqual({ status: 'absent' });
       await writeFile(join(dropIns, '10-retention.json'), JSON.stringify({ cleanupPeriodDays: 7 }));
-      expect(await readClaudeManagedRetention(root)).toBe('present');
+      expect(await readClaudeManagedRetention(root)).toEqual({ status: 'present', rawDays: 7 });
       await writeFile(join(dropIns, '20-invalid.json'), '{invalid');
-      expect(await readClaudeManagedRetention(root)).toBe('unreadable');
+      expect(await readClaudeManagedRetention(root)).toEqual({ status: 'unreadable' });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
