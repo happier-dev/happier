@@ -53,7 +53,8 @@ export function openDesignStudio(
 export const designStudioWorkPath = (artifactId: string) =>
   `work/${encodeURIComponent(artifactId)}`;
 export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
-  `repo-work/${[workspaceId, machineId, path].map(encodeURIComponent).join('/')}`;
+  // The file path stays plain segments: the host decodes a location, so an escaped slash would not survive a reload.
+  `repo-work/${encodeURIComponent(workspaceId)}/${encodeURIComponent(machineId)}/${path}`;
 export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
   const path = `system/${encodeURIComponent(artifactId)}`;
   return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
@@ -73,12 +74,12 @@ export function readDesignStudioRoute(
   subPath: string | undefined,
 ): DesignStudioRoute | null {
   const [head, value, ...rest] = (subPath ?? '').split('/');
-  if (head === 'repo-work' && value && rest.length === 2) {
+  if (head === 'repo-work' && value && rest.length >= 2) {
     try {
       return readDesignStudioWorkspaceFile({
         workspaceId: decodeURIComponent(value),
         machineId: decodeURIComponent(rest[0]!),
-        path: decodeURIComponent(rest[1]!),
+        path: rest.slice(1).join('/'),
       });
     } catch {
       return null;

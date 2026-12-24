@@ -835,7 +835,8 @@ it('shows the typed import refusal and retries with the retained file', async ()
 });
 
 const REPO = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
-const REPO_PATH = `repo-work/ws/desktop/${encodeURIComponent(REPO.path)}`;
+// The host keeps a page location as plain segments: an escaped slash does not survive a reload.
+const REPO_PATH = `repo-work/ws/desktop/${REPO.path}`;
 const FRAME = 'pricing-page';
 const FILE = 'frames/pricing.html';
 const repoBasis = (hash: string) => ({ manifestHash: 'a'.repeat(64), files: { [FILE]: hash.repeat(64) } });
@@ -1692,7 +1693,7 @@ it('keeps the unavailable Work ref until an explicit checkout choice and reopens
   expect(choose).toHaveBeenLastCalledWith({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
     projectQuery: { kind: 'saved' } }, { signal: expect.any(AbortSignal) });
   expect(studio.replacePageLocation).toHaveBeenLastCalledWith(
-    `repo-work/${encodeURIComponent(next.workspaceId)}/${encodeURIComponent(next.machineId)}/${encodeURIComponent(next.path)}`,
+    `repo-work/${encodeURIComponent(next.workspaceId)}/${encodeURIComponent(next.machineId)}/${next.path}`,
     { signal: expect.any(AbortSignal), backLocation: REPO_PATH },
   );
   expect(repoHeadline(studio.root).textContent).toBe('Chosen checkout Work');
