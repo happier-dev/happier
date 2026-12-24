@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -8,10 +8,15 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-installSettingsViewCommonModuleMocks({ storage: 'real' });
+const routerPush = vi.fn();
+installSettingsViewCommonModuleMocks({ storage: 'real', router: async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push: routerPush } }).module;
+} });
 
 const { SavedSecretVaultFields, useSavedSecretVaultChoice } =
   await import('./SavedSecretVaultFields');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { MachineAdministrationTargetSelector } =
   await import('@/components/settings/machines/MachineAdministrationTargetSelector');
 
@@ -67,5 +72,21 @@ describe('SavedSecretVaultFields', () => {
     screen.changeTextByTestId('vault-account', 'my-team.1password.com');
     await flushHookEffects();
     expect(screen.findByTestId('vault-show')?.props.disabled).toBe(false);
+  });
+
+  it('leads a refused sign-in to the plugin settings that hold it', async () => {
+    function Refused() {
+      const choice = useSavedSecretVaultChoice({ scope: null, source: source(['machine-a']) });
+      return <SavedSecretVaultFields provider="1Password" testID="vault"
+        choice={{ ...choice, state: { status: 'unavailable', fields: [], repair: 'configure' } }} />;
+    }
+    const screen = await renderScreen(<Refused />);
+    const card = screen.root.findByType(SurfaceStateCard);
+    expect(card.props.action.label).toBe('settingsPlugins.genericSettingsTitle');
+    expect(card.props.secondaryAction.label).toBe('common.retry');
+    card.props.action.onPress();
+    expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({
+      params: expect.objectContaining({ pluginId: 'happier.secret-source.onepassword' }),
+    }));
   });
 });

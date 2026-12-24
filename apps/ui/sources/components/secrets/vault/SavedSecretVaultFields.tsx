@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveHappierChoiceControl } from '@happier-dev/plugin-ui/presentation';
@@ -15,6 +16,7 @@ import {
 } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -23,6 +25,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import {
@@ -159,6 +162,8 @@ export function useSavedSecretVaultChoice(
     /** Present when the source is installed on several Machines: the person picks the one to read. */
     machineChoice,
     needsMachine,
+    /** The plugin whose settings hold this source's sign-in. */
+    pluginId: contribution?.pluginId,
   };
 }
 
@@ -230,6 +235,17 @@ export function SavedSecretVaultFields(
 ) {
   const { choice, provider } = props;
   const state = choice.state;
+  const router = useRouter();
+  const { pluginId } = choice;
+  const retry = { label: t('common.retry'), onPress: choice.reload };
+  const openSettings = state.repair === 'configure' && pluginId ? {
+    label: t('settingsPlugins.genericSettingsTitle'),
+    onPress: () => {
+      // These fields also stand in sheets, which would cover the page.
+      Modal.hideAll();
+      router.push(buildPluginDetailRoute('settings', pluginId));
+    },
+  } : null;
   const diagnosticDetail = state.actionFailure
     ? presentActionExecutionFailure(state.actionFailure).technicalDetails.map(detail => `${detail.label}: ${detail.value}`).join('\n')
     : undefined;
@@ -296,7 +312,8 @@ export function SavedSecretVaultFields(
           title={savedSecretVaultRepairCopy(provider, state.repair)}
           diagnosticCode={state.code ?? null}
           diagnosticDetail={diagnosticDetail}
-          action={{ label: t('common.retry'), onPress: choice.reload }}
+          action={openSettings ?? retry}
+          secondaryAction={openSettings ? retry : undefined}
         />
       ) : state.status === 'empty' ? (
         <SurfaceStateCard
