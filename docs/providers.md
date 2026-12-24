@@ -2051,7 +2051,7 @@ Connected Account source and its currentness proof. Selecting a different model
 requires a fresh launch admission rather than falling back to native credentials.
 A Session or message model named by id alone keeps a chosen `connected_account`
 source, so that admission checks the id against the same account's catalog.
-Naming `providerConnectionId: null` or choosing `default` still leaves the
+Naming `providerConnectionId: null`, a saved connection or `default` leaves the
 account. A prompt never reopens in place to do so; it settles `restart_required`.
 
 Other native purposes consume producer-exported service identities and service
