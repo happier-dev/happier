@@ -96,6 +96,7 @@ import {
 } from '../presentation/collection/collectionTable.js';
 import { HappierDisclosure } from '../presentation/collection/Disclosure.js';
 import { useMountedRowTraversal } from '../presentation/collection/mountedRowTraversal.js';
+import { useHappierPrecisePointer } from '../presentation/interaction/precisePointer.js';
 import { TableHeaderTraversalContext, useTableHeaderStop } from '../presentation/collection/tableHeaderTraversal.js';
 import { CollectionFoldedSearchContext, CollectionToolbarSearchContext, useHappierSearchDisclosure } from '../presentation/collection/searchDisclosure.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from '../presentation/collection/useResizableListDetailGeometry.js';
@@ -2384,7 +2385,11 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // A table that holds its rows' ⋯ at rest ends every row in a cell the row item lays out (its control, if any, then the
   // ⋯ when its menu has anything, the selection's Select included). That cell reports and holds the table's slot
   // (`restingEndCell`), so this one neither measures nor pads itself, and no row guesses whether its item draws a ⋯.
-  const restingActions = geometry === 'table' && rowActionsAtRest;
+  // A page list with columns ends its rows in that cell too wherever its ⋯ stands in the row (a finger has no hover to
+  // reveal it): without it the values stood left of their titles by the ⋯'s width.
+  const precisePointer = useHappierPrecisePointer();
+  const restingActions = geometry === 'table' ? rowActionsAtRest
+    : stage.pageSections && !catalog && stage.listColumns.length > 0 && (rowActionsAtRest || !precisePointer);
   // A page list's rows keep that slot too, so a row's ⋯ never pushes its figure off the edge the others' share (R4-15,
   // Processes at 390: "9 MiB" stood 41 px left of the Happier row's memory).
   const slotted = (geometry === 'table' || (geometry === 'list' && stage.pageSections && !catalog)) && !restingActions;
@@ -2459,7 +2464,8 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         restingTextInsetPx={stage.restingTextInsetPx}
         restingStyles={stage.restingStyles}
         pageSection={stage.pageSections}
-        ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell && tableSlot === null}
+        ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell && tableSlot === null
+          && !(restingActions && stage.tableAccessorySlotPx > 0)}
         travelling={travel !== null}
         beneath={beneath}
         listColumns={stage.listColumns}
@@ -2536,12 +2542,15 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
       : geometry === 'table' ? {
         ...(props.beforeBand ? TABLE_ROW_BEFORE_BAND : TABLE_ROW),
         ruleStartPx: stage.tableRuleStartPx,
-        ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null),
       }
       : props.beforeBand ? RULED_ROW_BEFORE_BAND
       : geometry === 'list' && stage.dividedKeys === null ? SIDE_LIST_ROW : RULED_ROW;
-    return ruleStartPx === undefined || ruleEndPx === undefined ? facts
-      : { ...facts, listRule: { startPx: ruleStartPx, endPx: ruleEndPx } };
+    if (!restingActions && (ruleStartPx === undefined || ruleEndPx === undefined)) return facts;
+    return {
+      ...facts,
+      ...(restingActions ? { restingEndCell: { slotPx: stage.tableAccessorySlotPx, report: stage.reportAccessoryWidth } } : null),
+      ...(ruleStartPx === undefined || ruleEndPx === undefined ? null : { listRule: { startPx: ruleStartPx, endPx: ruleEndPx } }),
+    };
   }, [
     ruleEndPx, ruleStartPx,
     catalog, geometry, props.beforeBand, restingActions,

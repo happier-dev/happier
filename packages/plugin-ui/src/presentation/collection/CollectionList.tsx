@@ -557,7 +557,8 @@ export type HappierCollectionTableRowFacts = Readonly<{
   table?: boolean;
   /**
    * A table row that holds its `⋯` at rest (`CollectionProps.rowActionsAtRest`): the row reports its end cell's laid-out
-   * width and holds the table's widest one, so the header keeps that slot and every title stays over its figures.
+   * width and holds the table's widest one, so the header keeps that slot and every title stays over its figures. A page list
+   * with columns gives it too while its `⋯` stands in the row (always under a finger).
    */
   restingEndCell?: Readonly<{ slotPx: number; report: (width: number) => void }>;
 }>;

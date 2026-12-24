@@ -768,7 +768,7 @@ export function HappierListItem({
   // Every row of that table ends in this one cell, whatever it holds: its control, the ⋯ when its menu has anything (its
   // own actions, or only the selection's Select), or nothing. Only this row knows what its menu holds, so the cell is
   // decided here; a row's own guess put an empty slot before a Select-only ⋯ and stood its figures 36 px left (P2-5).
-  const restingEndCell = rowActionsAtRest ? collectionItem?.restingEndCell : undefined;
+  const restingEndCell = collectionItem?.restingEndCell;
   const holdsEndCell = restingEndCell !== undefined && (endCellContent != null || restingEndCell.slotPx > 0);
   const accessory = restingEndCell === undefined || !holdsEndCell ? endCellContent : (
     <View style={{ minWidth: restingEndCell.slotPx, alignItems: 'flex-end' }}

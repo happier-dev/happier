@@ -292,3 +292,72 @@ it("lines every row's cells up under the header and keeps them still while a nam
     vi.unstubAllGlobals();
   }
 });
+
+const LIST_ANATOMY: CollectionAnatomy<Entry> = {
+  ...anatomy,
+  fields: FIELDS.map((field) => ({ ...field, listColumn: true })),
+};
+
+function PresetsShapedList({ items }: Readonly<{ items: readonly Entry[] }>) {
+  const model = useHappierCollection<Entry>({
+    items,
+    keyOf: (item) => item.key,
+    openKey: null,
+    onOpenChange: () => {},
+  });
+  return (
+    <ItemGroup header="none">
+      <CoreCollectionScope>
+        <Collection<Entry>
+          testID="list"
+          model={model}
+          anatomy={LIST_ANATOMY}
+          useRowActions={useRowActions}
+          accessibilityLabel="Presets"
+          presentation="list"
+          detail="none"
+          scroll="page"
+          minListWidth={0}
+          minDetailWidth={0}
+          preferredListRatio={1}
+        />
+      </CoreCollectionScope>
+    </ItemGroup>
+  );
+}
+
+it.each(['mouse', 'finger'] as const)(
+  "keeps a page list's column titles over its values with a %s, whether or not a row has actions",
+  async (pointer) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches:
+        pointer === 'mouse'
+          ? query === '(pointer: fine)' || query === '(hover: hover)'
+          : query === '(pointer: coarse)' || query === '(hover: none)',
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    try {
+      await act(async () =>
+        root.render(
+          <View style={{ width: 960, height: 800 }}>
+            <PresetsShapedList items={[LONG, SHORT]} />
+          </View>,
+        ),
+      );
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 1100, height: 900 },
+        texts: ['Kind', 'Changed', 'Size'],
+        settle: (replay) => act(replay),
+      });
+      expectSharedColumns(layout, ['long', 'short']);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);
