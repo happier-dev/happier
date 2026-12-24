@@ -518,11 +518,33 @@ export const bundledContentPl = {
         ollama: {
             description: "Łączy z lokalnymi modelami Ollama i z Ollama Cloud.",
         },
+        infisical: {
+            description: "Łączy pola zapisanych sekretów, używa ich, zapisuje nowe i testuje połączenie z Infisical, w chmurze lub na Twoim serwerze.",
+            text: {
+                serverAddress: "Adres serwera",
+                serverAddressDescription: "Na przykład https://app.infisical.com lub Twój serwer. Podaj ten sam adres jako konto, gdy łączysz sekret.",
+                clientId: "ID klienta",
+                clientIdDescription: "Z tożsamości maszyny, która używa Universal Auth i należy do wybranych projektów.",
+                clientSecret: "Sekret klienta",
+                clientSecretDescription: "Sekret klienta tej tożsamości, przechowywany jako zapisany sekret w Happier. Jest wysyłany tylko do serwera powyżej.",
+            },
+        },
         onepassword: {
             description: "Łączy pola zapisanych sekretów z 1Password, używa ich i testuje sejfy przez CLI 1Password na tej maszynie.",
             text: {
                 serviceAccountToken: "Token konta usługi",
                 linkAnInlineSavedSecretForUnattended: "Połącz wbudowany Zapisany sekret, aby 1Password działał bez nadzoru na tej Maszynie.",
+            },
+        },
+        vault: {
+            description: "Łączy pola zapisanych sekretów, używa ich, zapisuje nowe i testuje połączenie z Twoim serwerem HashiCorp Vault.",
+            text: {
+                serverAddress: "Adres serwera",
+                serverAddressDescription: "Na przykład https://vault.example.com:8200. Podaj ten sam adres jako konto, gdy łączysz sekret.",
+                token: "Token",
+                tokenDescription: "Token Vault przechowywany jako zapisany sekret w Happier. Jest wysyłany tylko do serwera powyżej.",
+                namespace: "Przestrzeń nazw",
+                namespaceDescription: "Tylko dla HCP Vault i Vault Enterprise, na przykład admin.",
             },
         },
         openaiModels: {

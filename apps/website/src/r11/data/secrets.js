@@ -1,6 +1,6 @@
 import { FEATURE_ACTION_COUNTS } from '../generated/actions-catalog.js';
 // Round 11 · Credentials, Secrets & Connected Services.
-// Antigravity everywhere (zero Gemini CLI), 1Password is the only bundled external secret manager in 0.3,
+// Antigravity everywhere (zero Gemini CLI), 1Password, HashiCorp Vault and Infisical are the bundled external secret managers in 0.3,
 // Saved Secret sharing ("Give them the value") strictly distinct from Team Credential broker ("Let them use it"),
 // account pools are failover chains (one account at a time, switch at the limit) and never "spread load",
 // zero native desktop autofill marketing (deferred beyond 0.3), zero server-sealed/E2EE conflation,
@@ -922,7 +922,7 @@ export default {
         {
           title: 'Plugin Secrets SDK & external vaults',
           claim:
-            '1Password ships bundled; any other vault plugs in through one secret-source contract.',
+            '1Password, HashiCorp Vault and Infisical ship bundled; any other vault plugs in through one secret-source contract.',
           body: 'A third-party vault registers a secret source with a required <code>acquire</code> and optional <code>list</code> and <code>store</code>. Plugins save values through the Secrets service with revision checks (never returning bytes to the agent) and read them back with automatic redaction.',
           specs: [
             [
@@ -944,7 +944,7 @@ export default {
   },
 });`,
           },
-          cap: '1Password ships bundled; third-party vaults plug in through the public Plugin SDK.',
+          cap: '1Password, HashiCorp Vault and Infisical ship bundled; other vaults plug in through the public Plugin SDK.',
         },
       ],
     },
@@ -974,7 +974,7 @@ export default {
         ],
         [
           'Which external secret managers are bundled?',
-          '1Password ships bundled and reads values on demand with no local copy. Bitwarden, HashiCorp Vault, AWS/GCP Secrets Manager, Infisical, and Doppler are not bundled; they can be added as third-party plugins through the public Plugin SDK.',
+          '1Password, HashiCorp Vault and Infisical ship bundled. Values are read on demand with no local copy. Bitwarden, AWS/GCP Secrets Manager, and Doppler are not bundled; they can be added as third-party plugins through the public Plugin SDK.',
         ],
         [
           'Do my 1Password secrets get copied into Happier?',

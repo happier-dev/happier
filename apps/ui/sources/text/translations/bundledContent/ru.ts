@@ -518,11 +518,33 @@ export const bundledContentRu = {
         ollama: {
             description: "Подключает локальные модели Ollama и Ollama Cloud.",
         },
+        infisical: {
+            description: "Связывает поля сохранённых секретов, использует их, сохраняет новые и проверяет подключение к Infisical, облачному или на вашем сервере.",
+            text: {
+                serverAddress: "Адрес сервера",
+                serverAddressDescription: "Например, https://app.infisical.com или ваш сервер. Укажите тот же адрес как аккаунт, когда связываете секрет.",
+                clientId: "ID клиента",
+                clientIdDescription: "От машинной идентичности, которая использует Universal Auth и входит в нужные проекты.",
+                clientSecret: "Секрет клиента",
+                clientSecretDescription: "Секрет клиента этой идентичности, который хранится в Happier как сохранённый секрет. Он отправляется только на сервер выше.",
+            },
+        },
         onepassword: {
             description: "Связывает поля сохранённых секретов с 1Password, использует их и проверяет хранилища через CLI 1Password на этой машине.",
             text: {
                 serviceAccountToken: "Токен сервисного аккаунта",
                 linkAnInlineSavedSecretForUnattended: "Свяжите встроенный сохранённый секрет, чтобы 1Password работал без присмотра на этой машине.",
+            },
+        },
+        vault: {
+            description: "Связывает поля сохранённых секретов, использует их, сохраняет новые и проверяет подключение к вашему серверу HashiCorp Vault.",
+            text: {
+                serverAddress: "Адрес сервера",
+                serverAddressDescription: "Например, https://vault.example.com:8200. Укажите тот же адрес как аккаунт, когда связываете секрет.",
+                token: "Токен",
+                tokenDescription: "Токен Vault, который хранится в Happier как сохранённый секрет. Он отправляется только на сервер выше.",
+                namespace: "Пространство имён",
+                namespaceDescription: "Только для HCP Vault и Vault Enterprise, например admin.",
             },
         },
         openaiModels: {

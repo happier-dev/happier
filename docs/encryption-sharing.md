@@ -49,6 +49,15 @@ prove a live vault read; actual account unlock and token behavior remain separat
 platform validation. Published setup is under
 [Saved Secrets and profiles](../apps/docs/content/docs/agents/profiles.mdx#link-a-personal-secret-to-1password-development).
 
+The bundled `happier.secret-source.vault/vault` and
+`happier.secret-source.infisical/infisical` sources store the server address as
+the account and a path to one field as the reference. They call that server over
+HTTP from the executing Machine. Address and sign-in come from the plugin's
+Account settings, with the sign-in linked as an inline Saved Secret. A reference
+naming another address is refused before any request, so a shared reference cannot
+send the reader's sign-in elsewhere. See
+[External Saved Secret sources](plugin-platform.md#external-saved-secret-sources-03-development).
+
 Catalog rows expose optional value-free `storage` metadata: `{ kind: 'value' }`,
 `{ kind: 'passkey' }`, or `{ kind: 'external', provider: { pluginId, localId } }`.
 External provider titles come from the existing secret-source declarations. This

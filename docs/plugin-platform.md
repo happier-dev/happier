@@ -13988,6 +13988,7 @@ only vault/item/field names, identities and kinds. Its successful result is
 empty destinations for Store-in and export. Field-only plugins remain supported;
 the picker derives their destinations from fields at its existing read owner.
 The 1Password source uses `op vault list` independently of item enumeration.
+Vault and Infisical list their mounts and their project environments the same way.
 Store returns an Account and
 field reference; it never returns the written value. The SDK's public schema
 and activation ABI also serve external plugin authors.
@@ -14025,7 +14026,30 @@ an orphan vault item: the operation reports uncertainty and never replays it.
 Connected-account configuration `secretRefs` keep their identity through
 export and acquire live material at use time, including typed vault repair.
 OAuth credential records with rotating refresh tokens stay in Happier and
-are outside this conversion flow. These are unreleased
+are outside this conversion flow.
+
+`packages/plugins/vault` and `packages/plugins/infisical` are HTTP sources on the
+same contract, through `context.services.http`. The server address and sign-in
+come from the plugin's Account settings; the sign-in is an inline Saved Secret.
+A reference's `account` is the address the person typed. It can come from another
+person's shared reference, so it is only compared with the configured address and
+never decides where a request goes: a different one returns
+`source_unavailable`/`configure` before any request. Redirects are refused, so a
+server cannot forward the sign-in either. References are percent-encoded paths,
+`<mount>/<path>#<field>` for Vault and
+`<projectId>/<environment>/<folders>/<name>` for Infisical; empty and `.`/`..`
+parts are refused because URL resolution would turn them into another endpoint.
+Vault supports KV versions 1 and 2 with token sign-in. Its listing reads each
+readable secret to learn the field names, and only names leave the source. KV
+version 2 has a names-only `subkeys` endpoint, but it needs a permission of its
+own that ordinary read policies don't grant. A listing leaves out what the
+sign-in may not read; if nothing could be read, it returns `access_denied`
+instead of an empty list.
+Infisical signs in with Universal Auth once per operation and lists with
+`viewSecretValue=false`. Neither source overwrites an existing secret: a title
+already in use gets a short random suffix.
+
+These are unreleased
 0.3 source contracts; package publication and native tenant QA remain separate
 evidence.
 

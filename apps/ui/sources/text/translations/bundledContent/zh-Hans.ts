@@ -518,11 +518,33 @@ export const bundledContentZhHans = {
         ollama: {
             description: "连接本地 Ollama 和 Ollama Cloud 模型。",
         },
+        infisical: {
+            description: "关联并使用已保存密钥的字段、存储新的字段，并测试与 Infisical（云端或您自己的服务器）的连接。",
+            text: {
+                serverAddress: "服务器地址",
+                serverAddressDescription: "例如 https://app.infisical.com，或您自己的服务器。关联密钥时，请将同一地址填为账户。",
+                clientId: "客户端 ID",
+                clientIdDescription: "来自使用 Universal Auth 且属于所需项目的机器身份。",
+                clientSecret: "客户端密钥",
+                clientSecretDescription: "该身份的客户端密钥，作为已保存密钥存放在 Happier 中，只会发送到上面的服务器。",
+            },
+        },
         onepassword: {
             description: "通过这台机器上的 1Password CLI 关联并使用已保存密钥的字段，并测试保险库连接。",
             text: {
                 serviceAccountToken: "服务账户令牌",
                 linkAnInlineSavedSecretForUnattended: "关联一个内联的已保存密钥，以便在这台机器上无人值守地访问 1Password。",
+            },
+        },
+        vault: {
+            description: "关联并使用已保存密钥的字段、存储新的字段，并测试与您的 HashiCorp Vault 服务器的连接。",
+            text: {
+                serverAddress: "服务器地址",
+                serverAddressDescription: "例如 https://vault.example.com:8200。关联密钥时，请将同一地址填为账户。",
+                token: "令牌",
+                tokenDescription: "作为已保存密钥存放在 Happier 中的 Vault 令牌，只会发送到上面的服务器。",
+                namespace: "命名空间",
+                namespaceDescription: "仅用于 HCP Vault 和 Vault Enterprise，例如 admin。",
             },
         },
         openaiModels: {

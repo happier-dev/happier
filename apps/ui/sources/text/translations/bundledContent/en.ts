@@ -522,11 +522,33 @@ export const bundledContentEn = {
         ollama: {
             description: "Connect to local Ollama and Ollama Cloud models.",
         },
+        infisical: {
+            description: "Link and use Saved Secret fields, store new ones and test the connection to Infisical, hosted or on your own server.",
+            text: {
+                serverAddress: "Server address",
+                serverAddressDescription: "For example https://app.infisical.com, or your own server. Enter the same address as the account when you link a secret.",
+                clientId: "Client ID",
+                clientIdDescription: "From a machine identity that uses Universal Auth and belongs to the projects you want to use.",
+                clientSecret: "Client secret",
+                clientSecretDescription: "The identity’s client secret, kept as a Saved Secret in Happier. It is sent only to the server above.",
+            },
+        },
         onepassword: {
             description: "Link and use Saved Secret fields and test vault connections using 1Password CLI on this Machine.",
             text: {
                 serviceAccountToken: "Service account token",
                 linkAnInlineSavedSecretForUnattended: "Link an inline Saved Secret for unattended 1Password access on this Machine.",
+            },
+        },
+        vault: {
+            description: "Link and use Saved Secret fields, store new ones and test the connection to your HashiCorp Vault server.",
+            text: {
+                serverAddress: "Server address",
+                serverAddressDescription: "For example https://vault.example.com:8200. Enter the same address as the account when you link a secret.",
+                token: "Token",
+                tokenDescription: "A Vault token kept as a Saved Secret in Happier. It is sent only to the server above.",
+                namespace: "Namespace",
+                namespaceDescription: "Only for HCP Vault and Vault Enterprise, for example admin.",
             },
         },
         openaiModels: {

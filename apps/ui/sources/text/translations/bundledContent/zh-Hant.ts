@@ -518,11 +518,33 @@ export const bundledContentZhHant = {
         ollama: {
             description: "連接本機 Ollama 和 Ollama Cloud 模型。",
         },
+        infisical: {
+            description: "連結並使用已儲存祕密的欄位、儲存新的欄位，並測試與 Infisical（雲端或您自己的伺服器）的連線。",
+            text: {
+                serverAddress: "伺服器位址",
+                serverAddressDescription: "例如 https://app.infisical.com，或您自己的伺服器。連結祕密時，請將同一位址填為帳號。",
+                clientId: "用戶端 ID",
+                clientIdDescription: "來自使用 Universal Auth 且屬於所需專案的機器身分。",
+                clientSecret: "用戶端密鑰",
+                clientSecretDescription: "該身分的用戶端密鑰，以已儲存祕密的形式存放在 Happier 中，只會傳送到上方的伺服器。",
+            },
+        },
         onepassword: {
             description: "透過這台機器上的 1Password CLI 連結並使用已儲存祕密的欄位，並測試保險庫連線。",
             text: {
                 serviceAccountToken: "服務帳戶權杖",
                 linkAnInlineSavedSecretForUnattended: "連結一個內嵌的已儲存密鑰，以便在這台機器上無人值守地存取 1Password。",
+            },
+        },
+        vault: {
+            description: "連結並使用已儲存祕密的欄位、儲存新的欄位，並測試與您的 HashiCorp Vault 伺服器的連線。",
+            text: {
+                serverAddress: "伺服器位址",
+                serverAddressDescription: "例如 https://vault.example.com:8200。連結祕密時，請將同一位址填為帳號。",
+                token: "權杖",
+                tokenDescription: "以已儲存祕密的形式存放在 Happier 中的 Vault 權杖，只會傳送到上方的伺服器。",
+                namespace: "命名空間",
+                namespaceDescription: "僅用於 HCP Vault 與 Vault Enterprise，例如 admin。",
             },
         },
         openaiModels: {

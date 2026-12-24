@@ -518,11 +518,33 @@ export const bundledContentDe = {
         ollama: {
             description: "Verbindet lokale Ollama-Modelle und Modelle aus Ollama Cloud.",
         },
+        infisical: {
+            description: "Verknüpft Felder gespeicherter Secrets, nutzt sie, legt neue ab und testet die Verbindung zu Infisical, gehostet oder auf deinem eigenen Server.",
+            text: {
+                serverAddress: "Serveradresse",
+                serverAddressDescription: "Zum Beispiel https://app.infisical.com oder dein eigener Server. Gib beim Verknüpfen eines Secrets dieselbe Adresse als Konto an.",
+                clientId: "Client-ID",
+                clientIdDescription: "Von einer Maschinenidentität, die Universal Auth nutzt und zu den gewünschten Projekten gehört.",
+                clientSecret: "Client-Secret",
+                clientSecretDescription: "Das Client-Secret der Identität, als gespeichertes Secret in Happier abgelegt. Es wird nur an den Server oben gesendet.",
+            },
+        },
         onepassword: {
             description: "Verknüpft Felder gespeicherter Secrets mit 1Password, nutzt sie und testet Tresor-Verbindungen über die 1Password-CLI auf diesem Rechner.",
             text: {
                 serviceAccountToken: "Token des Dienstkontos",
                 linkAnInlineSavedSecretForUnattended: "Verknüpfe ein direkt hinterlegtes gespeichertes Secret für den unbeaufsichtigten Zugriff auf 1Password auf diesem Rechner.",
+            },
+        },
+        vault: {
+            description: "Verknüpft Felder gespeicherter Secrets, nutzt sie, legt neue ab und testet die Verbindung zu deinem HashiCorp-Vault-Server.",
+            text: {
+                serverAddress: "Serveradresse",
+                serverAddressDescription: "Zum Beispiel https://vault.example.com:8200. Gib beim Verknüpfen eines Secrets dieselbe Adresse als Konto an.",
+                token: "Token",
+                tokenDescription: "Ein Vault-Token, als gespeichertes Secret in Happier abgelegt. Es wird nur an den Server oben gesendet.",
+                namespace: "Namensraum",
+                namespaceDescription: "Nur für HCP Vault und Vault Enterprise, zum Beispiel admin.",
             },
         },
         openaiModels: {

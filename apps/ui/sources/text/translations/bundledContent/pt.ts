@@ -518,11 +518,33 @@ export const bundledContentPt = {
         ollama: {
             description: "Liga a modelos Ollama locais e ao Ollama Cloud.",
         },
+        infisical: {
+            description: "Associa campos de segredos guardados, usa-os, guarda novos e testa a ligação ao Infisical, alojado ou no seu próprio servidor.",
+            text: {
+                serverAddress: "Endereço do servidor",
+                serverAddressDescription: "Por exemplo, https://app.infisical.com ou o seu próprio servidor. Indique o mesmo endereço como conta ao associar um segredo.",
+                clientId: "ID do cliente",
+                clientIdDescription: "De uma identidade de máquina que usa Universal Auth e pertence aos projetos que quer usar.",
+                clientSecret: "Segredo do cliente",
+                clientSecretDescription: "O segredo do cliente da identidade, guardado como segredo no Happier. Só é enviado para o servidor acima.",
+            },
+        },
         onepassword: {
             description: "Associa campos de segredos guardados ao 1Password, usa-os e testa os cofres com a CLI do 1Password nesta máquina.",
             text: {
                 serviceAccountToken: "Token da conta de serviço",
                 linkAnInlineSavedSecretForUnattended: "Vincule um segredo salvo em linha para o acesso autônomo ao 1Password nesta máquina.",
+            },
+        },
+        vault: {
+            description: "Associa campos de segredos guardados, usa-os, guarda novos e testa a ligação ao seu servidor HashiCorp Vault.",
+            text: {
+                serverAddress: "Endereço do servidor",
+                serverAddressDescription: "Por exemplo, https://vault.example.com:8200. Indique o mesmo endereço como conta ao associar um segredo.",
+                token: "Token",
+                tokenDescription: "Um token do Vault guardado como segredo no Happier. Só é enviado para o servidor acima.",
+                namespace: "Espaço de nomes",
+                namespaceDescription: "Apenas para HCP Vault e Vault Enterprise, por exemplo admin.",
             },
         },
         openaiModels: {

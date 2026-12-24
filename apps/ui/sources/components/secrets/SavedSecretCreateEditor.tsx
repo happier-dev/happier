@@ -473,7 +473,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 testID="saved-secret-create-link-reference"
                                 value={linkReference}
                                 onChangeText={setLinkReference}
-                                placeholder={t('secretsSettings.linkReferencePlaceholder')}
+                                placeholder={t('secretsSettings.linkReferencePlaceholder', { provider: linkedSource.title })}
                                 accessibilityLabel={t('secretsSettings.linkReference')}
                                 editable={!busy}
                                 monospace

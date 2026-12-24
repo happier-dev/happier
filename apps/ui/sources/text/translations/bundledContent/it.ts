@@ -518,11 +518,33 @@ export const bundledContentIt = {
         ollama: {
             description: "Si collega ai modelli Ollama locali e a Ollama Cloud.",
         },
+        infisical: {
+            description: "Collega i campi dei segreti salvati, li usa, ne salva di nuovi e prova la connessione a Infisical, ospitato o sul tuo server.",
+            text: {
+                serverAddress: "Indirizzo del server",
+                serverAddressDescription: "Ad esempio https://app.infisical.com o il tuo server. Inserisci lo stesso indirizzo come account quando colleghi un segreto.",
+                clientId: "ID client",
+                clientIdDescription: "Di un’identità macchina che usa Universal Auth e appartiene ai progetti che vuoi usare.",
+                clientSecret: "Segreto client",
+                clientSecretDescription: "Il segreto client dell’identità, conservato come segreto salvato in Happier. Viene inviato solo al server qui sopra.",
+            },
+        },
         onepassword: {
             description: "Collega i campi dei segreti salvati a 1Password, li usa e prova le casseforti con la CLI 1Password su questa macchina.",
             text: {
                 serviceAccountToken: "Token dell’account di servizio",
                 linkAnInlineSavedSecretForUnattended: "Collega un segreto salvato inserito direttamente per l’accesso non presidiato a 1Password su questa macchina.",
+            },
+        },
+        vault: {
+            description: "Collega i campi dei segreti salvati, li usa, ne salva di nuovi e prova la connessione al tuo server HashiCorp Vault.",
+            text: {
+                serverAddress: "Indirizzo del server",
+                serverAddressDescription: "Ad esempio https://vault.example.com:8200. Inserisci lo stesso indirizzo come account quando colleghi un segreto.",
+                token: "Token",
+                tokenDescription: "Un token Vault conservato come segreto salvato in Happier. Viene inviato solo al server qui sopra.",
+                namespace: "Spazio dei nomi",
+                namespaceDescription: "Solo per HCP Vault e Vault Enterprise, ad esempio admin.",
             },
         },
         openaiModels: {

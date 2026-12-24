@@ -175,6 +175,7 @@
     "@happier-dev/plugins-gemini",
     "@happier-dev/plugins-google",
     "@happier-dev/plugins-grok",
+    "@happier-dev/plugins-infisical",
     "@happier-dev/plugins-inspector",
     "@happier-dev/plugins-jira",
     "@happier-dev/plugins-kilo",
@@ -239,6 +240,7 @@
     "@happier-dev/plugins-social",
     "@happier-dev/plugins-telemetry",
     "@happier-dev/plugins-triage",
+    "@happier-dev/plugins-vault",
     "@happier-dev/plugins-vercel-ai-gateway",
     "@happier-dev/plugins-xai",
     "@happier-dev/plugins-zai",
@@ -497,7 +499,9 @@
     "@happier-dev/plugins-seo-dataforseo": "0.0.0",
     "@happier-dev/plugins-social": "0.0.0",
     "@happier-dev/plugins-analytics-views": "0.0.0",
-    "@happier-dev/plugins-klipy": "0.0.0"
+    "@happier-dev/plugins-klipy": "0.0.0",
+    "@happier-dev/plugins-infisical": "0.0.0",
+    "@happier-dev/plugins-vault": "0.0.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

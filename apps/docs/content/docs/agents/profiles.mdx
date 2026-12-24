@@ -235,6 +235,18 @@ Opening the secret list or creating the link does not read the value; the execut
 
 Linked references can also be shared through Saved Secret sharing (sharing exposes the vault account, field reference, and vault/item/field names). Each recipient needs their own 1Password access on the executing Machine; Happier never falls back to the sharer's or Machine owner's vault identity. Reading on a shared Machine requires **Manage** access. For unattended use, link an inline Saved Secret containing the service-account token to the 1Password plugin's **Service account token** setting.
 
+### Link a personal secret to HashiCorp Vault or Infisical (development)
+
+In unreleased 0.3 development source, a personal Saved Secret can also reference a field in HashiCorp Vault or Infisical. Nothing needs to be installed on the Machine; it only has to reach your server.
+
+1. Create a Saved Secret in Happier with the sign-in: a Vault token, or the client secret of an Infisical machine identity that uses Universal Auth.
+2. Open the **HashiCorp Vault** or **Infisical** plugin's settings. Enter the **Server address** and choose that Saved Secret as the **Token** or **Client secret**. Infisical also needs the **Client ID**, and HCP Vault or Vault Enterprise the **Namespace**.
+3. In **Settings → Secrets**, add a personal secret and choose the source under **Stored in**. Enter the same server address as the **Account**, then pick the fields to link.
+
+You can also store new secrets there or move existing ones from Happier. The list shows only what the sign-in can read. Vault's key-value engine works in versions 1 and 2, and the token must be allowed to list the paths you want to browse. When a Vault token expires, replace the value of its Saved Secret. A self-hosted Infisical server needs a version that provides the `/api/v4/secrets` API.
+
+Sharing a link shares the server address and the path to the field, not the value or your sign-in. The recipient needs the plugin set up with the same server address and a sign-in of their own. A link to any other address is refused and nothing is sent to it. The same holds on somebody else's Machine: reading there requires **Manage** access and uses the sign-in from your own plugin settings, never the one of the Account the Machine belongs to.
+
 ### Credentials requested by Actions (development)
 
 In unreleased 0.3 development source, an agent or plugin Action that needs a secret can prompt you in the Session or Inbox request detail instead of asking in chat:

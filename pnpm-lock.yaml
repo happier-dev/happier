@@ -565,6 +565,9 @@ importers:
       '@happier-dev/plugins-grok':
         specifier: 0.0.0
         version: link:../../packages/plugins/grok
+      '@happier-dev/plugins-infisical':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/infisical
       '@happier-dev/plugins-inspector':
         specifier: 0.0.0
         version: link:../../packages/plugins/inspector
@@ -757,6 +760,9 @@ importers:
       '@happier-dev/plugins-triage':
         specifier: 0.0.0
         version: link:../../packages/plugins/triage
+      '@happier-dev/plugins-vault':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/vault
       '@happier-dev/plugins-vercel-ai-gateway':
         specifier: 0.0.0
         version: link:../../packages/plugins/vercel-ai-gateway
@@ -3858,6 +3864,19 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
+  packages/plugins/infisical:
+    dependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../plugin-sdk
+    devDependencies:
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+
   packages/plugins/inspector:
     dependencies:
       '@happier-dev/plugin-sdk':
@@ -5223,6 +5242,19 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+
+  packages/plugins/vault:
+    dependencies:
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../../plugin-sdk
+    devDependencies:
+      typescript:
+        specifier: ^5.9.2
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/vercel-ai-gateway:
     dependencies:

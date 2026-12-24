@@ -518,11 +518,33 @@ export const bundledContentJa = {
         ollama: {
             description: "ローカルの Ollama と Ollama Cloud のモデルに接続します。",
         },
+        infisical: {
+            description: "保存済みシークレットの項目を連携して使い、新しい項目を保存し、Infisical（クラウド版または自分のサーバー）への接続をテストします。",
+            text: {
+                serverAddress: "サーバーアドレス",
+                serverAddressDescription: "例: https://app.infisical.com、または自分のサーバー。シークレットをリンクするときは、同じアドレスをアカウントとして入力します。",
+                clientId: "クライアント ID",
+                clientIdDescription: "Universal Auth を使い、利用したいプロジェクトに属するマシン ID のものです。",
+                clientSecret: "クライアントシークレット",
+                clientSecretDescription: "このマシン ID のクライアントシークレットです。Happier に保存済みシークレットとして保管され、上記のサーバーにのみ送信されます。",
+            },
+        },
         onepassword: {
             description: "このマシンの 1Password CLI で、保存済みシークレットの項目を連携して使い、保管庫の接続をテストします。",
             text: {
                 serviceAccountToken: "サービスアカウントトークン",
                 linkAnInlineSavedSecretForUnattended: "このマシンで1Passwordに無人でアクセスするため、インラインの保存済みシークレットをリンクします。",
+            },
+        },
+        vault: {
+            description: "保存済みシークレットの項目を連携して使い、新しい項目を保存し、HashiCorp Vault サーバーへの接続をテストします。",
+            text: {
+                serverAddress: "サーバーアドレス",
+                serverAddressDescription: "例: https://vault.example.com:8200。シークレットをリンクするときは、同じアドレスをアカウントとして入力します。",
+                token: "トークン",
+                tokenDescription: "Happier に保存済みシークレットとして保管する Vault トークンです。上記のサーバーにのみ送信されます。",
+                namespace: "名前空間",
+                namespaceDescription: "HCP Vault と Vault Enterprise でのみ使います。例: admin。",
             },
         },
         openaiModels: {
