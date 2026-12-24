@@ -325,7 +325,7 @@ function AzureStoryChanges({ input, iterations, onRefreshIterations }: Readonly<
   }), [state.rows, text]);
   return <TriageDetailChangeSummary rows={state.kind === 'ready' ? rows : []}
     more={state.canLoadMore || state.incomplete !== null}>
-    {state.kind === 'idle' || state.kind === 'loading' ? <LoadingState title="Reading changed files" titleKey="plugins.azureDevops.ui.readingFiles" />
+    {iterations.kind === 'loading' || state.kind === 'idle' || state.kind === 'loading' ? <LoadingState title="Reading changed files" titleKey="plugins.azureDevops.ui.readingFiles" />
       : state.kind === 'unavailable' ? <ErrorState title="The changed files are unavailable" titleKey="plugins.azureDevops.ui.filesUnavailable"
         description={failureDescription(state.failure, text('plugins.azureDevops.ui.readFailed', 'Azure DevOps could not complete this read.'), text)} />
       : <PageFailureBanner state={state} />}

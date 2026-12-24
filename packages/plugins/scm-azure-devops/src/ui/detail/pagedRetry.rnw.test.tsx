@@ -320,6 +320,17 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
       await expect(detail.queryByText(chrome)).resolves.toBeUndefined();
     }
   });
+  it('does not call the changed files unavailable while their iteration is still being read', async () => {
+    let answer!: (iterations: JsonValue) => void;
+    const detail = await mountDetail('overview', undefined, undefined, {
+      visible: () => true,
+      readIterations: async () => await new Promise<JsonValue>((resolve) => { answer = resolve; }),
+    });
+    await expect(detail.getByRole('heading', { name: 'What changed' })).resolves.toBeDefined();
+    await expect(detail.queryByText('The changed files are unavailable')).resolves.toBeUndefined();
+    await act(async () => { answer(ITERATIONS_RESULT); });
+    await expect(detail.getByText('/src/tail.ts')).resolves.toBeDefined();
+  });
   it('draws the iteration through the shared Files rows, and a refused page through the shared partial read', async () => {
     changesAnswers = [
       {
