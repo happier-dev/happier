@@ -355,8 +355,8 @@ export function useSkillsLibrary(
   const pluginSourcesReady = !readsActiveScope || declarations.ready;
   // Reach and usage already have scoped publications below. Content reads depend on
   // membership and revisions; unknown membership is distinct from an empty inventory.
-  const completedRead = React.useRef<Readonly<{ observationKey: string; sourceRevisions: readonly string[];
-    pluginRevision: PluginSkillSourceIdentity }> | null>(null);
+  const completedRead = React.useRef<Readonly<{ observationKey: string; unreadableSourceCount: number;
+    sourceRevisions: readonly string[]; pluginRevision: PluginSkillSourceIdentity }> | null>(null);
   const [state, setState] = React.useState<{
     scopeKey: string | null;
     snapshot: Snapshot | null;
@@ -388,8 +388,11 @@ export function useSkillsLibrary(
     attempt,
   ]);
   // A newly opaque possible bundle needs one current Action observation. A
-  // stable unreadable count never retries a settled failure by itself.
-  const observationKey = JSON.stringify([scopeKey, binding?.revision, attempt, unreadableSourceCount]);
+  // stable unreadable count never retries a settled failure by itself. A row that
+  // became readable (often opened by that same observation) is no new uncertainty.
+  const observationKey = JSON.stringify([scopeKey, binding?.revision, attempt]);
+  const observed = completedRead.current?.observationKey === observationKey
+    && unreadableSourceCount <= completedRead.current.unreadableSourceCount;
 
   React.useEffect(() => {
     if (!scopeKey || !scope || !canRead || !accountLifetime) return;
@@ -398,7 +401,7 @@ export function useSkillsLibrary(
     if (held?.observation?.lifetime === accountLifetime
         && held.observation.sourceKey === sourceKey && held.observation.unreadableSourceCount === unreadableSourceCount
         && held.pluginRevision === pluginRevision && (!inventoryComplete || held.key === sourceKey)) {
-      completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+      completedRead.current = { observationKey, unreadableSourceCount, sourceRevisions, pluginRevision };
       setState({ scopeKey, snapshot: held, status: 'ready', errorCode: null });
       return;
     }
@@ -406,7 +409,10 @@ export function useSkillsLibrary(
     // those same headers later; only a new/changed or removed known row invalidates
     // that result. A complete inventory also proves exact membership.
     const completed = completedRead.current;
-    if (completed?.observationKey === observationKey && completed.pluginRevision === pluginRevision && state.status === 'ready' && state.snapshot) {
+    if (completed?.observationKey === observationKey && unreadableSourceCount <= completed.unreadableSourceCount
+        && completed.pluginRevision === pluginRevision && state.status === 'ready' && state.snapshot
+        // A row that opened may be one the result still lists as unavailable.
+        && (unreadableSourceCount === completed.unreadableSourceCount || state.snapshot.unavailableItems.length === 0)) {
       const published = new Set(sourceRevisions);
       const known = new Set(state.snapshot.items.filter(item => !isReadOnlySkillProvenanceV1(item.provenance))
         .map(item => `${item.skillId}@${item.revision}`));
@@ -414,7 +420,7 @@ export function useSkillsLibrary(
         : state.snapshot.unavailableItems.length === 0 && sourceRevisions.every(revision => known.has(revision))
           && completed.sourceRevisions.every(revision => published.has(revision));
       if (unchanged) {
-        completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+        completedRead.current = { observationKey, unreadableSourceCount, sourceRevisions, pluginRevision };
         // The next library to open compares its sources with this observation, so it must name the
         // inventory just proven unchanged, not the one known when the read started.
         if (selectedIds === undefined) setLastKnownSnapshot(scopeKey, { ...state.snapshot,
@@ -459,11 +465,12 @@ export function useSkillsLibrary(
           : sourceRevisions.some(revision => !knownRevisions.has(revision))
             || (read.sourceRevisions ?? []).some(revision => !published.has(revision)));
         if (!read.pluginSourcesCurrent() || read.pluginRevision !== null && read.pluginRevision !== pluginRevision
-          || read.sourceUnreadyCount !== unreadableSourceCount || sourceChanged) {
+          || unreadableSourceCount > read.sourceUnreadyCount
+          || unreadableSourceCount < read.sourceUnreadyCount && Boolean(parsed.unavailableItems?.length) || sourceChanged) {
           setAttempt(value => value + 1);
           return;
         }
-        completedRead.current = { observationKey, sourceRevisions, pluginRevision };
+        completedRead.current = { observationKey, unreadableSourceCount, sourceRevisions, pluginRevision };
         setState((prev) => {
           const previous =
             prev.scopeKey === scopeKey
@@ -503,7 +510,7 @@ export function useSkillsLibrary(
       }
     })();
     return () => controller.abort();
-  }, [scopeKey, canRead, sourceKey, readKey, observationKey, inventoryComplete, pluginRevision, accountLifetime]);
+  }, [scopeKey, canRead, sourceKey, readKey, observationKey, unreadableSourceCount, inventoryComplete, pluginRevision, accountLifetime]);
 
   const snapshot =
     state.scopeKey === scopeKey
@@ -564,7 +571,7 @@ export function useSkillsLibrary(
       itemCount: snapshot === null ? null : availableItems.length,
       unavailableItems: snapshot?.unavailableItems ?? emptyUnavailableItems,
       stale:
-        snapshot !== null && (status !== 'ready' || completedRead.current?.observationKey !== observationKey || inventoryComplete
+        snapshot !== null && (status !== 'ready' || !observed || inventoryComplete
           && (snapshot.key !== sourceKey || snapshot.pluginRevision !== pluginRevision)),
       errorCode: status === 'unavailable' ? errorCode : null,
       usageObservedSince: skillUsageObservedSinceV1(usage),
@@ -578,7 +585,7 @@ export function useSkillsLibrary(
       sourceKey,
       pluginRevision,
       inventoryComplete,
-      observationKey,
+      observed,
       errorCode,
       retry,
       usage,

@@ -409,8 +409,11 @@ it('marks the retained complete library stale in the first layout after Skills d
         expect(observed[0]?.source.projection).toBeNull();
         const lifetime = value.accountLifetime;
         if (!lifetime) throw new Error('Expected the real Account lifetime');
+        // An Account switch activates the settings scope first and the profile scope right after it.
+        const replacement = { ...lifetime.scope, accountId: 'replacement-account' };
         await act(async () => {
-            storage.getState().activateProfileScope({ ...lifetime.scope, accountId: 'replacement-account' });
+            await storage.getState().activateSettingsScope(replacement);
+            storage.getState().activateProfileScope(replacement);
             captureActiveServerAccountScopeLifetime();
         });
         expect(lifetime.isCurrent()).toBe(false);
