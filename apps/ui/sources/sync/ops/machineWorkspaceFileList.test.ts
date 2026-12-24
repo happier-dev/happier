@@ -77,7 +77,7 @@ describe('machineWorkspaceFileList', () => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         await loadSyncSingletonForTests();
         serverId = await homes.addHome({ name: 'Workspace', serverUrl: 'https://workspace-files.test', serverIdentityId: 'srv_workspace_files', accountId: 'account-a', currentAccount: true });
-        for (const actionId of Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1)) {
+        for (const actionId of [...Object.values(FILESYSTEM_BROWSER_ACTION_IDS_V1), 'daemon.filesystem.listDirectory' as const]) {
             const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://workspace-files.test',
                 serverIdentityId: 'srv_workspace_files', accountId: 'account-a', machineId: 'm1', actionId, tokenEpoch: 0,
                 requesterInvocation: 'required', execute: async (input, context) => {
@@ -141,9 +141,8 @@ describe('machineWorkspaceFileList', () => {
         expect(outgoing).toMatchObject([{ actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles,
             input: { rootPath: '/repo', query: 'a', limit: 50, budgetMs: 1200 } }]);
         expect(rawRpcRequests).toEqual([]);
-        // The exact Machine row is read through the Machine read batch (a532f4a1e0).
         const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
-        expect(areServerProfileIdentifiersEquivalent(homes.requestsFor('/v1/machines/read-batch')[0]?.serverId, serverId)).toBe(true);
+        expect(areServerProfileIdentifiersEquivalent(homes.requestsFor(`/v1/actions/${FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles}`)[0]?.serverId, serverId)).toBe(true);
 
         respond = async () => ({ ok: true, paths: ['src/partial.ts'], truncated: true });
         await expect(machineWorkspaceFileList('m1', { rootPath: '/repo', budgetMs: 1 }, {
@@ -233,13 +232,11 @@ describe('machineWorkspaceFileList', () => {
         const { searchWorkspaceFiles } = await import('@/sync/domains/workspaces/files/workspaceFileSearch');
         respond = async request => request.actionId === FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles
             ? { ok: false, errorCode: 'ripgrep_unavailable' }
-            : { ok: true, path: '/native-capability', entries: [
-                { name: 'secret.ts', path: '/native-capability/secret.ts', type: 'file' },
-            ], truncated: false };
+            : { success: true, entries: [{ name: 'secret.ts', type: 'file' }], truncated: false };
         await expect(searchWorkspaceFiles({ scope: { serverId, machineId: 'm1', rootPath: '/native-capability' },
             query: 'secret' })).resolves.toEqual([expect.objectContaining({ fullPath: 'secret.ts' })]);
         expect(outgoing.map(request => request.actionId)).toEqual([
-            FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+            FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, 'daemon.filesystem.listDirectory',
         ]);
         expect(rawRpcRequests).toEqual([]);
     });

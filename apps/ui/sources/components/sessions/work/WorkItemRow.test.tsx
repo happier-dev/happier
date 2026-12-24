@@ -22,15 +22,29 @@ const detailActions = vi.hoisted(() => ({
 }));
 vi.mock('@/sync/domains/workflows/workflowRunDetailActions', () => ({
     workflowRunDetailActions: detailActions,
+    createWorkflowRunDetailActions: () => detailActions,
 }));
+// The reads write to the same window the row draws from.
+vi.mock('@/sync/domains/state/storageStore', async () => {
+    const { create } = await import('zustand');
+    const { createWorkflowRunsDomain } = await import('@/sync/store/domains/workflowRuns');
+    type Domain = import('@/sync/store/domains/workflowRuns').WorkflowRunsDomain;
+    const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+    const storage = create<Domain>()((set, get) => ({
+        ...createWorkflowRunsDomain<Domain>({ set, get }), localSettings: localSettingsDefaults, settings: settingsDefaults,
+    }));
+    return { storage, useStorage: storage, getStorage: () => storage };
+});
 
 // Only the storage environment is replaced: the Run invocation window is the real canonical domain.
 installSessionSubagentCommonModuleMocks({
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const text = createTextModuleMock();
-        // Preserve this suite's key-only copy boundary except for the spoken row's source facts.
-        return createTextModuleMock({ translate: (key, params) => key === 'sessionWork.row.a11y' ? text.t(key, params) : key });
+        // Preserve this suite's key-only copy boundary except for the spoken row's source facts and ages.
+        return createTextModuleMock({ translate: (key, params) => key === 'sessionWork.row.a11y' ? text.t(key, params)
+            : key === 'time.compactAge.minutes' ? `${params?.count}m` : key });
     },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -42,12 +56,11 @@ installSessionSubagentCommonModuleMocks({
         });
     },
     storage: async () => {
-        const { create } = await import('zustand');
-        const { createWorkflowRunsDomain } = await import('@/sync/store/domains/workflowRuns');
-        type Domain = import('@/sync/store/domains/workflowRuns').WorkflowRunsDomain;
-        const store = create<Domain>()((set, get) => createWorkflowRunsDomain<Domain>({ set, get }));
+        const { storage: store } = await import('@/sync/domains/state/storageStore');
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({ storage: store, useActiveServerAccountScope: () => SCOPE });
+        const lifetime = { scope: SCOPE, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        return createStorageModuleStub({ storage: store, useActiveServerAccountScope: () => SCOPE,
+            useActiveServerAccountScopeLifetime: () => lifetime });
     },
 });
 
@@ -105,7 +118,8 @@ describe('WorkItemRow', () => {
         const screen = await renderScreen(draw(true));
         try {
             expect(screen.getTextContent()).toContain('1m');
-            expect(census.read()).toEqual([{ kind: 'timeout', delayMs: 30_000, consumer: 'relative-age' }]);
+            // Ages change together on the wall-clock minute.
+            expect(census.read()).toEqual([{ kind: 'timeout', delayMs: 60_000, consumer: 'relative-age' }]);
             await screen.update(draw(false));
             const before = census.readFires();
             await act(async () => { vi.advanceTimersByTime(300_000); });
@@ -378,7 +392,8 @@ describe('WorkItemRow compact live map (INT §6 I4: workflow runs keep their min
     beforeEach(() => {
         detailActions.getRun.mockReset();
         detailActions.listInvocations.mockReset();
-        detailActions.getRun.mockResolvedValue({ run: createWorkflowRunSummaryFixture({ id: 'run-1' }), definition: MANAGED_DEFINITION });
+        detailActions.getRun.mockResolvedValue({ run: createWorkflowRunSummaryFixture({ id: 'run-1' }), definition: MANAGED_DEFINITION,
+            authoredDefinition: MANAGED_DEFINITION, callerAccess: { canEdit: true }, checkpoint: null, acceptedContext: { source: { kind: 'inline' }, metadata: null } });
         detailActions.listInvocations.mockResolvedValue(managedInvocations('running'));
     });
 
@@ -416,9 +431,10 @@ describe('WorkItemRow compact live map (INT §6 I4: workflow runs keep their min
         expect(detailActions.listInvocations).not.toHaveBeenCalled();
 
         await act(async () => { viewport.setVisible(true); });
+        // The Run and its step list are read one after the other.
+        await vi.waitFor(() => expect(detailActions.listInvocations).toHaveBeenCalledTimes(1));
         await settleReads();
         expect(detailActions.getRun).toHaveBeenCalledTimes(1);
-        expect(detailActions.listInvocations).toHaveBeenCalledTimes(1);
         expect(screen.findAllHostsByTestId('session-work-minimap:run:run-1').length).toBeGreaterThan(0);
         expect(screen.getTextContent()).toContain('Analyze the repository');
         expect(screen.getTextContent()).toContain('Write the report');
@@ -446,17 +462,16 @@ describe('WorkItemRow compact live map (INT §6 I4: workflow runs keep their min
             .map((node) => node.props.lifecycle)
             .filter(Boolean)
             .join('|');
-        await settleReads();
-        expect(stateText()).toBe('running');
-        expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(stateText()).toBe('running'));
+        // An earlier row for this Run may already have read its definition.
+        const definitionReads = detailActions.getRun.mock.calls.length;
 
         detailActions.listInvocations.mockResolvedValue(managedInvocations('completed'));
         await act(async () => { publishHomeAccountChange('server-1', ['workflow-run:run-1']); });
-        await settleReads();
+        await vi.waitFor(() => expect(stateText()).toBe('completed'));
 
         expect(detailActions.listInvocations).toHaveBeenCalledTimes(2);
-        expect(detailActions.getRun).toHaveBeenCalledTimes(1);
-        expect(stateText()).toBe('completed');
+        expect(detailActions.getRun).toHaveBeenCalledTimes(definitionReads);
     });
 
     it('measures rows against the Work scroll viewport: a hidden pane or a row scrolled away is off screen', async () => {

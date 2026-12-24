@@ -79,6 +79,11 @@ vi.mock('@/components/sessions/companion/state/useSessionCompanionController', (
         removeItem: retainedPaneHarness.companionRemoveItem,
     }),
 }));
+// The person's own remove is the Action every other door uses; its owner's suite covers what it stores.
+vi.mock('@/components/sessions/companion/presentation/sessionCompanionHumanAction', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/companion/presentation/sessionCompanionHumanAction')>(),
+    applySessionCompanionHumanIntent: async ({ intent }: { intent: { item?: unknown } }) => { retainedPaneHarness.companionRemoveItem(intent.item); },
+}));
 vi.mock('@/components/sessions/companion/presentation/SessionCompanionRevealPort', () => ({
     useSessionCompanionRevealPort: () => ({
         address: { serverId: 'home-1', sessionId: 'session-1' },

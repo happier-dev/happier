@@ -272,7 +272,8 @@ describe('AppPaneScopeHost plugin destinations', () => {
         expect(nestedOpenSurface).toBeTypeOf('function');
         const request = { destination: { pluginId: 'acme.app', localId: 'overview' } };
         await expect(nestedOpenSurface!(request)).resolves.toEqual({ ok: true });
-        expect(enclosingOpenSurface).toHaveBeenCalledExactlyOnceWith(request);
+        // Outside a pane region the opener carries no region to return to.
+        expect(enclosingOpenSurface).toHaveBeenCalledExactlyOnceWith(request, undefined, null);
     });
 
     it('rejects a phone-sized web pane destination while retaining tablet-web admission', async () => {

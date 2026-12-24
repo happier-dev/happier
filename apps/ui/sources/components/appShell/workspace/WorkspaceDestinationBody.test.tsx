@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act, create } from 'react-test-renderer';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
+import { startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import { renderScreen } from '@/dev/testkit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { DestinationInstanceHost } from './DestinationInstanceHost';
@@ -107,6 +108,10 @@ function hosted(pathname: string, params: Record<string, string> = {}) {
 }
 
 describe('workspace destination route composition', () => {
+    // A cold web start shows the curtain; a window without one never waits for its first body.
+    let launch: ReturnType<typeof startTestLaunchCurtain>;
+    beforeAll(() => { launch = startTestLaunchCurtain(); });
+    afterAll(() => launch.dispose());
     // Home is where a reload lands: while its page loads it holds Home's own shape (greeting, composer, the
     // rows under it), not the generic page rows, and the Home that mounts draws the same shape until its model answers.
     it('draws the Home-shaped fallback and waits for the Home presentation owner', async () => {

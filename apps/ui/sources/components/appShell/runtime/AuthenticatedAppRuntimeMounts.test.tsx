@@ -809,7 +809,7 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         expect(result.execution.ok).toBe(true);
         if (!result.execution.ok) throw new Error('The real reverse Action did not execute');
         const snapshot = CurrentUiContextSnapshotV1Schema.parse(result.execution.result);
-        expect(snapshot.navigation).toEqual({ area: 'app', screen: 'tab.sessions', presentation: 'screen' });
+        expect(snapshot.navigation).toEqual({ area: 'app', screen: 'home', title: 'common.home', presentation: 'screen' });
         if (realm === 'secondary full') {
             await act(async () => {
                 for (const listener of nativeListeners.get('desktopAppWindow://responders') ?? []) listener({ payload: [] });
