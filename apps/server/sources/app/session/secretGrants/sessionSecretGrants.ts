@@ -312,14 +312,16 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
     if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
         || !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId })) return null;
-    const custodianRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
+    const custodian = (await readCurrentAccountResourceRecipientsInTx(tx, [machine.accountId])).get(machine.accountId);
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return null;
     return { homeId, custodianAccountId: machine.accountId,
         subjects: subjects.filter(subject => subject.machineId === machineId && subject.installationId === installationId),
         installation: { installationId, accessClass: machine.accessClass,
             installationPublicKey: encodeBase64(machine.installationPublicKey, 'base64url'), ...recipient,
-            ...(custodianRecipient ? { custodianRecipient } : {}) } };
+            // The guest's device verifies this signed key itself; the Home's own verified projection stays here.
+            ...(custodian ? { custodianRecipient: { signedXWingRecipient: custodian.signedXWingRecipient,
+                recipientEd25519Pk: custodian.recipientEd25519Pk } } : {}) } };
 }
 
 /** Archive or delete retires the Session's placement; idle and runtime exit do not (R5). */

@@ -6,6 +6,7 @@ import {
     computeSessionSecretGrantRequestDigestV1,
     openMachineSessionSecretGrantV1,
     sealMachineSessionSecretGrantV1,
+    SessionLentAccountsResponseV1Schema,
     SessionSecretGrantResultV1Schema,
     type SessionSecretGrantMachineBodyV1,
     type SessionSecretGrantRequestV1,
@@ -30,6 +31,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams";
 import { createTeamDirectActionMaterialFixture } from "@/app/teams/credentials/directActionMaterial.testkit";
@@ -397,6 +399,14 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect((await get(f.account.id, "account")).json()).toEqual({ lent: answer });
             expect((await get(f.custodian.id, "account")).json()).toEqual({ lent: null });
             expect((await get(f.account.id, "terminal")).statusCode).toBe(403);
+
+            const encrypted = await createEnrolledE2eeFixtureAccount();
+            await db.machine.update({ where: { id: target.machineId }, data: { accountId: encrypted.id } });
+            const fromEncryptedOwner = await get(f.account.id, "account");
+            expect(fromEncryptedOwner.statusCode).toBe(200);
+            expect(SessionLentAccountsResponseV1Schema.parse(fromEncryptedOwner.json()).lent).toMatchObject({
+                custodianAccountId: encrypted.id, installation: { custodianRecipient: expect.anything() } });
+            await db.machine.update({ where: { id: target.machineId }, data: { accountId: f.custodian.id } });
         }, { authentication: "real" });
 
         await shareMachine(f, "restricted");
