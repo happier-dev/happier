@@ -243,6 +243,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.closingReferenceAdd]: {
       title: { key: 'plugins.scmGithub.text.linkClosingPullRequest', fallback: 'Link closing pull request' }, description: 'Links one exact pull request as a manual closing reference on one issue; accepts either detail as the primary entry.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.linkClosingReferenceQuestion', fallback: 'Link closing reference?' },
         body: { key: 'plugins.scmGithub.text.theSelectedPullRequestWillBeLinked', fallback: 'The selected pull request will be linked to close this issue when merged.' },
@@ -260,6 +261,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.closingReferenceRemove]: {
       title: { key: 'plugins.scmGithub.text.unlinkClosingPullRequest', fallback: 'Unlink closing pull request' }, description: 'Removes one manual closing reference. Body-keyword references require editing the pull request description.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unlinkClosingReferenceQuestion', fallback: 'Unlink closing reference?' },
         body: { key: 'plugins.scmGithub.text.thisRemovesTheSelectedManualLinkReferences', fallback: 'This removes the selected manual link. References from description keywords remain.' },
@@ -277,6 +279,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueAdd]: {
       title: { key: 'plugins.scmGithub.text.addSubIssue', fallback: 'Add sub-issue' }, description: 'Adds one exact issue under this parent. Moving it from an existing parent requires an explicit replaceParent choice.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.addSubIssueQuestion', fallback: 'Add sub-issue?' },
         body: { key: 'plugins.scmGithub.text.thisLinksTheSelectedIssueUnderThis', fallback: 'This links the selected issue under this parent. If replaceParent is selected, it moves from its current parent.' },
@@ -295,6 +298,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueRemove]: {
       title: { key: 'plugins.scmGithub.text.removeSubIssue', fallback: 'Remove sub-issue' }, description: 'Removes this exact parent/sub-issue relationship without deleting either issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeSubIssueQuestion', fallback: 'Remove sub-issue?' },
         body: { key: 'plugins.scmGithub.text.thisRemovesTheSelectedIssueFromThis', fallback: 'This removes the selected issue from this parent.' },
@@ -312,6 +316,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueReprioritize]: {
       title: { key: 'plugins.scmGithub.text.moveSubIssue', fallback: 'Move sub-issue' }, description: 'Moves one sub-issue before or after one exact sibling without replacing the parent list.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.moveSubIssueQuestion', fallback: 'Move sub-issue?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheSelectedSubIssuesPosition', fallback: 'This changes the selected sub-issue’s position in its parent list.' },
@@ -333,6 +338,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockedByAdd]: {
       title: { key: 'plugins.scmGithub.text.addBlocker', fallback: 'Add blocker' }, description: 'Marks this issue as blocked by one exact related issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.addBlockerQuestion', fallback: 'Add blocker?' },
         body: { key: 'plugins.scmGithub.text.thisIssueWillBeMarkedAsBlocked', fallback: 'This issue will be marked as blocked by the selected issue.' },
@@ -350,6 +356,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockedByRemove]: {
       title: { key: 'plugins.scmGithub.text.removeBlocker', fallback: 'Remove blocker' }, description: 'Removes one exact blocked-by relationship.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeBlockerQuestion', fallback: 'Remove blocker?' },
         body: { key: 'plugins.scmGithub.text.thisIssueWillNoLongerBeMarked', fallback: 'This issue will no longer be marked as blocked by the selected issue.' },
@@ -367,6 +374,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockingAdd]: {
       title: { key: 'plugins.scmGithub.text.addBlockedIssue', fallback: 'Add blocked issue' }, description: 'Marks one exact related issue as blocked by this issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.addBlockedIssueQuestion', fallback: 'Add blocked issue?' },
         body: { key: 'plugins.scmGithub.text.theSelectedIssueWillBeMarkedAs', fallback: 'The selected issue will be marked as blocked by this issue.' },
@@ -384,6 +392,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockingRemove]: {
       title: { key: 'plugins.scmGithub.text.removeBlockedIssue', fallback: 'Remove blocked issue' }, description: 'Removes the exact relationship where this issue blocks the related issue.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeBlockedIssueQuestion', fallback: 'Remove blocked issue?' },
         body: { key: 'plugins.scmGithub.text.theSelectedIssueWillNoLongerBe', fallback: 'The selected issue will no longer be marked as blocked by this issue.' },
@@ -401,6 +410,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectItemAdd]: {
       title: { key: 'plugins.scmGithub.text.addToGithubProject', fallback: 'Add to GitHub Project' }, description: 'Adds this exact issue or pull request to one selected GitHub Project.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.addToProjectQuestion', fallback: 'Add to Project?' },
         body: { key: 'plugins.scmGithub.text.thisAddsTheSelectedEntryToThe', fallback: 'This adds the selected entry to the selected GitHub Project.' },
@@ -434,6 +444,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectFieldSet]: {
       title: { key: 'plugins.scmGithub.text.editGithubProjectField', fallback: 'Edit GitHub Project field' }, description: 'Sets one exact Project item field: text, number, date, single-select, multi-select or iteration.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.saveProjectFieldQuestion', fallback: 'Save Project field?' },
         body: { key: 'plugins.scmGithub.text.thisUpdatesOneFieldOnTheSelected', fallback: 'This updates one field on the selected GitHub Project item.' },
@@ -453,6 +464,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectFieldClear]: {
       title: { key: 'plugins.scmGithub.text.clearGithubProjectField', fallback: 'Clear GitHub Project field' }, description: 'Clears one exact field on the selected Project item.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.clearProjectFieldQuestion', fallback: 'Clear Project field?' },
         body: { key: 'plugins.scmGithub.text.thisClearsTheSelectedFieldOnThe', fallback: 'This clears the selected field on the selected GitHub Project item.' },
@@ -475,6 +487,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       title: { key: 'plugins.scmGithub.text.editPullRequestTitleOrDescription', fallback: 'Edit pull request title or description' },
       description: 'Updates only the title and description fields you supply on this GitHub pull request.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.savePullRequestChangesQuestion', fallback: 'Save pull request changes?' },
         body: { key: 'plugins.scmGithub.text.thisUpdatesTheSelectedTitleOrDescription', fallback: 'This updates the selected title or description on GitHub.' },
@@ -493,6 +506,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryMilestoneSet]: {
       title: { key: 'plugins.scmGithub.text.setOrClearMilestone', fallback: 'Set or clear milestone' }, description: 'Sets the chosen milestone on this GitHub issue or pull request, or clears it with null.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeMilestoneQuestion', fallback: 'Change milestone?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheMilestoneOnGithub', fallback: 'This changes the milestone on GitHub.' },
@@ -509,6 +523,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueTypeSet]: {
       title: { key: 'plugins.scmGithub.text.setOrClearIssueType', fallback: 'Set or clear issue type' }, description: 'Changes the issue type using GitHub’s native type name, or clears it with null.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeIssueTypeQuestion', fallback: 'Change issue type?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheSelectedIssuesTypeOn', fallback: 'This changes the selected issue’s type on GitHub.' },
@@ -525,6 +540,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryLock]: {
       title: { key: 'plugins.scmGithub.text.lockConversation', fallback: 'Lock conversation' }, description: 'Locks this issue or pull request’s conversation with an optional native lock reason.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.lockConversationQuestion', fallback: 'Lock conversation?' },
         body: { key: 'plugins.scmGithub.text.thisRestrictsNewCommentsAccordingToGithubs', fallback: 'This restricts new comments according to GitHub’s repository permissions.' },
@@ -541,6 +557,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryUnlock]: {
       title: { key: 'plugins.scmGithub.text.unlockConversation', fallback: 'Unlock conversation' }, description: 'Unlocks this GitHub issue or pull request’s conversation.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unlockConversationQuestion', fallback: 'Unlock conversation?' },
         body: { key: 'plugins.scmGithub.text.thisAllowsCommentsAgainUnderTheRepositorys', fallback: 'This allows comments again under the repository’s ordinary permissions.' },
@@ -557,6 +574,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       title: { key: 'plugins.scmGithub.text.changePullRequestBase', fallback: 'Change pull request base' },
       description: 'Changes the base branch of this pull request within its current GitHub repository.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeBaseBranchQuestion', fallback: 'Change base branch?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheTargetBranchAndThe', fallback: 'This changes the target branch and the comparison shown on GitHub.' },
@@ -590,6 +608,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchRestore]: {
       title: { key: 'plugins.scmGithub.text.restorePullRequestHeadBranch', fallback: 'Restore pull request head branch' }, description: 'Recreates the source branch at the head you selected, without overwriting an existing branch.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.restoreSourceBranchQuestion', fallback: 'Restore source branch?' },
         body: { key: 'plugins.scmGithub.text.thisRecreatesTheDeletedSourceBranchAt', fallback: 'This recreates the deleted source branch at the selected commit.' },
@@ -656,6 +675,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issuePin]: {
       title: { key: 'plugins.scmGithub.text.pinIssue', fallback: 'Pin issue' }, description: 'Pins this issue to the repository issue list.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.pinIssueQuestion', fallback: 'Pin issue?' },
         body: { key: 'plugins.scmGithub.text.thisPinsTheSelectedIssueOnGithub', fallback: 'This pins the selected issue on GitHub.' },
@@ -671,6 +691,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueUnpin]: {
       title: { key: 'plugins.scmGithub.text.unpinIssue', fallback: 'Unpin issue' }, description: 'Unpins this issue from the repository issue list.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unpinIssueQuestion', fallback: 'Unpin issue?' },
         body: { key: 'plugins.scmGithub.text.thisUnpinsTheSelectedIssueOnGithub', fallback: 'This unpins the selected issue on GitHub.' },
@@ -686,6 +707,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entrySubscribe]: {
       title: { key: 'plugins.scmGithub.text.subscribeToConversation', fallback: 'Subscribe to conversation' }, description: 'Subscribes the acting GitHub user to this issue or pull request.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.subscribeQuestion', fallback: 'Subscribe?' },
         body: { key: 'plugins.scmGithub.text.githubWillNotifyYouAboutThisConversation', fallback: 'GitHub will notify you about this conversation.' },
@@ -701,6 +723,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryUnsubscribe]: {
       title: { key: 'plugins.scmGithub.text.unsubscribeFromConversation', fallback: 'Unsubscribe from conversation' }, description: 'Restores ordinary participation and mention notifications for this issue or pull request.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unsubscribeQuestion', fallback: 'Unsubscribe?' },
         body: { key: 'plugins.scmGithub.text.githubWillNotifyYouOnlyWhenParticipating', fallback: 'GitHub will notify you only when participating or mentioned.' },
@@ -719,6 +742,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewCreate]: {
       title: { key: 'plugins.scmGithub.text.startAPendingReview', fallback: 'Start a pending review' }, description: 'Creates a GitHub-hosted pending review at the chosen commit.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.savePendingReviewQuestion', fallback: 'Save pending review?' },
         body: { key: 'plugins.scmGithub.text.thisSavesAReviewDraftOnGithub', fallback: 'This saves a review draft on GitHub without submitting it.' },
@@ -792,6 +816,7 @@ const triagePullRequestLifecycleRoles = defineGithubAccountHttpActions({
       title: { key: 'plugins.scmGithub.text.convertPullRequestToDraft', fallback: 'Convert pull request to draft' },
       description: 'Returns one open GitHub pull request to draft status.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.scmGithub.text.convertToDraftQuestion', fallback: 'Convert to draft?' },
         body: { key: 'plugins.scmGithub.text.thisPullRequestWillNoLongerBe', fallback: 'This pull request will no longer be marked ready for review.' },
@@ -1209,6 +1234,7 @@ const triageReviewConversationRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.threadResolution.confirmation.title',
@@ -1246,6 +1272,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.github.mutations.commentEdit.confirmation.title', fallback: 'Save this edit?' },
         body: {
@@ -1323,6 +1350,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: sources.operations.edit.declaration.surfaces,
       placementBindings: [],
       dangerLevel: sources.operations.edit.declaration.dangerLevel,
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.github.mutations.issueEdit.confirmation.title', fallback: 'Save these issue changes?' },
         body: { key: 'plugins.github.mutations.issueEdit.confirmation.body', fallback: 'This updates the selected issue on GitHub with the fields you chose.' },
@@ -1349,6 +1377,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: sources.operations.transition.declaration.surfaces,
       placementBindings: [],
       dangerLevel: sources.operations.transition.declaration.dangerLevel,
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.github.mutations.issueTransition.confirmation.title', fallback: 'Change this issue status?' },
         body: { key: 'plugins.github.mutations.issueTransition.confirmation.body', fallback: 'This changes the issue status on GitHub using the transition you selected.' },
@@ -1372,6 +1401,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueClose.confirmation.title',
@@ -1402,6 +1432,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueReopen.confirmation.title',
@@ -1431,6 +1462,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueAssigneeAdd.confirmation.title',
@@ -1461,6 +1493,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueAssigneeRemove.confirmation.title',
@@ -1491,6 +1524,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueLabelAdd.confirmation.title',
@@ -1521,6 +1555,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.issueLabelRemove.confirmation.title',

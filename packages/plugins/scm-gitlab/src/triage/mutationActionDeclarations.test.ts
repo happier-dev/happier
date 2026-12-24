@@ -7,6 +7,7 @@
  * Agent, MCP, CLI and plugin invocation use the shared host approval owner.
  */
 
+import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -76,6 +77,23 @@ describe('GitLab merge-request write declarations', () => {
     expect(declaration.confirmation.title.fallback).not.toBe('');
     expect(declaration.confirmation.body.fallback).not.toBe('');
     expect(declaration.dangerLevel).not.toBe('safe');
+  });
+
+  it('takes a person’s own press as the yes for a change GitLab can undo, and still asks everybody else', () => {
+    const undoable = [
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestClose,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReopen,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestDiscussionResolution,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueClose,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueReopen,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueAssign,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueLabel,
+    ];
+    const asks = (id: string, surface: string, authority?: 'present_user') =>
+      pluginActionRequiresPresentUserIntent(declarationOf(id), surface, {}, authority);
+    expect(undoable.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+    expect(asks(GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestMerge, 'ui', 'present_user')).toBe(true);
+    expect(WRITE_IDS.filter(id => !asks(id, 'agent'))).toEqual([]);
   });
 
   it('advertises only the review verdicts GitLab can publish without collateral writes', () => {

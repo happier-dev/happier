@@ -2935,7 +2935,10 @@ provider read or feature-local confirmation is used to populate that review.
 The current [Action declarations](../packages/plugins/scm-github/src/manifest.ts)
 make enqueue, dequeue and auto-merge cancellation direct for a host-proved
 present person. Merge, explicit without-waiting Merge and enabling auto-merge
-retain confirmation; enabling may merge immediately. Consequential agent
+retain confirmation; enabling may merge immediately. GitHub and GitLab changes
+that can be undone (labels, assignees, milestone, Project fields, relationships,
+close and reopen, resolved threads, saved edits) also take the person's own press
+as the yes. Consequential agent
 invocations retain approval by default under the shared Action policy and its
 explicit settings overrides. These are **0.3 development-source contracts**:
 automated/package and loaded-runtime verification is pending. Final header/phone

@@ -332,6 +332,8 @@ type GitlabMutationActionDeclaration = Readonly<{
   placementBindings: readonly ['detailsPanel'];
   execution: typeof GITLAB_ACCOUNT_EXECUTION;
   dangerLevel: 'destructive' | 'externalSideEffect' | 'writesRemote';
+  /** The person's own press is the yes for a change GitLab can undo. */
+  confirmationWhen?: Readonly<{ presentUserUi: false }>;
   confirmation: Readonly<{
     title: Readonly<{ key: string; fallback: string }>;
     body: Readonly<{ key: string; fallback: string }>;
@@ -644,6 +646,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       description: 'Closes one open merge request through GitLab’s own state transition and'
         + ' proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: {
           key: 'plugins.gitlab.actions.mergeRequestClose.confirm.title',
@@ -671,6 +674,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       description: 'Reopens one closed merge request through GitLab\u2019s own state transition'
         + ' and proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: {
           key: 'plugins.gitlab.actions.mergeRequestReopen.confirm.title',
@@ -699,6 +703,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         + ' nothing that could overwrite a concurrent edit, and proves the new state with a'
         + ' fresh read.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: {
           key: 'plugins.gitlab.actions.issueClose.confirm.title',
@@ -726,6 +731,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       description: 'Reopens one closed issue through GitLab\u2019s own state transition and'
         + ' proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: {
           key: 'plugins.gitlab.actions.issueReopen.confirm.title',
@@ -771,6 +777,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       title: { key: 'plugins.scmGitlab.text.resolveOrReopenAGitlabDiscussion', fallback: 'Resolve or reopen a GitLab discussion' },
       description: 'Changes the resolved state of one exact merge request discussion.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: { key: 'plugins.gitlab.actions.discussionResolution.confirm.title', fallback: 'Change discussion state?' },
         body: { key: 'plugins.gitlab.actions.discussionResolution.confirm.body', fallback: 'GitLab changes this discussion’s resolved state.' },
@@ -797,6 +804,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       title: { key: 'plugins.scmGitlab.text.changeGitlabIssueAssignees', fallback: 'Change GitLab issue assignees' },
       description: 'Adds or removes only the selected assignees through GitLab’s native delta operation.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: { key: 'plugins.gitlab.actions.issueAssign.confirm.title', fallback: 'Change assignees?' },
         body: { key: 'plugins.gitlab.actions.issueAssign.confirm.body', fallback: 'GitLab adds or removes only the selected assignees.' },
@@ -816,6 +824,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       title: { key: 'plugins.scmGitlab.text.changeGitlabIssueLabels', fallback: 'Change GitLab issue labels' },
       description: 'Adds or removes only the selected labels through GitLab’s native delta fields.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: { key: 'plugins.gitlab.actions.issueLabel.confirm.title', fallback: 'Change labels?' },
         body: { key: 'plugins.gitlab.actions.issueLabel.confirm.body', fallback: 'GitLab adds or removes only the selected labels.' },
