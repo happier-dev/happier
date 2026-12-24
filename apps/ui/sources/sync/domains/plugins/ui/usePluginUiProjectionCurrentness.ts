@@ -774,9 +774,9 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         if (params.load === false) {
             // Same passive-cache pattern as the merged-input detail hook.
             // Observation has no TTL-driven acquisition: the canonical owner
-            // still checks exact Account, locale and projection revision.
+            // still checks exact Account, locale and projection authority.
             const observe = () => {
-                const entry = readObservedDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: [], selection });
+                const entry = readObservedDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: [], selection, lastGood: true });
                 if (entry) adoptProjection(entry);
             };
             const unsubscribe = subscribeDaemonMergedProjectionSummary({ ...target, selection }, observe);

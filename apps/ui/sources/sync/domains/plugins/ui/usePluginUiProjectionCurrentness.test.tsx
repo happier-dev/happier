@@ -3519,6 +3519,23 @@ describe('usePluginUiProjectionCurrentness', () => {
         } finally { await rendered.unmount(); }
     });
 
+    it.each([['refresh', 'current'], ['authority', 'establishing']] as const)(
+        'presents the held answer to a passive reader that mounts after a %s invalidation as %s', async (reason, phase) => {
+        // Coming back to a Home: the answer is held, its Machine was invalidated meanwhile, and an unchanged re-read wakes nobody.
+        const { PLUGIN_UI_SECTIONS } = await import('./usePluginUiProjectionCurrentness');
+        const target = { machineId: 'machine-1', serverId: serverIdentityId,
+            accountLifetime: captureActiveServerAccountScopeLifetime()! };
+        projectionRuntime.describe.mockResolvedValue(supportedProjection('Held catalog'));
+        expect(await loadDaemonMergedProjectionCacheEntry({ ...target, sections: PLUGIN_UI_SECTIONS })).toMatchObject({ kind: 'ready' });
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: serverIdentityId }, reason);
+        const rendered = await renderHook(() => usePluginUiProjectionCurrentness({ ...target, load: false }));
+        try {
+            await flushHookEffects();
+            expect(rendered.getCurrent().phase).toBe(phase);
+            expect(projectionRuntime.describe).toHaveBeenCalledTimes(1);
+        } finally { await rendered.unmount(); }
+    });
+
     it('keeps the cold Account declaration census pending until its Availability owner settles', async () => {
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();

@@ -256,6 +256,8 @@ export function readObservedDaemonMergedProjectionCacheEntry(params: Readonly<{
     accountLifetime?: ActiveServerAccountScopeLifetime | null;
     sections?: readonly string[];
     selection?: 'connectedAccountAdmission';
+    /** A same-authority refresh keeps the last good answer readable while it re-reads, also for a reader that mounts meanwhile. */
+    lastGood?: boolean;
 }>): ProjectionCacheEntry | null {
     const machineId = normalizeKeyPart(params.machineId);
     if (!machineId) return null;
@@ -263,13 +265,16 @@ export function readObservedDaemonMergedProjectionCacheEntry(params: Readonly<{
     if (!accountLifetime?.isCurrent()) return null;
     const serverId = normalizeKeyPart(params.serverId) || null;
     const cached = currentProjectionCacheEntry(buildCacheKey(machineId, serverId, params.selection));
+    const keepsLastGood = params.lastGood === true && cached?.kind === 'ready'
+        && (cached.authorityRevision ?? 0) === getMachineContributionRegistryProjectionAuthorityRevision({ machineId, serverId });
     if (
         !cached
         // Missing bodies make a successful answer incomplete, not a settled
         // failure pending. Passive readers must see the source's typed refusal.
         || (cached.kind === 'ready' && !daemonProjectionHasSections(cached, params.sections))
         || !matchesProjectionCurrentness(cached, {
-            projectionRevision: getMachineContributionRegistryProjectionRevision({ machineId, serverId }),
+            projectionRevision: keepsLastGood ? cached.projectionRevision
+                : getMachineContributionRegistryProjectionRevision({ machineId, serverId }),
             locale: getPreferredLanguage(), accountScope: accountLifetime.scope,
         })
     ) return null;
