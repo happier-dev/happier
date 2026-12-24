@@ -370,6 +370,16 @@ describe('Team overview: Shared with this Team', () => {
     ).toEqual([]);
   });
 
+  it('says what Bot templates give a Team, never the name of a template field', async () => {
+    const serverId = await addHome([]);
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-shared:botTemplates'));
+    const row = screen.findByTestId('team-overview-shared:botTemplates')!;
+    expect(row.props.accessibilityLabel).toContain(t('botTemplates.storeTitle'));
+    expect(row.props.accessibilityLabel).toContain(t('botTemplates.storeDescription'));
+    await screen.unmount();
+  });
+
   it('opens a kind list beside the overview where a pane fits, named with its count, and keeps shipped pages pushed', async () => {
     detailsPane.available = true;
     const serverId = await addHome([

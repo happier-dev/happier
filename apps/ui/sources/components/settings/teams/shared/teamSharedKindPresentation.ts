@@ -99,7 +99,7 @@ const EXACT_KINDS = {
     designs: { icon: 'palette', title: 'artifacts.browser.kindOne.design', order: 20,
         description: 'artifacts.browser.description',
         artifact: { teamResourceKind: 'otherArtifacts', kinds: DESIGN_ARTIFACT_KINDS_V1 } },
-    botTemplates: { icon: 'robot', title: 'botTemplates.title', order: 21, description: 'botTemplates.description',
+    botTemplates: { icon: 'robot', title: 'botTemplates.storeTitle', order: 21, description: 'botTemplates.storeDescription',
         artifact: { teamResourceKind: 'otherArtifacts', kinds: [BOT_TEMPLATE_ARTIFACT_KIND_V1] },
         create: 'botTemplate' },
 } as const satisfies Readonly<Record<string, TeamSharedKindPresentation>>;
