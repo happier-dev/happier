@@ -12,6 +12,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createDaemonSessionAccountActionExecutor } from './createDaemonSessionAccountActionExecutor';
@@ -69,6 +70,7 @@ describe('daemon Session visual Account-policy admission', () => {
         const executor = createActionExecutor({
           readAgentHtmlNetworkPolicy: async () => policy.getAccountSettings()?.agentHtmlNetworkPolicy,
           readActionsSettings: () => policy.getActionsSettings(),
+          actionAutomations: createEmptyActionAutomationPort('owner'),
           approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'visual-approval' }; },
           sessionBoardAction: async () => { writes++; throw new Error('Unexpected direct Board write'); },
         });

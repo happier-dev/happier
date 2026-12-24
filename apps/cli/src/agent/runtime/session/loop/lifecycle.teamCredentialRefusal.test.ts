@@ -99,18 +99,22 @@ it.each(['resource_forbidden', 'connected_service_credential_reconnect_required'
   if (!failure || failure.action !== 'fail') throw new Error('Missing durable failed turn');
   expect(failure.issue).toMatchObject({ source: 'team_credential',
     teamCredential: { v: 1, resourceId: 'withdrawn-resource', reasonCode } });
+  // The Session's history keeps the facts and never the Agent's own words.
+  const { providerErrorMessage: _nativeMessage, ...failureCause } = failure.issue.failureCause ?? {};
+  const publicIssue = { ...failure.issue, failureCause };
   const history = vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls
     .filter(([, body]) => body.type === 'message');
   expect(history).toHaveLength(1);
   expect.soft(history[0]).toMatchObject(['codex', { type: 'message', message: failure.issue.sanitizedPreview },
-    { meta: { runtimeIssueSource: 'team_credential', runtimeIssueCode: reasonCode, runtimeIssueV1: failure.issue } }]);
+    { meta: { runtimeIssueSource: 'team_credential', runtimeIssueCode: reasonCode, runtimeIssueV1: publicIssue } }]);
+  expect.soft(JSON.stringify(history[0])).not.toContain('native transport closed');
   const row = history[0];
   if (!row) throw new Error('Missing failure history');
   const normalized = normalizeRawMessage('failed-history', 'failed-history', failure.issue.occurredAt,
     buildAcpAgentMessageEnvelope({ provider: row[0], body: row[1], meta: row[2]?.meta }), { seq: 10 });
   // The actual UI message reader, not only the writer's unparsed metadata bag.
   expect.soft(normalized?.meta).toMatchObject({ source: 'runtime', runtimeIssueSource: 'team_credential',
-    runtimeIssueCode: reasonCode, runtimeIssueV1: failure.issue });
+    runtimeIssueCode: reasonCode, runtimeIssueV1: publicIssue });
   expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls
     .filter(([, body]) => body.type === 'turn_failed')).toHaveLength(1);
   expect(evidenceReads).toBe(1);

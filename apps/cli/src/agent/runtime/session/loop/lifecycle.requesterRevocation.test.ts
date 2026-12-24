@@ -33,7 +33,7 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 
 const startTimer = globalThis.setTimeout;
 
-it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in ends between turns'] as const)('finishes the admitted requester turn, then exits and retires its credential (%s)', async kind => {
+it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in ends between turns'] as const)('finishes the admitted requester turn, then exits and keeps its credential for a resume (%s)', async kind => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-requester-revocation-'));
     const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]);
     // Longer than one timer can wait, so the wait has to go on after the first one.
@@ -146,7 +146,7 @@ it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in end
         expect(base.session.close).toHaveBeenCalled();
         if (kind !== 'refused reconnect') return;
         // The daemon receives the runner's clean OS exit only after the host
-        // loop settles. It owns private-file retirement and replacement custody.
+        // loop settles. It owns the private file and replacement custody.
         const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
         const pid = child.pid;
         if (pid === undefined) throw new Error('Missing runner process fixture');
@@ -158,7 +158,8 @@ it.each(['refused reconnect', 'lent sign-in ends in the turn', 'lent sign-in end
         const onChildExited = createOnChildExited({ trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
             spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
         await onChildExited(pid, { reason: 'process-exited', ...exit });
-        await expect(access(custody.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        // The person can still resume this Session; the Home refuses the kept sign-in once their access has ended.
+        await expect(access(custody.path)).resolves.toBeUndefined();
         expect(connection.listenerCount('state')).toBe(0);
     } finally {
         if (!finished) termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });

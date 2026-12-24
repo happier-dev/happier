@@ -91,9 +91,12 @@ export function createLifecycleParams(overrides?: Readonly<{
     })),
     keepAlive: vi.fn(),
     retireUndispatchedProviderInput: vi.fn(),
+    // The Home still holds each input when the prompt loop asks right before dispatch.
+    reconcileSessionInputForProviderDispatch: vi.fn(async () => 'admitted' as const),
     enqueueSessionEventCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueSessionTurnMutation: vi.fn(async () => undefined),
+    awaitTurnPublication: vi.fn(async () => undefined),
     endSessionAndClose: vi.fn(async () => undefined),
     close: vi.fn(async () => undefined),
   };
@@ -103,11 +106,9 @@ export function createLifecycleParams(overrides?: Readonly<{
   return {
     opts: {
       credentials: {
+        // The Home in these tests reports a Plain Account, so this computer holds no keys for it.
         token: 'test-token',
-        encryption: {
-          type: 'legacy',
-          secret: new Uint8Array(),
-        },
+        encryption: null,
       },
     },
     config: {
