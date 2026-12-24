@@ -2017,6 +2017,9 @@ jobs:
         with:
           args: --frozen-lockfile
 
+      - name: Generate the App files the tests import
+        run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
+
       - name: Run integration tests
         run: pnpm --filter @happier-dev/app run test:integration
 
@@ -2231,6 +2234,9 @@ jobs:
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+
+      - name: Generate the App files the tests import
+        run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
       - name: Run every plugin workspace test
         run: pnpm run test:plugin-workspaces
@@ -2494,6 +2500,9 @@ jobs:
             sed -i 's/^DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING=.*/DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING=/' apps/cli/.env.integration-test
             sed -i 's/^DEBUG=.*/DEBUG=/' apps/cli/.env.integration-test
           fi
+
+      - name: Generate the App files the tests import
+        run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
       - name: Run unit tests
         run: |
