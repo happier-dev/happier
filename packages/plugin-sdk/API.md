@@ -1307,6 +1307,7 @@
 | `./agents/runtime` | `AgentSessionCatalogControl` | type | daemon |
 | `./agents/runtime` | `AgentSessionCatalogRequest` | type | daemon |
 | `./agents/runtime` | `AgentSessionCatalogResult` | type | daemon |
+| `./agents/runtime` | `AgentSessionCloudLaunchV1` | type | any |
 | `./agents/runtime` | `AgentSessionCompactRequest` | type | daemon |
 | `./agents/runtime` | `AgentSessionCompactResult` | type | daemon |
 | `./agents/runtime` | `AgentSessionCompactionCapability` | type | daemon |

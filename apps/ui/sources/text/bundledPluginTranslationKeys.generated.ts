@@ -11,11 +11,31 @@ export type BundledPluginTranslationKey =
     | 'agentInput.connectedServiceLabel.codex'
     | 'agentInput.connectedServiceLabel.copilot'
     | 'agentInput.connectedServiceLabel.gemini'
+    | 'channels.discord.guide.bitfield'
+    | 'channels.discord.guide.create'
+    | 'channels.discord.guide.invite'
+    | 'channels.discord.guide.permissions'
+    | 'channels.discord.guide.token'
+    | 'channels.discord.provider.description'
     | 'channels.discord.setup.credential'
     | 'channels.discord.setup.credential.description'
     | 'channels.discord.setup.description'
     | 'channels.discord.setup.submit'
     | 'channels.discord.setup.title'
+    | 'channels.email.guide.authResults'
+    | 'channels.email.guide.authserv'
+    | 'channels.email.guide.exchange'
+    | 'channels.email.guide.hosts'
+    | 'channels.email.guide.imapPort'
+    | 'channels.email.guide.implicitPort'
+    | 'channels.email.guide.resend.forward'
+    | 'channels.email.guide.resend.key'
+    | 'channels.email.guide.resend.webhook'
+    | 'channels.email.guide.save'
+    | 'channels.email.guide.starttlsPort'
+    | 'channels.email.guide.tls'
+    | 'channels.email.guide.trust'
+    | 'channels.email.provider.description'
     | 'channels.email.setup.account'
     | 'channels.email.setup.accountDescription'
     | 'channels.email.setup.always'
@@ -43,12 +63,27 @@ export type BundledPluginTranslationKey =
     | 'channels.email.setup.trust'
     | 'channels.email.setup.trustDescription'
     | 'channels.email.trust.missing'
+    | 'channels.slack.guide.appToken'
+    | 'channels.slack.guide.appTokenScope'
+    | 'channels.slack.guide.botEvents'
+    | 'channels.slack.guide.botScopes'
+    | 'channels.slack.guide.create'
+    | 'channels.slack.guide.install'
+    | 'channels.slack.guide.scopes'
+    | 'channels.slack.guide.socket'
+    | 'channels.slack.provider.description'
     | 'channels.telegram.automation.setup.chat'
     | 'channels.telegram.automation.setup.chat.description'
     | 'channels.telegram.automation.setup.credential'
     | 'channels.telegram.automation.setup.description'
     | 'channels.telegram.automation.setup.submit'
     | 'channels.telegram.automation.setup.title'
+    | 'channels.telegram.guide.command'
+    | 'channels.telegram.guide.create'
+    | 'channels.telegram.guide.open'
+    | 'channels.telegram.guide.token'
+    | 'channels.telegram.guide.topics'
+    | 'channels.telegram.provider.description'
     | 'channels.telegram.remediation.credential'
     | 'channels.telegram.remediation.credential.description'
     | 'channels.telegram.remediation.description'
@@ -5087,7 +5122,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.settings.guide.connect'
     | 'plugins.social.settings.guide.connect.detail'
     | 'plugins.social.settings.guide.contributed'
+    | 'plugins.social.settings.guide.devto'
+    | 'plugins.social.settings.guide.facebook-pages'
+    | 'plugins.social.settings.guide.instagram'
+    | 'plugins.social.settings.guide.mastodon'
     | 'plugins.social.settings.guide.prepare'
+    | 'plugins.social.settings.guide.threads'
     | 'plugins.social.settings.network.accounts'
     | 'plugins.social.settings.network.none'
     | 'plugins.social.settings.network.reconnect'
@@ -6683,11 +6723,31 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "agentInput.connectedServiceLabel.codex",
   "agentInput.connectedServiceLabel.copilot",
   "agentInput.connectedServiceLabel.gemini",
+  "channels.discord.guide.bitfield",
+  "channels.discord.guide.create",
+  "channels.discord.guide.invite",
+  "channels.discord.guide.permissions",
+  "channels.discord.guide.token",
+  "channels.discord.provider.description",
   "channels.discord.setup.credential",
   "channels.discord.setup.credential.description",
   "channels.discord.setup.description",
   "channels.discord.setup.submit",
   "channels.discord.setup.title",
+  "channels.email.guide.authResults",
+  "channels.email.guide.authserv",
+  "channels.email.guide.exchange",
+  "channels.email.guide.hosts",
+  "channels.email.guide.imapPort",
+  "channels.email.guide.implicitPort",
+  "channels.email.guide.resend.forward",
+  "channels.email.guide.resend.key",
+  "channels.email.guide.resend.webhook",
+  "channels.email.guide.save",
+  "channels.email.guide.starttlsPort",
+  "channels.email.guide.tls",
+  "channels.email.guide.trust",
+  "channels.email.provider.description",
   "channels.email.setup.account",
   "channels.email.setup.accountDescription",
   "channels.email.setup.always",
@@ -6715,12 +6775,27 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.email.setup.trust",
   "channels.email.setup.trustDescription",
   "channels.email.trust.missing",
+  "channels.slack.guide.appToken",
+  "channels.slack.guide.appTokenScope",
+  "channels.slack.guide.botEvents",
+  "channels.slack.guide.botScopes",
+  "channels.slack.guide.create",
+  "channels.slack.guide.install",
+  "channels.slack.guide.scopes",
+  "channels.slack.guide.socket",
+  "channels.slack.provider.description",
   "channels.telegram.automation.setup.chat",
   "channels.telegram.automation.setup.chat.description",
   "channels.telegram.automation.setup.credential",
   "channels.telegram.automation.setup.description",
   "channels.telegram.automation.setup.submit",
   "channels.telegram.automation.setup.title",
+  "channels.telegram.guide.command",
+  "channels.telegram.guide.create",
+  "channels.telegram.guide.open",
+  "channels.telegram.guide.token",
+  "channels.telegram.guide.topics",
+  "channels.telegram.provider.description",
   "channels.telegram.remediation.credential",
   "channels.telegram.remediation.credential.description",
   "channels.telegram.remediation.description",
@@ -11759,7 +11834,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.settings.guide.connect",
   "plugins.social.settings.guide.connect.detail",
   "plugins.social.settings.guide.contributed",
+  "plugins.social.settings.guide.devto",
+  "plugins.social.settings.guide.facebook-pages",
+  "plugins.social.settings.guide.instagram",
+  "plugins.social.settings.guide.mastodon",
   "plugins.social.settings.guide.prepare",
+  "plugins.social.settings.guide.threads",
   "plugins.social.settings.network.accounts",
   "plugins.social.settings.network.none",
   "plugins.social.settings.network.reconnect",
