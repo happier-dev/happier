@@ -9,7 +9,7 @@ import { AccountRecipientKeyUnavailableError, isResourceRecipientEnvelopeOwedV1,
 import { admitItemRecipientsV1, editItemShareV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1,
-  type PluginCollectionLogicalValueV1 } from './collectionLogicalCodecV1.js';
+  type PluginCollectionLogicalValueV1, type PluginCollectionRowKeyV1 } from './collectionLogicalCodecV1.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 import { PluginCollectionRowIdV1Schema, type NormalizedPluginAccountCollectionContractV1 } from './collectionsV1.js';
 import {
@@ -155,9 +155,10 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     } else if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) {
       throw error('collection_content_mode_mismatch');
     }
+    const rowKey: PluginCollectionRowKeyV1 = dataKey ? { resourceDataKey: dataKey, ownerAccountId: resource.ownerAccountId } : {};
     const input = { contract, row: resource.row,
       encryptionMode: resource.encryptionMode, material: options.crypto.accountMaterial,
-      ...(dataKey ? { resourceDataKey: dataKey, ownerAccountId: resource.ownerAccountId } : {}), parseStoredLogicalValue: options.parseStoredLogicalValue };
+      ...rowKey, parseStoredLogicalValue: options.parseStoredLogicalValue };
     const { readPredecessorHistory } = options.crypto;
     const reader = checkCurrent && resource.encryptionMode === 'e2ee' && !dataKey && readPredecessorHistory
       ? createPluginCollectionLogicalRowReaderV1(async () => {
@@ -273,10 +274,12 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   const encode = async (value: TValue, current: Readonly<{ resource: PluginCollectionSharingResourceV1; dataKey: Uint8Array | null }>) => {
     const writePolicy = current.resource.encryptionMode === 'e2ee' && !current.dataKey
       ? await options.crypto.readWritePolicy() : null;
+    const rowKey: PluginCollectionRowKeyV1 = current.dataKey
+      ? { resourceDataKey: current.dataKey, ownerAccountId: current.resource.ownerAccountId } : {};
     const encoded = encodePluginCollectionLogicalValueV1({ contract, value, isValidLogicalValue: options.isValidLogicalValue,
       encryptionMode: current.resource.encryptionMode, material: options.crypto.accountMaterial,
       writePolicy,
-      ...(current.dataKey ? { resourceDataKey: current.dataKey, ownerAccountId: current.resource.ownerAccountId } : {}), randomBytes: options.crypto.randomBytes });
+      ...rowKey, randomBytes: options.crypto.randomBytes });
     if (encoded.status !== 'encoded') throw error('collection_content_unavailable');
     return encoded;
   };

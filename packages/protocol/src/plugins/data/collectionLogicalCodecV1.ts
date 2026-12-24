@@ -309,6 +309,8 @@ export function preparePluginCollectionLogicalMutationRequestV1<
       continue;
     }
     const resourceDataKey = input.resourceKeys?.keys.get(String(operation.value[input.contract.rowIdField]));
+    const rowKey: PluginCollectionRowKeyV1 = resourceDataKey && input.resourceKeys
+      ? { resourceDataKey, ownerAccountId: input.resourceKeys.ownerAccountId } : {};
     const encoded = encodePluginCollectionLogicalValueV1({
       contract: input.contract,
       isValidLogicalValue: input.isValidLogicalValue,
@@ -316,7 +318,7 @@ export function preparePluginCollectionLogicalMutationRequestV1<
       encryptionMode: input.encryptionMode,
       material: input.material,
       writePolicy: input.writePolicy,
-      ...(resourceDataKey && input.resourceKeys ? { resourceDataKey, ownerAccountId: input.resourceKeys.ownerAccountId } : {}),
+      ...rowKey,
       randomBytes: input.randomBytes,
     });
     if (encoded.status === 'failed') return encoded;
