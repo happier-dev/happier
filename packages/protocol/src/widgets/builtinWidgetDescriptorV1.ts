@@ -190,6 +190,8 @@ const nativeMetadata = {
     [DEPLOYMENT_STATUS_WIDGET_ID_V1]: { title: 'Status', titleKey: 'projects.deployments.monitoring.statusWidgetTitle', icon: 'pulse' },
     store_published: { title: 'Published in Store', titleKey: 'capabilities.store.publishedInStore', icon: 'storefront' },
 } as const;
+/** Built-ins whose row names no `descriptionKey`: the App's widget gallery words each of them itself. */
+export type WidgetAddDescribedBuiltinIdV1 = { [Id in keyof typeof nativeMetadata]: (typeof nativeMetadata)[Id] extends { descriptionKey: string } ? never : Id }[keyof typeof nativeMetadata];
 
 /** Gallery/default block titles and input schemas use the same declaration that admits the copy. */
 export function readBuiltinUsagePublicPresentationDescriptorV1(widgetId: string) {

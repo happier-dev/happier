@@ -56,15 +56,11 @@ describe('Widget Add candidates', () => {
             inputs: { fields: [{ path: 'repo' }] }, target: 'app' });
         expect(candidate.authoredDefinition).toBeUndefined();
     });
-    it('gives a built-in with no purpose of its own no description, instead of its title repeated', () => {
-        const checkouts = selectBuiltinWidgetCandidates().find(candidate => candidate.definition?.kind === 'builtin' && candidate.definition.id === 'project_checkouts');
-        expect(checkouts?.title).toBeTruthy();
-        expect(checkouts?.description).toBeUndefined();
-    });
-    it('describes every Session built-in in words, never with its raw translation key', () => {
-        const sessionBuiltins = selectBuiltinWidgetCandidates().filter(candidate => candidate.target === 'session');
-        expect(sessionBuiltins.length).toBeGreaterThan(0);
-        for (const candidate of sessionBuiltins) expect(candidate.description ?? '').not.toMatch(/^widgetAdd\.|^$/);
+    it('describes every built-in in words, never with its title repeated or its raw translation key', () => {
+        const wordless = selectBuiltinWidgetCandidates()
+            .filter(({ title, description }) => !description || description === title || !description.includes(' '))
+            .map(candidate => candidate.definition?.kind === 'builtin' ? candidate.definition.id : candidate.title);
+        expect(wordless).toEqual([]);
     });
     it('offers native glances through the universal catalog without a plugin occurrence or a fake plugin identity', () => {
         const candidates = selectUniversalWidgetCandidates(null);

@@ -1,4 +1,4 @@
-import type { SessionBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetAddDescribedBuiltinIdV1 } from '@happier-dev/protocol/widgets';
 
 
 export type WidgetAddTranslation = Readonly<{
@@ -26,7 +26,7 @@ export type WidgetAddTranslation = Readonly<{
     sessionDetails: string;
     prompts: Readonly<{ project: string; projects: string; session: string; workspace: string; checkout: string; machine: string }>;
     inputLabels: Readonly<Record<'startMicrophoneOff' | 'session' | 'metric' | 'breakdown' | 'groupBy' | 'apiEquivalent' | 'agent' | 'model' | 'project' | 'workspace' | 'backendMode' | 'source' | 'machine', string>>;
-    nativeDescriptions: Readonly<Record<SessionBuiltinWidgetIdV1, string>>;
+    nativeDescriptions: Readonly<Record<WidgetAddDescribedBuiltinIdV1, string>>;
     noMatch: (params: Readonly<{ query: string }>) => string;
     pickTitle: string;
     pickHint: string;
@@ -179,6 +179,26 @@ export const widgetAddTranslationsEnglish = { en: {
             running: 'What’s running now in the session you choose.',
             usage: 'Context and usage for the session you choose.',
             links: 'Pull requests and links for the session you choose.',
+            project_about: 'The Project’s repository, default branch and Team.',
+            project_code: 'Browse the Project’s files.',
+            project_readme: 'The Project’s README, as its checkout has it.',
+            project_checkouts: 'Where the Project is checked out, and which copy needs you.',
+            project_scripts: 'Run the scripts this Project defines.',
+            project_sessions: 'Sessions working in this Project.',
+            project_changes: 'Files changed here but not committed yet.',
+            project_readiness: 'What is set up for this Project, and what is still missing.',
+            project_automations: 'What runs by itself for this Project.',
+            usage_score: 'When each agent was busy during the week.',
+            usage_orbit: 'Your agents by how much they did: the closer, the more.',
+            usage_constellation: 'Which agents worked together, and how often.',
+            usage_planet: 'Your activity over the period, drawn as a planet.',
+            usage_run_length: 'How long each agent’s runs take.',
+            usage_machines: 'Which kinds of machines your agents ran on.',
+            usage_projects: 'The public projects you link on your profile.',
+            usage_atmosphere: 'Each week of the period, and how many agents ran at once.',
+            local_services_app: 'Local services running on your machines.',
+            deployment_status: 'How many of your apps are up, and the first one that isn’t.',
+            store_published: 'What you have published in the Store.',
         },
         noMatch: ({ query }) => `No widgets match “${query}”`,
         pickTitle: 'Pick a widget to see it here',

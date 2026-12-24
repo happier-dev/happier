@@ -2,7 +2,7 @@ import type { ConnectedAccountUiProjectionEntryV1} from '@happier-dev/protocol/c
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginJsonSchemaV2} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginProjectedResourceV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { USAGE_SESSION_WIDGET_AREA, WidgetPublicSnapshotPresentationV1Schema, type SessionBuiltinWidgetIdV1, type WidgetPublicSnapshotPresentationV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { USAGE_SESSION_WIDGET_AREA, WidgetPublicSnapshotPresentationV1Schema, type WidgetAddDescribedBuiltinIdV1, type WidgetPublicSnapshotPresentationV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { readWidgetInputTargetV1, WidgetConnectedAccountPurposeBindingV1Schema, WidgetSizeDeclarationV1Schema, type WidgetSizeDeclarationV1, type WidgetConnectedAccountPurposeBindingV1, type WidgetDefinitionAuthorV1, type WidgetDefinitionSummaryV1 } from '@happier-dev/protocol/widgets';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -212,14 +212,11 @@ export function isBuiltinWidgetSwitchedOff(definition: WidgetDefinitionRefV1, mo
 }
 
 function describeBuiltinWidgetCandidate(descriptor: BuiltinWidgetDescriptorV1): WidgetCandidate {
-    // A built-in with no purpose of its own has none: its title is never repeated as its description.
     const description = descriptor.descriptionKey ? t(descriptor.descriptionKey)
-        : readWidgetInputTargetV1(descriptor).kind !== 'session' ? null
-        : t(`widgetAdd.nativeDescriptions.${descriptor.definition.id as SessionBuiltinWidgetIdV1}`);
+        : t(`widgetAdd.nativeDescriptions.${descriptor.definition.id as WidgetAddDescribedBuiltinIdV1}`);
     return Object.freeze({ ...descriptor, title: t(descriptor.titleKey),
         inputs: descriptor.inputs ? localizeBuiltinInputHints(descriptor.inputs) : undefined,
-        ...(description === null ? {} : { description }),
-        pluginName: t('widgetAdd.builtIn'), sharedPluginName: false });
+        description, pluginName: t('widgetAdd.builtIn'), sharedPluginName: false });
 }
 
 /**
