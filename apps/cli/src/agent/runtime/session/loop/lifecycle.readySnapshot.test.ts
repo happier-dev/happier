@@ -68,6 +68,8 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: 'FACTS_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: true, rejectDiff: false, factsOnly: true },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: true, rejectDiff: true },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, failure: 'native' },
+    { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, failure: 'native', failureDetails: 'late' },
+    { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, failure: 'native', failureDetails: 'home_away' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, failure: 'prompt' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, failure: 'strict_resume' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'jobs' },
@@ -76,9 +78,12 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'workers' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'failed_lead', failure: 'native' },
     { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true },
-  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure, Finished hold=$finishedHold, takeover=$takenOver)', async (scenario) => {
+  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver)', async (scenario) => {
     const { hostAnswer, eagerStartup, retirePreview, omitReceipt, combinedCard, rejectDiff } = scenario;
     const failure = 'failure' in scenario && scenario.failure;
+    // The computer's own account details of a failure can arrive after the next turn has begun to answer.
+    const failureDetails = 'failureDetails' in scenario && scenario.failureDetails;
+    const homeAway = failureDetails === 'home_away';
     const finishedHold = 'finishedHold' in scenario && scenario.finishedHold;
     // This runner took over an Agent that was still answering its crashed predecessor's turn.
     const takenOver = 'takenOver' in scenario && scenario.takenOver;
@@ -264,6 +269,11 @@ describe('host ready after a provider successor starts', () => {
         agentMessages.push(body);
         if (rejectDiff && body.type === 'tool-call' && body.name === 'Diff') return { persisted: false as const, delivered: false as const };
         const extracted = extractAssistantTextSnapshotFromAcpMessage(providerId, body);
+        // Stored on this computer; Home hasn't answered.
+        if (homeAway) {
+          if (extracted?.text === 'SUCCESSOR_ANSWER') for (const settle of pendingReceipts.values()) settle();
+          return { persisted: true as const, delivered: false as const };
+        }
         if (body.type === 'turn_failed') {
           const seq = ++observedSeq;
           failureMarkerSeqs.set(body.id, seq);
@@ -351,6 +361,10 @@ describe('host ready after a provider successor starts', () => {
       transitionModelSelection: async selection => ({ ok: true, status: 'already_active', activeSelection: selection }),
       initialResumeId: failure === 'strict_resume' ? 'unavailable-native-session' : '',
       deps: {
+        ...(failureDetails === 'late' ? { readTeamCredentialFailureEvidence: async () => {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          return null;
+        } } : {}),
         runPermissionModePromptLoopFn: input => runPermissionModePromptLoop({ ...input,
           shouldExit: () => ready, getAbortSignal: () => controller.signal,
           onPromptFailure: async (...args) => {
@@ -477,6 +491,11 @@ describe('host ready after a provider successor starts', () => {
         const failed = terminalMutations.find(mutation => mutation.action === 'fail');
         expect(failed).toBeDefined();
         const turnId = failed!.turnId;
+        if (failure === 'native') {
+          const rows = agentMessages.map(body => body.type === 'message' ? body.message : body.type);
+          expect(rows).toEqual([expect.stringContaining('turn failed'), 'turn_failed', 'SUCCESSOR_ANSWER']);
+        }
+        if (homeAway) return;
         const failureSeq = failureMarkerSeqs.get(turnId);
         expect(failureSeq).toBeTypeOf('number');
         expect(terminalMutations).toContainEqual(expect.objectContaining({ action: 'fail', turnId }));

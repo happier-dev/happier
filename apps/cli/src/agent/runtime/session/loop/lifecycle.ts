@@ -468,7 +468,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   });
   let resolvedStartingMode = readStartingMode();
   const terminalTurnStateMachine = createTerminalTurnStateMachine();
-  const pendingRuntimeTranscriptProjections = new Set<Promise<void>>();
+  /** Each unfinished transcript write with the number of the event it belongs to; an ending turn's own write has 0. */
+  const pendingRuntimeTranscriptProjections = new Map<Promise<void>, number>();
+  let runtimeTranscriptEventNumber = 0;
   const runtimeTranscriptStateByTurnId = new Map<string, {
     failure?: RuntimeTranscriptRequiredAdmissionError;
     userLocalIds: Set<string>;
@@ -476,6 +478,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     changedFiles?: boolean | null;
     finalAssistantMessageSeq?: number;
     failureMessageSeq?: number;
+    /** The number of the event that ended this turn; its end waits for no later write. */
+    endEventNumber?: number;
+    /** Lets the next turn's rows through once this turn's failure line is written. */
+    releaseNextTurnRows?: () => void;
     failureEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>;
     terminalSourceMessage?: NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
     startSeqExclusive?: number;
@@ -521,8 +527,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     return state;
   };
   let activeRuntimeTranscriptTurnId: string | null = null;
-  const trackRuntimeTranscriptProjection = (projection: Promise<void>): void => {
-    pendingRuntimeTranscriptProjections.add(projection);
+  const trackRuntimeTranscriptProjection = (projection: Promise<void>, eventNumber = 0): void => {
+    pendingRuntimeTranscriptProjections.set(projection, eventNumber);
     const removeSettledProjection = (): void => {
       pendingRuntimeTranscriptProjections.delete(projection);
     };
@@ -532,7 +538,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // deadline would release ordering and fail valid output still awaiting its ACK.
   const drainRuntimeTranscriptProjections = async (): Promise<void> => {
     while (pendingRuntimeTranscriptProjections.size > 0) {
-      await Promise.allSettled([...pendingRuntimeTranscriptProjections]);
+      await Promise.allSettled([...pendingRuntimeTranscriptProjections.keys()]);
     }
   };
   const enqueueSessionTurnMutation = (
@@ -542,7 +548,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (!isTerminalSessionTurnMutationAction(mutation.action)) {
       return params.session.enqueueSessionTurnMutation?.(mutation);
     }
-    const projectionsBeforeTerminalMutation = [...pendingRuntimeTranscriptProjections];
+    const endEventNumber = 'turnId' in mutation
+      ? runtimeTranscriptStateByTurnId.get(mutation.turnId)?.endEventNumber ?? Infinity : Infinity;
+    const projectionsBeforeTerminalMutation = [...pendingRuntimeTranscriptProjections]
+      .flatMap(([projection, eventNumber]) => eventNumber <= endEventNumber ? [projection] : []);
     const cancellationAdmission = mutation.action === 'cancel' ? (async () => {
       if (!params.session.enqueueSessionTurnMutation) {
         throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', mutation.action);
@@ -608,6 +617,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             terminalSourceMessage: turnState?.terminalSourceMessage,
             actionRequestAttributionV1: readClosingRowRequester(mutation.turnId),
           });
+          turnState?.releaseNextTurnRows?.();
           if (turnState && marker) {
             turnState.terminalSourceMessage = marker;
             if (marker.committedSequence !== undefined) turnState.failureMessageSeq = marker.committedSequence;
@@ -1134,12 +1144,24 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       },
     );
     void loggedTranscriptProjection;
-    trackRuntimeTranscriptProjection(transcriptProjection);
+    trackRuntimeTranscriptProjection(transcriptProjection, ++runtimeTranscriptEventNumber);
     runtimeTranscriptProjectionSerial = transcriptProjection.then(
       () => undefined,
       () => undefined,
     );
+    let failureLineWritten: Promise<void> | null = null;
+    if (message.kind === 'turn-complete' || message.kind === 'turn-failed' || message.kind === 'turn-cancelled') {
+      const state = readTurnTranscriptState(message.turnId);
+      state.endEventNumber = runtimeTranscriptEventNumber;
+      if (message.kind === 'turn-failed') failureLineWritten = new Promise(resolve => { state.releaseNextTurnRows = resolve; });
+    }
     sessionTurnLifecycle.observeRuntimeEvent(message);
+    if (failureLineWritten) {
+      // A turn's failure line stands before every row of the next one. A turn whose end writes no line
+      // (never accepted, or the write failed) holds nothing back once that end is settled.
+      const settled = Promise.race([failureLineWritten, sessionTurnLifecycle.drainAcceptedLifecycle()]);
+      runtimeTranscriptProjectionSerial = runtimeTranscriptProjectionSerial.then(() => settled);
+    }
     setThinkingState(sessionTurnLifecycle.hasActiveTurn());
     const observation = mapRuntimeMessageToTerminalLifecycleObservation({
       agentId: params.policyAgentId,
