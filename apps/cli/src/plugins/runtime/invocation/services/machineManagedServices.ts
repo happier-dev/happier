@@ -220,9 +220,8 @@ export function createMachineManagedServices(input: Readonly<{
                 ...(native.start ? { start: (options?: Readonly<{ signal?: AbortSignal }>) => control('start', options) } : {}),
                 ...(native.restart ? { restart: (options?: Readonly<{ signal?: AbortSignal }>) => control('restart', options) } : {}),
                 ...(native.logs ? { logs: (options: Parameters<NonNullable<ProjectBuiltinNativeLifecycle['logs']>>[0]) => {
-                    if (options.kind === 'watch') return native.logs!(instance, options);
                     const { allowIncompleteSecretMasking: _allowIncompleteSecretMasking, ...pluginRequest } = options;
-                    return native.logs!(instance, pluginRequest);
+                    return pluginRequest.kind === 'watch' ? native.logs!(instance, pluginRequest) : native.logs!(instance, pluginRequest);
                 } } : {}),
             };
             observationTransferred = true;

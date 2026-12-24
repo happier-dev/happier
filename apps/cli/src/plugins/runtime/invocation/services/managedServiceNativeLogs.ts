@@ -11,6 +11,9 @@ export { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from './managedServiceNativeLog
 export type ManagedServiceNativeLogReadForHost = ManagedServiceNativeLogReadV1 & Readonly<{
     allowIncompleteSecretMasking?: true;
 }>;
+/** A follow keeps the disclosure its first read was admitted with. */
+export type ManagedServiceNativeLogWatchForHost = ManagedServiceNativeLogWatchV1 & Pick<ManagedServiceNativeLogReadForHost, 'allowIncompleteSecretMasking'>;
+export type ManagedServiceNativeLogWatchOptionsForHost = Omit<ManagedServiceNativeLogWatchForHost, 'kind' | 'maxBytes'>;
 export type ManagedServiceNativeLogReadOptionsForHost = Omit<ManagedServiceNativeLogReadForHost, 'kind' | 'maxBytes'>;
 
 export function canReadIncompleteSecretMaskingForHost(context: Parameters<typeof projectVerifiedExternalActionHostInvocation>[0]): boolean {
@@ -25,7 +28,7 @@ export function createManagedServiceNativeLogs(input: Readonly<{
     maxBytes: number;
     isCurrent(): boolean;
     redactedValues(): readonly string[];
-    invoke?(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1): Promise<ManagedServiceNativeLogResultV1 | Disposable>;
+    invoke?(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchForHost): Promise<ManagedServiceNativeLogResultV1 | Disposable>;
 }>) {
     const watches = new Set<Readonly<{ dispose(): Promise<void> }>>();
     const normalize = (value: unknown, sourceRevision?: string): ManagedServiceNativeLogResultV1 => {
@@ -51,7 +54,7 @@ export function createManagedServiceNativeLogs(input: Readonly<{
             if (!input.isCurrent()) return { kind: 'unavailable', reason: 'admission_unavailable' };
             return normalize(result, options?.cursor?.sourceRevision);
         },
-        async watch(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Readonly<{ dispose(): Promise<void> }>> {
+        async watch(options: ManagedServiceNativeLogWatchOptionsForHost): Promise<Readonly<{ dispose(): Promise<void> }>> {
             const lifetime = new AbortController();
             const signal = AbortSignal.any([input.signal, lifetime.signal, ...(options.signal ? [options.signal] : [])]);
             signal.throwIfAborted();
@@ -84,7 +87,8 @@ export function createManagedServiceNativeLogs(input: Readonly<{
             subscription = Promise.resolve().then(async () => {
                 signal.throwIfAborted();
                 const result = await input.invoke!({ kind: 'watch', maxBytes: input.maxBytes,
-                    ...(options.cursor ? { cursor: options.cursor } : {}), signal, emit });
+                    ...(options.cursor ? { cursor: options.cursor } : {}), signal, emit,
+                    ...(options.allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true } : {}) });
                 if (!('dispose' in result) || typeof result.dispose !== 'function') {
                     throw new PluginError({ code: 'plugin_managed_service_unavailable' });
                 }

@@ -449,6 +449,7 @@ export function createCliMachineResourceActionDeps(
             let subscription: Awaited<ReturnType<NonNullable<typeof handle.watchLogs>>>;
             try {
               subscription = await handle.watchLogs({ signal: observation.signal,
+                ...(allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true as const } : {}),
                 ...(cursor ? { cursor } : {}), emit(value) {
                   if (value.kind === 'unavailable') observation.retire(new PluginError({ code: value.reason }));
                   else if (value.kind === 'source-changed') observation.retire(new PluginError({ code: value.kind }));

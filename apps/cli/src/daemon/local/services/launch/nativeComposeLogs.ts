@@ -1,7 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
-import type { ManagedServiceNativeLogReadForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
+import type { ManagedServiceNativeLogReadForHost, ManagedServiceNativeLogWatchForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 
@@ -118,9 +117,9 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
 }
 
 /** Follow the same exact container generation using Docker's push streams. */
-export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, options: ManagedServiceNativeLogWatchV1) {
+export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, options: ManagedServiceNativeLogWatchForHost) {
     options.signal?.throwIfAborted();
-    assertRedaction(input);
+    const incomplete = assertRedaction(input, options.allowIncompleteSecretMasking);
     const source = readLogSource(input, options);
     if (source.kind) {
         options.emit(source);
@@ -128,8 +127,8 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
     }
     const lifetime = new AbortController();
     const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
-    const temporaryRedaction = input.redactionLease ? undefined : createProviderRedactionLease({ values: [] });
-    const redaction = input.redactionLease ?? temporaryRedaction!;
+    const temporaryRedaction = input.redactionLease?.isActive() ? undefined : createProviderRedactionLease({ values: [] });
+    const redaction = temporaryRedaction ?? input.redactionLease!;
     let sequence = 0;
     const end = (reason: 'unavailable' | 'secret_redaction_unavailable') => {
         if (signal.aborted) return;
@@ -147,7 +146,8 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
                     for (let offset = 0; offset < chunk.length && !signal.aborted; offset += options.maxBytes) {
                         const text = decoders[stream].decode(chunk.subarray(offset, offset + options.maxBytes), { stream: true });
                         if (text) options.emit({ kind: 'page', page: { sourceRevision: source.sourceRevision,
-                            text, nextCursor: null, truncated: false, rowId: String(++sequence) } });
+                            text, nextCursor: null, truncated: false, rowId: String(++sequence),
+                            ...(incomplete ? { secretMasking: 'incomplete' as const } : {}) } });
                     }
                 } },
             });

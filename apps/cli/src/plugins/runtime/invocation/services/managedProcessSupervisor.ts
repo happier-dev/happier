@@ -18,7 +18,6 @@ import type {
     ManagedServiceNativeInstanceV1,
     ManagedServiceNativeLifecycleV1,
     ManagedServiceNativeObservationV1,
-    ManagedServiceNativeLogWatchV1,
 } from '@happier-dev/plugin-sdk/managed-services';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginDiagnosticData, PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
@@ -70,7 +69,8 @@ import { readCredentialRedactionValues } from './credentialRedactionValues';
 import { clonePluginPlainData } from '../../plainData';
 import { sanitizeExecDiagnosticText } from '../../exec/errors';
 import { createManagedServiceNativeLogs, MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
-    type ManagedServiceNativeLogReadForHost, type ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
+    type ManagedServiceNativeLogReadForHost, type ManagedServiceNativeLogReadOptionsForHost,
+    type ManagedServiceNativeLogWatchForHost, type ManagedServiceNativeLogWatchOptionsForHost } from './managedServiceNativeLogs';
 import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, type ProcessOwnerRef } from '@/processes/ownerTag';
@@ -204,7 +204,7 @@ export type ProjectBuiltinNativeLifecycle = Readonly<{
         Exclude<Awaited<ReturnType<ManagedServiceNativeLifecycleV1['stop']>>, PluginProjectNativeFailureV1>>;
     /** Read-only removal witness; an exited retained container is still present. */
     inspectRemoval?(options?: Readonly<{ signal?: AbortSignal }>): Promise<'present' | 'absent' | 'unknown'>;
-    logs?(options: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1): Promise<ManagedServiceNativeLogResultV1 | import('@happier-dev/plugin-sdk').Disposable>;
+    logs?(options: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchForHost): Promise<ManagedServiceNativeLogResultV1 | import('@happier-dev/plugin-sdk').Disposable>;
     /** Borrow the original generation's sanitizer without transferring its custody. */
     readLogRedactionLease?(containerIds: readonly string[]): ProviderRedactionLease | undefined;
     prepareStart?(options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
@@ -331,7 +331,7 @@ export interface ManagedServiceProcessHandle {
     /** The launch's environment points at listeners the launching daemon holds. */
     readonly daemonBoundEnvironment?: true;
     readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
-    watchNativeLogs?(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Readonly<{ dispose(): Promise<void> }>>;
+    watchNativeLogs?(options: ManagedServiceNativeLogWatchOptionsForHost): Promise<Readonly<{ dispose(): Promise<void> }>>;
     /** Host-private live admission read; absent boundary doubles cannot admit previews. */
     inspectCurrentOccurrence?(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceProcessSnapshot>;
     observe?(
@@ -1857,16 +1857,16 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             redactedValues: () => [...launchRedactedValues, ...(spec.mode.kind === 'native' ? spec.mode.builtinLifecycle?.redactedValues ?? [] : [])
                 .flatMap(rawCredential => readCredentialRedactionValues({ rawCredential }))],
             ...(spec.mode.kind === 'native' && (spec.mode.builtinLifecycle?.logs || !spec.mode.builtinLifecycle && spec.mode.lifecycle.logs) ? {
-                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1) {
+                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchForHost) {
                     if (spec.mode.kind !== 'native') return { kind: 'unavailable' as const, reason: 'unsupported' as const };
                     if (spec.mode.builtinLifecycle) return spec.mode.builtinLifecycle.logs!(request);
-                    if (request.kind === 'watch') return spec.mode.lifecycle.logs!(spec.mode.instance, request);
                     // The disclosure option is host-private, never a plugin SDK input.
                     const { allowIncompleteSecretMasking: _allowIncompleteSecretMasking, ...pluginRequest } = request;
-                    return spec.mode.lifecycle.logs!(spec.mode.instance, pluginRequest);
+                    return pluginRequest.kind === 'watch' ? spec.mode.lifecycle.logs!(spec.mode.instance, pluginRequest)
+                        : spec.mode.lifecycle.logs!(spec.mode.instance, pluginRequest);
                 },
             } : spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal ? {
-                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1) {
+                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchForHost) {
                     return serviceTerminal ? serviceTerminal.logs(request) : { kind: 'unavailable' as const, reason: 'unavailable' as const };
                 },
             } : {}),

@@ -192,6 +192,25 @@ it.each([
                 text: 'synthetic-private-log-value\n', secretMasking: 'incomplete',
             } } });
             expect(nativeLogReads).toBe(1);
+            if (principal === 'owner') {
+                const emitted: unknown[] = [];
+                const controller = new AbortController();
+                let subscription: { dispose(): Promise<void> } | undefined;
+                const follow = (context: Parameters<typeof executor.execute>[2]) => executor.execute(actionId, input, { ...context,
+                    machineServiceLogsResource: { expectedGeneration: handle!.instanceId, observation: { signal: controller.signal,
+                        emit: value => { emitted.push(value); }, accept: value => { subscription = value; }, retire() {} } } });
+                expect(await follow({ surface: 'cli', authority: 'present_user',
+                    machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: 'owner', custodianAccountId: 'owner',
+                        machineId: target.machineId, installationId: 'installation', role: 'manage', encryptionMode: 'plain' }),
+                    verifyMachineAdmissionCurrent: async () => true })).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(emitted[0]).toMatchObject({ kind: 'page', page: {
+                    text: 'synthetic-private-log-value\n', secretMasking: 'incomplete' } }));
+                await subscription?.dispose();
+                emitted.length = 0;
+                expect(await follow({ surface: 'mcp', authority: 'account_automation' }))
+                    .toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable' });
+                expect(emitted).toEqual([]);
+            }
         } else {
             expect(result).toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable',
                 details: { reason: 'secret_redaction_redeploy_required', remedy: 'redeploy_environment', retryable: false },

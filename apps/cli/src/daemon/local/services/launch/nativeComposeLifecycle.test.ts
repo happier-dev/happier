@@ -877,6 +877,16 @@ describe('Compose exact native resource lifetime', () => {
         expect(personPage).toMatchObject({ kind: 'page', page: { secretMasking: 'incomplete',
             text: diagnostic } });
         expect(JSON.stringify(personPage)).toContain('retired-secret-sentinel PORT=3000');
+        // The follow of that read keeps the same disclosure: the person sees new lines and that masking is incomplete.
+        const followed: unknown[] = [];
+        const ended = createDeferred();
+        const emit = (result: Readonly<{ kind: string }>) => { followed.push(result); if (result.kind !== 'page') ended.resolve(); };
+        const personWatch = await control.lifecycle.logs?.({ kind: 'watch', maxBytes: 8192, allowIncompleteSecretMasking: true, emit });
+        await ended.promise;
+        expect(followed[0]).toMatchObject({ kind: 'page', page: { secretMasking: 'incomplete', text: diagnostic } });
+        if (personWatch && 'dispose' in personWatch) await personWatch.dispose();
+        await expect(control.lifecycle.logs?.({ kind: 'watch', maxBytes: 8192, emit }))
+            .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
         const readsAfterPerson = requests.filter(request => request.includes('logs')).length;
         await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192 }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
