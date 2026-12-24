@@ -20,7 +20,7 @@
   "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment": "Cancelar el despliegue seleccionado de Railway",
   "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion": "¿Cancelar este despliegue de Railway?",
   "plugins.deployRailway.text.removeTheSelectedRailwayService": "Quitar el servicio de Railway seleccionado",
-  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "¿Eliminar este servicio de Railway y sus despliegues?",
+  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "¿Eliminar este servicio de Railway y sus despliegues? El proyecto de Railway se conserva, aunque quede vacío; elimínalo en Railway.",
   "plugins.deployRailway.text.createRailwayProject": "Crear proyecto de Railway",
   "plugins.deployRailway.text.createThisRailwayProjectQuestion": "¿Crear este proyecto de Railway?",
   "plugins.deployRailway.text.railwayBillingMayApply": "Puede aplicarse la facturación de Railway.",

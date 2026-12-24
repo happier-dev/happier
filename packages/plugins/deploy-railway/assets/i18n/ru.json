@@ -20,7 +20,7 @@
   "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment": "Отменить выбранное развёртывание Railway",
   "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion": "Отменить это развёртывание Railway?",
   "plugins.deployRailway.text.removeTheSelectedRailwayService": "Удалить выбранный сервис Railway",
-  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "Удалить этот сервис Railway и его развёртывания?",
+  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "Удалить этот сервис Railway и его развёртывания? Проект Railway останется, даже если он пуст; удалите его в Railway.",
   "plugins.deployRailway.text.createRailwayProject": "Создать проект Railway",
   "plugins.deployRailway.text.createThisRailwayProjectQuestion": "Создать этот проект Railway?",
   "plugins.deployRailway.text.railwayBillingMayApply": "Railway может взимать плату.",

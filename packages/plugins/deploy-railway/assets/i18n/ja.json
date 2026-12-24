@@ -20,7 +20,7 @@
   "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment": "選択したRailwayのデプロイをキャンセル",
   "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion": "このRailwayのデプロイをキャンセルしますか？",
   "plugins.deployRailway.text.removeTheSelectedRailwayService": "選択したRailwayサービスを削除",
-  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "このRailwayサービスとそのデプロイを削除しますか？",
+  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "このRailwayサービスとそのデプロイを削除しますか？Railwayプロジェクトは空になっても残ります。不要な場合はRailwayで削除してください。",
   "plugins.deployRailway.text.createRailwayProject": "Railwayプロジェクトを作成",
   "plugins.deployRailway.text.createThisRailwayProjectQuestion": "このRailwayプロジェクトを作成しますか？",
   "plugins.deployRailway.text.railwayBillingMayApply": "Railwayの料金が発生する場合があります。",

@@ -388,7 +388,7 @@ export const coreActions: Readonly<Record<
     inputSchema: railwayRoleInput(inputs.cancel.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => cancel(value as unknown as DeploymentTargetCancelInputV1, context) },
   teardown: { ...railwayAccountAction, title: { key: 'plugins.deployRailway.text.removeTheSelectedRailwayService', fallback: 'Remove the selected Railway service' }, dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
-    confirmation: { title: { key: 'plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion', fallback: 'Delete this Railway service and its deployments?' } },
+    confirmation: { title: { key: 'plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion', fallback: 'Delete this Railway service and its deployments? The Railway project stays, even when it is empty; delete it at Railway.' } },
     inputSchema: railwayRoleInput(inputs.teardown.jsonSchema), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => removeServiceInstance(value as unknown as DeploymentTargetObserveInputV1, context, false) },
 };

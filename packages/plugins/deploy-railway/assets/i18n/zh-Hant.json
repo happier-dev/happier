@@ -20,7 +20,7 @@
   "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment": "取消所選的 Railway 部署",
   "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion": "取消此 Railway 部署？",
   "plugins.deployRailway.text.removeTheSelectedRailwayService": "移除所選的 Railway 服務",
-  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "刪除此 Railway 服務及其部署？",
+  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion": "刪除此 Railway 服務及其部署？Railway 專案即使為空也會保留；請在 Railway 中刪除它。",
   "plugins.deployRailway.text.createRailwayProject": "建立 Railway 專案",
   "plugins.deployRailway.text.createThisRailwayProjectQuestion": "建立此 Railway 專案？",
   "plugins.deployRailway.text.railwayBillingMayApply": "可能產生 Railway 費用。",
