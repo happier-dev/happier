@@ -390,6 +390,8 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     // A person's own Start is reversible and the Services page owns its designed setup/copy review;
     // Agent, CLI and automation requests keep the approval floor. Stop and Restart keep their confirmation.
     'localServices.launcher.start': { uiConfirmation: 'direct' },
+    // Revoke is the person's own press on a named link, and the service can be shared again.
+    'localServices.publicPreview.revoke': { uiConfirmation: 'direct' },
     // The daemon matches the qualified target to its Session's exact process. Explicit Ask still applies.
     'localServices.actions.terminateDetected': { uiConfirmationForInput: input => {
       const request = readLocalServiceControlActionRequest('localServices.actions.terminateDetected', input);

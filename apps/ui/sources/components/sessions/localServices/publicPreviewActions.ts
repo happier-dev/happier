@@ -15,7 +15,7 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserTargetResult } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
-import { executeLocalServiceActionWithAdmission, type LocalServiceActionAdmission, type LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
+import { executeLocalServiceActionWithAdmission, type LocalServiceActionAdmission } from './localServiceActionAdmission';
 
 type CopyToClipboard = (value: string) => Promise<boolean>;
 export type LocalServicePublicPreviewActionTarget = LocalServiceLaunchTargetV1 | Extract<BrowserViewTargetV1, { kind: 'localServicePreview' }>;
@@ -37,7 +37,7 @@ export type LocalServicePublicPreviewActions = Readonly<{
         options: LocalServicePublicPreviewCreateOptions,
     ) => Promise<unknown>;
     copyUrl: (exposure: LocalServicePublicExposureV1) => Promise<unknown>;
-    revoke: (exposure: LocalServicePublicExposureV1, options?: LocalServiceActionInvocationOptions) => Promise<unknown>;
+    revoke: (exposure: LocalServicePublicExposureV1) => Promise<unknown>;
 }>;
 
 type CreateLocalServicePublicPreviewActionsInput = Readonly<{
@@ -133,9 +133,8 @@ export function createLocalServicePublicPreviewActions(
     input: CreateLocalServicePublicPreviewActionsInput & Readonly<{ copyToClipboard: CopyToClipboard }>,
 ): LocalServicePublicPreviewActions {
     const runtimeActionExecute = input.runtimeActionExecute
-        ? (request: Parameters<RuntimeActionExecute>[0], options?: LocalServiceActionInvocationOptions) =>
-            executeLocalServiceActionWithAdmission({ execute: input.runtimeActionExecute!, request, admission: input,
-                confirmation: options?.confirmation })
+        ? (request: Parameters<RuntimeActionExecute>[0]) =>
+            executeLocalServiceActionWithAdmission({ execute: input.runtimeActionExecute!, request, admission: input })
         : undefined;
     const copyToClipboard = input.copyToClipboard;
 
@@ -194,7 +193,7 @@ export function createLocalServicePublicPreviewActions(
             }, copyToClipboard);
             return copied || refusal;
         },
-        async revoke(exposure, options) {
+        async revoke(exposure) {
             if (!runtimeActionExecute) {
                 return undefined;
             }
@@ -204,7 +203,7 @@ export function createLocalServicePublicPreviewActions(
                 input: request,
                 context: context(input),
             } as const;
-            const result = await runtimeActionExecute(invocation, options);
+            const result = await runtimeActionExecute(invocation);
             const parsed = DaemonLocalServicePublicPreviewRevokeResponseV1Schema.safeParse(result);
             if (!parsed.success || !isPublicPreviewRevokeResponseForRequest(parsed.data, request)) {
                 return result;

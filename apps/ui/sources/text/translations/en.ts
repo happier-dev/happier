@@ -14771,8 +14771,6 @@ const enLocalServices = {
     shareCta: 'Share a link',
     revokeActionA11y: 'Revoke this link',
     confirmTitle: ({ service }: { service: string }) => `Share ${service}`,
-    revokeConfirmTitle: 'Revoke this link?',
-    revokeConfirmMessage: ({ url }: { url: string }) => `Revoke the link ${url}? Anyone using it will lose access.`,
     revokeConfirmCta: 'Revoke link',
     consequenceReach:
       'Anyone who has the link can open this service. No sign-in is required.',

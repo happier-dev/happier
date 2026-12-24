@@ -613,13 +613,7 @@ function ExposureRow(props: Readonly<{
             await runRevoke({
                 id: exposure.exposureId,
                 failureTitle: t('localServices.actions.failureTitle.revokeExposure'),
-                action: () => actions.revoke(exposure, {
-                    confirmation: () => Modal.confirm(
-                        t('localServices.publicPreview.revokeConfirmTitle'),
-                        t('localServices.publicPreview.revokeConfirmMessage', { url: maskPublicUrl(exposure.publicUrl) }),
-                        { confirmText: t('localServices.publicPreview.revokeConfirmCta'), destructive: true },
-                    ),
-                }),
+                action: () => actions.revoke(exposure),
             });
         })();
     }, [actions, exposure, runRevoke]);

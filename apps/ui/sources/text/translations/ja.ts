@@ -14071,8 +14071,6 @@ localTailscale: {
       shareCta: 'リンクを共有',
       revokeActionA11y: 'このリンクを取り消す',
       confirmTitle: ({ service }: { service: string }) => `${service} を共有`,
-            revokeConfirmTitle: 'このリンクを取り消しますか？',
-            revokeConfirmMessage: ({ url }: { url: string }) => `リンク ${url} を取り消しますか？利用中のユーザーはアクセスできなくなります。`,
             revokeConfirmCta: 'リンクを取り消す',
             consequenceReach: 'リンクを知っている人は誰でもこのサービスを開けます。サインインは不要です。',
             consequenceReachPeople: '選んだユーザー、チーム、グループだけが Happier にサインインして開けます。',

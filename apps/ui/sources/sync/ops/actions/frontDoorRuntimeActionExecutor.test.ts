@@ -479,12 +479,11 @@ describe('composed UI Action front-door adapters', () => {
 
     it.each([
         { operation: 'create', explicitAsk: false, waived: false, accepted: true },
-        { operation: 'revoke', explicitAsk: false, waived: false, accepted: true },
+        { operation: 'revoke', explicitAsk: false, waived: false, accepted: false },
         { operation: 'revoke', explicitAsk: true, waived: false, accepted: true },
         { operation: 'revoke', explicitAsk: true, waived: false, accepted: false },
-        { operation: 'revoke', explicitAsk: false, waived: false, accepted: false },
         { operation: 'revoke', explicitAsk: false, waived: true, accepted: false },
-    ] as const)('consumes the public-link $operation confirmation once (Ask: $explicitAsk, waived: $waived, accepted: $accepted)', async ({ operation, explicitAsk, waived, accepted }) => {
+    ] as const)('asks again after a public-link $operation press only for a saved Ask (Ask: $explicitAsk, waived: $waived, accepted: $accepted)', async ({ operation, explicitAsk, waived, accepted }) => {
         const serverId = await homes.addHome({ name: 'Public links', serverUrl: `https://public-link-${operation}.test`, accountId: 'alice' });
         if (explicitAsk) await homes.requireUiApproval(serverId, ['localServices.publicPreview.revoke']);
         if (waived) {
@@ -508,8 +507,11 @@ describe('composed UI Action front-door adapters', () => {
             exposures: operation === 'revoke' ? [exposure] : [], diagnostics: [] });
         daemonRpc.mockResolvedValue(operation === 'create' ? { protocolVersion: 1, exposure, snapshot: { ...snapshot, exposures: [exposure] } }
             : { protocolVersion: 1, exposureId: exposure.exposureId, revokedAt: Date.now(), snapshot: { ...snapshot, exposures: [] } });
-        publicLinkModal.confirm.mockResolvedValue(accepted);
         publicLinkModal.show.mockImplementation(config => {
+            if (operation === 'revoke') {
+                (config as { props?: { onAnswer?: (confirmed: boolean) => void } }).props?.onAnswer?.(accepted);
+                return 'saved-ask-review';
+            }
             // Native modal is the system boundary; select only options the real sheet offered.
             const props = (config as unknown as { props: {
                 modeChoices: readonly { mode: string }[]; ttlChoices: readonly { ttlMs: number }[];
@@ -523,8 +525,8 @@ describe('composed UI Action front-door adapters', () => {
         const rendered = await renderWithAppProviders(React.createElement(LocalServicePublicPreviewControls, {
             launchTargets: [], browserTarget: { kind: 'localServicePreview', machineId: 'machine-1', sessionId: 'session-1', targetId: 'preview-1' },
             serviceTitle: 'Dashboard', state: applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), snapshot),
-            actions: createLocalServicePublicPreviewActions({ runtimeActionExecute: async (request, options) => {
-                const outcome = await execute(request, options); outcomes.push(outcome); return outcome;
+            actions: createLocalServicePublicPreviewActions({ runtimeActionExecute: async request => {
+                const outcome = await execute(request); outcomes.push(outcome); return outcome;
             }, serverId,
                 expectedAccountId: 'alice', copyToClipboard: async () => true }),
         }));
@@ -535,7 +537,7 @@ describe('composed UI Action front-door adapters', () => {
                 rendered.tree.root.findAll(node => node.props.testID === testID && typeof node.props.onPress === 'function')[0]!.props.onPress();
                 await vi.waitFor(() => expect(outcomes).toHaveLength(1));
             });
-            if (!accepted && !waived) {
+            if (explicitAsk && !accepted) {
                 expect(outcomes[0]).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
                 expect(daemonRpc).not.toHaveBeenCalled();
             } else {
@@ -544,12 +546,8 @@ describe('composed UI Action front-door adapters', () => {
                 expect(daemonRpc.mock.calls[0]?.[0].method).toBe(operation === 'create'
                     ? RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE : RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_REVOKE);
             }
-            expect(publicLinkModal.show).toHaveBeenCalledTimes(operation === 'create' ? 1 : 0);
-            expect(publicLinkModal.confirm).toHaveBeenCalledTimes(operation === 'revoke' && !waived ? 1 : 0);
-            if (operation === 'revoke' && !waived) {
-                expect(publicLinkModal.confirm.mock.calls[0]?.[1]).toContain('https://preview.test/');
-                expect(publicLinkModal.confirm.mock.calls[0]?.[1]).not.toContain(exposure.exposureId);
-            }
+            expect(publicLinkModal.show).toHaveBeenCalledTimes(operation === 'create' || explicitAsk ? 1 : 0);
+            expect(publicLinkModal.confirm).not.toHaveBeenCalled();
             expect(homes.artifacts(serverId).list()).toHaveLength(0);
         } finally { await rendered.unmount(); }
     });

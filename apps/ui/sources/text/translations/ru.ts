@@ -13621,8 +13621,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       shareCta: 'Поделиться ссылкой',
       revokeActionA11y: 'Отозвать эту ссылку',
       confirmTitle: ({ service }: { service: string }) => `Поделиться: ${service}`,
-            revokeConfirmTitle: 'Отозвать эту ссылку?',
-            revokeConfirmMessage: ({ url }: { url: string }) => `Отозвать ссылку ${url}? Все, кто ее использует, потеряют доступ.`,
             revokeConfirmCta: 'Отозвать ссылку',
             consequenceReach: 'Любой, у кого есть ссылка, может открыть этот сервис. Вход в аккаунт не требуется.',
             consequenceReachPeople: 'Открыть смогут только выбранные вами люди, команды и группы, вошедшие в Happier.',

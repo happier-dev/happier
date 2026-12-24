@@ -775,7 +775,7 @@ describe('ProjectRightPanelServicesView', () => {
             await screen.pressByTestIdAsync(`${share}-revoke`);
             await vi.waitFor(() => expect(revoke).toHaveBeenCalledExactlyOnceWith({ machineId: exposure.machineId,
                 previewId: exposure.previewId, sessionId: exposure.sessionId, exposureId: exposure.exposureId }));
-            expect(modalConfirmMock).toHaveBeenCalledOnce();
+            expect(modalConfirmMock).not.toHaveBeenCalled();
             expect(screen.findHostByTestId(`${share}-revoke`)).toBe(mounted);
             expect(readLabel()).toBe(mountedLabel);
             expect.soft(StyleSheet.flatten(readLabel()?.props.style)?.opacity, 'pending Revoke label remains visible').not.toBe(0);

@@ -11417,8 +11417,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             shareCta: '分享連結',
             revokeActionA11y: '撤銷此連結',
             confirmTitle: ({ service }: { service: string }) => `分享 ${service}`,
-            revokeConfirmTitle: '撤銷此連結？',
-            revokeConfirmMessage: ({ url }: { url: string }) => `要撤銷連結 ${url} 嗎？正在使用它的人都會失去存取權。`,
             revokeConfirmCta: '撤銷連結',
             consequenceReach: '任何拿到連結的人都能開啟此服務，不需要登入。',
             consequenceReachPeople: '只有你選擇的人、團隊和群組登入 Happier 後才能開啟。',

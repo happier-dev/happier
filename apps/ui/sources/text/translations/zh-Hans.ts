@@ -13410,8 +13410,6 @@ export const zhHans: TranslationStructure = {
       shareCta: '分享链接',
       revokeActionA11y: '撤销此链接',
       confirmTitle: ({ service }: { service: string }) => `分享 ${service}`,
-            revokeConfirmTitle: '撤销此链接？',
-            revokeConfirmMessage: ({ url }: { url: string }) => `撤销链接 ${url}？正在使用它的所有人都将失去访问权限。`,
             revokeConfirmCta: '撤销链接',
             consequenceReach: '任何拿到链接的人都能打开此服务，无需登录。',
             consequenceReachPeople: '只有你选择的人、团队和群组登录 Happier 后才能打开。',
