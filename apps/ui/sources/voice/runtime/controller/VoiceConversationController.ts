@@ -1382,8 +1382,10 @@ export function createVoiceConversationController(
     try {
       await closeAttempt(attempt, { code: 'user_stop' });
     } finally {
-      if (current === attempt) current = null;
-      if (!attempt.terminalSettled && sequence === attempt.id) {
+      // While the device's audio is still held, Stop stays and the next Stop releases it.
+      const audioHeld = attempt.resourcesPrepared && !attempt.resourceReleasePromise;
+      if (current === attempt && !audioHeld) current = null;
+      if (!audioHeld && !attempt.terminalSettled && sequence === attempt.id) {
         attempt.terminalSettled = true;
         deps.machine.disconnected({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
       }

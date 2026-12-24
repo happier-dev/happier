@@ -10,7 +10,7 @@ describe('Voice runtime Inbox owner', () => {
         expect(rootLayout).toContain("import { ActivityPersonalSessionMembershipProvider } from '@/activity/source/activityPersonalSessionMembership';");
         expect(rootLayout).toContain('const realtimeRouteContent = primaryRealm ? <RealtimeProvider>{routeNavigation}</RealtimeProvider> : routeNavigation;');
         expect(rootLayout).toMatch(/const routeContent = desktopWindowContext.chrome === 'destination'\s*\? realtimeRouteContent\s*: <AppActivityOwner>\{realtimeRouteContent\}<\/AppActivityOwner>/);
-        expect(rootLayout).toContain('<ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>');
-        expect(sidebar).not.toContain('<ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>');
+        expect(rootLayout).toContain('<ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}');
+        expect(sidebar).not.toContain('<ActivityPersonalSessionMembershipProvider');
     });
 });

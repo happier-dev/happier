@@ -1219,8 +1219,9 @@ describe('mounted Voice Brief request', () => {
     });
     it('lets the structured native Brief Action request the same connected Brief and stop its turn without ending the conversation', async () => {
         const speech = await installTransport();
-        await selectService();
+        // Saved with the service, so a later read of the Account's settings keeps it.
         setActionPolicy({ v: 1, approvalWaivedSurfaces: { 'ui.voice_global.brief.request': ['voice'] } });
+        await selectService();
         void lifecycle?.toggle(null);
         await speech.connect();
         screen = await renderScreen(render());

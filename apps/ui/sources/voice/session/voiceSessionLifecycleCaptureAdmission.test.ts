@@ -266,7 +266,7 @@ describe('Voice session lifecycle capture admission', () => {
 
         const { TestVoiceWebRtcPeer } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
         const nextPeer = new TestVoiceWebRtcPeer();
-        vi.mocked(globalThis.RTCPeerConnection).mockImplementationOnce(() => nextPeer as unknown as RTCPeerConnection);
+        vi.mocked(globalThis.RTCPeerConnection).mockImplementationOnce(function () { return nextPeer as unknown as RTCPeerConnection; });
         const retrying = fixture.lifecycle.toggle(null);
         await Promise.race([nextPeer.dataChannelCreated, retrying]);
         expect(nextPeer.createDataChannel).toHaveBeenCalledWith('oai-events');

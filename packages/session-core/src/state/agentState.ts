@@ -9,6 +9,9 @@ import { SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1, SessionFollowRuleSourceEviden
 import { SessionNativeCatalogChangesV1Schema } from '@happier-dev/protocol/runtime/catalog/skills';
 import { SessionRuntimeWorkStatusV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 
+/** A tool may have no input; its missing key must not make the whole Session unreadable. */
+const storedToolInput = z.catch(z.any(), undefined);
+
 const AgentStateObjectSchema = z.looseObject({
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
@@ -29,7 +32,7 @@ const AgentStateObjectSchema = z.looseObject({
         tool: z.string(),
         kind: z.optional(z.string()),
         source: z.optional(z.string()),
-        arguments: z.any(),
+        arguments: storedToolInput,
         createdAt: z.nullish(z.number()),
         turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
         sidechainId: z.optional(z.unknown()),
@@ -51,7 +54,7 @@ const AgentStateObjectSchema = z.looseObject({
         tool: z.string(),
         kind: z.optional(z.string()),
         source: z.optional(z.string()),
-        arguments: z.any(),
+        arguments: storedToolInput,
         createdAt: z.nullish(z.number()),
         completedAt: z.nullish(z.number()),
         turnId: z.catch(z.optional(z.string().check(z.trim(), z.minLength(1))), undefined),

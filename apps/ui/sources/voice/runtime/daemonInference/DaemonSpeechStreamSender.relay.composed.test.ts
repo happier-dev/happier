@@ -157,17 +157,17 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
       },
     };
     const stream = await openPeerTcpTunnelRelayStream(relayInput);
-    let acknowledgementWaits = 0;
-    let releasedWaits = 0;
+    let responseListeners = 0;
+    let releasedListeners = 0;
     const transport = createDaemonSpeechStreamTunnelTransport({ tunnelId: binding.tunnelId, maxFrameBytes,
       stream: {
         ...stream,
         get relaySocketLost() { return stream.relaySocketLost; },
         onSubstreamFrame: handler => {
-          acknowledgementWaits++;
+          responseListeners++;
           const detach = stream.onSubstreamFrame(handler);
           return () => {
-            releasedWaits++;
+            releasedListeners++;
             detach();
           };
         },
@@ -224,8 +224,8 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
           await browser.micSession.teardown();
           browser.restore();
         }
-        expect({ sentDataFrames, acknowledgementWaits, releasedWaits }).toEqual({
-          sentDataFrames: 2, acknowledgementWaits: 2, releasedWaits: 2,
+        expect({ sentDataFrames, responseListeners, releasedListeners }).toEqual({
+          sentDataFrames: 2, responseListeners: 1, releasedListeners: 1,
         });
         return;
       }
@@ -300,8 +300,8 @@ describe('sender → Account-mode relay framing → daemon STT intake', () => {
       expect(Buffer.concat(received)).toEqual(Buffer.concat(expected));
       expect(received.some(pcm => pcm.byteLength > 640)).toBe(true);
       expect(relayObserved.clientToDaemon.length).toBe(sentDataFrames);
-      expect(acknowledgementWaits).toBe(sentDataFrames);
-      expect(releasedWaits).toBe(sentDataFrames);
+      // One response listener serves the whole stream and is released with it.
+      expect({ responseListeners, releasedListeners }).toEqual({ responseListeners: 1, releasedListeners: 1 });
       for (const payload of relayObserved.clientToDaemon) {
         // Plain Accounts relay the exact admitted PCM; E2EE Accounts relay only
         // authenticated ciphertext of it (one tag per packet, no install frame).

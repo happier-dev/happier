@@ -17,6 +17,7 @@ import { createMachineFixture, createDeferred, waitForTestEvent } from '@/dev/te
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { VoiceSpeechDiagnosticsConfigureRequestV1Schema, VoiceSpeechDiagnosticsRevokeCaptureRequestV1Schema, VoiceSpeechDiagnosticsStatusResponseV1Schema, resolveVoiceSpeechDiagnosticsStoragePolicy } from '@happier-dev/protocol/voice/diagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -186,7 +187,7 @@ describe('VoiceDiagnosticsSettingsSection web focus return', () => {
     resetVoiceSessionStoreForTests();
     boundary.sessionId = 'focused-diagnostics-session';
     const machine = createMachineFixture({ id: 'm1', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, activeAt: Date.now() });
-    storage.setState({ machines: { m1: machine }, machineListByServerId: { [home.homes.diagnostics!.id]: [machine] } });
+    await publishMachineInventoryForTest({ serverId: home.homes.diagnostics!.id, accountId: 'account-a' }, [machine]);
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: boundary.sessionId, status: 'connected', mode: 'listening', canStop: true });
     boundary.revokeCaptureAuthorization.mockClear();
     resetVoiceDiagnosticsRuntimeStatusForTests();

@@ -74,7 +74,7 @@ describe('voiceSessionManager', () => {
       status: 'error', canStop: false, errorRecoveryAction: 'retry',
     });
     const nextPeer = new TestVoiceWebRtcPeer();
-    vi.mocked(globalThis.RTCPeerConnection).mockImplementationOnce(() => nextPeer as unknown as RTCPeerConnection);
+    vi.mocked(globalThis.RTCPeerConnection).mockImplementationOnce(function () { return nextPeer as unknown as RTCPeerConnection; });
     await connect(manager.retry(sessionId), nextPeer);
     expect(manager.getSnapshot()).toMatchObject({ sessionId, status: 'connected', canStop: true });
 

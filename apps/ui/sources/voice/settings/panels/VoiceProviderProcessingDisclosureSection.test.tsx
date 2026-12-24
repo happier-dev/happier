@@ -56,7 +56,7 @@ describe('VoiceProviderProcessingDisclosureSection', () => {
       }),
     }));
     expect(screen.findHostByTestId(`${ID}.audio`)?.props.accessibilityLabel).toContain('OpenAI');
-    expect(screen.findHostByTestId(`${ID}.reads`)?.props.accessibilityLabel).toContain('OpenAI Realtime');
+    expect(screen.findHostByTestId(`${ID}.reads`)?.props.accessibilityLabel).toContain('OpenAI or the selected');
     expect(screen.findByTestId(`${ID}.full`)).toBeNull();
     await act(async () => { await screen.pressByTestId(`${ID}.details`); });
     expect(screen.findByTestId(`${ID}.full`)).toBeTruthy();

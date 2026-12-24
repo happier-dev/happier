@@ -11,14 +11,14 @@ import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceCo
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { storage } from '@/sync/domains/state/storage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { answerElevenLabsProviderApi, createElevenLabsByoSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
 import { classifyRealtimeProviderFailure, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { resolveVoiceMachineErrorTranslationKey } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
@@ -109,24 +109,26 @@ describe('the one Voice recovery dispatch every placement fires', () => {
         sendUserMessage() {}, sendContextualUpdate() {}, getId: () => 'recovery-provider-conversation',
     });
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+    const purposes = createConnectedPurposeCatalogHttpBoundary();
     account = await restoreServerAccountForTest({
       serverUrl: 'https://voice-recovery.example.test', accountId: 'recovery-account', credentialScope: 'restored-home',
+      additionalRequestOrigins: ['https://api.elevenlabs.io'],
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
+        const answered = await answerElevenLabsProviderApi(url, init) ?? await purposes.handle(url, init);
+        if (answered) return answered;
         const path = new URL(String(url)).pathname;
         const preparation = answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings);
         if (preparation) return preparation;
         if (path === '/health') return Response.json({});
-        if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'recovery-hosted-token', leaseId: 'recovery-hosted-lease', bindingNonce: 'recovery-hosted-nonce', expiresAtMs: Date.now() + 60_000 });
-        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
         const response = sessionHttp.handle(url, init);
         if (response) return response;
         return null;
       }),
     });
     expect(await TokenStorage.getCredentials()).toEqual(account.credentials);
-    const voice = writeVoiceProviderSettingsConfig(initialStorage.settings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
+    const settings = await createElevenLabsByoSettings({ hydrated: storage.getState().settings, settingsVersion: storage.getState().settingsVersion ?? 0 });
     storage.setState((current) => ({ ...current,
-      settings: { ...current.settings, voice: { ...voice, providerId: entry.providerId } },
+      settings,
       sessions: Object.fromEntries(['s1', 'named-session'].map((id) => [id, createSessionFixture({ id, serverId: account.home.id, encryptionMode: 'plain' })])),
     }));
     voiceConversationRuntimeMachine.reset();
@@ -193,7 +195,7 @@ describe('the one Voice recovery dispatch every placement fires', () => {
     const { executeVoiceAttemptRecovery } = await import('./voiceAttemptRecovery');
     expect(await executeVoiceAttemptRecovery({ recoveryAction: 'select_execution_machine', choice: 'alternate',
       setupIncomplete: false, context: context(), navigate })).toBe(true);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith({ pathname: '/settings/voice/conversations', params: { setting: 'voiceConversations.executionMachine', focus: 'execution_machine' } });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ pathname: '/settings/voice/advanced', params: { setting: 'voiceAdvanced.executionMachine' } });
     expect(lifecycle.getSnapshot().status).toBe('disconnected');
   });
 

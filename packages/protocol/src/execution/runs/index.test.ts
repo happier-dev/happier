@@ -505,6 +505,13 @@ describe('executionRuns protocol', () => {
         reason: 'execution_run_secret_reference_overlay_update_required',
       },
     });
+    // The Home named why this Machine can't take work, so nothing was dispatched there.
+    const machineAvailability = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+    expect(readExecutionRunStartRunCreation(machineAvailability)).toBe('noRunCreated');
+    const unavailable = withExecutionRunStartFailureDetails(machineAvailability, 'noRunCreated');
+    expect(ExecutionRunStartFailureDetailsV1Schema.parse(unavailable)).toEqual({
+      executionRunStart: { v: 1, runCreation: 'noRunCreated' }, machineAvailability });
+    expect(withExecutionRunStartFailureDetails(unavailable, 'noRunCreated')).toEqual(unavailable);
     expect(readExecutionRunStartRunCreation({
       executionRunStart: { v: 1, runCreation: 'noRunCreated' },
       featureId: 'execution.runs',

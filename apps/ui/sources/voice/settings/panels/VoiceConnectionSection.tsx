@@ -6,14 +6,11 @@ import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import {
   readLocalConversationVoiceSettings,
-  readLocalDirectVoiceSettings,
   voiceSettingsParse,
   writeLocalConversationVoiceSettings,
-  writeLocalDirectVoiceSettings,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
-import { resolveVoiceProviderIdFromSettings } from '@/voice/settings/resolveVoiceProviderId';
 import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
 // The admitted range is the setting's own schema; this row only converts it to seconds.
@@ -22,27 +19,15 @@ const MAX_TIMEOUT_MS = MAX_VOICE_TIMER_DELAY_MS;
 
 /**
  * "Give up on a speech request after": Local voice's request timeout for endpoints and speech
- * models, in seconds, within the setting's own admitted range. A settings document still on the
- * released direct-session adapter keeps editing that adapter's value.
+ * models, in seconds, within the setting's own admitted range.
  */
 export function VoiceConnectionSection(props: Readonly<{
   voice: VoiceSettings;
   setVoice: (next: VoiceSettings) => void;
 }>) {
   const voice = voiceSettingsParse(props.voice);
-  const legacyDirect = resolveVoiceProviderIdFromSettings(voice) === 'local_direct';
-  const timeoutMs = legacyDirect
-    ? readLocalDirectVoiceSettings(voice).networkTimeoutMs
-    : readLocalConversationVoiceSettings(voice).networkTimeoutMs;
-  const write = (nextMs: number) => {
-    if (legacyDirect) {
-      const cfg = readLocalDirectVoiceSettings(voice);
-      props.setVoice(writeLocalDirectVoiceSettings(voice, { ...cfg, networkTimeoutMs: nextMs }));
-      return;
-    }
-    const cfg = readLocalConversationVoiceSettings(voice);
-    props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, networkTimeoutMs: nextMs }));
-  };
+  const cfg = readLocalConversationVoiceSettings(voice);
+  const timeoutMs = cfg.networkTimeoutMs;
   return (
     <SettingSection section={VOICE_ADVANCED_SETTINGS.sectionRefs.connection}>
       <ItemGroup title={t('settingsVoice.pages.advanced.connectionTitle')}>
@@ -59,7 +44,7 @@ export function VoiceConnectionSection(props: Readonly<{
               const seconds = Math.floor(Number(draft));
               if (!Number.isFinite(seconds)) return String(Math.round(timeoutMs / 1000));
               const nextMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_SECONDS, seconds) * 1000);
-              write(nextMs);
+              props.setVoice(writeLocalConversationVoiceSettings(voice, { ...cfg, networkTimeoutMs: nextMs }));
               return String(nextMs / 1000);
             }}
           />

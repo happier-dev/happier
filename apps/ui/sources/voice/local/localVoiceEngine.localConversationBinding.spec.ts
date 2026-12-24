@@ -234,7 +234,8 @@ describe('local voice engine local conversation binding', () => {
         expect(runStartIndex).toBeGreaterThan(0);
         expect(order.slice(0, runStartIndex)).toContain('binding-committed');
         const storage = await getStorage();
-        expect(storage.getState().sessions[carrier.sessionId]?.metadata?.voiceConversationBindingV1).toMatchObject({
+        const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[carrier.sessionId])?.voiceConversationBindingV1).toMatchObject({
             adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
             targetSessionId: target.sessionId, targetServerId: target.serverId,
         });

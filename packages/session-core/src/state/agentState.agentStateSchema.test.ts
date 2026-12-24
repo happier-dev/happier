@@ -29,6 +29,16 @@ describe('AgentStateSchema', () => {
         expect(AgentStateSchema.safeParse({ requests: { question: { ...request,
             questionV1: { ...request.questionV1, targetAccountId: 'other' } } } }).success).toBe(false);
     });
+    it('keeps a Session readable when a request was stored without a tool input', () => {
+        // JSON drops an undefined input, so the stored request has no `arguments` at all.
+        const state = JSON.stringify({
+            requests: { plan: { tool: 'ExitPlanMode', kind: 'user_action', arguments: undefined } },
+            completedRequests: { read: { tool: 'Read', arguments: undefined, status: 'approved' } },
+        });
+        expect(AgentStateSchema.safeParse(state)).toMatchObject({ success: true, data: {
+            requests: { plan: { tool: 'ExitPlanMode' } }, completedRequests: { read: { status: 'approved' } },
+        } });
+    });
     it('accepts absent and present protocol-owned current Session presentation state', () => {
         expect(AgentStateSchema.safeParse({}).success).toBe(true);
         expect(AgentStateSchema.parse({

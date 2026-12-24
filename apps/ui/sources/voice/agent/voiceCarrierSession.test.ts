@@ -14,6 +14,7 @@ import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/acti
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -48,6 +49,8 @@ const readSessions = vi.fn();
 const readSession = vi.fn();
 let daemonProjection: unknown = null;
 const committedSessionRecords = new Map<string, ReturnType<typeof sessionWireRecord>>();
+// The daemon commits the Voice facts of the creation request in the Session's first metadata.
+const carrierBirths = new Map<string, ReturnType<typeof buildVoiceConversationBirthMetadataV1>>();
 let sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
 const purposes = createConnectedPurposeCatalogHttpBoundary();
 const voiceHomeDirectory = '/tmp/.happier/voice-agent';
@@ -113,7 +116,7 @@ function captureCarrierSessionRecords() {
         ? (partial as ReturnType<typeof createSessionFixture>).metadata
         : { path: '/voice', host: 'voice.test', flavor: state.settings.lastUsedAgent,
           permissionMode: readLocalConversationVoiceSettings(settingsParse(state.settings).voice).agent.permissionIntent,
-          ...(partial as ReturnType<typeof createSessionFixture>).metadata } });
+          ...(partial as ReturnType<typeof createSessionFixture>).metadata, ...carrierBirths.get(id) } });
     const record = sessionWireRecord(session);
     committedSessionRecords.set(id, record);
     sessionMetadataHttp.replaceSession(id, record);
@@ -205,7 +208,12 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   const detail = /^\/v2\/sessions\/([^/]+)$/.exec(path);
   if (detail) {
     const id = decodeURIComponent(detail[1]);
-    if (!committedSessionRecords.has(id)) { await readSession(id); captureCarrierSessionRecords(); }
+    if (!committedSessionRecords.has(id)) {
+      // A completed spawn has already committed its Session at the Home.
+      if (spawnSession.mock.calls.length) await readSessions();
+      await readSession(id);
+      captureCarrierSessionRecords();
+    }
     const current = committedSessionRecords.get(id);
     if (!current) return new Response('{}', { status: 404 });
     if (init?.method === 'PATCH') {
@@ -256,6 +264,11 @@ async function dispatchMachineRpc(method: string, payload: unknown) {
   const input = SessionSpawnNewInputV2Schema.parse(payload);
   const spawned = await spawnSession(input);
   if (spawned.type !== 'success') return SessionSpawnNewResultV1Schema.parse(spawned);
+  const startup = input.agentSessionStartupInstructionsV1;
+  carrierBirths.set(spawned.sessionId, buildVoiceConversationBirthMetadataV1({
+    initialVoiceConversation: input.initialVoiceConversation,
+    agentSessionStartupInstructionsMarkerV1: startup && { v: startup.v, id: startup.id, revision: startup.revision },
+  }));
   return SessionSpawnNewResultV1Schema.parse({ ...spawned, disposition: 'created', executionTarget: input.executionTarget,
     organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
 }
@@ -267,7 +280,7 @@ describe('voiceConversationSession', () => {
   beforeEach(async () => {
     vi.useRealTimers();
     spawnSession.mockReset(); readSessions.mockReset(); readSession.mockReset();
-    committedSessionRecords.clear(); sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
+    committedSessionRecords.clear(); carrierBirths.clear(); sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
     daemonProjection = null; clearDaemonMergedProjectionCacheForTests();
     const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
     useVoiceTargetStore.setState({ autoTargetMachineByScope: {}, scope: 'global', primaryActionSessionAddress: null, voiceLiveContextSessionAddresses: [], lastFocusedSessionAddress: null });

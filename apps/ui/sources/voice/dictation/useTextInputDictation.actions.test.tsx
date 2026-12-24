@@ -11,6 +11,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -137,14 +138,13 @@ describe('mounted field Dictation Actions', () => {
         const speechMachine = createMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
         const speechMachineRow = createPlainMachineRowFixture({ id: speechMachine.id, accountId: 'alice' });
         speechMachine.access = speechMachineRow.access;
-        storage.setState({ machines: { [speechMachine.id]: speechMachine },
-            machineListByServerId: { [serverId]: [speechMachine] } });
         home.answer(serverId, '/v1/machines', { body: [speechMachineRow] });
         home.answer(serverId, `/v1/machines/${speechMachine.id}`, { body: { machine: speechMachineRow } });
         home.answer(serverId, `/v1/machines/${speechMachine.id}/access`, { body: {
             machineId: speechMachine.id, custodian: speechMachineRow.access!.custodian, access: speechMachineRow.access,
             canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
         } });
+        await publishMachineInventoryForTest(scope, [speechMachine]);
         expect(storage.getState().settingsScope).toEqual(scope);
         expect(storage.getState().settings.featureToggles.voice).toBe(true);
         expect(await resolveRuntimeFeatureDecision({ featureId: 'voice.daemonInference' })).toMatchObject({ state: 'enabled' });

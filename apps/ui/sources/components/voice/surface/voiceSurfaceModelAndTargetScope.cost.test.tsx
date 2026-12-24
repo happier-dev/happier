@@ -240,6 +240,8 @@ describe('Voice surface model and target state scoped subscriptions (mounted Rea
                 statusText: null,
                 thinking: true,
             });
+            // The new Home's Voice controls load their module once; that is not the old Session's doing.
+            await act(async () => { await vi.dynamicImportSettled(); });
             const commitsAfterSwitch = commits;
             await act(async () => {
                 const prevOld = storage.getState().sessions[TARGET_SESSION_ID]!;

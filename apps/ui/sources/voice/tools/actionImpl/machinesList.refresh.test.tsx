@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -36,6 +36,7 @@ beforeEach(async () => {
     answerMachineRead('cached-machine');
     connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-refresh.test', accountId: 'alice' });
     installHomeGovernanceBoundaries(home);
+    await settleInitialHomeReadsForTest();
     const cached = createMachineFixture({ id: 'cached-machine' });
     storage.setState({ machines: { [cached.id]: cached }, machineListByServerId: { [serverId]: [cached] },
         machineListStatusByServerId: { [serverId]: 'idle' }, settings: { ...storage.getState().settings,

@@ -2341,6 +2341,8 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     };
 
     const { ensureVoiceConversationSessionForVoiceHome } = await loadConversationSession();
+    // Only this App's copy is stale: the Home already answers with the Machine that runs the conversation now.
+    state.sessions['voice-home-session'].metadata = state.sessionListRowsByServerId[homeId]['voice-home-session'].metadata;
 
     await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, {
       kind: 'continue', conversationSessionAddress: { serverId: homeId, sessionId: 'voice-home-session' },

@@ -141,11 +141,11 @@ describe('daemon-owned Review engine inventory', () => {
             expect(requests.at(-1)).not.toHaveProperty('input.requireNativeStartReadiness');
         }
         if (cold) {
-            for (const [status, errorCode] of [[404, 'not_found'], [403, 'forbidden']] as const) {
+            for (const status of [404, 403]) {
                 sessionStatus = status;
                 const before = requests.length;
                 expect(await executor.execute('review.engines.list', inventoryInput, { serverId: fixture.home.id }))
-                    .toMatchObject({ ok: false, errorCode });
+                    .toMatchObject({ ok: false, errorCode: 'session_not_found' });
                 expect(requests).toHaveLength(before);
             }
         }

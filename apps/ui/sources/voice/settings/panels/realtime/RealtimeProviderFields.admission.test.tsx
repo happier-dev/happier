@@ -243,9 +243,6 @@ describe('declared Voice field Action admission', () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
             providers: { [id]: { schemaVersion: settings.schemaVersion, config: settings.defaultConfig } } } }));
         modalHostActive = consent !== 'unavailable';
-        // The unavailable case exercises the web host's actual absence; native
-        // availability cases exercise the OS-presented decision buttons.
-        platform.value = consent === 'unavailable' ? 'web' : 'ios';
         // Keep the real absence diagnostic: no fabricated confirm rejection or
         // modal state. The inactive canonical host cannot approve this write.
         const unavailableErrors = consent === 'unavailable' ? vi.spyOn(console, 'error') : null;
@@ -259,6 +256,10 @@ describe('declared Voice field Action admission', () => {
             const screen = await renderScreen(<VoiceFields paths={['resumptionEnabled']} />);
             const toggle = screen.findAllByType(Switch)[0];
             if (!toggle) throw new Error('Privacy control missing');
+            // The unavailable case exercises the web host's actual absence; native
+            // availability cases exercise the OS-presented decision buttons. Only the
+            // press runs on web: the Account's saved sign-in was restored on the device.
+            if (consent === 'unavailable') platform.value = 'web';
             let eventResult: unknown;
             await act(async () => { eventResult = toggle.props.onValueChange(true); });
             expect(eventResult).toBeUndefined();
@@ -281,9 +282,10 @@ describe('declared Voice field Action admission', () => {
                 expect(readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.resumptionEnabled).toBe(true);
             }
             else {
+                // Cancel is the person's own answer: nothing is saved and no error follows it.
                 if (consent === 'rejected') {
-                    await nextNativeAlert.promise;
-                    expect(nativeAlert.mock.calls.at(-1)?.[1]).toBe(tLoose('settingsVoice.realtimeProviders.operationFailed'));
+                    await flushHookEffects();
+                    expect(nativeAlert).toHaveBeenCalledTimes(1);
                 }
                 expect(readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.resumptionEnabled).toBe(false);
                 expect(account.writes).toEqual([]);

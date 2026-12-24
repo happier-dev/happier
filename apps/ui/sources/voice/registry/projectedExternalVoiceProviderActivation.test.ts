@@ -88,19 +88,27 @@ type BundledSpeechClient = NonNullable<Parameters<typeof createBundledSpeechRunt
 
 const rawCredentialMachineRpc = vi.fn();
 const reactNativeArtifactDaemonTransport = { fetch: vi.fn<PluginArtifactDaemonByteFetcher>() };
-const artifactTransfers = createPluginArtifactTransferBoundary(async request =>
+// A finite transfer binds its key to the Home's own identity and the Account.
+const createHomeArtifactTransfers = (homeId: string) => createPluginArtifactTransferBoundary(async request =>
   reactNativeArtifactDaemonTransport.fetch({ transport: { machineId: request.machineId, serverId: account.home.id },
-    family: request.payload.artifactFamily, digest: request.payload.cacheIdentity.artifactDigest }));
+    family: request.payload.artifactFamily, digest: request.payload.cacheIdentity.artifactDigest }),
+  { homeId, accountId: 'artifact-account' });
+const artifactTransfers = createHomeArtifactTransfers('srv_projected_voice');
+const replacementHomeArtifactTransfers = createHomeArtifactTransfers('srv_projected_voice_two');
 let account: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
+/** Sessions the Home lists even while a new connection has not published them to the store. */
+let homeSessions: Record<string, ReturnType<typeof createSessionFixture>>;
 beforeEach(async () => {
   network.resetRequests();
-  await network.addHome('https://projected-voice.example.test', 'artifact-account');
+  await network.addHome('https://projected-voice.example.test', 'artifact-account', { serverIdentityId: 'srv_projected_voice' });
   network.setRpcResponder(async request => {
-    if (artifactTransfers.handles(request.method)) return artifactTransfers.request({ ...request, machineId: request.targetId });
+    const transfers = request.targetId === 'machine-2' ? replacementHomeArtifactTransfers : artifactTransfers;
+    if (transfers.handles(request.method)) return transfers.request({ ...request, machineId: request.targetId });
     return await rawCredentialMachineRpc(request);
   });
   const purposes = createConnectedPurposeCatalogHttpBoundary();
-  const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+  homeSessions = {};
+  const sessionHttp = createSessionMetadataHttpBoundary(() => ({ ...storage.getState().sessions, ...homeSessions }));
   const readSessions = createCompactSessionListFetchBoundary(async (path, init) => {
     const url = new URL(path, 'https://projected-voice.example.test');
     if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(url.pathname) && (init.method ?? 'GET') === 'GET') {
@@ -119,6 +127,10 @@ beforeEach(async () => {
       ?? await readSessions(new URL(path, 'https://projected-voice.example.test'), init)
       ?? createEmptyAccountBootstrapHttpResponse(path, init),
   });
+  // Every case runs on its own live connection: Voice start and artifact transfers both need it.
+  const credentials = await TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.home.id });
+  if (!credentials) throw new Error('Missing Voice test Home credentials');
+  await restoreConnectionToActiveServer(credentials);
   await purposes.hydrate({ serverId: account.home.id, accountId: 'artifact-account' });
   const machine = createMachineFixture({ activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
   storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [account.home.id]: [machine] } });
@@ -139,6 +151,7 @@ beforeEach(async () => {
   ]);
 });
 afterEach(async () => {
+  await disconnectActiveServerConnection();
   await account?.dispose();
   rawCredentialMachineRpc.mockReset();
   reactNativeArtifactDaemonTransport.fetch.mockReset();
@@ -1040,14 +1053,14 @@ describe('projected external Voice provider activation', () => {
     }]);
     const adapter = listExternalVoiceProviderRegistrations().find((entry) => entry.providerId === providerId)?.adapter;
     expect(adapter).toBeTruthy();
-    const credentials = await TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.home.id });
-    if (!credentials) throw new Error('Missing Voice test Home credentials');
-    await restoreConnectionToActiveServer(credentials);
-    onTestFinished(disconnectActiveServerConnection);
-    const { settings, sessions } = storage.getState();
     const target = createSessionFixture({ id: 'projected-voice-target', serverId: account.home.id, encryptionMode: 'plain' });
-    storage.getState().applySessions([target]);
-    storage.setState({ settings: { ...settings, voice: voiceSettingsParse({ providerId }) } });
+    homeSessions = { [target.id]: target };
+    const { sync } = await import('@/sync/sync');
+    expect(await sync.ensureSessionVisibleForMessageRoute(target.id, {
+      serverId: account.home.id, forceRefresh: true, hydrateMessages: false,
+    })).toMatchObject({ kind: 'available' });
+    const { settings, sessions } = storage.getState();
+    storage.setState({ settings: { ...settings, voice: voiceSettingsParse({ providerId, privacy: { hostedProcessingAcceptedV1: true } }) } });
     onTestFinished(() => storage.setState({ settings, sessions }));
     await adapter!.start({
       sessionId: target.id,
@@ -1496,7 +1509,7 @@ describe('projected external Voice provider activation', () => {
         pluginId,
       }),
     });
-    await network.addHome('https://projected-voice-two.example.test', 'artifact-account');
+    await network.addHome('https://projected-voice-two.example.test', 'artifact-account', { serverIdentityId: 'srv_projected_voice_two' });
     const replacementHome = await createPlainArtifactHomeFixture('https://projected-voice-two.example.test', {
       serverFeatures: createRootLayoutFeaturesResponse({ features: { machines: { enabled: true,
         transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }),
@@ -1576,7 +1589,9 @@ describe('projected external Voice provider activation', () => {
     onTestFinished(() => replacementHostLease.revoke());
     expect(getVoiceAdapterRegistry().get(providerId)).toBeNull();
     const returnedHome = await createPlainArtifactHomeFixture(account.home.serverUrl, {
-      handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init),
+      serverFeatures: createRootLayoutFeaturesResponse({ features: { machines: { enabled: true,
+        transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } } } }),
+      handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init, 'artifact-account', { daemonState: pluginArtifactTransferDaemonState }),
     });
     onTestFinished(() => returnedHome.dispose());
     const reactivatedAttempts = await reconcileAppShellProjectedClientExecutables(activationInput);
@@ -1836,6 +1851,9 @@ describe('projected external Voice provider activation', () => {
     })).toMatchObject({
       registration: { family: 'actions', localId: 'open-voice-settings' },
     });
+    // As the settings owner does before an invocation: the live connection refreshes the credential catalog.
+    const { awaitAccountVoiceCredentialResolution } = await import('@/voice/credentials/accountVoiceOperationService');
+    await awaitAccountVoiceCredentialResolution({ signal: new AbortController().signal });
     for (const localId of ['conversation-a', 'conversation-b'] as const) {
       const registration = listExternalVoiceProviderRegistrations().find((entry) => (
         entry.providerId === `${pluginId}/${localId}`

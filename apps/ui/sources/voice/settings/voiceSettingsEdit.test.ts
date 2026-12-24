@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { voiceSettingsParse, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { voiceSettingsParse, readLocalConversationVoiceSettings, readVoiceProviderSettingsConfig, writeLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { rebaseVoiceSettingsEdit, voiceSettingsEditRegistry } from './voiceSettingsEdit';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { selectVoiceProviderOption } from '@/voice/registry/providerSelection';
@@ -81,9 +81,10 @@ describe('Voice settings edit intent', () => {
         if (!configured) throw new Error('Expected the published BYO option');
         const before = { ...configured, providerId: null };
         const next = selectVoiceProviderOption(before, registry, providerId, 'byo');
-        const concurrent = selectVoiceProviderOption(before, registry, providerId, 'happier');
-        if (!next || !concurrent) throw new Error('Expected published service options');
-        const current = { ...concurrent, providerId: null, assistantLanguage: 'fr' };
+        if (!next) throw new Error('Expected published service options');
+        // Another device still stores the retired hosted mode, which no option offers any more.
+        const current = { ...writeVoiceProviderSettingsConfig(before, providerId,
+            { ...readVoiceProviderSettingsConfig(before, providerId), billingMode: 'happier' }), assistantLanguage: 'fr' };
         expect(rebaseVoiceSettingsEdit(current, before, next)).toMatchObject({
             providerId, assistantLanguage: 'fr', providers: { [providerId]: { config: { billingMode: 'byo' } } },
         });

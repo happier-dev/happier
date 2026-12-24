@@ -4,6 +4,8 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -17,9 +19,11 @@ import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { answerElevenLabsProviderApi, createElevenLabsByoServerSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
-import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { getVoiceAdapterRegistry, registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { resetVoiceSessionRuntimeStateForTests } from '@/voice/session/voiceSessionStore';
 import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
@@ -29,7 +33,6 @@ import { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SY
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from './generatedBundledVoiceRuntimeEntries';
-import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
@@ -66,6 +69,9 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
     const history = createSessionFixture({ id: 'ui-voice-history', active: false, metadata: { path: '/voice', host: 'test', ...buildVoiceTranscriptHistorySessionMetadata() } });
     const target = createSessionFixture({ id: 'ui-context-target', metadata: { path: '/private', host: 'test', name: 'private session title' } });
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [history.id]: history, [target.id]: target }));
+    // The Home lists an owned Session with its display projection, so its name is readable before the documents are.
+    sessionHttp.replaceSession(target.id, SessionCurrentProjectionRecordV1Schema.parse({
+      ...createPlainV2SessionRecordFixture({ id: target.id, metadata: target.metadata }), responsibleAccountId: null, responsibleAccount: null }));
     const readSession = createSessionReadBatchFetchBoundary(async (input, init) => sessionHttp.handle(input, init));
     // Seed the existing server-owned history with its canonical current tuple
     // before Sync lists it; a legacy projection cannot answer current create/load.
@@ -81,6 +87,7 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
         agentState: null, dataEncryptionKey: null, encryptionMode: 'plain',
       }),
     });
+    const purposes = createConnectedPurposeCatalogHttpBoundary();
     const homes = await serveAccountHomes({
       homes: [{ key: 'voice', serverUrl: 'https://voice-ui-context.example.test', accountId: 'account-a', settings: previousState.settings }],
       route: async request => {
@@ -94,9 +101,9 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
         }
         const preparation = answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings);
         if (preparation) return preparation;
+        const purposeResponse = await purposes.handle(url, init);
+        if (purposeResponse) return purposeResponse;
         if (path === '/health') return Response.json({ status: 'ok' });
-        if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-token', leaseId: 'ui-lease', bindingNonce: 'ui-nonce', expiresAtMs: Date.now() + 60_000 });
-        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
         if (path === '/v2/sessions/lookup-by-tags') {
           const lookup = SessionLookupByTagsRequestV2Schema.parse(request.body);
           expect(lookup.tags).toEqual([VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG]);
@@ -120,11 +127,16 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
       expect(storage.getState().profileScope?.serverId).toBe(home.id);
       expect(storage.getState().isDataReady).toBe(true);
     });
-    const voice = writeVoiceProviderSettingsConfig(previousState.settings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
-    const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
-    storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
-      voice: { ...voice, providerId: entry.providerId, privacy: { ...voice.privacy, currentUiContextMode: 'automatic', shareSessionSummary: true } },
-    }, storage.getState().settings));
+    // The person's own agent and saved key, served by the Home like any other Settings write.
+    setRuntimeFetch(async (input, init) => await answerElevenLabsProviderApi(input, init) ?? await homes.fetch(input, init));
+    const { settingsVersion, settings: hydrated } = storage.getState();
+    if (settingsVersion === null) throw new Error('Account settings are not hydrated');
+    homes.replaceAccountSettings('voice', { version: settingsVersion + 1, settings: await createElevenLabsByoServerSettings({
+      serverId: home.id, accountId: 'account-a', settingsVersion, hydrated: { ...hydrated, voice: { ...hydrated.voice,
+        privacy: { ...hydrated.voice.privacy, currentUiContextMode: 'automatic', shareSessionSummary: true } } },
+    }) });
+    const { sync } = await import('@/sync/sync');
+    await sync.refreshAccountSettingsFromServer(settingsVersion + 1, storage.getState().settingsScope);
     storage.getState().applySessions([
       { ...history, serverId: home.id }, { ...target, serverId: home.id },
     ]);

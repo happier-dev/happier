@@ -27,16 +27,7 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock({
-        theme: {
-            colors: {
-                status: { connecting: '#00f', connected: '#0f0', error: '#f00', default: '#999' },
-                surface: '#fff',
-                text: '#000',
-                textSecondary: '#555',
-            },
-        },
-    });
+    return createUnistylesMock();
 });
 
 const { useVoiceSurfaceModel } = await import('./useVoiceSurfaceModel');

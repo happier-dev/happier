@@ -23,6 +23,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
+import { answerElevenLabsProviderApi, createElevenLabsByoSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { buildVoiceTranscriptHistorySessionMetadata, VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@/voice/persistence/voiceTranscriptHistorySession';
@@ -110,7 +111,9 @@ describe('Voice default-target lifecycle', () => {
             settings: { ...state.settings, experiments: true, featureToggles: { ...state.settings.featureToggles, voice: true } },
         }));
         const sessions = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
-        account = await restoreServerAccountForTest({ serverUrl: 'https://keyboard-voice.example.test', credentialScope: 'restored-home', activation: 'switch', request: createSessionReadBatchFetchBoundary(async (url, init) => {
+        account = await restoreServerAccountForTest({ serverUrl: 'https://keyboard-voice.example.test', credentialScope: 'restored-home', activation: 'switch', additionalRequestOrigins: ['https://api.elevenlabs.io'], request: createSessionReadBatchFetchBoundary(async (url, init) => {
+            const provider = await answerElevenLabsProviderApi(url, init);
+            if (provider) return provider;
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
             if (path === '/v1/account/entity-rows/connected-accounts/purposes') return Response.json({
@@ -124,8 +127,6 @@ describe('Voice default-target lifecycle', () => {
             const sessionResponse = sessions.handle(url, init);
             if (sessionResponse) return sessionResponse;
             if (path === '/health') return Response.json({ status: 'ok' });
-            if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'keyboard-token', leaseId: 'keyboard-lease', bindingNonce: 'keyboard-nonce', expiresAtMs: Date.now() + 60_000 });
-            if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
             return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
         }) });
         expect(await TokenStorage.getCredentials()).toEqual(account.credentials);
@@ -240,7 +241,9 @@ describe('Voice default-target lifecycle', () => {
                 endSession: async () => { stops.push(binding.controlSessionId); },
                 setMicMuted() {}, setVolume() {}, sendUserMessage() {}, sendContextualUpdate() {} };
         });
-        seedVoiceSettings({ providerId: entry.providerId, welcome: { enabled: false }, ui: { activityFeedEnabled: false, scopeDefault }, providers: { [entry.providerId]: { schemaVersion: 2, config: ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } } });
+        seedVoiceSettings({ providerId: entry.providerId, welcome: { enabled: false }, ui: { activityFeedEnabled: false, scopeDefault } });
+        const settings = await createElevenLabsByoSettings({ hydrated: getStorage().getState().settings, settingsVersion: getStorage().getState().settingsVersion ?? 0 });
+        getStorage().setState({ settings });
         getStorage().setState(state => ({ settings: { ...state.settings,
             keyboardShortcutOverridesV1: { 'voice.toggle': [{ binding: 'Ctrl+Alt+B' }] } } }));
         getStorage().setState((state) => ({ localSettings: { ...state.localSettings, voicePresenceContainer: 'top_bar' } }));

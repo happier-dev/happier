@@ -51,7 +51,7 @@ function createWebSocketFixture() {
     if (!socket) throw new Error('expected websocket fixture');
     return socket;
   };
-  const WebSocketCtor = vi.fn(() => {
+  const WebSocketCtor = vi.fn(function () {
     socket = {
       sent: [],
       send(payload: unknown) {

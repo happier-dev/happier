@@ -32,7 +32,7 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createRetainedVoiceAgentActionHttpBoundaries, createRetainedVoiceAgentRpcBoundary } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { VOICE_TRANSCRIPT_MEMORY_KEY } from '@/voice/persistence/voiceTranscriptMemory';
@@ -419,6 +419,7 @@ describe('VoiceExecutionTransport (streaming)', () => {
         return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
       }),
     });
+    await settleInitialHomeReadsForTest();
     await setVoiceControllerState();
     useVoiceTargetStore.setState({ scope: 'global', primaryActionSessionAddress: null, voiceLiveContextSessionAddresses: [], lastFocusedSessionAddress: null } as any);
     daemonRunGet.mockReset();
@@ -1092,15 +1093,9 @@ describe('VoiceExecutionTransport (streaming)', () => {
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } }));
   });
 
-  it('passes the effective disabled voice action ids into daemon starts', async () => {
+  it('passes the Voice actions withheld by privacy into daemon starts', async () => {
     await setControllerState(() => ({
       settings: {
-        actionsSettingsV1: {
-          v: 1,
-          actions: {
-            'review.start': { enabled: true, disabledSurfaces: ['voice'], disabledPlacements: [] },
-          },
-        },
         voice: {
           privacy: {
             shareDeviceInventory: false,
@@ -1137,7 +1132,6 @@ describe('VoiceExecutionTransport (streaming)', () => {
     expect(daemonStart).toHaveBeenCalledWith(
       expect.objectContaining({
         disabledActionIds: expect.arrayContaining([
-          'review.start',
           'paths.list_recent',
           'machines.list',
           'servers.list',

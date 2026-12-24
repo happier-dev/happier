@@ -8,6 +8,8 @@ import {
 } from '@/voice/local/localVoiceEngine.testHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+// The harness' React Native module reports background and foreground through this emitter.
+import { reactNativeWebAppState as appState } from '@/dev/testkit/mocks/reactNative';
 
 import { createVoiceCaptureAdmissionController } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
@@ -18,22 +20,13 @@ import type { VoiceAdapterController, VoiceSessionSnapshot } from './types';
 // owner beneath the installed OS boundary, rather than the unsupported fallback.
 vi.mock('@/voice/runtime/daemonInference/DaemonSpeechPcmCapture', () => import('../runtime/daemonInference/DaemonSpeechPcmCapture.native'));
 
-// Register the existing OS/Socket boundaries before the real Sync/Voice graph.
-// The harness import above already reaches that graph, and its first AppState
-// subscriber binds the shared host listener, so the boundary is installed hoisted.
-const { appState, restoreAppState } = await vi.hoisted(async () => {
-    const { AppState } = await import('react-native');
-    const { createReactNativeAppStateEmitter } = await import('@/dev/testkit/mocks/reactNative');
-    const emitter = createReactNativeAppStateEmitter();
-    return { appState: emitter, restoreAppState: emitter.install(AppState) };
-});
 const restoreHarnessModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('./voiceAdapterRegistry');
 const { sync } = await import('@/sync/sync');
 const { isServerReachabilityNetworkAllowed } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 registerLocalVoiceEngineHarnessHooks();
-afterAll(() => { restoreHarnessModuleLoader(); restoreAppState(); });
+afterAll(() => { restoreHarnessModuleLoader(); });
 
 async function configureLocalProvider(providerId: 'local_direct' | 'local_conversation', mode: 'direct_session' | 'agent' = 'direct_session') {
     await loadLocalVoiceEngineWithCompatState();
@@ -499,7 +492,7 @@ describe('voice session lifecycle edge contracts', () => {
     });
 
     it.each(['connecting', 'connected'] as const)('refuses to dismiss a live %s attempt', async (status) => {
-        const { target } = await configureLocalProvider('local_direct');
+        const { target } = await configureLocalProvider('local_conversation');
         let releaseRecording: (() => void) | undefined;
         let rejectRecording: ((error: Error) => void) | undefined;
         if (status === 'connecting') {
@@ -512,7 +505,7 @@ describe('voice session lifecycle edge contracts', () => {
         const controller = createVoiceSessionLifecycleController({
             acquireConnectivityLease: () => sync.acquireUserRequestLease(),
         });
-        controller.setConfiguredProviderId('local_direct');
+        controller.setConfiguredProviderId('local_conversation');
         const start = controller.toggle(target);
         try {
             if (status === 'connected') await start;
@@ -662,12 +655,12 @@ describe('voice session lifecycle edge contracts', () => {
     }, 120_000);
 
     it('holds routine connectivity through the exact active Voice attempt', async () => {
-        const { target } = await configureLocalProvider('local_direct');
+        const { target } = await configureLocalProvider('local_conversation');
         const controller = createVoiceSessionLifecycleController({
             acquireConnectivityLease: () => sync.acquireUserRequestLease(),
         });
         try {
-            controller.setConfiguredProviderId('local_direct');
+            controller.setConfiguredProviderId('local_conversation');
             await controller.toggle(target);
             expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
             expect(controller.getAttemptTargetSessionAddress()).toEqual(target);
@@ -687,7 +680,7 @@ describe('voice session lifecycle edge contracts', () => {
     }, 120_000);
 
     it('does not release connectivity for an initial disconnected snapshot while Start is still pending', async () => {
-        const { target } = await configureLocalProvider('local_direct');
+        const { target } = await configureLocalProvider('local_conversation');
         let rejectRecording!: (error: Error) => void;
         const recording = new Promise<{ recordingId: string }>((_resolve, reject) => {
             rejectRecording = reject;
@@ -696,18 +689,18 @@ describe('voice session lifecycle edge contracts', () => {
         const controller = createVoiceSessionLifecycleController({
             acquireConnectivityLease: () => sync.acquireUserRequestLease(),
         });
-        controller.setConfiguredProviderId('local_direct');
+        controller.setConfiguredProviderId('local_conversation');
         const starting = controller.toggle(target);
         void starting.catch(() => {});
         try {
-            // Real Local Direct binding admission yields before capture begins.
+            // Real local binding admission yields before capture begins.
             // Republish that actual initial snapshot while Start owns its lease.
-            expect(getVoiceAdapterRegistry().get('local_direct')?.getSnapshot().status).toBe('disconnected');
+            expect(getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot().status).toBe('disconnected');
             appState.emit('background');
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
             disconnectLocalVoiceSocketsForTest();
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
-            controller.setConfiguredProviderId('local_direct');
+            controller.setConfiguredProviderId('local_conversation');
             expect(controller.getSnapshot().status).toBe('disconnected');
             expect(isServerReachabilityNetworkAllowed()).toBe(true);
             await waitForLocalVoiceBoundaryEvent('audio-start');

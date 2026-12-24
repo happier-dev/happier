@@ -290,7 +290,8 @@ async function initializeVoiceAgentHandleWithAccount(
         ).catch(() => {});
         if (options?.hydrateMessages !== false
             && (!serverId || areServerProfileIdentifiersEquivalent(serverId, getActiveServerSnapshot().serverId))) {
-            await Promise.resolve(sync.refreshSessionMessages(normalizedSessionId)).catch(() => {});
+            // The transcript only enriches the first turn: one that cannot be read must not hold Start.
+            await Promise.resolve(sync.refreshSessionMessages(normalizedSessionId, { settleOnFirstAttempt: true })).catch(() => {});
         }
     };
 

@@ -50,6 +50,7 @@ import { ExecutionRunFollowOutputV1Schema } from '../../sessions/follow/sessionF
 import { ProviderAgentTargetKeySchema } from '../../providers/ids.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
+import { MachineAvailabilityDiagnosticV1Schema } from '../../machines/machineAccessV1.js';
 import { ReviewFindingsV2Schema } from '../../messages/structured/reviewFindingsV2.js';
 import { InteractionTransientQuestionV1Schema } from '../../plugins/interactions/transientV1.js';
 import { readSessionRuntimeIssueCode, SessionRuntimeIssueV1Schema } from '../../sessions/control/runtimeIssueV1.js';
@@ -140,6 +141,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     agentStartRefusal: z.ZodMiniOptional<typeof AgentStartRefusalV1Schema>;
     executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
     updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
+    machineAvailability: z.ZodMiniOptional<typeof MachineAvailabilityDiagnosticV1Schema>;
     childChoice: z.ZodMiniOptional<typeof ExecutionRunChildChoiceV1Schema>;
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
@@ -153,6 +155,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
+  machineAvailability: z.optional(MachineAvailabilityDiagnosticV1Schema),
   childChoice: z.optional(ExecutionRunChildChoiceV1Schema),
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
@@ -169,6 +172,8 @@ export function readExecutionRunStartRunCreation(details: unknown): ExecutionRun
     ? (details as Record<string, unknown>).executionRunStart
     : undefined;
   const parsed = ExecutionRunStartFailureEvidenceV1Schema.safeParse(evidence);
+  // The Home answers with the Machine's availability only when it dispatched nothing there.
+  if (evidence === undefined && MachineAvailabilityDiagnosticV1Schema.safeParse(details).success) return 'noRunCreated';
   return parsed.success ? parsed.data.runCreation : 'outcomeUnknown';
 }
 
@@ -192,6 +197,8 @@ export function withExecutionRunStartFailureDetails(
         (details as Readonly<Record<string, unknown>>).updateRequired,
       )
     : null;
+  const machineAvailability = MachineAvailabilityDiagnosticV1Schema.safeParse(details && typeof details === 'object'
+    && 'machineAvailability' in details ? details.machineAvailability : details);
   const childChoice = ExecutionRunChildChoiceV1Schema.safeParse(details && typeof details === 'object'
     && 'childChoice' in details ? details.childChoice : undefined);
   const providerError = ProviderErrorV1Schema.safeParse(details && typeof details === 'object'
@@ -209,6 +216,7 @@ export function withExecutionRunStartFailureDetails(
       ...(refusal.success ? { refusal: refusal.data } : {}) },
     ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
+    ...(machineAvailability.success ? { machineAvailability: machineAvailability.data } : {}),
     ...(childChoice.success ? { childChoice: childChoice.data } : {}),
     ...(providerError.success ? { providerError: providerError.data } : {}),
     ...(issues.success ? { issues: issues.data } : {}),

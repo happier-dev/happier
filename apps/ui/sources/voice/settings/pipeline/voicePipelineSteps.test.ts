@@ -6,6 +6,7 @@ import {
     readLocalConversationVoiceSettings,
     readLocalDirectVoiceSettings,
     voiceSettingsDefaults,
+    voiceSettingsParse,
     writeLocalConversationVoiceSettings,
     writeLocalDirectVoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
@@ -148,11 +149,11 @@ describe('local Voice pipeline', () => {
     it('reads the retained direct adapter selection instead of the conversation adapter', () => {
         const conversation = readLocalConversationVoiceSettings(voiceSettingsDefaults);
         const direct = readLocalDirectVoiceSettings(voiceSettingsDefaults);
-        const voice = writeLocalDirectVoiceSettings(writeLocalConversationVoiceSettings({
+        const voice = voiceSettingsParse(writeLocalDirectVoiceSettings(writeLocalConversationVoiceSettings({
             ...voiceSettingsDefaults, providerId: 'local_direct',
         }, { ...conversation, conversationMode: 'agent', stt: { ...conversation.stt, provider: 'local_neural' } }), {
             ...direct, stt: { ...direct.stt, provider: 'device' }, tts: { ...direct.tts, provider: 'device' },
-        });
+        }));
         const result = buildVoiceConversationsPipeline({ voice, machine, serviceTitle: 'Local', readiness: null });
         expect(result?.pipeline.steps.map((step) => step.engine.kind)).toEqual(['speech', 'session', 'speech']);
         expect(result?.pipeline.steps[0]?.engine.providerId).toBe('device');

@@ -8,7 +8,7 @@ import { V2SessionRecordSchema, type V2SessionRecord } from '@happier-dev/protoc
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { createDeferred, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, createSessionListRenderableSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -401,6 +401,26 @@ describe('listSessionsForVoiceTool privacy', () => {
     if ('view' in result || !result.ok) throw new Error('Expected summary session list');
     expect(result.sessions[0]).not.toHaveProperty('locationLabel');
     expect(JSON.stringify(result)).not.toContain('payments');
+  });
+
+  it('previews a tool call without its arguments and withholds conversation text the person does not share', async () => {
+    seedSession({ shareRecentMessages: false, shareToolNames: true, shareToolArgs: false });
+    home.answer(serverId, '/v2/sessions', { body: ordinaryPage([row('talked'), row('worked', { updatedAt: 90 })]) });
+    const tool = createToolCallMessageFixture({ id: 'tool', localId: null, createdAt: 1, children: [], tool: {
+      name: 'read', description: 'Read a file', state: 'completed', input: { path: '/Users/leeroy/secret/README.md' },
+      createdAt: 1, startedAt: 1, completedAt: 2,
+    } });
+    const said = { kind: 'agent-text' as const, id: 'said', localId: null, createdAt: 1, text: 'The invoice total is 4000' };
+    storage.setState({ sessionMessages: {
+      talked: createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: ['said'], messagesById: { said } }),
+      worked: createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: ['tool'], messagesById: { tool } }),
+    } });
+    const result = await listSessionsForVoiceTool({ includeLastMessagePreview: true });
+    if ('view' in result || !result.ok) throw new Error('Expected summary session list');
+    const previews = Object.fromEntries(result.sessions.map(session => [session.id, session.lastMessagePreview]));
+    expect(previews.worked).toMatchObject({ role: 'tool', text: expect.stringContaining('Tool: read') });
+    expect(previews.talked).toBeUndefined();
+    for (const withheld of ['README.md', 'Args:', '4000']) expect(JSON.stringify(result)).not.toContain(withheld);
   });
 
   it('uses row-only ingestion for ad-hoc awareness reads so membership owners stay untouched', async () => {

@@ -15,7 +15,7 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage } from '@/sync/domains/state/storage';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ExecutionRunPublicStateSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionExecutionRunGetResult, SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
@@ -23,6 +23,7 @@ import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoice
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { SessionAppliedModelV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
@@ -104,7 +105,7 @@ let state: any = {
             presence: 'online',
             modelMode: 'default',
             metadata: {
-                flavor: 'claude',
+                flavor: 'codex',
                 profileId: 'raw-profile',
             },
         },
@@ -143,6 +144,13 @@ let sessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
 const initialState = structuredClone(state);
 let actionBoundaries: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>[] = [];
 const admittedRunInvocations = new Map<string, ExternalActionRequesterInvocationBaseV1>();
+
+/** The Home and the App's own Session both say end-to-end encrypted, with a key nobody here can open. */
+function corruptCarrier() {
+    corruptCarrierEnvelope = true;
+    const { sessions } = storage.getState();
+    storage.setState({ sessions: { ...sessions, s1: { ...sessions.s1, encryptionMode: 'e2ee' } } });
+}
 
 // Greeting, cancellation and Provider-choice contracts do not depend on an
 // Account Profile. Keep the three Profile-owner contracts' exact fixtures below.
@@ -197,7 +205,7 @@ installDisconnectedServerSocketBoundary(socket => {
             result = createSessionRunnerRuntimeStatusFixture({ sessionId: params.sessionId, machineId: sessionId, pid: rootRunnerPid, wrapperPid: 122 });
         } else if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) {
             result = await sessionExecutionRunList(sessionId, request.params);
-            if (corruptAfterRunList) corruptCarrierEnvelope = true;
+            if (corruptAfterRunList) corruptCarrier();
         }
         else if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) result = await sessionExecutionRunGet(sessionId, request.params);
         else if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) result = await sessionExecutionRunStop(sessionId, request.params);
@@ -300,6 +308,7 @@ describe('initializeVoiceAgentHandle', () => {
                 return new Response('{}', { status: 404 });
             }),
         });
+        await settleInitialHomeReadsForTest();
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(connection.serverId);
         const fixtureScope = account.accountLifetime.scope;
@@ -371,8 +380,9 @@ describe('initializeVoiceAgentHandle', () => {
         sessionExecutionRunStop.mockClear();
         state.sessions.s1.metadataLayoutVersion = 0;
         delete state.sessions.s1.ownerMetadataView;
+        // One Session, one Agent: the Home, the App's Session and its list row agree on Codex.
         state.sessions.s1.metadata = {
-            flavor: 'claude',
+            flavor: 'codex',
             machineId: 'machine-1',
             path: '/workspace',
             profileId: 'raw-profile',
@@ -393,6 +403,7 @@ describe('initializeVoiceAgentHandle', () => {
                 localControl: { supported: true },
             },
         };
+        sessionHttp.replaceSession('s1');
         // Account restoration can have started discovery before fixture data
         // was published. Refresh through the real feature HTTP reader.
         const { flushActivityUpdates } = await import('@/sync/engine/socket/socket');
@@ -479,7 +490,7 @@ describe('initializeVoiceAgentHandle', () => {
 
     it.each(['list', 'get'] as const)('refuses an unopenable scoped carrier envelope during Run %s and presents decryption repair', async phase => {
         omitIncidentalProfile();
-        corruptCarrierEnvelope = phase === 'list';
+        if (phase === 'list') corruptCarrier();
         corruptAfterRunList = phase === 'get';
         const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
         const failure: unknown = await initializeVoiceAgentHandle({ sessionId: 's1',
@@ -1403,17 +1414,18 @@ describe('initializeVoiceAgentHandle', () => {
         try {
             const voice = state.settings.voice;
             const local = voice.providers.local_conversation;
-            state.settings = settingsParse({ ...state.settings, voice: { ...voice, providers: {
+            state.settings = settingsParse({ ...state.settings, ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice, providers: {
                 ...voice.providers, local_conversation: { ...local, config: { ...local.config,
-                    agent: { ...local.config.agent, agentSource: 'agent', agentId: 'codex' },
+                    agent: { ...local.config.agent, agentSource: 'agent', agentId: 'claude' },
                 } },
-            } } });
+            } } }, state.settings) });
             storage.setState({ settings: state.settings });
             const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
             const transport = createVoiceExecutionTransport();
             await transport.prepareAgentSelection('s1', new AbortController().signal);
             await transport.ensureRunning('s1');
-            expect(admittedStart()).toMatchObject({ backendTarget: { kind: 'backend', backendId: 'codex' } });
+            // The Session itself runs Codex, so only the fixed choice can produce Claude.
+            expect(admittedStart()).toMatchObject({ backendTarget: { kind: 'backend', backendId: 'claude' } });
             await transport.stop('s1');
         } finally {
             state.settings = previousSettings;
@@ -1466,6 +1478,7 @@ describe('initializeVoiceAgentHandle', () => {
         }],
     ])('fails closed without RPC when the %s Agent is unreadable', async (_case, arrange) => {
         arrange();
+        sessionHttp.replaceSession('s1');
         const getDaemonVoiceAgentClient = vi.fn((scope: ServerAccountScope) => new DaemonVoiceAgentClient(scope));
         const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
 

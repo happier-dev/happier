@@ -34,7 +34,7 @@ import {
   ExecutionRunEnsureOrStartRequestSchema,
 } from '@happier-dev/protocol/execution/runs/index';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { AccessibleMachineAccessV1Schema, MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessV1Schema, MachineAccessGrantsListResponseV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { storage } from '@/sync/domains/state/storage';
@@ -49,7 +49,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createRetainedVoiceAgentActionHttpBoundaries } from '@/dev/testkit/harness/voiceAgentRpcBoundary';
@@ -211,6 +211,17 @@ function sessionWireRecord(session: ReturnType<typeof createSessionFixture>) {
   });
 }
 
+// A Home answers for a Session from the moment it created it, by id as well as in its lists.
+async function publishSpawnedSessions() {
+  if (spawnSession.mock.calls.length === 0) return;
+  await readSessions();
+  for (const session of Object.values(state.sessions) as Array<ReturnType<typeof createSessionFixture>>) {
+    if (publishedSessionIds.has(session.id)) continue;
+    sessionMetadataHttp.replaceSession(session.id, sessionWireRecord(session));
+    publishedSessionIds.add(session.id);
+  }
+}
+
 // Only the external Home responses are synthetic; metadata parsing, exact Account
 // authority, retries and projection application run through the real Sync owner.
 async function respondToServerRequest(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -262,19 +273,12 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
   if (/^\/v1\/sessions\/[^/]+\/messages$/.test(path)) return json({ messages: [], hasMore: false });
   // Named list resources must precede the generic session-by-id route.
   if (path === '/v2/sessions' || path === '/v2/sessions/active') {
-    if (spawnSession.mock.calls.length > 0) {
-      await readSessions();
-      for (const session of Object.values(state.sessions) as Array<ReturnType<typeof createSessionFixture>>) {
-        if (!publishedSessionIds.has(session.id)) {
-          sessionMetadataHttp.replaceSession(session.id, sessionWireRecord(session));
-          publishedSessionIds.add(session.id);
-        }
-      }
-    }
+    await publishSpawnedSessions();
     return sessionMetadataHttp.handle(input, init)!;
   }
   const detail = /^\/v2\/sessions\/([^/]+)$/.exec(path);
   if (detail) {
+    await publishSpawnedSessions();
     return sessionMetadataHttp.handle(input, init)!;
   }
   const machineDetail = /^\/v1\/machines\/([^/]+)$/.exec(path);
@@ -489,7 +493,7 @@ async function loadVoiceAgentPersistenceHarness() {
             if (!(error instanceof Error)) throw error;
             return { ok: false, error: error.message,
               errorCode: 'rpcErrorCode' in error ? error.rpcErrorCode : 'action_failed',
-              details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+              details: 'details' in error ? error.details : withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
           }
         },
       }),
@@ -499,6 +503,7 @@ async function loadVoiceAgentPersistenceHarness() {
           SessionSpawnNewResultV1Schema.parse(await dispatchMachineRpc(RPC_METHODS.SESSION_SPAWN_NEW, input))) }),
     ]))).flat();
   } finally { account.dispose(); }
+  await settleInitialHomeReadsForTest();
   storage.setState({ ...state, profileScope: { serverId: homeId, accountId: 'account-a' },
     settingsScope: { serverId: homeId, accountId: 'account-a' } });
   await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-a' }, Object.values(storage.getState().machines));
@@ -564,9 +569,10 @@ describe('VoiceExecutionTransport (persistence)', () => {
     daemonCommit.mockImplementation(async () => ({ commitText: 'commit' }));
     daemonWelcome.mockReset();
     daemonWelcome.mockImplementation(async () => ({ assistantText: '' }));
-    daemonRunGet.mockClear();
-    daemonRunList.mockClear();
-    daemonRunStop.mockClear();
+    // Reset, not clear: an answer one test queued and never read must not reach the next.
+    daemonRunGet.mockReset();
+    daemonRunList.mockReset();
+    daemonRunStop.mockReset();
     readSessions.mockReset();
     readMachines.mockReset();
     spawnSession.mockReset();
@@ -1182,7 +1188,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(daemonTurn).toHaveBeenCalledTimes(2);
   });
 
-  it('clears a stale cached handle when immediate welcome fails with the plain Voice agent not found message', async () => {
+  it('reports a failed immediate welcome and clears its stale handle, so the next turn recovers, with the plain Voice agent not found message', async () => {
     state.settings.voice.welcome = {
       enabled: true,
       mode: 'immediate',
@@ -1194,7 +1200,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
 
-    await expect(controller.ensureRunningAndMaybeWelcome(VOICE_AGENT_GLOBAL_SESSION_ID)).resolves.toBeNull();
+    await expect(controller.ensureRunningAndMaybeWelcome(VOICE_AGENT_GLOBAL_SESSION_ID)).rejects.toThrow('Voice agent not found');
     await expect(controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello')).resolves.toMatchObject({
       assistantText: 'recovered',
       actions: [],
@@ -1682,7 +1688,12 @@ describe('VoiceExecutionTransport (persistence)', () => {
     };
     state.settings.recentMachinePaths = [];
     useVoiceTargetStore.getState().rememberAutoTargetMachine({ serverId: homeId, accountId: 'account-a' }, 'm_old');
-    daemonStart.mockResolvedValueOnce({ ok: true, runId: 'run_new', created: true });
+    // The Home's own answer for a Machine whose daemon is not connected.
+    daemonStart.mockImplementation(async (params?: any) => {
+      if (params?.sessionId !== 'sys_voice') return { ok: true, runId: 'run_new', created: true };
+      throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
+        details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
+    });
     nativeConfirmationChoices.push(true, true);
     readSessions.mockImplementation(async () => {
       const sysVoiceNew = {
@@ -1697,6 +1708,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
           machineId: 'm_new',
           path: '/new/.happier/voice-agent',
           systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+          voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
         },
       };
       state = {
@@ -1736,7 +1748,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       machineId: 'm_new',
       directory: { kind: 'managed' },
     }));
-    expect(daemonStart).toHaveBeenCalledTimes(1);
+    expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(['sys_voice', 'sys_voice_new']);
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice_new',
       replay: expect.objectContaining({
@@ -1821,9 +1833,12 @@ describe('VoiceExecutionTransport (persistence)', () => {
       'active-server': [state.machines.m_old],
     };
     useVoiceTargetStore.getState().rememberAutoTargetMachine({ serverId: homeId, accountId: 'account-a' }, 'm_old');
-    daemonStart
-      .mockRejectedValueOnce(Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' }))
-      .mockResolvedValueOnce({ ok: true, runId: 'run_new', created: true });
+    // Resuming the conversation on its old Machine is tried first, and refused the same way.
+    daemonStart.mockImplementation(async (params?: any) => {
+      if (params?.sessionId !== 'sys_voice') return { ok: true, runId: 'run_new', created: true };
+      throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
+        details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
+    });
     nativeConfirmationChoices.push(true, true);
     readMachines.mockImplementation(async () => {
       const nextMachines = {
@@ -1865,6 +1880,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
           machineId: 'm_new',
           path: '/new/.happier/voice-agent',
           systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+          voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
         },
       };
       state = {

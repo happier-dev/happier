@@ -45,7 +45,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { DaemonVoiceInferenceClient } = await import('./DaemonVoiceInferenceClient');
 const { openProductionVoiceMediaTunnel, createProductionDaemonSpeechStreamingSttTransport, resetProductionVoiceMediaDirectRouteFailures } = await import('./DaemonSpeechStreamProductionTunnelTransport');
 const { daemonSpeechStreamDiagnostics } = await import('./daemonSpeechStreamDiagnostics');
@@ -271,6 +271,8 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     }, voice: { ...storage.getState().settings.voice, executionMachine: {
       ...storage.getState().settings.voice.executionMachine, mode: 'fixed', machineId: 'machine-1',
     } } });
+    // The Home's own first features answer would otherwise land on top of the case's.
+    await getServerFeaturesSnapshot({ serverId: account.home.id });
     selectMachine();
     publishFeatures();
     network.setRpcResponder(async ({ method, payload }) => {

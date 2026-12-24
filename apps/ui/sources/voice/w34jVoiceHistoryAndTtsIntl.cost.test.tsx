@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { Slider } from '@/components/ui/forms/Slider';
-import { createVoiceHistoryConsumer, type VoiceHistoryConsumerDeps } from './history/voiceHistoryConsumer';
+import { createVoiceHistoryConsumer, VOICE_HISTORY_SESSION_READ_CONCURRENCY, type VoiceHistoryConsumerDeps } from './history/voiceHistoryConsumer';
 import { LocalNeuralTtsSpeedItem } from './settings/panels/localTts/LocalNeuralTtsSpeedItem';
 
 vi.mock('react-native-unistyles', async () =>
@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe('W34-J Pass 5 UI Voice cost contracts (History Parallelism & TTS Speed Intl Cache)', () => {
-    it('refreshes and pages 20 Voice History sessions concurrently instead of 20 serial RTT waves', async () => {
+    it('refreshes 20 Voice History sessions up to the read limit at once and pages them together', async () => {
         const sessionIds = Array.from({ length: 20 }, (_, index) => `voice-session-${index}`);
 
         let activeRefreshes = 0;
@@ -52,14 +52,11 @@ describe('W34-J Pass 5 UI Voice cost contracts (History Parallelism & TTS Speed 
 
         const consumer = createVoiceHistoryConsumer(deps);
         await consumer.open();
-        // BEFORE (serial for-of): maxConcurrentRefreshes === 1.
-        // AFTER (concurrent wave): all 20 run in parallel.
-        expect(maxConcurrentRefreshes).toBe(20);
+        // One at a time would be 1; all at once would be 20 and flood the Home.
+        expect(maxConcurrentRefreshes).toBe(VOICE_HISTORY_SESSION_READ_CONCURRENCY);
 
         const paged = await consumer.loadOlder();
         expect(paged.hasMore).toBe(false);
-        // BEFORE (serial for-of): maxConcurrentPages === 1.
-        // AFTER (concurrent wave): all 20 run in parallel.
         expect(maxConcurrentPages).toBe(20);
     });
 

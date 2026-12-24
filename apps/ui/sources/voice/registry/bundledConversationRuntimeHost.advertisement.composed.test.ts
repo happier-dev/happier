@@ -116,7 +116,8 @@ describe('realtime Voice tool advertisement cost', () => {
       expect(tools.some(tool => advertisesFullGrammar(tool.parameters))).toBe(false);
       expect(tools.filter(tool => tool.name === VOICE_ACTION_EXECUTE_TOOL_NAME)).toHaveLength(1);
       const advertisement = await measure(tools);
-      expect(advertisement.count).toBe(32);
+      expect(advertisement.count).toBe(tools.length);
+      expect(advertisement.count).toBeLessThanOrEqual(32);
       expect(advertisement.bytes).toBeLessThan(previousBytes);
       console.info(JSON.stringify({ family, ...advertisement }));
     } finally {

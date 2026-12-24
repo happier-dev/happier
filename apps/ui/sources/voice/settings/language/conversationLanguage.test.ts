@@ -26,11 +26,12 @@ const sourceRegistry = createVoiceProviderRegistry({ bundledContributions: [
 function localDirect(stt: Record<string, unknown>, tts: Record<string, unknown> = {}, root: Partial<VoiceSettings> = {}) {
   const voice = voiceSettingsParse({ providerId: 'local_direct', ...root });
   const cfg = readLocalDirectVoiceSettings(voice);
-  return writeLocalDirectVoiceSettings(voice, {
+  // Stored direct-session settings are read as Local voice.
+  return voiceSettingsParse(writeLocalDirectVoiceSettings({ ...voice, providerId: 'local_direct' }, {
     ...cfg,
     stt: { ...cfg.stt, ...stt } as typeof cfg.stt,
     tts: { ...cfg.tts, ...tts } as typeof cfg.tts,
-  });
+  }));
 }
 
 describe('Conversations language: I speak / Reply in / Voice', () => {

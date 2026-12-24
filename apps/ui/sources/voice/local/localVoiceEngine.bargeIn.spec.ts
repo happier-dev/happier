@@ -1,4 +1,4 @@
-import { readLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { afterAll } from 'vitest';
 import { warmLocalVoiceEngineHarnessGraph } from './localVoiceEngine.testHarness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +34,7 @@ async function registerControlSessionBinding(): Promise<void> {
     } });
     const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
     voiceSessionBindingStore.getState().bind({
-        adapterId: 'local_direct', controlSessionId: 's1', conversationSessionId: 's1',
+        adapterId: 'local_conversation', controlSessionId: 's1', conversationSessionId: 's1',
         conversationSessionAddress: { serverId: localVoiceHomeId, sessionId: 's1' },
         transcriptMode: 'native_session', targetSessionAddress: null, updatedAt: Date.now(),
     });
@@ -42,16 +42,18 @@ async function registerControlSessionBinding(): Promise<void> {
 
 async function driveReplyToSpeaking(handsFree = true, capturedTurn = false) {
     const storage = await getStorage();
-    const config = readLocalDirectVoiceSettings(storage.getState().settings.voice);
+    const config = readLocalConversationVoiceSettings(storage.getState().settings.voice);
     storage.__setState({ settings: {
         ...storage.getState().settings,
         voice: {
             ...storage.getState().settings.voice,
-            providerId: 'local_direct',
+            providerId: 'local_conversation',
+            // A typed turn is answered in text unless the person asked to hear every reply.
+            spokenReplies: 'always',
             providers: {
                 ...storage.getState().settings.voice.providers,
-                local_direct: { schemaVersion: 1, config: {
-                    ...config,
+                local_conversation: { schemaVersion: 1, config: {
+                    ...config, conversationMode: 'direct_session',
                     handsFree: { ...config.handsFree, enabled: handsFree,
                         endpointing: { silenceMs: 0, minSpeechMs: 0 } },
                     stt: { ...config.stt, provider: 'device' },

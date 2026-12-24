@@ -615,7 +615,10 @@ describe('LocalConversationSection', () => {
     if (askPolicy) storage.getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({
       v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } },
     }) });
+    // The Home's own change moves its version; a write starts from the document read at that version.
     persistedSettings = storage.getState().settings;
+    persistedSettingsVersion += 1;
+    await sync.refreshAccountSettingsFromServer(persistedSettingsVersion, { serverId: account!.serverId, accountId: 'voice-account' });
     const agentTargetKey = buildAgentUniverseBackendTargetKey(agentId);
     const connectionId = 'voice-openai-compatible-chat';
     providerCatalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,

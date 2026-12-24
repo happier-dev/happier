@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 import { Modal } from '@/modal';
 import { tLoose } from '@/text';
 import type { RealtimeSettingsFieldDescriptor } from './descriptor';
@@ -32,5 +34,8 @@ export async function confirmRealtimeProviderSettingChange(input: Readonly<{
     }
     if (!confirmation) return true;
     const approved = await Modal.confirm(confirmation.title, confirmation.body, { confirmText: confirmation.action });
-    return approved && !input.signal?.aborted && input.isCurrent();
+    if (input.signal?.aborted || !input.isCurrent()) return false;
+    // Cancel is the person's own answer, so the write reports a decline instead of a failed save.
+    if (!approved) throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false });
+    return true;
 }

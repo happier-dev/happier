@@ -121,7 +121,7 @@ describe('W72 Pass #11 — Voice TTS & Tauri Desktop IPC cost contracts', () => 
     expect(setAllocs).toBeLessThanOrEqual(4);
   });
 
-  it('nativeArtifactResourceRegistrar.tauri: recovers after transient @tauri-apps/api/core load failure and routes encodeBase64 via @/encryption/base64', async () => {
+  it('nativeArtifactResourceRegistrar.tauri: recovers after transient @tauri-apps/api/core load failure and sends the bytes without Base64', async () => {
     const registrar = createTauriPluginNativeArtifactResourceRegistrar();
     const registration = {
       token: 'tok',
@@ -145,6 +145,6 @@ describe('W72 Pass #11 — Voice TTS & Tauri Desktop IPC cost contracts', () => 
     tauriCoreState.shouldFail = false;
     const second = await registrar.register(registration);
     expect(second.kind).toBe('registered');
-    expect(base64Stats.encodeCalls).toBe(1);
+    expect(base64Stats.encodeCalls).toBe(0);
   });
 });

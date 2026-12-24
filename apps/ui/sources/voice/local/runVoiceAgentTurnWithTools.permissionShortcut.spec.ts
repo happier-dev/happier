@@ -6,6 +6,7 @@ import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamReadR
   ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
@@ -65,6 +66,13 @@ async function prepareActualAgent(replies: ReadonlyArray<Readonly<{
   return { voiceAgentSessions, wireTurns };
 }
 
+/** Voice read the request out in an earlier turn; only a later person turn may answer it. */
+function readOutPermission(ledger: VoiceSpokenDecisionLedger, requestId: string) {
+  ledger.beginPersonTurn();
+  ledger.recordRequestObserved(`permission:s1:${requestId}`);
+  ledger.markObservedRequestsReadOut();
+}
+
 function expectOnlyOrdinaryTurnRpc() {
   for (const [request] of sessionRpcWithServerScope.mock.calls) {
     expect([SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2,
@@ -100,6 +108,8 @@ describe('runVoiceAgentTurnWithTools permission shortcuts', () => {
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
       status: 'connected', mode: 'listening', canStop: true });
+    const { readLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    readOutPermission(readLocalVoiceSpokenDecisionLedger(voiceAgentSessions)!, 'typed-playback');
     let playbackAttempted = false;
     try {
       const result = await runVoiceAgentTurnWithTools({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
@@ -156,7 +166,10 @@ describe('runVoiceAgentTurnWithTools permission shortcuts', () => {
         return incumbent(request);
       });
       const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
-      const handlers = createVoiceToolHandlers({ currentSessionAddress: currentToolSessionAddress,
+      const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+      const decisionLedger = createVoiceSpokenDecisionLedger();
+      readOutPermission(decisionLedger, 'model-permission');
+      const handlers = createVoiceToolHandlers({ currentSessionAddress: currentToolSessionAddress, decisionLedger,
         resolveSessionId: () => 's1', playHostText: async ({ text }) => {
           expect(text).toBeTruthy();
           expect(events).toEqual([]);
@@ -167,6 +180,7 @@ describe('runVoiceAgentTurnWithTools permission shortcuts', () => {
         const result = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
           input: { sessionId: 's1', requestId: 'model-permission', decision } }, {
           serverId: currentToolSessionAddress.serverId, effectId: 'model-permission-readback', turnOrigin: 'person',
+          personTurnSeq: decisionLedger.beginPersonTurn(),
         }));
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         expect(events).toEqual(['readback-completed', 'permission-response']);

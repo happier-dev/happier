@@ -178,6 +178,7 @@ function buildAccountSettings(ttsProvider = 'device') {
       voice: {
         ...settingsDefaults.voice,
         providerId: 'local_conversation',
+        spokenReplies: 'always',
         executionMachine: { mode: 'fixed', machineId: 'machine-1' },
         providers: {
           ...settingsDefaults.voice.providers,
@@ -468,6 +469,7 @@ describe('sendVoiceTextTurn streaming playback convergence', () => {
       streaming: { ...config.streaming, ttsEnabled: false },
       tts: { ...config.tts, autoSpeakReplies: false },
     } };
+    settings.voice.spokenReplies = 'off';
     streamMode = 'status';
     await sendVoiceTextTurn({
       sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,

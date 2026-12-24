@@ -17,11 +17,12 @@ import { setPreferredLanguageFromSettings, t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { normalizeAccountSettingsForLocalStorage } from '@/sync/domains/settings/accountSettingsNormalization';
+import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsParse,
-  writeVoiceProviderSettingsConfig,
 } from '@/sync/domains/settings/voiceSettings';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { resetVoiceQaStoreForTests, useVoiceQaStore } from '@/voice/qa/voiceQaStore';
@@ -52,6 +53,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createTransferRecipientKeyPair } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { answerElevenLabsProviderApi, createElevenLabsByoSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -143,10 +146,13 @@ installDisconnectedServerSocketBoundary(socket => {
 async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
   await loadSyncSingletonForTests();
   const sessionHttp = createSessionMetadataHttpBoundary(() => homeSessions);
+  const purposes = createConnectedPurposeCatalogHttpBoundary();
   const answerRequest = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response | null> => {
     const requestedUrl = new URL(String(url));
     const path = requestedUrl.pathname;
     if (requestedUrl.protocol === 'blob:') return new Response(uploadedRecording);
+    const answered = await answerElevenLabsProviderApi(url, init) ?? await purposes.handle(url, init);
+    if (answered) return answered;
     if (path === '/health') return Response.json({ status: 'ok' });
     if (path === '/v1/features') {
       const features = createRootLayoutFeaturesResponse({
@@ -165,9 +171,6 @@ async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
     if (preparation) return preparation;
     const sessionResponse = sessionHttp.handle(url, init);
     if (sessionResponse) return sessionResponse;
-    if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-token',
-      leaseId: 'qa-lease', bindingNonce: 'qa-nonce', expiresAtMs: Date.now() + 60_000 });
-    if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
     const pendingPath = /^\/v2\/sessions\/([^/]+)\/pending$/u.exec(path);
     if (pendingPath && init?.method === 'POST') {
       const body: Record<string, unknown> = JSON.parse(String(init.body));
@@ -228,11 +231,13 @@ async function prepareRealtimeQa(targetSessionId: string) {
     sendUserMessage: sdk.sendUserMessage, sendContextualUpdate: sdk.sendContextualUpdate,
     getId: () => 'voice-qa-provider-conversation',
   });
-  const voice = writeVoiceProviderSettingsConfig(storage.getState().settings.voice, entry.providerId,
-    Object.fromEntries(entry.declaration.settings.fields.map(field => [field.id, field.default])));
-  storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta(
-    { voice: { ...voice, providerId: entry.providerId } }, storage.getState().settings,
-  ));
+  const { settings: hydrated, settingsVersion } = storage.getState();
+  const settings = await createElevenLabsByoSettings({ hydrated, settingsVersion: settingsVersion ?? 0 });
+  const settingsScope = storage.getState().settingsScope;
+  const secretKeys = settingsScope && await resolveSettingsSecretsKeySet({ credentials: account!.credentials, scope: settingsScope });
+  if (!secretKeys) throw new Error('Voice QA fixture requires device-local secret custody');
+  storage.getState().applySettingsLocal(normalizeAccountSettingsForLocalStorage({ raw: settings, mode: 'plain',
+    settingsSecretsKey: secretKeys.writeKey, settingsSecretsReadKeys: secretKeys.readKeys, localSettings: hydrated }));
   homeSessions[targetSessionId] = createSessionFixture({ id: targetSessionId,
     serverId: account!.home.id, encryptionMode: 'plain', active: false,
     metadata: { path: '/target', host: 'test' } });
@@ -442,7 +447,7 @@ describe('VoiceQaScreen', () => {
     });
   });
 
-  it('uses the applied Home daemon port instead of stale machine-list diagnostics', async () => {
+  it('follows the daemon port of the Home Machine inventory', async () => {
     await prepareDaemonAudioQa([39001]);
     const serverId = account!.home.id;
     const machine = createMachineFixture({ id: 'qa-voice-machine', activeAt: Date.now(), daemonState: { httpPort: 39001 } });
@@ -450,7 +455,6 @@ describe('VoiceQaScreen', () => {
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
       voice: { ...storage.getState().settings.voice, executionMachine: { mode: 'fixed', machineId: machine.id } },
     }, storage.getState().settings));
-    storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [{ ...machine, daemonState: null }] } });
     const { VoiceQaScreen } = await import('./VoiceQaScreen');
     const screen = await renderScreen(<VoiceQaScreen />);
     const snapshot = () => JSON.parse(String(screen.findByTestId('voiceQa.media.snapshot')!.props.children));
@@ -459,7 +463,6 @@ describe('VoiceQaScreen', () => {
       await publishMachineInventoryForTest({ serverId, accountId: 'voice-qa-account' }, [
         { ...machine, daemonState: null, daemonStateVersion: machine.daemonStateVersion + 1 },
       ]);
-      storage.setState({ machineListByServerId: { [serverId]: [machine] } });
     });
     expect(snapshot().machineControlPortAuthorized).toBe(false);
   });

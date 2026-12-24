@@ -82,7 +82,7 @@ describe('voice provider settings catalog', () => {
     const disabled = createVoiceProviderSettingsCatalog(emptyBundledCatalogInput);
     const reEnabled = createVoiceProviderSettingsCatalog(bundledCatalogInput);
 
-    expect(enabled.get(elevenLabsProviderId)?.defaultConfig).toMatchObject({ billingMode: 'happier' });
+    expect(enabled.get(elevenLabsProviderId)?.defaultConfig).toMatchObject({ billingMode: 'byo' });
     expect(disabled.get(elevenLabsProviderId)).toBeNull();
     expect(disabled.defaultEnvelopes()).not.toHaveProperty(elevenLabsProviderId);
     expect(reEnabled.get(elevenLabsProviderId)?.defaultConfig).toEqual(

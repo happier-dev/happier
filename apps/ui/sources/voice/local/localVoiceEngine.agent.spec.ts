@@ -1767,7 +1767,7 @@ describe('local voice engine agent behavior', () => {
         const storage = await getStorage();
         const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
-            ...storage.getState().settings.voice, providerId: 'local_conversation',
+            ...storage.getState().settings.voice, providerId: 'local_conversation', spokenReplies: 'always',
             welcome: { ...storage.getState().settings.voice.welcome, enabled: false },
             privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'automatic' },
             providers: { ...storage.getState().settings.voice.providers,

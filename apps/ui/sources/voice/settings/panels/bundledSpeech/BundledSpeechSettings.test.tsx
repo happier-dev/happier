@@ -307,10 +307,10 @@ vi.mock('@elevenlabs/client/web', () => ({ Conversation: { startSession: () => {
 function rowField(rendered: Awaited<ReturnType<typeof renderScreen>>, title: string): React.ReactElement<{
   value: string; onChangeText(value: string): void; onBlur(): void;
 }> {
-  const row = rendered.tree.root.findAll(node => node.props.rightElement !== undefined)
-    .find((node) => node.props.title === tLoose(title) && node.props.rightElement !== undefined);
-  if (!row) throw new Error(`missing field row ${title}`);
-  return row.props.rightElement;
+  const field = rendered.tree.root.findAll(node => node.props.rightElement !== undefined && node.props.title === tLoose(title))
+    .flatMap(row => row.findAll(node => typeof node.props.onChangeText === 'function'))[0];
+  if (!field) throw new Error(`missing field row ${title}`);
+  return field as unknown as ReturnType<typeof rowField>;
 }
 
 async function typeIntoRow(rendered: Awaited<ReturnType<typeof renderScreen>>, title: string, text: string) {
@@ -574,7 +574,8 @@ describe('BundledSpeechSettings', () => {
     await act(async () => voiceMenu().props.onSelect('__retry__'));
     await waitForTestEvent(rendered.tree.subscribe,
       () => rendered.tree.root.findAllByType(DropdownMenu).flatMap(row => row.props.items),
-      items => items.some((item: { id: string }) => item.id === 'en-US-Test-A'));
+      // The saved voice is listed by its id at once; its name arrives with the catalog.
+      items => items.some((item: { title?: unknown }) => item.title === 'English Test'));
     expect(fetchCatalog).toHaveBeenCalled();
     expect(rendered.tree.root.findAllByType(DropdownMenu).flatMap(row => row.props.items))
       .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'en-US-Test-A', title: 'English Test' })]));

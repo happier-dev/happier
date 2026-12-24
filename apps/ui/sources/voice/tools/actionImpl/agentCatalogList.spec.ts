@@ -789,7 +789,7 @@ describe('agent catalog voice tools', () => {
     expect(models?.items?.[0]).toMatchObject({ modelId: 'default', label: 'Default' });
     expect(models?.items?.slice(1).map((item: any) => item.label)).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/opus|sonnet/i),
+        expect.stringMatching(/fable|opus|sonnet/i),
       ]),
     );
     expect(models?.items?.slice(1).every((item: any) => item.label !== item.modelId)).toBe(true);

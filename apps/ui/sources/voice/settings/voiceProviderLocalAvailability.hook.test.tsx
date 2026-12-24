@@ -330,10 +330,8 @@ describe('useVoiceProviderLocalAvailability', () => {
 
     it('recomputes passive direct readiness when mounted AuthContext credentials are lost and restored', async () => {
         const relayDisabledFeatures = createRelayDisabledFeatures(readyFeatures);
-        primeServerFeaturesSnapshot({
-            serverId: account.serverId,
-            snapshot: { status: 'ready', features: relayDisabledFeatures },
-        });
+        // Signing out reads the Home's features again, so the Home itself answers with this policy.
+        await account.publishFeatures(account.serverId, relayDisabledFeatures);
         const machine = createDirectMachine();
         await installMachine(machine);
         const hook = await renderAvailabilityHook({

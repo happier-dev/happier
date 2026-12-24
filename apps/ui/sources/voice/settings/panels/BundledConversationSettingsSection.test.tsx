@@ -179,7 +179,7 @@ describe('BundledConversationSettingsSection', () => {
         plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
       } }) } : withOffer ? {
         serverUrl: HAPPIER_CLOUD_SERVER_URL,
-        features: createRootLayoutFeaturesResponse({ features: { plans: { enabled: true } } }),
+        features: createRootLayoutFeaturesResponse({ features: { plans: { enabled: true, paid: { enabled: true } } } }),
         handleRequest: async path => path.startsWith('/v1/provider-offers?') ? Response.json({
           offers: [{
             pluginId: contribution.pluginId, descriptorId: contribution.localId, kind: 'affiliate',

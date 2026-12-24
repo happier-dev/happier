@@ -5,6 +5,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { waitForTestEvent } from '@/dev/testkit';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 
 const home = createHomeGovernanceHarness();
@@ -34,6 +35,8 @@ describe('mounted Session lists and Voice disclosure', () => {
             },
             request: (url, init) => home.request(url, init) });
         try {
+            // A Voice list reads the Homes that are connected.
+            await waitForTestEvent(storage.subscribe, () => storage.getState().socketStatus, status => status === 'connected');
             storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
                 privacy: { ...state.settings.voice.privacy, shareSessionSummary: false, shareFilePaths: false, shareRecentMessages: true },
             } } }));

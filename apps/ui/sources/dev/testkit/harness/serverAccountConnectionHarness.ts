@@ -4,6 +4,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { InvalidateSync } from '@/utils/sessions/sync';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -295,6 +296,16 @@ export function installSocketIoClientFactoryBoundary(factory: SocketIoClientFact
     return { dispose() {
         if (socketBoundary.factory === factory) socketBoundary.factory = undefined;
     } };
+}
+
+/**
+ * A restored Home still answers its first settings, Machine and Session reads in the background. A fixture that
+ * publishes its own store state waits for them, or one of those answers lands on top of it.
+ */
+export async function settleInitialHomeReadsForTest(): Promise<void> {
+    const { sync } = await import('@/sync/sync');
+    const queues = sync as unknown as Record<'settingsSync' | 'machinesSync' | 'sessionsSync', Pick<InvalidateSync, 'awaitQueue'>>;
+    await Promise.all([queues.settingsSync, queues.machinesSync, queues.sessionsSync].map(queue => queue.awaitQueue()));
 }
 
 /** Apply a real Account lifetime before a test installs its domain data or fake clock. */

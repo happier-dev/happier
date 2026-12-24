@@ -10,8 +10,6 @@ import {
   unbindVoiceRuntimeAttemptBindingIfOwned,
 } from '@/voice/binding/voiceConversationBindingStore';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createScmCapabilities, ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema,
-  ScmStatusSnapshotRequestSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -70,32 +68,6 @@ import { machineAdministrationTargetPreferencesFixture, readMachineAdministratio
 // The daemon response is authored at the genuine Socket.IO boundary. Session
 // eligibility, scoped Account admission, RPC framing and response parsing run.
 const daemonRpc = vi.fn<(request: Readonly<{ serverUrl: string; sessionId: string; method: string; payload: unknown }>) => Promise<unknown>>();
-
-// The Machine SCM transport supplies repository facts and retained evidence;
-// the real Review admission still selects and captures its comparison.
-function reviewScmRpcResponse(request: Parameters<typeof daemonRpc>[0]) {
-  if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
-    const { cwd = '/review-repo' } = ScmStatusSnapshotRequestSchema.parse(request.payload);
-    return ScmStatusSnapshotResponseSchema.parse({ success: true, snapshot: {
-      projectKey: `m1:${cwd}`, fetchedAt: 1,
-      repo: { isRepo: true, rootPath: cwd, backendId: 'git', mode: '.git' },
-      capabilities: createScmCapabilities({ readStatus: true }),
-      branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
-      hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
-        includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
-    } });
-  }
-  if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
-    const capture = ScmComparisonCaptureInputSchema.parse(request.payload);
-    if (!capture.source) throw new Error('Review fixture requires a comparison source');
-    const id = capture.comparisonId ?? 'a'.repeat(64);
-    return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: {
-      id, source: capture.source, repository: { rootPath: capture.cwd }, endpoints: {},
-      inventory: { state: 'complete', files: [], reasons: [] },
-    }, metadata: { source: capture.source, sourceKey: id } });
-  }
-  return undefined;
-}
 
 const routerNavigate = vi.fn();
 const refreshFromActiveServer = vi.fn(async () => {});
@@ -1269,15 +1241,25 @@ describe('voice tool handlers', () => {
     });
   });
 
-  it('starts review through the catalog Voice binding, executor and Session RPC', async () => {
-    const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
-    daemonRpc.mockImplementation(async request => {
-      const scm = reviewScmRpcResponse(request);
-      if (scm) return scm;
-      return request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-        ? { error: 'RPC_METHOD_NOT_FOUND' }
-        : ExecutionRunStartResponseSchema.parse({ runId: 'run-review', callId: 'call-review', sidechainId: 'call-review' });
+  /** The Session's own Machine starts a Review; its Home admits the request first. */
+  async function serveReviewStart(home: Readonly<{ serverUrl: string; serverIdentityId: string }>, runId: string) {
+    const received: unknown[] = [];
+    const boundary = await createExternalActionAccountHttpBoundary({ ...home, accountId: 'account-a', machineId: 'm1',
+      tokenEpoch: 0, actionId: 'review.start',
+      execute: (input, { invocation }) => {
+        received.push({ input, invocation });
+        const { sessionId } = getActionSpec('review.start').inputSchema.parse(input) as { sessionId?: string };
+        return { intent: 'review', sessionId, results: [{ ok: true, result: { runId } }] };
+      },
     });
+    const previous = account.request.getMockImplementation();
+    if (!previous) throw new Error('Voice Account HTTP boundary missing');
+    account.request.mockImplementation(async (url, init) => await boundary.handle(new URL(String(url)), init) ?? previous(url, init));
+    return received;
+  }
+
+  it('starts a review on the Machine of the current Session', async () => {
+    const received = await serveReviewStart({ serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a' }, 'run-review');
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1'),
       currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
@@ -1287,11 +1269,10 @@ describe('voice tool handlers', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, sessionId: 's1', results: [
       { ok: true, result: { runId: 'run-review' } },
     ] });
-    expect(daemonRpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
-      serverUrl: homeUrlA, sessionId: 's1', method: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
-      payload: expect.objectContaining({ runId: null, resume: false,
-        start: expect.objectContaining({ intent: 'review', instructions: 'Review the current worktree.' }) }),
-    }));
+    expect(received).toEqual([{
+      input: expect.objectContaining({ sessionId: 's1', reviewers: [expect.objectContaining({ engineId: 'claude' })], instructions: 'Review the current worktree.' }),
+      invocation: expect.objectContaining({ surface: 'voice', authority: 'present_user', caller: { kind: 'host' } }),
+    }]);
   });
 
   it('reads the descriptor-only current UI snapshot through the attempt-scoped port', async () => {
@@ -1433,44 +1414,32 @@ describe('voice tool handlers', () => {
     expect(result).not.toContain('acme/widgets');
   });
 
-  it('denies the captured contributed Action tool when the user disables action.invoke mid-attempt', async () => {
+  // Actions settings are decided by the executor, so the tool stays listed and the call is refused there.
+  it.each([
+    { when: 'before the attempt', policy: { disabledSurfaces: ['voice' as const] } },
+    { when: 'mid-attempt', policy: { enabled: false } },
+  ])('refuses a contributed Action before its effect when action.invoke is turned off $when', async ({ when, policy }) => {
     const current = await mountCurrentUiContext({ refreshed: true });
+    const turnOff = () => storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1,
+      actions: { 'action.invoke': policy },
+    }) });
+    if (when === 'before the attempt') turnOff();
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({
       resolveSessionId: () => 's1',
       currentUiContext: current.port,
     });
     const invoke = tools.invokeAction;
-    if (!invoke) throw new Error('Expected the contributed Action tool while the Action is enabled');
+    if (!invoke) throw new Error('Expected the contributed Action tool');
+    if (when === 'mid-attempt') turnOff();
 
-    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
-      v: 1,
-      actions: { 'action.invoke': { enabled: false } },
-    }) });
-
-    await expect(invoke({
+    expect(JSON.parse(await invoke({
       action: { pluginId: 'acme.triage', localId: 'refresh-issues' },
-    })).resolves.toBe(JSON.stringify({
-      ok: false,
-      errorCode: 'action_unavailable',
-      errorMessage: 'action_unavailable',
-    }));
+      input: { repository: 'acme/widgets' },
+    }))).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(current.admittedActions).toEqual([]);
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
-  });
-
-  it('does not expose the contributed Action tool when action.invoke is already disabled', async () => {
-    const current = await mountCurrentUiContext();
-    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({
-      v: 1,
-      actions: { 'action.invoke': { disabledSurfaces: ['voice'] } },
-    }) });
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({
-      resolveSessionId: () => 's1',
-      currentUiContext: current.port,
-    });
-
-    expect(tools.invokeAction).toBeUndefined();
   });
 
   it('denies a captured read-only tool when the Voice feature is disabled mid-attempt', async () => {
@@ -1632,6 +1601,8 @@ describe('voice tool handlers', () => {
     const configuredDefault = agentChoice === 'configured-default';
     const selectedAgentTarget = configuredDefault
       ? { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'qa-c-exact-args' }
+      // Session start keeps the Account's Agent; its launch says when the sign-in is missing.
+      : agentChoice === 'signed-out-default' ? { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }
       : { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const rememberedDefault = agentChoice === 'remembered-default';
     const signedOutDefault = agentChoice === 'signed-out-default';
@@ -1717,7 +1688,9 @@ describe('voice tool handlers', () => {
       storageMode: 'plain',
       presenceProtocolVersion: 1,
     }], true);
-    const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'claude', title: 'Claude' }, { agentId: 'codex', title: 'Codex' }]);
+    const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'claude', title: 'Claude' }, { agentId: 'codex', title: 'Codex' },
+      // The installed host of configured Agents declares what those can do.
+      ...(configuredDefault ? [{ agentId: 'custom-acp', title: 'Custom ACP' }] : [])]);
     if (signedOutDefault) {
       // RUN111 starts at Home without a mounted inventory presenter. Supply
       // Machine-owned facts only at the RPC boundary, never a populated store.
@@ -1911,9 +1884,9 @@ describe('voice tool handlers', () => {
       type: 'session', sessionId: child.id, serverId: homeA, serverName: 'Server A',
     });
     retainFixtureSessionListCorpus();
-    const listed = JSON.parse(await tools.listSessions({ view: 'summary', limit: 20 }));
+    const listed = JSON.parse(await tools.listSessions({ limit: 20 }));
     expect(listed.sessions, JSON.stringify(listed)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: response.sessionId }),
+      expect.objectContaining({ sessionId: response.sessionId }),
     ]));
     const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
     const delivered: unknown[] = [];
@@ -2016,16 +1989,13 @@ describe('voice tool handlers', () => {
       expect(explicitFailure).not.toHaveProperty('alternativeAgent');
       expect(readAgent('claude')).toMatchObject({ state: 'needsSignIn', stale: false, signIn: { native: { status: 'signedOut' } } });
       expect(readAgent('codex')).toMatchObject({ state: 'ready', stale: false });
-      // With no ready Agent, do not attempt creation with the remembered default.
+      // With no ready Agent the Account's own default is still the one tried: its Machine names why it refused.
       await refreshSignInFacts(false);
       daemonRpc.mockClear();
       const unavailable = JSON.parse(await invokeCreate('voice-none-ready', { ...spawnInput, creationKey: 'manual:voice-none-ready' }));
-      expect(unavailable).toMatchObject({ ok: false, errorCode: 'provider_setup_required',
-        details: { reason: 'voice_agent_selection_unavailable', recoveryAction: 'open_settings' } });
-      expect(onSetupRequired).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        kind: 'provider_setup_required', reason: 'voice_agent_selection_unavailable', recoveryAction: 'open_settings',
-      }));
-      expect(daemonRpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SESSION_SPAWN_NEW }));
+      expect(unavailable).toMatchObject({ ok: false, errorCode: 'agent_signed_out', details: spawnSettlement,
+        agentTarget: claudeTarget });
+      expect(onSetupRequired).not.toHaveBeenCalled();
       expect(unavailable).not.toHaveProperty('alternativeAgent');
       // A failure after selecting the ready default may offer another ready Agent.
       await refreshSignInFacts(true);
@@ -2492,8 +2462,6 @@ describe('voice tool handlers', () => {
   });
 
   it('starts review on the exact captured Home while another Home is active', async () => {
-    const { ExecutionRunStartResponseSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
-    const machineInventory = createReadyMachineAgentInventoryFixture([{ agentId: 'claude', title: 'Claude' }]);
     sessionDetailReplies.set('s_other', createSessionFixture({ id: 's_other', serverId: homeB, active: true,
       metadata: { ...createSessionFixture().metadata!, machineId: 'm1' },
     }));
@@ -2501,26 +2469,18 @@ describe('voice tool handlers', () => {
       ...state.sessionListRowsByServerId[homeB].s_other,
       metadata: { ...state.sessionListRowsByServerId[homeB].s_other.metadata, machineId: 'm1' },
     })], { source: 'ordinary', mode: 'replace' });
-    daemonRpc.mockImplementation(async request => {
-      const scm = reviewScmRpcResponse(request);
-      if (scm) return scm;
-      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
-        return { protocolVersion: 1, projection: machineInventory.projection };
-      }
-      if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return machineInventory.capabilities;
-      return ExecutionRunStartResponseSchema.parse({ runId: 'run-other-review', callId: 'call-other-review', sidechainId: 'call-other-review' });
-    });
+    const activeHome = await serveReviewStart({ serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a' }, 'run-wrong-home');
+    const received = await serveReviewStart({ serverUrl: 'https://server-b.test', serverIdentityId: 'srv_voice_tools_b' }, 'run-other-review');
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : null) });
     const result = JSON.parse(await tools.startReview({ sessionId: 's_other', reviewers: [{ kind: 'engine', engineId: 'claude' }], instructions: 'Review the other Home.' }, { serverId: homeB }));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, sessionId: 's_other', results: [
       { ok: true, result: { runId: 'run-other-review' } },
     ] });
-    expect(daemonRpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
-      serverUrl: 'https://server-b.test', sessionId: 's_other', method: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
-      payload: expect.objectContaining({ runId: null, resume: false,
-        start: expect.objectContaining({ intent: 'review', instructions: 'Review the other Home.' }) }),
-    }));
+    expect(received).toEqual([expect.objectContaining({
+      input: expect.objectContaining({ sessionId: 's_other', instructions: 'Review the other Home.' }),
+    })]);
+    expect(activeHome).toEqual([]);
     expect(getActiveServerSnapshot().serverId).toBe(homeA);
   });
 
@@ -2657,6 +2617,16 @@ describe('voice tool handlers', () => {
     }
   });
 
+  /** Voice reads the request out in one turn; only the person's next turn may answer it. */
+  async function readOutSpokenDecision(requestKey: string) {
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const requestTurn = ledger.beginPersonTurn();
+    ledger.recordRequestObserved(requestKey);
+    ledger.markObservedRequestsReadOut();
+    return { ledger, requestTurn, replyTurn: ledger.beginPersonTurn() };
+  }
+
   it('keeps the active turn’s authority through a named tool', async () => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
     state = storage.getState();
@@ -2668,13 +2638,14 @@ describe('voice tool handlers', () => {
       if (request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND) return { ok: true };
       throw new Error(`Unexpected Voice RPC: ${request.method}`);
     });
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
+    const decision = await readOutSpokenDecision('permission:s1:currentRequest');
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: decision.ledger,
       currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
     const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'deny' };
     const effect = { actionId: 'session.permission.respond', input };
     for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
       const refusal = JSON.parse(await tools.action_execute!(effect, {
-        serverId: homeA, callId: turnOrigin, turnOrigin,
+        serverId: homeA, callId: turnOrigin, turnOrigin, personTurnSeq: decision.replyTurn,
       }));
       expect(refusal, 'Voice must preserve the turn refusal').toMatchObject({ ok: false, errorCode: 'present_user_required' });
       expect(daemonRpc).not.toHaveBeenCalled();
@@ -2686,8 +2657,13 @@ describe('voice tool handlers', () => {
         shareFilePaths: false, shareSessionSummary: false,
       })).toBe(t('voiceSurface.approvalTapRequired'));
     }
+    // The words that only led up to the read-out decide nothing; the reply after it does.
+    expect(JSON.parse(await tools.action_execute!(effect, {
+      serverId: homeA, callId: 'earlier-turn', turnOrigin: 'person', personTurnSeq: decision.requestTurn,
+    }))).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(daemonRpc).not.toHaveBeenCalled();
     const response = JSON.parse(await tools.action_execute!(effect, {
-      serverId: homeA, callId: 'person-turn', turnOrigin: 'person',
+      serverId: homeA, callId: 'person-turn', turnOrigin: 'person', personTurnSeq: decision.replyTurn,
     }));
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
@@ -2699,10 +2675,10 @@ describe('voice tool handlers', () => {
   it.each([
     { name: 'person answer', tool: 'named', decision: 'reject', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
     { name: 'consequential complete', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
-    { name: 'consequential cancel', tool: 'named', decision: 'approve', enabled: true, origin: 'person', playback: 'cancelled', expected: 'cancelled' },
+    { name: 'consequential cancel', tool: 'named', decision: 'approve', enabled: true, origin: 'person', playback: 'cancelled', expected: 'withdrawn' },
     { name: 'OFF', tool: 'generic', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
-    { name: 'app turn', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'approval' },
-    { name: 'initial turn', tool: 'named', decision: 'approve', enabled: true, origin: 'before_person_input', playback: 'completed', expected: 'approval' },
+    { name: 'app turn', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'refused' },
+    { name: 'initial turn', tool: 'named', decision: 'approve', enabled: true, origin: 'before_person_input', playback: 'completed', expected: 'refused' },
     { name: 'End', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'end', expected: 'cancelled' },
   ] as const)('uses shared spoken confirmation for a question answer ($name)', async scenario => {
     account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: scenario.enabled });
@@ -2720,7 +2696,8 @@ describe('voice tool handlers', () => {
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
       status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', playHostText: async ({ text }) => {
+    const spoken = await readOutSpokenDecision('user_action:s1:req_plan');
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger, playHostText: async ({ text }) => {
       expect(text).toBeTruthy();
       expect(daemonRpc).not.toHaveBeenCalled();
       readBack = true;
@@ -2728,7 +2705,7 @@ describe('voice tool handlers', () => {
       return { status: scenario.playback === 'cancelled' ? 'cancelled' as const : 'completed' as const };
     } });
     const input = { decision: scenario.decision };
-    const context = { callId: 'spoken-answer', turnOrigin: scenario.origin };
+    const context = { callId: 'spoken-answer', turnOrigin: scenario.origin, personTurnSeq: spoken.replyTurn };
     try {
       const response = JSON.parse(await (scenario.tool === 'named'
         ? tools.answerUserActionRequest(input, context)
@@ -2745,7 +2722,7 @@ describe('voice tool handlers', () => {
       } else {
         expect(result, JSON.stringify(response)).toMatchObject(scenario.expected === 'approval'
           ? { ok: true, kind: 'approval_request_created', actionId: 'session.user_action.answer' }
-          : { ok: false, errorCode: 'cancelled' });
+          : { ok: false, errorCode: ({ refused: 'present_user_required', withdrawn: 'approval_canceled', cancelled: 'cancelled' } as const)[scenario.expected] });
         if (scenario.expected === 'approval') expect(artifactCreateRequests).toHaveBeenCalledOnce();
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(state.sessions.s1.agentState.requests.req_plan).toBeDefined();
@@ -2808,8 +2785,7 @@ describe('voice tool handlers', () => {
       sessionId: 's1',
     });
     expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
-    expect(ensureVisible).toHaveBeenCalledTimes(1);
-    expect(ensureVisible).toHaveBeenCalledWith('s1', { forceRefresh: true });
+    expect(ensureVisible.mock.calls.filter(([, options]) => options?.forceRefresh)).toEqual([['s1', { forceRefresh: true }]]);
   });
 
   it('answers the pending question under the saved waiver without granting present-user authority', async () => {
@@ -2938,7 +2914,7 @@ describe('voice tool handlers', () => {
     }]);
   });
 
-  it('answers a transcript-backed request under the saved waiver', async () => {
+  it('does not answer a question that only the transcript still shows', async () => {
     state.sessions.sys_voice.agentState.requests = {};
     state.sessions.s1.agentState.requests = {};
     state.sessions.s2.agentState.requests = {};
@@ -2969,24 +2945,18 @@ describe('voice tool handlers', () => {
       answers: [{ question: 'Continue?', values: ['Yes'] }],
     });
 
-    expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question' });
-    expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
-      serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
-      payload: { id: 'req_question', approved: true, answers: { 'Continue?': ['Yes'] }, answeringClientCategory: undefined },
-    }]);
+    // The Agent no longer waits for it, so an answer would go nowhere.
+    expect(JSON.parse(result)).toMatchObject({ ok: false, errorCode: 'no_permission_request', sessionId: 's1' });
+    expect(daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain(RPC_METHODS.SESSION_USER_ACTION_ANSWER);
   });
 
-  it('refreshes the resolved target messages before answering a waived user action', async () => {
+  it('reads the target Session again before answering a waived user action', async () => {
+    // The question reached the Home after this App last read the Session.
     state.sessions.s1.agentState.requests = {};
-    seedMessages('s1', []);
-    messagePages.set('s1', SessionMessagesPageV1Schema.parse({ messages: [SessionMessageV1Schema.parse({
-      id: 'm_pending_question_after_refresh', seq: 1, localId: null, createdAt: 16, updatedAt: 16, messageRole: 'agent',
-      content: { t: 'plain', v: RawRecordSchema.parse({ role: 'agent', content: { type: 'acp', agentId: 'codex', data: {
-        type: 'permission-request', permissionId: 'req_question_after_refresh', toolName: 'AskUserQuestion',
-        description: 'Ask the user a question', options: { permissionId: 'req_question_after_refresh', status: 'pending',
-          questions: [{ question: 'Continue with the write?' }] },
-      } } }) },
-    })], hasMore: false }));
+    sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: { requests: {
+      req_question_after_refresh: { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 16,
+        arguments: { questions: [{ question: 'Continue with the write?' }] } },
+    } } }));
 
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
@@ -2995,7 +2965,7 @@ describe('voice tool handlers', () => {
       answers: [{ question: 'Continue with the write?', values: ['Yes'] }],
     });
 
-    expect(messageReads).toContain('s1');
+    expect(sessionDetailReads).toContain('s1');
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question_after_refresh' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{
       serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
@@ -3318,38 +3288,23 @@ describe('voice tool handlers', () => {
     });
   });
 
-  it('lists sessions as JSON', async () => {
+  it('pages the recent Sessions and never lets Voice ask the list for message text', async () => {
     retainFixtureSessionListCorpus();
-    const { listSessionsForVoiceTool } = await import('./actionImpl/sessionList');
-    await listSessionsForVoiceTool({ view: 'summary', limit: 1 });
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
+    const tools = createVoiceToolHandlers({ resolveSessionId: explicit => explicit || 's1' });
 
-    const defaultRes = await tools.listSessions({ view: 'summary', limit: 1 });
-    const defaultParsed = JSON.parse(defaultRes) as any;
-    expect(defaultParsed, defaultRes).toHaveProperty('sessions');
-    expect(defaultParsed.sessions[0].lastMessagePreview).toBeUndefined();
+    const firstRaw = await tools.listSessions({ limit: 1 });
+    const first = JSON.parse(firstRaw);
+    expect(first, firstRaw).toMatchObject({ ok: true, sessions: [{ sessionId: 's1' }], nextCursor: expect.any(String) });
+    const restRaw = await tools.listSessions({ limit: 10, cursor: first.nextCursor });
+    const rest = JSON.parse(restRaw);
+    const ids = rest.sessions.map((session: { sessionId: string }) => session.sessionId);
+    expect(ids, restRaw).toContain('s2');
+    expect(ids).not.toContain('s1');
+    expect(ids).not.toContain('sys_voice');
+    for (const raw of [firstRaw, restRaw]) expect(raw).not.toContain('lastMessagePreview');
 
-    const res = await tools.listSessions({ view: 'summary', limit: 1, includeLastMessagePreview: true });
-    const parsed = JSON.parse(res) as any;
-    expect(Array.isArray(parsed.sessions), parsed.errorCode).toBe(true);
-    expect(parsed.sessions.length).toBe(1);
-    expect(parsed.sessions[0].id).toBe('s1');
-    expect(parsed.sessions.some((s: any) => s.id === 'sys_voice')).toBe(false);
-    expect(typeof parsed.sessions[0].title).toBe('string');
-    expect(parsed.sessions[0].lastMessagePreview?.text).toContain('a2');
-    expect(typeof parsed.nextCursor === 'string').toBe(true);
-
-    const res2 = await tools.listSessions({ view: 'summary', limit: 10, cursor: parsed.nextCursor, includeLastMessagePreview: true });
-    const parsed2 = JSON.parse(res2) as any;
-    expect(parsed2, res2).toHaveProperty('sessions');
-    expect(parsed2.sessions.some((s: any) => s.id === 's2')).toBe(true);
-    const s2 = parsed2.sessions.find((s: any) => s.id === 's2');
-    expect(s2?.lastMessagePreview?.role).toBe('tool');
-    expect(s2?.lastMessagePreview?.text).toContain('Tool: read');
-    expect(s2?.lastMessagePreview?.text).not.toContain('/Users/alice/SecretRepo/README.md');
-    expect(s2?.lastMessagePreview?.text).not.toContain('Args:');
-
+    expect(JSON.parse(await tools.listSessions({ limit: 10, includeLastMessagePreview: true })))
+      .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   });
 
   it('lists sessions only for the captured Home and reaches another Home through its explicit scope', async () => {
@@ -3357,12 +3312,13 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
 
-    const res = await tools.listSessions({ view: 'summary', limit: 10, includeLastMessagePreview: false });
+    const res = await tools.listSessions({ limit: 10 });
     const parsed = JSON.parse(res) as any;
     expect(parsed, res).toHaveProperty('sessions');
 
-    expect(parsed.sessions.some((session: { id: string }) => session.id === 's_other')).toBe(false);
-    expect(parsed.sessions.every((session: { serverId: string }) => session.serverId === homeA)).toBe(true);
+    const homeIds = parsed.sessions.map((session: { sessionId: string }) => session.sessionId);
+    expect(homeIds).toContain('s1');
+    expect(homeIds).not.toContain('s_other');
 
     const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
     const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
@@ -3378,13 +3334,10 @@ describe('voice tool handlers', () => {
       }), { scope: 'device' });
       await waitForTestEvent(storage.subscribe, () => isSessionListQueryHomeOnline(homeB), Boolean);
       expect(isSessionListQueryHomeOnline(homeB)).toBe(true);
-      const otherRaw = await tools.listSessions(
-        { view: 'summary', limit: 10, includeLastMessagePreview: false },
-        { serverId: homeB },
-      );
+      const otherRaw = await tools.listSessions({ limit: 10 }, { serverId: homeB });
       const otherHome = JSON.parse(otherRaw);
-      expect(otherHome, otherRaw).toMatchObject({ ok: true, sessions: [{ id: 's_other', serverId: homeB }] });
-      expect(otherHome.sessions.some((session: { id: string }) => session.id === 's1')).toBe(false);
+      expect(otherHome, otherRaw).toMatchObject({ ok: true, sessions: [{ sessionId: 's_other' }] });
+      expect(otherHome.sessions).toHaveLength(1);
       expect(getActiveServerSnapshot().serverId).toBe(homeA);
     } finally {
       stopConcurrentSessionCacheSync();
@@ -3392,157 +3345,6 @@ describe('voice tool handlers', () => {
       if (previousConcurrentFlag === undefined) delete process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
       else process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = previousConcurrentFlag;
     }
-  });
-
-  it('includes sessions that only exist in the current visible session list', async () => {
-    retainFixtureSessionListCorpus();
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 20, includeLastMessagePreview: false });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const visibleOnly = parsed.sessions.find((s: any) => s.id === 's_visible_only');
-    expect(visibleOnly).toBeTruthy();
-    expect(visibleOnly).toMatchObject({
-      title: 'Visible only in current list',
-      active: true,
-      presence: 'online',
-    });
-  });
-
-  it('omits the location label from listSessions results because file-path sharing is hardened off', async () => {
-    retainFixtureSessionListCorpus();
-    // `voiceSettingsParse` force-disables shareFilePaths over the voice transport, so the
-    // workspace location label must not be surfaced to the provider.
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 20, includeLastMessagePreview: false });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const session = parsed.sessions.find((entry: any) => entry.id === 's1');
-    expect(session).toMatchObject({ id: 's1' });
-    expect(session.locationLabel).toBeUndefined();
-  });
-
-  it('prefers the visible human title over a stale raw session title for the same session id', async () => {
-    retainFixtureSessionListCorpus();
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 20, includeLastMessagePreview: false });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const matrix = parsed.sessions.find((s: any) => s.id === 's_matrix');
-    expect(matrix).toBeTruthy();
-    expect(matrix).toMatchObject({
-      id: 's_matrix',
-      title: 'Session QA Voice Matrix',
-    });
-  });
-
-  it('uses session list renderables as a fallback human title source when raw sessions are stale', async () => {
-    retainFixtureSessionListCorpus();
-    state.sessionListViewData = null;
-
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 20, includeLastMessagePreview: false });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const matrix = parsed.sessions.find((s: any) => s.id === 's_matrix');
-    expect(matrix).toBeTruthy();
-    expect(matrix).toMatchObject({
-      id: 's_matrix',
-      title: 'Session QA Voice Matrix',
-    });
-  });
-
-  it('uses a larger default session list page when limit is omitted so older visible titles stay discoverable', async () => {
-    state.sessionListViewData = [
-      ...Array.from({ length: 30 }, (_, index) => ({
-        type: 'session',
-        session: createSessionListRenderableSessionFixture({
-          id: `s_recent_${index + 1}`,
-          active: true,
-          updatedAt: 1000 - index,
-          presence: 'online',
-          metadata: { summaryText: `Recent session ${index + 1}`, path: `/tmp/recent-${index + 1}` },
-        }),
-      })),
-      {
-        type: 'session',
-        session: createSessionListRenderableSessionFixture({
-          id: 's_matrix',
-          active: false,
-          updatedAt: 60,
-          presence: 0,
-          metadata: { summaryText: 'Session QA Voice Matrix', path: '/tmp/matrix' },
-        }),
-      },
-    ];
-
-    storage.setState({ sessionListRowsByServerId: { ...storage.getState().sessionListRowsByServerId,
-      [homeA]: Object.fromEntries(state.sessionListViewData.map((entry: { session: { id: string } }) => [entry.session.id, entry.session])),
-    } });
-    retainVoiceSessionReferenceCorpus({
-      addresses: state.sessionListViewData.map((entry: { session: { id: string } }) => ({
-        serverId: homeA, sessionId: entry.session.id,
-      })),
-      complete: true,
-    });
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
-
-    const res = await tools.listSessions({ view: 'summary', includeLastMessagePreview: false });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    expect(parsed.sessions.find((session: any) => session.id === 's_matrix')).toMatchObject({
-      id: 's_matrix',
-      title: 'Session QA Voice Matrix',
-    });
-  });
-
-  it('redacts tool args in previews when shareToolArgs is false', async () => {
-    retainFixtureSessionListCorpus();
-    state.settings.voice.privacy.shareToolArgs = false;
-
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 10, includeLastMessagePreview: true });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-    const s2 = parsed.sessions.find((s: any) => s.id === 's2');
-    expect(s2?.lastMessagePreview?.text).toContain('Tool: read');
-    expect(s2?.lastMessagePreview?.text).not.toContain('/Users/alice/SecretRepo/README.md');
-    expect(s2?.lastMessagePreview?.text).not.toContain('Args:');
-  });
-
-  it('does not include user/assistant text previews in listSessions when shareRecentMessages is false', async () => {
-    retainFixtureSessionListCorpus();
-    state.settings.voice.privacy.shareRecentMessages = false;
-
-    const { createVoiceToolHandlers } = await import('./handlers');
-    const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
-
-    const res = await tools.listSessions({ view: 'summary', limit: 10, includeLastMessagePreview: true });
-    const parsed = JSON.parse(res) as any;
-    expect(parsed, res).toHaveProperty('sessions');
-
-    const s1 = parsed.sessions.find((s: any) => s.id === 's1');
-    expect(s1?.lastMessagePreview).toBeUndefined();
-
-    const s2 = parsed.sessions.find((s: any) => s.id === 's2');
-    expect(s2?.lastMessagePreview?.role).toBe('tool');
-    expect(s2?.lastMessagePreview?.text).toContain('Tool: read');
   });
 
   it('returns transcript messages for a session when allowed', async () => {

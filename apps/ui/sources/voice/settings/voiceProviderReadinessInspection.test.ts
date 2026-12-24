@@ -158,7 +158,7 @@ describe('Voice semantic readiness independent reads', () => {
         let credentialsStarted = 0;
         const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
         // Observe the device-storage boundary and retain its real credential lookup.
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
+        const credentialsRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (...args) => {
             credentialsStarted++;
             await releaseCredentials.promise;
             return readCredentials(...args);
@@ -166,6 +166,8 @@ describe('Voice semantic readiness independent reads', () => {
         let purposesStarted = 0;
         const readPurposes = context.services!.readConnectedAccountPurposes!;
         const nativeProbe = vi.spyOn(ExpoSpeechRecognitionModule, 'isRecognitionAvailable');
+        // Left in place, the next case would wrap this credential reader and call itself for ever.
+        onTestFinished(() => { credentialsRead.mockRestore(); nativeProbe.mockRestore(); });
         const pending = inspectVoiceSettingsSemanticReadiness({ ...input, context: { ...context,
             services: { readConnectedAccountPurposes: async signal => {
                 purposesStarted++;

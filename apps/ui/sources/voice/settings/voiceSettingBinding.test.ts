@@ -4,6 +4,7 @@ import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, voice
 import { SETTING_VALUE_UNAVAILABLE } from '@/components/settings/catalog/settingDeclarations';
 import { voiceAgentSelectionBinding, voiceCustomAgentBinding, voiceLocalConversationBinding, voiceSettingBinding } from './voiceSettingBinding';
 import { voiceMemoryRestoreBinding } from './memoryRestore';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 describe('Voice nested declaration mutations', () => {
     it.each(['custom', 'chat', 'commit'] as const)('preserves the retained Chat source when a %s edit cannot admit its imported models', field => {
@@ -67,11 +68,15 @@ describe('Voice nested declaration mutations', () => {
         const linked = binding.parse('same_as_local');
         expect(linked.success).toBe(true);
         if (linked.success) expect(binding.mutate(initial, linked.value)).toMatchObject({ voice: { dictation: { sttBinding: 'same_as_local' } } });
-        expect(binding.mutate(initial, 'hosted')).toMatchObject({ voice: { dictation: { sttBinding: 'hosted' } } });
+        // Speech processed outside the person's devices is chosen only once they accepted that.
+        expect(binding.mutate(initial, 'hosted')).toBeNull();
+        const accepted = { ...initial, voice: acceptHostedVoiceProcessing(initial.voice) };
+        expect(binding.mutate(accepted, 'hosted')).toMatchObject({ voice: { dictation: { sttBinding: 'hosted' } } });
         const model = voiceSettingBinding('dictation.stt.localNeural.execution');
         expect(model.mutate(initial, 'daemon')).toBeNull();
         const source = voiceSettingBinding('dictation.sttBinding');
-        expect(source.mutate(initial, 'hosted')?.voice.dictation).toMatchObject({ sttBinding: 'hosted' });
+        expect(source.mutate(initial, 'hosted')).toBeNull();
+        expect(source.mutate(accepted, 'hosted')?.voice.dictation).toMatchObject({ sttBinding: 'hosted' });
         expect(source.mutate(initial, 'explicit')?.voice.providers).toEqual(initial.voice.providers);
     });
     it('selects the published service and billing option as one explicit choice', () => {
@@ -81,7 +86,9 @@ describe('Voice nested declaration mutations', () => {
         const parsed = binding.parse(choice);
         expect(parsed.success).toBe(true);
         if (!parsed.success) return;
-        expect(binding.mutate(settingsDefaults, parsed.value)).toMatchObject({ voice: {
+        expect(binding.mutate(settingsDefaults, parsed.value)).toBeNull();
+        const accepted = { ...settingsDefaults, voice: acceptHostedVoiceProcessing(settingsDefaults.voice) };
+        expect(binding.mutate(accepted, parsed.value)).toMatchObject({ voice: {
             providerId: 'happier.voice.elevenlabs/realtime-elevenlabs',
             providers: { 'happier.voice.elevenlabs/realtime-elevenlabs': { config: { billingMode: 'byo' } } },
         } });

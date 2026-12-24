@@ -50,6 +50,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 const { createPluginReactNativeBundleCache } = await import("@/components/plugins/reactNative/bundleCache");
 const { createPluginUiClientExecutableComposition, getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientActionRegistration } = await import("@/components/plugins/reactNative/clientExecutableContributions");
@@ -119,6 +120,10 @@ beforeEach(async () => {
     createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'artifact-account', machine: { activeAt: Date.now() } }),
   ]);
 });
+// The person already accepted that a service outside Happier processes this
+// Voice. The first-use question itself is proven with the hosted Voice gate.
+beforeEach(() => storage.setState({ settings: { ...storage.getState().settings,
+  voice: acceptHostedVoiceProcessing(storage.getState().settings.voice) } }));
 afterEach(async () => { await preparationHome.dispose(); mediatedCredentialMachineRpc.mockReset(); });
 afterAll(() => network.dispose());
 
@@ -807,7 +812,7 @@ describe('external Voice provider host composition', () => {
     storage.setState({
       settings: {
         ...previous.settings,
-        voice: voiceSettingsParse({ providerId, assistantLanguage: 'fr-FR', welcome: { enabled: true, mode: 'on_first_turn' } }),
+        voice: voiceSettingsParse({ providerId, assistantLanguage: 'fr-FR', welcome: { enabled: true, mode: 'on_first_turn' }, privacy: { hostedProcessingAcceptedV1: true } }),
       },
       sessions: { ...previous.sessions, 'bound-policy': createSessionFixture({ id: 'bound-policy', serverId: home.home.id,
         metadata: { ...fixtureSessionMetadata, work: { memoryEnabled: false, promptStack: [{ id: 'voice-policy', ref: { kind: 'doc', artifactId: 'voice-policy-doc' },
@@ -838,7 +843,8 @@ describe('external Voice provider host composition', () => {
       request: { requestedTargetSessionAddress: { serverId: home.home.id, sessionId: 'bound-policy' } }, signal: new AbortController().signal })).resolves.toMatchObject({ kind: 'prepared' });
     const parameters = request.mock.calls[0]![0].parameters as { body: { session: { instructions: string } } };
     const instructions = parameters.body.session.instructions;
-    expect(instructions).toContain('readCurrentUiContext');
+    // Tools travel as structured tool definitions, never as repeated prose.
+    expect(instructions).not.toContain('readCurrentUiContext');
     expect(instructions).not.toContain('sendSessionMessage');
     expect(instructions).not.toContain('searchActionSpecs');
     expect(instructions).toContain('fr-FR');
@@ -923,16 +929,17 @@ describe('external Voice provider host composition', () => {
     if (!entry || entry.declaration.kind !== 'conversation') throw new Error('Missing OpenAI declaration');
     const settings = createExternalVoiceProviderSettingsDescriptor(entry.declaration.settings);
     const previousSessions = storage.getState().sessions;
-    const previousScope = storage.getState().profileScope;
+    const { profileScope: previousScope, settingsScope: previousSettingsScope } = storage.getState();
     const previousApplied = getAppliedActiveServerSnapshot();
     const previousAvailable = isAppliedActiveServerRuntimeAvailable();
     const previousRegistration = getExternalVoiceProviderRegistration(entry.providerId);
     const token = {};
-    onTestFinished(() => { storage.setState({ sessions: previousSessions, profileScope: previousScope }); removeExternalVoiceProviderRegistration(token);
+    onTestFinished(() => { storage.setState({ sessions: previousSessions, profileScope: previousScope, settingsScope: previousSettingsScope }); removeExternalVoiceProviderRegistration(token);
       if (previousRegistration) commitExternalVoiceProviderRegistration(previousRegistration);
       publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); });
     if (revoked === 'Account') {
-      storage.setState({ profileScope: { serverId: 'home', accountId: 'voice-owner' } });
+      const scope = { serverId: 'home', accountId: 'voice-owner' };
+      storage.setState({ profileScope: scope, settingsScope: scope });
       publishAppliedActiveServerSnapshot({ serverId: 'home', serverUrl: 'https://home.test', generation: previousApplied.generation + 1 }, true);
     }
     storage.setState({ sessions: { ...previousSessions, revoked: createSessionFixture({ id: 'revoked', serverId: 'home',
@@ -2437,7 +2444,7 @@ describe('external Voice provider host composition', () => {
       const retiredCommandId = readCurrentCommandId();
       await mountedContext.rerender('Packed Voice replacement context');
       await expect(currentUiContext.invokeCurrentUiCommand?.({ commandId: retiredCommandId }))
-        .resolves.toEqual({ ok: false, code: 'unavailable' });
+        .resolves.toEqual({ ok: false, code: 'unavailable', errorCode: 'unsupported_action' });
       await expect(currentUiContext.invokeCurrentUiCommand?.({
         commandId: readCurrentCommandId(),
       })).resolves.toEqual({ ok: true, result: { opened: true } });
