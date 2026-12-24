@@ -62,7 +62,7 @@ certificate sign-in stays off until you turn it on in the last step.
    shows a template for each to adapt for your gateway. Check the list on the page
    against your gateway before you continue.
 3. **Which gateway do you trust?** Add your gateway's own address, such as
-   `10.20.0.4`, and turn on **Trust certificate details from these proxies**. A
+   `10.20.0.4`. That turns on **Trust certificate details from these proxies**. A
    range, or trusting every address, isn't accepted for certificates. `127.0.0.1`
    can be any program on that computer, so give the Home a path only the gateway
    can use.
@@ -343,8 +343,9 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 
 Open **Settings → Account → Security** while signed into the Account you want
 to keep. Choose **Connect** or **Replace certificate**. When the web app and
-the certificate gateway use different origins, choose **Open in your browser**
-and select your certificate in the browser window. The signed-in app still
+the certificate gateway use different origins, a browser window opens for you to
+select your certificate. If your browser blocks that window, choose **Open in
+your browser**. The signed-in app still
 needs its ordinary connection to the Home, and the gateway must allow the
 app's return URL. Back in the originating tab, review the verified name and
 approve the change. Canceling a replacement keeps your existing link. A

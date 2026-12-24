@@ -45,13 +45,14 @@ describe('cross-origin certificate Account review', () => {
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'dismiss' as never });
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=invalid-code` });
             vi.mocked(openAuthSessionAsync).mockResolvedValueOnce({ type: 'success', url: `${callback}&error=method-off` });
+            vi.mocked(openAuthSessionAsync).mockRejectedValueOnce(Object.assign(new Error('blocked'), { code: 'ERR_WEB_BROWSER_BLOCKED' }));
             vi.mocked(openAuthSessionAsync).mockImplementationOnce(async (url, returnTo) => {
                 expect(url).toBe(browserStart);
                 expect(returnTo).toBe(callback);
                 calls.push('browser return');
                 return { type: 'success', url: `${callback}&code=${pending}` };
             });
-            vi.spyOn(Modal, 'confirm').mockImplementation(async (_title, _message, options) => {
+            const askAgain = vi.spyOn(Modal, 'confirm').mockImplementation(async (_title, _message, options) => {
                 await options?.beforeConfirm?.();
                 return true;
             });
@@ -98,9 +99,13 @@ describe('cross-origin certificate Account review', () => {
                 expect(calls.splice(0)).toEqual(['prepare browser']);
             }
 
+            // The press on Connect opened every window so far. Only a blocked window needs a press of its own.
+            expect(askAgain).not.toHaveBeenCalled();
+
             const outcome = await beginMtlsIdentityConnection(input);
             expect(outcome).toMatchObject({ kind: 'confirm', intent, displayName: verifiedName });
             expect(calls).toEqual(['prepare browser', 'browser return', 'verified preview']);
+            expect(askAgain).toHaveBeenCalledOnce();
             if (outcome.kind !== 'confirm') return;
 
             if (intent === 'replace') {
