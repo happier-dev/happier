@@ -117,26 +117,24 @@ export function createOriginBoundHttpsAgent(
   origin: string,
   identity: Readonly<{ cert: Buffer; key: Buffer }>,
   proxyUrl: string | undefined,
-): HttpsAgent | HttpsProxyAgent<string> {
+): Readonly<{ agent: HttpsAgent | HttpsProxyAgent<string>; retire(): void }> {
   const pool = createHttpAgentPool({ origin, ...identity });
-  return proxyUrl ? pool.proxy(proxyUrl) : pool.direct().httpsAgent;
+  const { own, retire } = createAgentRetirement();
+  return { agent: proxyUrl ? own(pool.proxy(proxyUrl)) : own(pool.direct().httpsAgent), retire };
 }
 
 const processPool = createHttpAgentPool();
 
 export type HostedSessionHttpTransport = ReturnType<typeof createHttpAgentPool> & { retire(): void };
 
-/** Give a hosted Session's HTTP requests a pool that can retire with its command. */
-export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
-  const pool = createHttpAgentPool();
+/** Lets admitted requests finish and closes every connection as soon as it is free. */
+function createAgentRetirement() {
   const agents = new Set<HttpAgent>();
   let retired = false;
 
   function own<T extends HttpAgent>(agent: T): T {
     if (agents.has(agent)) return agent;
     agents.add(agent);
-    // Account-scoped work can still be reading a response after its initiating
-    // Session ends. Let that request finish and retire its socket when returned.
     agent.on('free', (socket: Socket) => {
       if (retired && Object.values(agent.freeSockets).some(sockets => sockets?.includes(socket))) socket.destroy();
     });
@@ -144,13 +142,7 @@ export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
   }
 
   return {
-    direct() {
-      const pair = pool.direct();
-      own(pair.httpAgent);
-      own(pair.httpsAgent);
-      return pair;
-    },
-    proxy: url => own(pool.proxy(url)),
+    own,
     retire(): void {
       retired = true;
       for (const agent of agents) {
@@ -159,6 +151,23 @@ export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
         }
       }
     },
+  };
+}
+
+/** Give a hosted Session's HTTP requests a pool that can retire with its command. */
+export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
+  const pool = createHttpAgentPool();
+  // Account-scoped work can still be reading a response after its initiating Session ends.
+  const { own, retire } = createAgentRetirement();
+  return {
+    direct() {
+      const pair = pool.direct();
+      own(pair.httpAgent);
+      own(pair.httpsAgent);
+      return pair;
+    },
+    proxy: url => own(pool.proxy(url)),
+    retire,
   };
 }
 

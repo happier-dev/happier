@@ -146,9 +146,9 @@ export async function resolveConfiguredHomeTransportForUrl(
   targetUrl: string,
   signal?: AbortSignal,
   env = process.env,
-  recheckFiles = false,
+  recheckManaged = false,
 ) {
-  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckFiles });
+  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckManaged });
   if (managed) {
     if (activeCertificate && hasScopedHomeCertificateFiles(targetUrl)) {
       retireCertificateRoutes(activeCertificate.routes);
@@ -166,7 +166,8 @@ export async function resolveConfiguredHomeTransportForUrl(
   if (!files) return undefined;
   let held = activeCertificate?.association === association ? activeCertificate : undefined;
   let revisions: ReturnType<typeof readHomeClientCertificateFileRevisions> | undefined;
-  if (held && recheckFiles) {
+  if (held) {
+    // A renewal replaces these files while Sessions run, and an open socket may outlive the old certificate.
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
@@ -257,14 +258,14 @@ function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['
   routes.clear();
 }
 
-async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckFiles: boolean) {
+async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean) {
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
   if (authorization !== null) {
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
-  const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckFiles);
+  const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckManaged);
   if (transport) return transport.fetch(input, init);
   const admission = readHomeCarrierAdmissionHeaders(url);
   if (!admission) return fetch(input, init);
@@ -305,9 +306,10 @@ export function resolveHomeTransportForUrl(params: Readonly<{
 
   const resolution = params.resolution ?? resolveProxyForUrl({ targetUrl: target.href, env: params.env });
   const proxyUrl = readHomeProxyUrl(resolution, Boolean(certificate));
-  const boundAgent = certificate
+  const bound = certificate
     ? createOriginBoundHttpsAgent(certificate.origin, certificate.identity, proxyUrl)
     : undefined;
+  const boundAgent = bound?.agent;
   const targetTls = certificate
     ? { cert: certificate.identity.cert, key: certificate.identity.key, rejectUnauthorized: true }
     : undefined;
@@ -372,7 +374,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
       }
     },
     async close() {
-      boundAgent?.destroy();
+      bound?.retire();
       if (dispatcherPromise) await (await dispatcherPromise).close();
     },
   };
