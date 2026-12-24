@@ -191,11 +191,14 @@ export function DirectHomePathPane(props: Readonly<{
         resolveHomeCertificateRemedy(certificateFailure, certificate.availability, certificate.locked),
     );
     const { choose: chooseCertificate } = certificate;
+    // The address may be edited while the device asks for the password: carry on to the one shown then.
+    const addressRef = React.useRef(address);
+    addressRef.current = address;
     const resumeAfterCertificate = certificateFailure !== undefined;
     const chooseCertificateRef = React.useRef<() => void>(() => {});
     chooseCertificateRef.current = () => fireAndForget((async () => {
         const choice = await chooseCertificate();
-        if (choice === 'selected' && resumeAfterCertificate) await connect();
+        if (choice === 'selected' && resumeAfterCertificate) await connect(addressRef.current);
     })(), { tag: 'AlreadyUseHappier.certificate' });
     const onChooseCertificate = React.useCallback(() => chooseCertificateRef.current(), []);
     const certificatePrimary = certificateProblem?.action

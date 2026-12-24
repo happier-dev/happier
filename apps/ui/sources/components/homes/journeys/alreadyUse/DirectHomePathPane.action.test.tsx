@@ -313,3 +313,27 @@ it('turns Connect into Import certificate when the Home asks for one, then carri
     await vi.waitFor(() => expect(discovery).toContain('http://127.0.0.1:49152'));
     await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
 });
+
+it('carries on to the address as it reads after the certificate password, not the one before', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const probes: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname !== '127.0.0.1' && url.hostname !== 'two-homes.test') return account.home.request(input, init);
+        probes.push(url.pathname);
+        return new Response('{}', { status: 400 });
+    });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress="https://two-homes.test/a" onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable')));
+
+    nativePicker.choices.push({ status: 'password_required' });
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.passwordTitle')));
+    await act(async () => { screen.changeTextByTestId('already-use-happier.home-address', 'https://two-homes.test/b'); });
+    probes.length = 0;
+    await screen.pressByTestIdAsync('already-use-happier.certificate.password.import');
+    await vi.waitFor(() => expect(probes.length).toBeGreaterThan(0));
+    expect(probes.every(path => path.startsWith('/b/'))).toBe(true);
+});
