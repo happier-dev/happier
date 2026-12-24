@@ -23,7 +23,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -141,7 +141,7 @@ function setMachine(input: { active?: boolean; daemonStateVersion?: number; daem
     const activeAt = input.active === true && activity?.active === false
         ? Math.max(Date.now(), (activity.activeAt ?? 0) + 1)
         : activity?.activeAt ?? 0;
-    storage.getState().applyMachines([createMachineFixture({ ...current, ...input, id: 'machine-1', activeAt })], true, { sourceServerId: connection?.home.id });
+    storage.getState().applyMachines([createAnsweredMachineFixture({ ...current, ...input, id: 'machine-1', activeAt })], true, { sourceServerId: connection?.home.id });
 }
 
 function answerCurrentMachineCensus() {
@@ -616,7 +616,9 @@ describe('usePluginUiProjectionCurrentness', () => {
             // hydrate their own sections from the in-flight describe.
             const manifestCount = 1;
             for (;;) {
-                await flushHookEffects();
+                // The next pages are asked for once the answered ones are checked, which takes real time.
+                await waitForHomeGovernance(() => expect(replies.length > released
+                    || rendered.getCurrent().search.phase === 'current').toBe(true));
                 const pending = replies.slice(released);
                 if (!pending.length) break;
                 expect(requests.length).toBeLessThanOrEqual(pageBound + manifestCount);
@@ -1000,7 +1002,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             intentReads: [], materializations,
             snapshots: materializations.map(row => ({ serverIdentityId, machineId: row.machineId, materializations: [row] })) } });
         await publishMachineInventoryForTest(lifetime.scope, [storage.getState().machines['machine-1']!,
-            createMachineFixture({ id: 'unrelated-machine', active: true, activeAt: Date.now() })]);
+            createAnsweredMachineFixture({ id: 'unrelated-machine', active: true, activeAt: Date.now() })]);
         const { inputSchema: _inputSchema, ...projectedAction } = action;
         const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
             projectionDigest: 'e'.repeat(64), projection: { v: 2, generation: 41,
@@ -1061,7 +1063,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         // The live C Home has multiple Machines. A single-Machine union exposes
         // an incidental target even before acquisition and cannot reproduce this deadlock.
         await publishMachineInventoryForTest({ serverId: serverIdentityId, accountId: 'account-a' }, [
-            machine, createMachineFixture({ id: 'machine-neighbor', active: true, activeAt: Date.now() }),
+            machine, createAnsweredMachineFixture({ id: 'machine-neighbor', active: true, activeAt: Date.now() }),
         ]);
         const pluginId = PLUGIN_MANIFEST.id;
         const loaded = { ...createLoadedMachineProvisionerFixture(pluginId), manifest: normalizePluginManifestV2(PLUGIN_MANIFEST),
@@ -1216,7 +1218,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         primeServerFeaturesSnapshot({ serverId: serverIdentityId, snapshot: { status: 'ready', features } });
         const machine = storage.getState().machines['machine-1']!;
         await publishMachineInventoryForTest({ serverId: serverIdentityId, accountId: 'account-a' }, [
-            machine, createMachineFixture({ id: 'machine-neighbor', active: true, activeAt: Date.now() }),
+            machine, createAnsweredMachineFixture({ id: 'machine-neighbor', active: true, activeAt: Date.now() }),
         ]);
         const service = { pluginId: 'qa.finish-e-cli-secret-configuration', localId: 'fixture' } as const;
         const descriptor = {
@@ -1308,9 +1310,9 @@ describe('usePluginUiProjectionCurrentness', () => {
             accountId: 'account-b',
             active: false,
         });
-        const freshMachine = createMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 2 });
-        const legacyMachine = createMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 1 });
-        const otherMachine = createMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 7 });
+        const freshMachine = createAnsweredMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 2 });
+        const legacyMachine = createAnsweredMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 1 });
+        const otherMachine = createAnsweredMachineFixture({ id: 'machine-1', activeAt: 0, daemonStateVersion: 7 });
         storage.getState().applyMachines([freshMachine], true, { sourceServerId: serverIdentityId });
         storage.getState().applyMachines([otherMachine], true, { sourceServerId: otherHomeId });
 
@@ -1895,7 +1897,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         setMachine({ active: true, daemonStateVersion: 1, daemonState: {
             status: 'running', pid: 17, runtimeId: 'runtime-currentness', contributionRegistryProjectionRevision: 0,
         } });
-        const offlineMachines = Array.from({ length: 40 }, (_, index) => createMachineFixture({
+        const offlineMachines = Array.from({ length: 40 }, (_, index) => createAnsweredMachineFixture({
             id: `offline-${index}`, active: false, activeAt: 0,
         }));
         storage.getState().applyMachines(offlineMachines, false, { sourceServerId: connection!.home.id });
@@ -1986,8 +1988,8 @@ describe('usePluginUiProjectionCurrentness', () => {
     // This existing store contract needs the real Home binding now used by presence.
     it('projects a stable requested currentness set without subscribing to unrelated machines', async () => {
         const { useMachineCliDetectionTargets } = await import('@/sync/domains/state/storage');
-        const onlineMachine = createMachineFixture({ id: 'm1', active: true, activeAt: 0, daemonStateVersion: 1 });
-        const offlineMachine = createMachineFixture({ id: 'm3', active: false, activeAt: 0, daemonStateVersion: 3 });
+        const onlineMachine = createAnsweredMachineFixture({ id: 'm1', active: true, activeAt: 0, daemonStateVersion: 1 });
+        const offlineMachine = createAnsweredMachineFixture({ id: 'm3', active: false, activeAt: 0, daemonStateVersion: 3 });
         await act(async () => {
             storage.getState().applyMachines([onlineMachine, offlineMachine], true, { sourceServerId: connection!.home.id });
         });
@@ -1999,7 +2001,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             }));
             const firstTargets = hook.getCurrent();
             await act(async () => {
-                storage.getState().applyMachines([createMachineFixture({ id: 'm2', active: true, activeAt: 0 })], false,
+                storage.getState().applyMachines([createAnsweredMachineFixture({ id: 'm2', active: true, activeAt: 0 })], false,
                     { sourceServerId: connection!.home.id });
             });
             expect(hook.getCurrent()).toBe(firstTargets);
@@ -2092,7 +2094,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         const presentedIds = ids.slice(0, 2);
         const base = storage.getState().machines['machine-1']!;
         const daemonState = { status: 'running', pid: 17, runtimeId: 'fleet-runtime', contributionRegistryProjectionRevision: 0 };
-        storage.getState().applyMachines(ids.map(id => createMachineFixture({ ...base, id, activeAt: 0,
+        storage.getState().applyMachines(ids.map(id => createAnsweredMachineFixture({ ...base, id, activeAt: 0,
             daemonStateVersion: 2, daemonState })), true,
             { sourceServerId: connection!.home.id });
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -2172,7 +2174,7 @@ describe('usePluginUiProjectionCurrentness', () => {
             // observation clocks, must not manufacture projection invalidations.
             for (let arrival = 0; arrival < 24; arrival++) {
                 await act(async () => {
-                    storage.getState().applyMachines(ids.map(id => createMachineFixture({ ...base, id, activeAt: 0,
+                    storage.getState().applyMachines(ids.map(id => createAnsweredMachineFixture({ ...base, id, activeAt: 0,
                         updatedAt: arrival + 2, daemonStateVersion: arrival + 3,
                         availability: { kind: 'available' },
                         daemonState: { ...daemonState, resources: { cpu: { usage: arrival / 24 } } },
@@ -2687,10 +2689,9 @@ describe('usePluginUiProjectionCurrentness', () => {
         await rendered.unmount();
     });
 
-    it('recovers a same-Home origin projection after transient Home loss only when its Machine is freshly observed', async () => {
+    it('recovers a same-Home origin projection as soon as its Home answers again after a transient loss', async () => {
         const { withdrawMachinePresenceForScope, resolveMachineReachability,
             clearMachineRequestReachabilityForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const scope = captureActiveServerAccountScopeLifetime()!.scope;
         projectionRuntime.describe.mockResolvedValue(supportedProjection('Recovered origin'));
         const rendered = await renderHook(() => usePluginUiProjectionCurrentness({
@@ -2711,18 +2712,10 @@ describe('usePluginUiProjectionCurrentness', () => {
             clearMachineRequestReachabilityForScope(scope);
             publishMachineContributionRegistryProjectionRefresh(serverIdentityId);
         });
-        // The live failure's connected endpoint + active retained row does not
-        // establish a fresh Machine observation after this device's outage.
+        // Losing the Home's socket says nothing about the Machine: its last answer stands (a4df3f74f0e),
+        // so the same row works again without a new observation.
         expect(storage.getState().machines['machine-1']).toBe(machine);
-        expect(resolveMachineReachability(scope, machine)).toBe('unknown');
-        expect(rendered.getCurrent()).toMatchObject({ interactionEnabled: false,
-            unavailableReasonCode: 'plugin_machine_unreachable' });
-
-        await act(async () => { observeMachinePresenceForTest({ ...scope, accountId: 'another-account' }, [machine.id]); });
-        expect(rendered.getCurrent().interactionEnabled).toBe(false);
-        // A genuine same-Home ingress uses this canonical witness after its row
-        // publication. The witness push alone must re-admit the mounted reader.
-        await act(async () => { observeMachinePresenceForTest(scope, [machine.id]); });
+        expect(resolveMachineReachability(scope, machine)).toBe('reachable');
         await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({
             phase: 'current', interactionEnabled: true,
         }));
@@ -2871,7 +2864,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         answerCurrentMachineCensus();
         if (eventReply) {
             const machine = storage.getState().machines['machine-1']!;
-            const peer = createMachineFixture({ ...machine, id: peerMachineId });
+            const peer = createAnsweredMachineFixture({ ...machine, id: peerMachineId });
             storage.getState().applyMachines([peer], false, { sourceServerId: connection!.home.id });
             harness.answer(homeId, '/v1/machines', { body: [machine, peer].map(machine =>
                 createPlainMachineRowFixture({ id: machine.id, accountId: lifetime.scope.accountId, machine })) });
@@ -3236,7 +3229,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         phase = 'publish unrelated Machine content';
         await act(async () => {
             const current = storage.getState().machines['machine-1']!;
-            storage.getState().applyMachines([createMachineFixture({ ...current,
+            storage.getState().applyMachines([createAnsweredMachineFixture({ ...current,
                 metadataVersion: current.metadataVersion + 1,
                 daemonStateVersion: 3, daemonState: { ...daemonState, resources: { cpu: { usage: 0.5 } } },
             })], false, { sourceServerId: connection!.home.id });
@@ -3400,7 +3393,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         });
         const daemonState = { status: 'running', pid: 17, contributionRegistryProjectionRevision: 0 };
         setMachine({ daemonStateVersion: 2, daemonState });
-        storage.getState().applyMachines([createMachineFixture({
+        storage.getState().applyMachines([createAnsweredMachineFixture({
             id: 'machine-1', daemonStateVersion: 1, daemonState,
         })], false, { sourceServerId: otherHomeId });
         projectionRuntime.describe
@@ -3443,7 +3436,7 @@ describe('usePluginUiProjectionCurrentness', () => {
         try {
             await flushHookEffects({ advanceTimersMs: 90_000, cycles: 1, turns: 2 });
             await act(async () => {
-                storage.getState().applyMachines([createMachineFixture({
+                storage.getState().applyMachines([createAnsweredMachineFixture({
                     id: 'machine-1', daemonStateVersion: 2,
                     daemonState: { ...daemonState, contributionRegistryProjectionRevision: 1 },
                 })], false, { sourceServerId: otherHomeId });
