@@ -125,6 +125,20 @@ export function installVitestModuleForNodeRequire<T>(
     };
 }
 
+const packagesForNodeRequire = new Map<string, unknown>();
+
+/**
+ * Answer Metro's call-time `require('<package>/<subpath>')` with the module Vitest imports for the
+ * same name. Node resolves a workspace package to its built `dist`, which a clean checkout lacks.
+ */
+export async function loadVitestPackageForNodeRequire(specifier: string): Promise<() => void> {
+    const namespace: unknown = await import(/* @vite-ignore */ specifier);
+    packagesForNodeRequire.set(specifier, namespace);
+    return () => {
+        if (packagesForNodeRequire.get(specifier) === namespace) packagesForNodeRequire.delete(specifier);
+    };
+}
+
 export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
     const globalState = globalThis as Record<string, unknown>;
     if (globalState[SHIM_INSTALLED_KEY] === true) return;
@@ -210,6 +224,7 @@ export function installVitestRnShim(options: VitestRnShimOptions = {}): void {
                 // opaque asset reference instead of executing plugin code
                 // during test-module collection.
                 if (BUNDLED_PLUGIN_UI_CJS_ASSET.test(request)) return request;
+                if (packagesForNodeRequire.has(request)) return packagesForNodeRequire.get(request);
                 if (request === 'react-native') return reactNativeRootStub;
                 if (request === 'expo') return expoStub;
                 if (request === 'react-native-screens' || request === 'react-native-screens/experimental') return nativeScreens;

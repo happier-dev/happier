@@ -40,7 +40,7 @@ import { createElevenLabsSettingsRuntimeTestHarness, createVoiceSettingsAccountT
 import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 
 const packagedVoice = vi.hoisted(() => ({ bytes: new Uint8Array() as Uint8Array, projection: null as PluginProjectionV2 | null,
-  snapshots: [] as unknown[], intentReads: [] as unknown[] }));
+  snapshots: [] as unknown[], intentReads: [] as unknown[], hostPackages: [] as string[] }));
 // test-policy-boundary: packaged asset IO; the current provider is compiled by
 // its production compiler while declaration admission and activation stay real.
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', async (importOriginal) => {
@@ -69,6 +69,7 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
       ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
   });
   packagedVoice.bytes = compiled.bytes;
+  packagedVoice.hostPackages = compiled.externalSpecifiers.filter(specifier => packages.has(packageNameOfSpecifier(specifier)));
   const graph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: compiled.artifactId, tier: 'reactNative',
     entry: compiled.relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: compiled.relativePath, bytes: compiled.bytes }]),
     files: [{ relativePath: compiled.relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.length }],
@@ -537,10 +538,11 @@ describe('BundledConversationSettingsSection', () => {
     const { getVoiceSessionPresentedAttemptId } = await import('@/voice/session/voiceSessionStore');
     const { File } = await import('expo-file-system');
     new File('file:///voice-settings-cold.bundle').writeSync(packagedVoice.bytes);
-    const { loadVitestModuleForNodeRequire } = await import('@/dev/vitestRnShim');
+    const { loadVitestModuleForNodeRequire, loadVitestPackageForNodeRequire } = await import('@/dev/vitestRnShim');
     const runtimeBridge = await loadVitestModuleForNodeRequire(new URL('../../session/VoiceSessionRuntime.tsx', import.meta.url),
       () => import('@/voice/session/VoiceSessionRuntime'));
     disposals.push(runtimeBridge.dispose);
+    disposals.push(...await Promise.all(packagedVoice.hostPackages.map(loadVitestPackageForNodeRequire)));
     const { unloadAppShellProjectedClientExecutables } = await import('@/components/appShell/plugins/appShellClientExecutableActivation');
     disposals.push(unloadAppShellProjectedClientExecutables);
     const request = account.request.getMockImplementation()!;

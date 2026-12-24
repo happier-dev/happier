@@ -262,19 +262,13 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
   });
 
   it('gives every diagnostics switch a programmatic accessible name', async () => {
-    let tree!: renderer.ReactTestRenderer;
-    await act(async () => {
-      tree = renderer.create(createSettingsSection( {
-        voice: voiceSettingsParse({ diagnostics }),
-        setVoice: commitVoiceSettings,
-      })); registerStandardCleanupTarget(tree);
-    });
+    const screen = await renderScreen(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
     if (modalScreen.findByTestId('web-modal-confirm')) await modalScreen.pressByTestIdAsync('web-modal-confirm');
 
-    const switchLabels = tree.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityRole === 'switch')
-      .map((node) => node.props.accessibilityLabel)
-      .filter((label): label is string => typeof label === 'string');
-    expect(switchLabels).toEqual([
+    // The platform switch mounts a moment after its row.
+    const switches = () => screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityRole === 'switch');
+    await waitForTestEvent(screen.subscribe, switches, found => found.length === 3);
+    expect(switches().map((node) => node.props.accessibilityLabel)).toEqual([
       tLoose('settingsVoice.diagnostics.enabled'),
       tLoose('settingsVoice.diagnostics.sttInput'),
       tLoose('settingsVoice.diagnostics.ttsOutput'),

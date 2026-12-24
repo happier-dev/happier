@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { describe, expect, it } from 'vitest';
 import * as typedModule from './vitestRnShim.fixture';
-import { loadVitestModuleForNodeRequire } from './vitestRnShim';
+import { loadVitestModuleForNodeRequire, loadVitestPackageForNodeRequire } from './vitestRnShim';
 import { getVitestNodeBuiltin } from './vitestNodeBuiltins';
 
 const { URL: NodeURL } = getVitestNodeBuiltin<typeof import('node:url')>('node:url');
@@ -67,6 +67,16 @@ describe('vitestRnShim', () => {
             bridge.dispose();
         }
         expect(() => require('./vitestRnShim.fixture.ts')).toThrow();
+    });
+
+    it('answers a package require with the source module Vitest imports, not its built copy', async () => {
+        const source = await import('@happier-dev/plugin-sdk/async');
+        const dispose = await loadVitestPackageForNodeRequire('@happier-dev/plugin-sdk/async');
+        try {
+            expect(require('@happier-dev/plugin-sdk/async')).toBe(source);
+        } finally {
+            dispose();
+        }
     });
 
     it('does not expose partial exports from a rejected Vitest module evaluation', async () => {
