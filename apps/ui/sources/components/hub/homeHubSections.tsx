@@ -35,6 +35,7 @@ export type HomeHubBuiltinSection = HomeHubBuiltinDefinition & Readonly<{
         composerSuggestions: HubComposerSuggestionsPresentation;
         /** Home knows computers but none is running (Get set up says what comes next). */
         machineStopped?: boolean;
+        noSessionsYet?: boolean;
         /** A card's declared size where it landed (`resolveHomeHubCardPresentation`). */
         widgetPresentation?: HubSectionProps['widgetPresentation'];
     }>) => React.ReactNode;
@@ -101,7 +102,7 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         ...builtin('setup'),
         icon: 'check-circle',
         description: () => t('homeIndex.builtIn'),
-        render: ({ menu, machineStopped }) => <HubSetupSection menu={menu} machineStopped={machineStopped} />,
+        render: ({ menu, machineStopped, noSessionsYet }) => <HubSetupSection menu={menu} machineStopped={machineStopped} noSessionsYet={noSessionsYet} />,
     },
     {
         ...builtin('automations'),

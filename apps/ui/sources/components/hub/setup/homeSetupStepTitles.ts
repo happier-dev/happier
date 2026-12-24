@@ -6,6 +6,7 @@ export const HOME_SETUP_STEP_TITLES = {
     recoveryKey: 'settingsOverview.saveRecoveryKeyTitle',
     connectComputer: 'homeSetup.connectComputerTitle',
     browsePlugins: 'settingsOverview.browsePluginsTitle',
+    startFromTemplate: 'newApp.homeStartersTitle',
     installComputer: 'homeSetup.installComputerTitle',
     personalize: 'personalize.cardTitle',
     askHappier: 'bots.guide.offer',

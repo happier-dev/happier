@@ -171,7 +171,7 @@ afterEach(async () => {
     // one shared state is driven through its storage boundary (`state.dismissed`) in case order.
 });
 
-async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void, machineStopped?: boolean) {
+async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void, machineStopped?: boolean, noSessionsYet?: boolean) {
     if (!connection) {
         artifact.seed({ v: 1, items: [], ...state.layout });
         await loadSyncSingletonForTests();
@@ -198,7 +198,7 @@ async function renderSection(presentation?: 'tiles' | 'checklist', children?: Re
     storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope, machines: Object.fromEntries(state.machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: state.machines }, machineListStatusByServerId: { [scope.serverId]: state.machineListSettled ? 'idle' : 'loading' } });
     // Both hubs are pages: the checklist's progress lives in the page section header.
-    const section = <HubSetupSection presentation={presentation} machineStopped={machineStopped} />;
+    const section = <HubSetupSection presentation={presentation} machineStopped={machineStopped} noSessionsYet={noSessionsYet} />;
     const screen = await renderScreen(
         <AccountShell><ListPresentationProvider value="page">
             {onCommit ? <React.Profiler id="home-setup" onRender={onCommit}>{section}</React.Profiler> : section}
@@ -625,6 +625,22 @@ describe('HubSetupSection on Home (tiles)', () => {
         const tiles = screen.findAll((node) => typeof node.type === 'string' && ['hub-setup.addMachine', 'hub-setup.addName', 'settings-add-your-phone-shortcut'].includes(node.props?.testID))
             .map((node) => node.props.testID as string);
         expect([...new Set(tiles)]).toEqual(['hub-setup.addMachine', 'hub-setup.addName', 'settings-add-your-phone-shortcut']);
+    });
+
+    it('offers starters in the Store while a Home with a machine has no sessions yet', async () => {
+        state.dismissed = true;
+        const pushed: unknown[] = [];
+        state.push = (href) => { pushed.push(href); };
+        // Without a machine nothing can run a starter yet: adding one leads.
+        expect((await renderSection(undefined, undefined, undefined, false, true)).findByTestId('hub-setup.startFromTemplate')).toBeNull();
+
+        state.machines = [createMachineFixture({ id: 'desk', activeAt: Date.now() })];
+        expect((await renderSection(undefined, undefined, undefined, false, false)).findByTestId('hub-setup.startFromTemplate')).toBeNull();
+        const screen = await renderSection(undefined, undefined, undefined, false, true);
+        expect(screen.findByTestId('hub-setup.startFromTemplate')).toBeTruthy();
+        await act(async () => { screen.pressByTestId('hub-setup.startFromTemplate.action'); });
+        expect(pushed).toHaveLength(1);
+        expect(new URL(String(pushed[0]), 'https://app.test').searchParams.get('kind')).toBe('starter');
     });
 
     it('leaves Home once every step is done or dismissed', async () => {

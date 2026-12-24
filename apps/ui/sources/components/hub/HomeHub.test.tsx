@@ -117,6 +117,7 @@ const widgets = vi.hoisted(() => ({
     hubRenders: 0,
     setupRenders: 0,
     setupMachineStopped: undefined as boolean | undefined,
+    setupNoSessionsYet: undefined as boolean | undefined,
     frameCommits: {} as Record<string, number>,
     composerSuggestions: [] as (string | undefined)[],
     focused: true,
@@ -235,9 +236,10 @@ vi.mock('./composer/HubComposerSection', () => ({
 }));
 vi.mock('./HubAttentionSection', () => ({ HubAttentionSection: () => 'section:attention' }));
 vi.mock('./HubSetupSection', () => ({
-    HubSetupSection: (props: { machineStopped?: boolean }) => {
+    HubSetupSection: (props: { machineStopped?: boolean; noSessionsYet?: boolean }) => {
         widgets.setupRenders += 1;
         widgets.setupMachineStopped = props.machineStopped;
+        widgets.setupNoSessionsYet = props.noSessionsYet;
         return 'section:setup';
     },
 }));
@@ -300,6 +302,7 @@ afterEach(async () => {
     widgets.bodyMounts = {};
     widgets.hubRenders = 0;
     widgets.setupRenders = 0;
+    widgets.setupNoSessionsYet = undefined;
     widgets.frameCommits = {};
     widgets.composerSuggestions = [];
     widgets.focused = true;
@@ -862,6 +865,16 @@ describe('HomeHub', () => {
         // Nothing can run a suggestion yet; Get set up says what that computer still needs.
         expect(widgets.composerSuggestions.at(-1)).toBe('none');
         expect(widgets.setupMachineStopped).toBe(true);
+        expect(widgets.setupNoSessionsYet).toBe(false);
+    });
+
+    it('tells Get set up when this Home has no sessions yet', async () => {
+        settings.guidanceKind = 'create_session';
+        settings.layout = { order: ['setup', 'start'], hidden: [] };
+        await renderHome(async (input, init) =>
+            createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init) ?? artifact.request(input, init),
+            'stored', undefined, true);
+        await vi.waitFor(() => expect(widgets.setupNoSessionsYet).toBe(true));
     });
 
     it('says what a computer that just signed in still needs, while it is joining', async () => {

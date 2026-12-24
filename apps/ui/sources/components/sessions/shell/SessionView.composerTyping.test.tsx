@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit';
@@ -152,6 +154,7 @@ let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
 let sendActionReply: ((body: unknown) => Response | Promise<Response>) | null = null;
 let sideChatBindingCase = false;
+let publishCase = false;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 let restoreWebStorage: (() => void) | null = null;
 beforeEach(({ task }) => {
@@ -166,6 +169,7 @@ beforeEach(({ task }) => {
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
   sideChatBindingCase = task.name.includes('existing Side Chat waits for its renderer binding');
+  publishCase = task.name.includes('offers Publish for the checkout this Session works in');
 });
 afterEach(() => { restoreWebStorage?.(); restoreWebStorage = null; });
 const runtime = installSessionPaneRuntimeTestHarness({
@@ -188,7 +192,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
   features: () => {
     const features = createRootLayoutFeaturesResponse(syncDraftCase
       ? { features: { sessions: { enabled: true, drafts: { enabled: true } } } }
-      : undefined);
+      : publishCase ? { features: { deployments: { enabled: true } } } : undefined);
     features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V3 };
     return features;
   },
@@ -217,6 +221,14 @@ const runtime = installSessionPaneRuntimeTestHarness({
   },
   request: async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (publishCase && path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+      const checkout = { serverId: 'srv_session_pane', rootPath: '/work/reviewed-project', label: 'Reviewed Project',
+        createdAtMs: 1, lastOpenedAtMs: null };
+      return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [
+        { ...checkout, id: 'unrelated-checkout', machineId: 'm2' },
+        { ...checkout, id: 'session-checkout', machineId: 'm1' },
+      ] }));
+    }
     if (heldSideChatBinding && path === '/v2/sessions/s1' && init?.method === 'PATCH') {
       const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
       if (patch.mode !== 'owner' || patch.ownerMetadata?.t !== 'plain') throw new Error('Expected the owner metadata CAS');
@@ -1385,6 +1397,38 @@ describe('SessionView composer typing', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('offers Publish for the checkout this Session works in, and opens Deploy an app on it', async () => {
+    const { Modal } = await import('@/modal');
+    const host: SessionComposerRenderer = composer => React.createElement('SessionComposerHost', null, composer.content);
+    const screen = await renderCanonicalScreen(surfaceElement(host), { wrapper: runtime.Wrapper });
+    const publish = () => (screen.tree.findByType(SessionComposerAgentInput).props as React.ComponentProps<typeof SessionComposerAgentInput>)
+      .extraActionChips?.find(chip => chip.placement?.id === 'shortcuts:publish');
+    try {
+      await renderer.act(async () => {
+        const settings = storage.getState().settings;
+        storage.setState({ settings: { ...settings, featureToggles: { ...settings.featureToggles, deployments: true } } });
+      });
+      // A Session without a known checkout has nothing to publish.
+      expect(publish()).toBeUndefined();
+      await renderer.act(async () => {
+        publishSessionOwnerMetadata(metadata => ({ ...metadata, path: '/work/reviewed-project' }));
+      });
+      await vi.waitFor(() => expect(publish()).toBeDefined());
+      const open = vi.mocked(Modal.show);
+      open.mockClear();
+      const action = publish()?.collapsedAction?.({ tint: '#000', dismiss: vi.fn(), blurInput: vi.fn(), openCollapsedPopover: vi.fn() });
+      const press = action && 'onPress' in action ? action.onPress : undefined;
+      if (!press) throw new Error('Expected Publish in the composer menu');
+      await renderer.act(async () => { press(); });
+      expect(open).toHaveBeenCalledOnce();
+      expect(open.mock.calls[0]?.[0]).toMatchObject({ chrome: { testID: 'newApp.dialog' }, props: {
+        projectSourceServerId: runtime.serverId,
+        projectCheckout: { serverId: runtime.serverId, machineId: 'm1', path: '/work/reviewed-project' },
+      } });
+      expect(submittedMessages).toEqual([]);
+    } finally { await screen.unmount(); }
   });
 
   it('retains the composer connection line and restore payload across a host rerender with equal facts', async () => {

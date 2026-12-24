@@ -12,6 +12,7 @@ import { HOME_CONNECT_INVITATION_STEP_ID } from '@/components/settings/connected
 import { FIRST_AGENT_SETUP_STEP_ID, useFirstAgentSetupItem } from '@/components/machines/agents/useFirstAgentSetupItem';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginAdministrationSummary } from '@/components/settings/plugins/model/pluginAdministrationSummary';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -46,13 +47,13 @@ import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 const selectHomeHasMachine = (machines: Parameters<typeof homeHasMachine>[0]) => homeHasMachine(machines) === true;
 
 /** What a button does. */
-type SetupActionId = 'recoveryKey' | 'addMachine' | 'showAddPhonePage' | 'scanTerminal' | 'enterTerminalUrl' | 'browsePlugins';
+type SetupActionId = 'recoveryKey' | 'addMachine' | 'showAddPhonePage' | 'scanTerminal' | 'enterTerminalUrl' | 'browsePlugins' | 'startFromTemplate';
 
 /**
  * One "Get set up" item. The id is also the step id a dismissal stores on the Account layout
  * (`setup:<id>`), so it must stay stable.
  */
-type SetupEntryId = 'recoveryKey' | 'addPhone' | 'addMachine' | 'connectComputer' | 'browsePlugins';
+type SetupEntryId = 'recoveryKey' | 'addPhone' | 'addMachine' | 'connectComputer' | 'browsePlugins' | 'startFromTemplate';
 
 type SetupEntryAction = Readonly<{ id: SetupActionId; label: string; testID: string }>;
 
@@ -99,14 +100,16 @@ export const HubSetupSection = React.memo(function HubSetupSection(props: HubSec
     presentation?: SetupPresentation;
     /** Home knows computers but none is running: the machine step says what that computer still needs. */
     machineStopped?: boolean;
+    /** Nothing has been started on this Home yet: a ready-made starter is one way to begin. */
+    noSessionsYet?: boolean;
 }>) {
     return props.presentation === 'checklist'
         ? <HubSetupChecklist menu={props.menu} />
-        : <HubSetupTiles menu={props.menu} machineStopped={props.machineStopped} />;
+        : <HubSetupTiles menu={props.menu} machineStopped={props.machineStopped} noSessionsYet={props.noSessionsYet} />;
 });
 
 /** The entries this device shows, from the canonical owners of each step's truth. */
-function useSetupEntries(presentation: SetupPresentation, openPanelId: string | null = null, isConnectingTerminal = false) {
+function useSetupEntries(presentation: SetupPresentation, openPanelId: string | null = null, isConnectingTerminal = false, noSessionsYet = false) {
     const router = useRouter();
     const auth = useAuth();
     const { settled, hidden, dismiss } = useHomeSetupDismissals();
@@ -196,6 +199,15 @@ function useSetupEntries(presentation: SetupPresentation, openPanelId: string | 
             disabled: isConnectingTerminal,
         }] : []),
         ...(addMachine ? [addMachine] : []),
+        ...(tiles && noSessionsYet && hasMachine ? [{
+            id: 'startFromTemplate' as const,
+            testID: 'hub-setup.startFromTemplate',
+            icon: 'rocket-launch' as const,
+            title: t(HOME_SETUP_STEP_TITLES.startFromTemplate),
+            subtitle: t('newApp.homeStartersSubtitle'),
+            action: { id: 'startFromTemplate' as const, label: t('settingsOverview.setupActionBrowse'), testID: 'hub-setup.startFromTemplate.action' },
+            kind: 'action' as const,
+        }] : []),
         ...(suggestPlugins ? [{
             id: 'browsePlugins' as const,
             testID: 'settings-overview-browse-plugins',
@@ -225,6 +237,10 @@ function useSetupEntries(presentation: SetupPresentation, openPanelId: string | 
             router.push('/settings/plugins');
             return;
         }
+        if (id === 'startFromTemplate') {
+            router.push(buildPluginsHomeRoute('app', { view: 'kind', kind: 'starter' }));
+            return;
+        }
     }, [router, saveRecoveryKey]);
 
     return { entries, steps, open, runAction, tileLayout, settled, hidden, dismiss };
@@ -249,9 +265,9 @@ function useKeyedLatestCallbacks(): (key: string, run: () => void) => () => void
 }
 
 /** Home's Get set up: tiles on a computer, rows on a phone; each grows in place when it can. */
-function HubSetupTiles(props: HubSectionProps & Readonly<{ machineStopped?: boolean }>) {
+function HubSetupTiles(props: HubSectionProps & Readonly<{ machineStopped?: boolean; noSessionsYet?: boolean }>) {
     const [openPanelId, setOpenPanelId] = React.useState<string | null>(null);
-    const { entries, runAction, tileLayout, settled, hidden, dismiss } = useSetupEntries('tiles', openPanelId);
+    const { entries, runAction, tileLayout, settled, hidden, dismiss } = useSetupEntries('tiles', openPanelId, false, props.noSessionsYet);
     const stable = useKeyedLatestCallbacks();
     const phone = tileLayout === 'row';
     // A retained pairing or setup form still belongs to the Home that opened it.

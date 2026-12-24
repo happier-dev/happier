@@ -133,6 +133,7 @@ type SlotProps = Readonly<{
     placeholder: string;
     composerSuggestions: HubComposerSuggestionsPresentation;
     machineStopped: boolean;
+    noSessionsYet: boolean;
     tracker: NearViewportTracker;
     homeSurface: WidgetSurfaceRefV1 | null;
     widgetDrag: Pick<SessionSurfaceEntityBinding, 'scope' | 'isCurrent' | 'admitWidgetMovement'> | null;
@@ -198,6 +199,7 @@ function HubBuiltinSlot(props: SlotProps & Readonly<{
         <View testID={`home-hub.section.${props.section.id}`} style={definition.card ? styles.card : undefined} {...hover.hoverProps}>
             {definition.render({ menu, placeholder: props.placeholder, frameStyle, viewport: props.tracker, composerSuggestions: props.composerSuggestions,
                 machineStopped: props.machineStopped,
+                noSessionsYet: props.noSessionsYet,
                 ...(widgetPresentation ? { widgetPresentation } : {}) })}
         </View>
     );
@@ -761,6 +763,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // Horizon, glass pills over a Wallpaper and Rise), wherever the composer sits; tiles only on the plain page.
     // With no machine yet, or none running before a first Session, no suggestion could run: the composer stands alone (58d AF1).
     const machineStopped = guidance.kind === 'start_daemon';
+    const noSessionsYet = guidance.kind === 'create_session';
     const firstRun = machineStopped || guidance.kind === 'connect_machine';
     const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
     const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
@@ -768,7 +771,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
     // A hero measurement only reaches the section list when it changes below-hero admission.
     const sectionList = React.useMemo(() => {
-        const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, machineStopped, tracker: widgetViewport, widgetDrag,
+        const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, machineStopped, noSessionsYet, tracker: widgetViewport, widgetDrag,
             customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
         return (
             <HomeHubSectionList
@@ -792,7 +795,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             />
         );
     }, [arrivals, childTitle, composerSuggestions, customizeOpen, firstRunLeadId, greeting.subtitle, groupNames, groupOperations, layout,
-        listSections, machineStopped, movement.sourceItem, openCustomize, showBelowHeroSections, surface, topLevelIds, widgetDrag, widgetViewport]);
+        listSections, machineStopped, noSessionsYet, movement.sourceItem, openCustomize, showBelowHeroSections, surface, topLevelIds, widgetDrag, widgetViewport]);
 
     // Until the model knows, the pane holds Home's own shape (the greeting, the composer, the rows under it), the
     // same placeholder the shell draws while Home's page loads, so the two waits read as one and nothing is blank.

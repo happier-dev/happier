@@ -29,6 +29,11 @@ export function getReviewCommentsActionChipPlacement(): AgentInputControlPlaceme
     return { id: 'reviewComments:review-comments', title: t('files.reviewComments.durable.headerTitle'), icon: 'chat-dots', defaultPlacement: 'overflow' };
 }
 
+/** Publish the checkout this Session works in: opens Deploy an app on it. */
+export function getPublishActionChipPlacement() {
+    return { id: 'shortcuts:publish', title: t('newApp.publish'), icon: 'rocket-launch', defaultPlacement: 'overflow' } as const satisfies AgentInputControlPlacement;
+}
+
 export function getBrowserContextActionChipPlacement(): AgentInputControlPlacement {
     return { id: 'shortcuts:browser-context', title: t('actionFamilies.browser_context'), icon: 'globe', defaultPlacement: 'overflow' };
 }

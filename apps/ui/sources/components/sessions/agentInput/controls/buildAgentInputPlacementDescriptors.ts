@@ -5,6 +5,7 @@ import { t } from '@/text';
 import {
     getAgentInputResetStartPlacement,
     getBrowserContextActionChipPlacement,
+    getPublishActionChipPlacement,
     getConnectedServicesAuthActionChipPlacement,
     getExecutionRunRequestedActionChipPlacement,
     getMentionActionChipPlacement,
@@ -137,6 +138,7 @@ function getStaticFactoryDefinitions(context: AgentInputPlacementContext): reado
         { controlId: 'shortcuts', placement: getMentionActionChipPlacement(), contexts: ['discussion'] },
         { controlId: 'shortcuts', placement: getBrowserContextActionChipPlacement(), contexts: ['session', 'newSession'] },
         { controlId: 'shortcuts', placement: getSessionSourceContextActionChipPlacement(), contexts: ['session'] },
+        { controlId: 'shortcuts', placement: getPublishActionChipPlacement(), contexts: ['session'] },
         { controlId: 'sessionAccess', placement: getTemporaryComputerTeamAccessActionChipPlacement(), contexts: ['newSession'] },
         { controlId: 'sessionAccess', placement: getWorkflowStartVisibilityChipPlacement(), contexts: ['workflow'] },
         { controlId: 'organization', placement: getNewSessionSpaceActionChipPlacement(), contexts: ['newSession'] },

@@ -174,6 +174,13 @@ describe('composer control catalog', () => {
         expect(buildAgentInputPlacementDescriptors({ coreControls: [] })).toEqual([]);
     });
 
+    it('lists Publish for a Session composer only, so it can be moved or hidden', () => {
+        const publish = (context: 'session' | 'newSession') => buildAgentInputPlacementCatalog({ context })
+            .find(control => control.id === 'shortcuts:publish');
+        expect(publish('session')).toMatchObject({ controlId: 'shortcuts', defaultPlacement: 'overflow' });
+        expect(publish('newSession')).toBeUndefined();
+    });
+
     it('pins `@` beside "+" in a Discussion composer rather than folding it into the menu', () => {
         // Work-loop R3 detail:A and external-act: "+ @" lead every comment box's toolbar.
         expect(buildAgentInputPlacementCatalog({ context: 'discussion' })

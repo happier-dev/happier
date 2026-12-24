@@ -14,6 +14,9 @@ import { hasBrowserContextComposerAttachments } from '@/sync/domains/session/inp
 import { storage } from '@/sync/domains/state/storage';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { useSessionAcceptedWorkspaceRef } from '@/sync/store/hooks';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { t } from '@/text';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
@@ -21,7 +24,9 @@ import { createLinkedFilesActionChip } from '../definitions/createLinkedFilesAct
 import { createBrowserContextActionChip } from '../definitions/createBrowserContextActionChip';
 import { createReviewCommentsActionChip } from '../definitions/createReviewCommentsActionChip';
 import { buildSessionAgentInputActionChips } from './buildSessionAgentInputActionChips';
+import { createAgentInputActionShortcutChip } from './createAgentInputActionShortcutChip';
 import { createAttachmentActionChip } from './createAttachmentActionChip';
+import { getPublishActionChipPlacement } from '../definitions/agentInputActionChipPlacements';
 import { createScreenCaptureAttachmentActions } from './screenCaptureAttachmentActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -70,6 +75,19 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     // These are the inputs read by the canonical Action placement policy. Draft
     // and unrelated settings publications must not rebuild the controls.
     const actionChipSettings = useSettingsSelector(selectActionChipSettings, ['actionsSettingsV1', 'experiments', 'featureToggles']);
+    const checkout = useSessionAcceptedWorkspaceRef(params.isReadOnly ? null : params.sessionId, params.accountScope);
+    const deploymentsEnabled = useFeatureDecision(checkout ? 'deployments' : null,
+        { scopeKind: 'spawn', serverId: checkout?.serverId })?.state === 'enabled';
+    const openNewApp = useOpenNewApp();
+    const publishChip = React.useMemo(() => {
+        const projectSourceId = checkout?.source?.sourceId ?? null;
+        if (!checkout || !deploymentsEnabled || !projectSourceId && !checkout.machineId) return null;
+        const { title, icon } = getPublishActionChipPlacement();
+        return createAgentInputActionShortcutChip({ key: 'publish', label: title, icon, layout: 'row',
+            onPress: () => openNewApp(null, null, { projectSourceId, projectSourceServerId: checkout.serverId,
+                projectCheckout: !projectSourceId && checkout.machineId
+                    ? { serverId: checkout.serverId, machineId: checkout.machineId, path: checkout.rootPath } : null }) });
+    }, [checkout, deploymentsEnabled, openNewApp]);
     const reviewWorkspaceCacheKey = React.useMemo(() => (
         params.reviewScope ? tryBuildWorkspaceCacheKey(params.reviewScope) : null
     ), [params.reviewScope]);
@@ -164,9 +182,11 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             readInstructionsText: params.readInstructionsText,
             openExecutionRunDraft,
         }));
+        if (publishChip) chips.push(publishChip);
 
         return chips;
     }, [
+        publishChip,
         openExecutionRunDraft,
         actionChipSettings,
         browserContextPresentation,
