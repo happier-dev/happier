@@ -12,7 +12,7 @@ import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/exe
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
-import { createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
+import { ConnectedServicesDefaultUnavailableError, createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
   resolveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
 
 import { readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -45,7 +45,10 @@ export async function readAgentSignInDefault({ credentials, serverHttpBaseUrl, s
   const resolveTeamCredentialResourceCatalog = createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(credentials);
   const defaults = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionSpawnConnectedServicesDefaultsPayload({
     credentials, isCurrent, agentId: resolveExecutionRunRuntimeBackendId(target), ...(signal ? { signal } : {}),
-    ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}) }));
+    ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}) })).catch((error: unknown) => {
+    if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;
+    throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.reason, effectAttempted: false });
+  });
   return defaults?.connectedServices ?? null;
 }
 

@@ -64,7 +64,8 @@ export type PreparedRestrictedSessionStartV1 = Readonly<{
   secretReferenceOverlay?: SecretReferenceOverlayV1;
   /** Secret values that are not one saved secret of their own. They leave this device only as the Session's `startEnvironment` grant. */
   secretEnvironment?: Readonly<Record<string, string>>;
-  /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool. */
+  /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool, or no
+   *  account and the person has a default for this Agent. */
   connectedServices?: ConnectedServiceBindingsV2;
 }>;
 
@@ -105,6 +106,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
   /** The values of saved secrets that the Agent uses inside a longer value. Unavailable ones are absent. */
   readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /** This person's default accounts for the Agent, which that Machine can't read. */
+  readAgentSignInDefault(agentTarget: AgentExecutionTargetV1): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
   readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
@@ -242,8 +245,13 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
   const secretEnvironmentNames = Object.keys(secretEnvironment);
 
-  let connectedServices: ConnectedServiceBindingsV2 | undefined;
-  for (const [serviceId, binding] of Object.entries(spawnInput.connectedServices?.bindingsByServiceId ?? {})) {
+  // A picked Provider is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.
+  const defaultAccounts = spawnInput.agentTarget && spawnInput.connectedServices === undefined && !connectionId
+    ? Object.entries((await input.readAgentSignInDefault(spawnInput.agentTarget))?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source === 'connected')
+    : [];
+  let connectedServices: ConnectedServiceBindingsV2 | undefined = defaultAccounts.length > 0
+    ? { v: 2, bindingsByServiceId: Object.fromEntries(defaultAccounts) } : undefined;
+  for (const [serviceId, binding] of Object.entries((connectedServices ?? spawnInput.connectedServices)?.bindingsByServiceId ?? {})) {
     if (binding.source !== 'connected' || binding.selection !== 'group') continue;
     const service = parseQualifiedPluginContributionKey(serviceId);
     const profileId = service && await input.readPoolAccount({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
+import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { prepareRestrictedSessionStartV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
@@ -16,7 +17,7 @@ const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchP
   ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
 
 function prepare(input: Readonly<{
-  agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string;
+  agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
@@ -25,6 +26,7 @@ function prepare(input: Readonly<{
       return new Map(revision === null ? [] : resourceIds.map(resourceId => [resourceId, revision]));
     }),
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
+    readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
@@ -53,12 +55,38 @@ describe('start values for another person\'s Machine', () => {
     expect(JSON.stringify(prepared.ok && prepared.startValues)).not.toContain(shared);
   });
 
+  it("names the person's default account for the Agent where the start names no sign-in of its own", async () => {
+    const service = 'happier.agent.claude/claude-subscription';
+    const single = { source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' };
+    const signInDefault = (binding: ConnectedServiceBindingsV2['bindingsByServiceId'][string]) => ({ v: 2 as const,
+      bindingsByServiceId: { [service]: binding, 'happier.agent.claude/anthropic': { source: 'native' as const } } });
+    const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const named = { ok: true, connectedServices: { v: 2, bindingsByServiceId: { [service]: single } } };
+    const started = prepare({ signInDefault: signInDefault(single), spawnInput: { agentTarget: claude } });
+    await expect(started.result).resolves.toEqual(named);
+    expect(started.reads.readAgentSignInDefault).toHaveBeenCalledExactlyOnceWith(claude);
+    // A Pool goes as the account it uses now, as when the person names it.
+    await expect(prepare({ signInDefault: signInDefault({ source: 'connected', selection: 'group', groupId: 'pool' }), poolAccount: 'own-account',
+      spawnInput: { agentTarget: claude } }).result).resolves.toEqual(named);
+
+    // A Team's account is the Team's to lend, so it stays behind.
+    await expect(prepare({ signInDefault: signInDefault({ source: 'team_resource', resourceId: 'team-account', deliveryMode: 'brokered' }),
+      spawnInput: { agentTarget: claude } }).result).resolves.toEqual({ ok: true });
+
+    // What the person picked for this start stands, also when that is no account.
+    for (const connectedServices of [null, { v: 2 as const, bindingsByServiceId: { [service]: { source: 'native' as const } } }]) {
+      const picked = prepare({ signInDefault: signInDefault(single), spawnInput: { agentTarget: claude, connectedServices } });
+      await expect(picked.result).resolves.toEqual({ ok: true });
+      expect(picked.reads.readAgentSignInDefault).not.toHaveBeenCalled();
+    }
+  });
+
   it("sends the Preset of the start's Crew row, over one the start only inherited", async () => {
     const readLaunchProfile = vi.fn(async () => profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }] }));
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
-      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -75,7 +103,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
-      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null,
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });

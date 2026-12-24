@@ -126,11 +126,18 @@ const binding: ExternalActionEncryptionBindingV2 = {
     actionId: 'plugins.uninstall', requestId: 'uninstall-1', target: { kind: 'machine', machineId: 'machine-1' },
 };
 
+/** This person has not saved a default account for any Agent yet. */
+function answerNoAgentDefaults() {
+    homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'absent' } });
+    homes.answer(serverId, 'POST /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'updated', revision: 1, cursor: 1 } });
+}
+
 beforeEach(async () => {
     await homes.reset();
     disclosureConsent.mockReset().mockResolvedValue(true);
     serverId = await homes.addHome({ name: 'Plugin transport', serverUrl: 'https://plugin-transport.test',
         serverIdentityId: binding.serverIdentityId, accountId: 'owner', currentAccount: true, active: false });
+    answerNoAgentDefaults();
     account = await captureLazyActionAccountContext(serverId);
 });
 afterEach(async () => { account?.dispose(); account = null; vi.useRealTimers(); await homes.reset(); });
@@ -157,6 +164,7 @@ async function captureEncryptedActionHome(secret: Uint8Array, accountScopedWrite
     serverId = await homes.addHome({ name: 'Encrypted Action Home', serverUrl: encryptedHomeUrl,
         serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, currentAccount: true,
         accountEncryptionMode: 'e2ee', credentials });
+    answerNoAgentDefaults();
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
         ...createAccountEncryptionCurrentnessFixtureForCredentials(predecessor), accountScopedWriteV2At,
         ...(rotated ? { signingKeyFingerprint: rotated.signingKeyFingerprint,
@@ -1234,6 +1242,7 @@ describe('captured Account Action response decoding', () => {
                 issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId }, grant, ...target, sessionId,
                 installationXWingSeed: new Uint8Array(32).fill(74) })]));
         };
+        // Nothing is chosen for this Agent yet.
         await expect(run('nothing-picked')).resolves.toMatchObject({ ok: true, result: { sessionId } });
         expect(await lastGrants()).toEqual([]);
 
@@ -1249,6 +1258,18 @@ describe('captured Account Action response decoding', () => {
         await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: null });
         expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(3);
         expect(await lastGrants()).toEqual(lent);
+
+        // The account chosen on the Agent's page counts for a start that names none: that computer can't read the choice.
+        const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
+        const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
+        const codex = getBundledAgentDeclaration('codex')!;
+        homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: { status: 'present', revision: 1,
+            content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null, record: { key: 'purposes', value: { v: 1, bindings: [{
+                target: { kind: 'account', account: { service: ownCodex.service, accountId: 'own-account' } },
+                purpose: { consumer: codex.identity, purpose: codex.connectedAccounts![0]!.purpose } }] } } }) } });
+        await expect(run('saved-default')).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        expect(await lastGrants()).toEqual(lent);
+        expect(homes.requestsFor(actionPath).at(-1)?.input).toMatchObject({ envelope: { input: { connectedServices: ownCodex.selection } } });
     });
 
     it.each([

@@ -13,6 +13,8 @@ export const requesterMachineNoticeEnglish = {
     scopedStart: 'They can see everything in the Sessions you start there. Starting one doesn’t give them your Happier sign-in or Account key.',
     /** The same on a Machine with Full access: the start brings the sign-in the Home made for that Machine. */
     scopedStartWithSignIn: 'They can see everything in the Sessions you start there. That machine also gets a Happier sign-in made for it, so the Agent can work for you there. Its owner could use it to act for you until you sign it out under Signed-in devices. They don’t get your Account key, so they can’t open anything else that is encrypted.',
+    /** A start that names no account brings the person's default for the Agent, by the names `--auth` takes. */
+    usesDefaultAccount: ({ account, service }: { account: string; service: string }) => `Uses your default account ${account} (${service}).`,
 };
 
 // Object rows mark a pending notice. Discard all fields, including old owner text.

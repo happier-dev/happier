@@ -4,7 +4,7 @@ import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contr
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { deliverExternalActionRequest } from './deliverExternalActionRequest';
-import { reportRequesterMachineUse } from './machine/requesterMachineNotice';
+import { reportDefaultAccountUse, reportRequesterMachineUse } from './machine/requesterMachineNotice';
 export { deliverExternalActionRequest } from './deliverExternalActionRequest';
 import { isProjectCheckoutRemovalActionIdV1, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewAgentRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
@@ -1811,7 +1811,7 @@ async function prepareOriginalAccountAction(
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: PreparedRestrictedSessionStartV1 | undefined;
-  // A Pool goes to the other Machine as the account it uses now.
+  // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
     try {
@@ -2433,6 +2433,9 @@ async function prepareOriginalAccountAction(
               // The line says whether the person's own scoped start brought a sign-in; an Agent's start leaves the notice for the app, as before.
               reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null, startsScoped: true, sendsSignIn: root.sealsRequesterSignIn === true });
+              if (restrictedStart?.connectedServices && sessionInput?.success && sessionInput.data.connectedServices === undefined) {
+                reportDefaultAccountUse(restrictedStart.connectedServices);
+              }
             }
             if (wake?.target.controller && wake.requesterCredentialDisclosure) {
               reportRequesterMachineUse({ ...notice, machineId: wake.target.controller.machineId,

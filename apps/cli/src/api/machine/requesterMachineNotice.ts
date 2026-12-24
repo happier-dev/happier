@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { recordRequesterMachineNotice, requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 type SettledRequesterNoticeState = 'pending' | 'claimed';
@@ -18,6 +19,15 @@ function buildNoticeScopeKey(input: Readonly<{ serverBaseUrl: string; token: str
 
 function isPendingNoticeValue(value: unknown): boolean {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Names each default account that goes along to somebody else's Machine. The person didn't type it, so it is said at every start. */
+export function reportDefaultAccountUse(accounts: ConnectedServiceBindingsV2): void {
+    for (const [service, binding] of Object.entries(accounts.bindingsByServiceId)) {
+        if (binding.source !== 'connected' || binding.selection !== 'profile') continue;
+        const line = requesterMachineNoticeEnglish.usesDefaultAccount({ account: binding.profileId, service });
+        process.stderr.write(`${stripVTControlCharacters(line).replace(/\p{Cc}/gu, ' ')}\n`);
+    }
 }
 
 /** Runs independently of credential delivery. A failed notice leaves the Action free to finish. */

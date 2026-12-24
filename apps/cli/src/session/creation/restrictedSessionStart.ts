@@ -57,6 +57,10 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         snapshot: await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
           expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal })) });
     } } : {}),
+    readAgentSignInDefault: async agentTarget => {
+      const { readAgentSignInDefault } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+      return await readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent: input.isCurrent }, agentTarget);
+    },
     readSavedSecretRevisions: async resourceIds => {
       const { readExactSavedSecretResourceRevisionsForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
       return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,

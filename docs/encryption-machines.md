@@ -1019,7 +1019,8 @@ owner. A Machine read must prove possession of the exact admitted installation
 key. A cross-Account read also requires the Session-scoped invocation authority.
 
 A connected-account grant on another person's Machine needs the person's signed start,
-with Full and Restricted access alike. The start names the picked accounts, and the
+with Full and Restricted access alike. The start names the picked accounts, or without a pick
+the person's default for that Agent (a Team's default needs a pick), and the
 person's own device seals exactly those. Their device can later seal the same accounts
 again for that Session; another account needs a new start. A plain Account's start works
 the same way, with grants sealed to the installation only.

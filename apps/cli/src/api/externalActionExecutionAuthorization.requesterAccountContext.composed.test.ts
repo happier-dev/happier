@@ -1725,6 +1725,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         return respond(fixture);
       }
     }
+    // Nobody chose an account for the Agent in this Home, unless the case says so above.
+    if (request.method === 'GET' && request.url === '/v1/account/entity-rows/connected-accounts/purposes') return respond({ status: 'absent' });
     if (options.existingReviewSession && request.url?.startsWith('/v2/sessions/existing-session')) {
       if (stopSession && request.method === 'PATCH') {
         const chunks: Buffer[] = [];
@@ -3007,7 +3009,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     // Home and the other computer's start input never see the typed value.
     expect(JSON.stringify(target.readReceived())).not.toContain('typed-into-the-preset');
   });
-  it('starts on another person\'s Machine with an account of their own', async () => {
+  it.each(['picked for this start', 'chosen for the Agent'] as const)('starts on another person\'s Machine with an account of their own (%s)', async choice => {
+    const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(25));
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
@@ -3018,24 +3021,35 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         read: url => url.pathname === '/v4/connect/qualified/credential' ? { ref: { service, accountId: 'current' }, authenticationModeId: 'oauth',
             revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
             metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh',
-              idToken: 'current-id', expiresAtMs: String(Date.now() + 86_400_000), providerAccountId: 'current' } } } } : undefined,
+              idToken: 'current-id', expiresAtMs: String(Date.now() + 86_400_000), providerAccountId: 'current' } } } }
+          : url.pathname === '/v1/account/entity-rows/connected-accounts/purposes' ? { status: 'present', revision: 1,
+            content: sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null, record: { key: 'purposes', value: { v: 1, bindings: [{
+              purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+              target: { kind: 'account', account: { service, accountId: 'current' } } }] } } }) } : undefined,
         async observeGrants(body) {
           const request = SessionSecretGrantRequestV1Schema.parse(body);
           expect(request.operation === 'set' && request.grants.map(({ credential }) => credential))
             .toMatchObject([{ service, accountId: 'current' }]);
         } } });
     const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    onTestFinished(() => stderr.mockRestore());
     const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',
+      invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
       input: { creationKey: 'foreign-placed-session', executionTarget: placement,
         sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'path', path: '/tmp' },
         permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } },
+        ...(choice === 'chosen for the Agent' ? {} : { connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'current' } } } }),
         observeSessionCommit: true },
       target: { kind: 'machine', machineId: placement.machineId },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
       serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
     expect(result).toMatchObject({ ok: true });
     expect(events).toContain('requester-selected-grants');
+    // The person typed a picked account; one they didn't type is named.
+    expect(stderr.mock.calls.map(([line]) => String(line)).filter(line => line.includes('default account')))
+      .toEqual(choice === 'chosen for the Agent' ? ['Uses your default account current (happier.agent.codex/openai-codex).\n'] : []);
   });
 
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };

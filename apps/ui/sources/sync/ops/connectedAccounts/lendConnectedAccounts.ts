@@ -5,6 +5,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -82,6 +83,10 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
         ok: false, errorCode: 'connected_services_default_unavailable', error: 'connected_services_default_unavailable', effectAttempted: false });
     const purposeBindings = catalog.record.value;
     for (const target of agentTargets) {
+        // Without a saved choice for this Agent there is nothing to ask the Machine about; it may be asleep.
+        const consumer = buildQualifiedPluginContributionKey(target.identity);
+        if (![...purposeBindings.bindings, ...purposeBindings.teamResourceSelections ?? []]
+            .some(saved => buildQualifiedPluginContributionKey(saved.purpose.consumer) === consumer)) continue;
         const key = buildBackendTargetKeyV2(target);
         const agent = await resolveSpawnConnectedServicesSelectionInContext(account, {
             agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
