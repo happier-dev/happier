@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, rm, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { resolveSeparateUserToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -45,6 +45,20 @@ export function projectGitIdentityToTarget(environment: NodeJS.ProcessEnv, file:
 /** Git's own quoting for GIT_CONFIG_PARAMETERS, the variable behind `git -c`. */
 const quoteGitParameter = (key: string, value: string) => `'${`${key}=${value}`.replace(/['!]/g, "'\\$&'")}'`;
 
+const commitsNamed = (person: ScmGitIdentity | null) => {
+  const [name, email] = [quoteGitValue(person?.name ?? ''), quoteGitValue(person?.email ?? '')];
+  return ['user', 'author', 'committer'].map(section => `[${section}]\n\tname = ${name}\n\temail = ${email}\n`).join('')
+    + '[user]\n\tuseConfigOnly = true\n';
+};
+
+/** An isolated Agent reads it as another system user, whatever this process's own file mask is. */
+async function writeTurnFile(file: string, content: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, content);
+  await chmod(file, 0o644);
+  await chmod(dirname(file), 0o755);
+}
+
 /** Written before the turn's message reaches the Agent. Without a name, Git itself refuses and says why. */
 export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Readonly<{ person: ScmGitIdentity | null }>,
   agent: Readonly<{ isolated: boolean }>): Promise<void> {
@@ -59,15 +73,50 @@ export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Read
     throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
       message: 'This computer can\u2019t yet keep another person\u2019s commits apart from its owner\u2019s. Its owner needs to set up separate system users again and restart Happier there.' });
   }
-  const name = quoteGitValue(turn.person?.name ?? '');
-  const email = quoteGitValue(turn.person?.email ?? '');
-  const content = ['user', 'author', 'committer'].map(section => `[${section}]\n\tname = ${name}\n\temail = ${email}\n`).join('')
-    + '[user]\n\tuseConfigOnly = true\n';
-  await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, content);
-  // An isolated Agent reads it as another system user, whatever this process's own file mask is.
-  await chmod(file, 0o644);
-  await chmod(dirname(file), 0o755);
+  await writeTurnFile(file, commitsNamed(turn.person));
+}
+
+/**
+ * The turn file in the Session's own process. The daemon writes it while it admits a turn. When background work ends,
+ * some Agents start a turn themselves, and nothing is admitted for it: unless that is the Session's own person's, it
+ * names nobody, and its end gives back what the file held, unless another turn was admitted meanwhile.
+ */
+export function createGitTurnFile(sessionId: string) {
+  const file = gitTurnIdentityFile(sessionId);
+  const nobody = commitsNamed(null);
+  let selfStarted: { turnId: string; before: string; replaced: boolean } | null = null;
+  let admitting = 0;
+  let last = Promise.resolve();
+  const read = () => readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  const inOrder = (change: () => Promise<void>) => {
+    const changed = last.then(change);
+    last = changed.catch(() => {});
+    return changed;
+  };
+  return {
+    async admit<T>(request: () => Promise<T>): Promise<T> {
+      await last;
+      if (selfStarted) selfStarted.replaced = true;
+      admitting += 1;
+      try { return await request(); } finally { admitting -= 1; }
+    },
+    /** Once more for the same turn after a message sent meanwhile was refused: admitting it had already written its name. */
+    nameNobody: (turnId: string) => inOrder(async () => {
+      const content = await read();
+      await writeTurnFile(file, nobody);
+      selfStarted = { turnId, before: content === nobody && selfStarted?.turnId === turnId ? selfStarted.before : content,
+        replaced: admitting > 0 };
+    }),
+    endTurn: (turnId: string) => inOrder(async () => {
+      if (selfStarted?.turnId !== turnId) return;
+      const { before, replaced } = selfStarted;
+      selfStarted = null;
+      if (!replaced && await read() === nobody) await writeFile(file, before);
+    }),
+  };
 }
 
 export async function removeGitTurnIdentity(sessionId: string): Promise<void> {

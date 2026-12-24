@@ -2,6 +2,7 @@ import {
     composeNativeAgentSessionRuntimeContext as composePortableNativeAgentSessionRuntimeContext,
     openNativeAgentSessionUntilAbort,
 } from '@happier-dev/agent-session-host';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import {
     createNativeAgentSessionControlContext,
     createNativeAgentSessionOperations as createPortableOperations,
@@ -1954,6 +1955,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         witness: NativeAgentNewTurnAdmissionWitness,
         options: NativeAgentNewTurnAdmissionOptions,
     ) => Promise<Readonly<{ status: 'admitted' }>>;
+    endTurn?: (turnId: string) => Promise<void>;
+    nameNobody?: (turnId: string) => Promise<void>;
     retireRuntimeSource?: () => Promise<void>;
     attestSessionOpen?: import('./types').RunnerAgentSessionRuntimeSource['attestSessionOpen'];
     transformAgentRequest?: (params: Readonly<{
@@ -3902,6 +3905,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 publications,
                 persistedRollbackTurns,
                 {
+                    onSelfStartedTurn: (turnId, limit) => {
+                        if (limit && !isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: hostRuntimeParams.session.ownAccountId ?? undefined,
+                            actionRequestAttributionV1: limit.person })) return;
+                        void params.nameNobody?.(turnId).catch((error: NodeJS.ErrnoException) => {
+                            logger.warn('[NativeAgentSession] The Git name of a turn the Agent started itself could not be cleared', { code: error?.code });
+                        });
+                    },
                     onTurnTerminal: async (
                         event,
                     ) => {
@@ -3915,6 +3925,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ownedAbortController.abort(error);
                             throw error;
                         }
+                        await params.endTurn?.(event.turnId);
                     },
                     ...(hostRuntimeParams.session.subscribePendingProviderInputRetirement
                         ? {

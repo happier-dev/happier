@@ -39,6 +39,15 @@ directory there. After the daemon admits a turn, the runner copies the file over
 the Session's relay when it changed since its last copy
 (`createSessionTargetGitTurn`). If the copy fails, the turn doesn't start.
 
+When background work ends, some Agents start a turn themselves, and nothing is
+admitted for it. Unless that turn has the limits of the Session's own person, the
+runner takes every name out of the turn file until the turn ends
+(`createGitTurnFile`), so Git refuses to commit. Then the file gets back what it
+held, unless another turn was admitted meanwhile. The Agent isn't held up for that
+write, nor for its copy to another computer: a commit in the first moment, or while
+that connection hangs, can still carry the name that was there. So can one while a
+message sent during that turn is being refused.
+
 ## Guest Git sign-in (0.3 development)
 
 When a person from another Account works on a Machine, the Git network commands

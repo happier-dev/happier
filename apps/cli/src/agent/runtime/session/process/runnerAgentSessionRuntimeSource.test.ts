@@ -5,6 +5,11 @@ import { join } from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
+    createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { gitTurnIdentityFile, removeGitTurnIdentity, withGitTurnIdentity, writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, connectSessionTarget, serveSessionTargetRelay } from '@/subprocess/supervision/sessionTargetRelay';
@@ -860,10 +865,12 @@ describe('runner Agent session runtime source', () => {
         const root = await mkdtemp('/tmp/git-target-');
         const session = new AbortController();
         const commands: string[] = [];
+        let connection = Promise.resolve();
         // This host's shell stands in for the other computer; its provider's `exec` is the boundary.
         const { socketPath } = await serveSessionTargetRelay({ lifetime: session.signal, readTrustedCallerPid: () => process.pid,
             socketPath: join(root, 'relay.sock'), operations: {
                 exec: async command => { commands.push(command);
+                    await connection;
                     const ran = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
                     return { status: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr }; },
                 openChannel: () => { throw new Error('not used'); } } });
@@ -895,9 +902,9 @@ describe('runner Agent session runtime source', () => {
             expect((await launch(owner)).env).toMatchObject(owner);
             const author = () => spawnSync('git', ['-C', repository, 'var', 'GIT_AUTHOR_IDENT'], { encoding: 'utf8',
                 env: { ...env, PATH: process.env.PATH } });
-            const start = async (next: typeof turn) => {
+            const start = async (next: typeof turn, signal = new AbortController().signal) => {
                 turn = next;
-                await source!.authorizeNewTurn(witness, { signal: new AbortController().signal });
+                await source!.authorizeNewTurn(witness, { signal });
             };
             await start('own');
             expect(author().stdout).toContain('Settings Owner <owner@example.test>');
@@ -909,6 +916,25 @@ describe('runner Agent session runtime source', () => {
             expect(author().stdout).toContain("Guest O'Turn <guest@example.test>");
             await start('own');
             expect(author().stdout).toContain('Settings Owner <owner@example.test>');
+            // The Agent goes on by itself for somebody else: nobody is named there either, until that turn ends.
+            await source!.nameNobody!('by-itself');
+            await vi.waitFor(() => expect(author()).toMatchObject({ status: 128, stdout: '' }));
+            await source!.endTurn!('by-itself');
+            await vi.waitFor(() => expect(author().stdout).toContain('Settings Owner <owner@example.test>'));
+            // A connection that hangs holds up no turn; the next one waits for its own name, or doesn't start.
+            let answer!: () => void;
+            connection = new Promise(resolve => { answer = resolve; });
+            await source!.nameNobody!('by-itself');
+            await source!.endTurn!('by-itself');
+            const stopped = new AbortController();
+            const refused = expect(start({ person: { name: 'Second Guest', email: 'second@example.test' } }, stopped.signal))
+                .rejects.toMatchObject({ name: 'AbortError' });
+            setImmediate(() => stopped.abort());
+            await refused;
+            const waiting = start({ person: { name: 'Third Guest', email: 'third@example.test' } });
+            answer();
+            await waiting;
+            expect(author().stdout).toContain('Third Guest <third@example.test>');
             session.abort();
             // Out of reach, another person's turn must not start under the owner's name.
             await expect(start({ person: null })).rejects.toMatchObject({ failureCause: { code: 'session_target_unavailable' } });
@@ -917,6 +943,154 @@ describe('runner Agent session runtime source', () => {
             delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY];
             await removeGitTurnIdentity('session-1');
             await source?.retire?.();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    // The Agent's background work ends and it goes on by itself: no message was admitted for that turn.
+    it.each([
+        { starter: 'guest', between: 'owner', named: 'nobody' },
+        { starter: 'owner', between: 'guest', named: 'nobody' },
+        { starter: 'owner', between: 'owner', named: 'owner' },
+    ] as const)('names $named in Git when the Agent goes on by itself with work of the $starter after a message of the $between', async ({ starter, between, named }) => {
+        const root = await mkdtemp('/tmp/git-self-started-');
+        const repository = join(root, 'repository');
+        spawnSync('git', ['init', '-q', repository]);
+        const env = withGitTurnIdentity({ GIT_AUTHOR_NAME: 'Session Owner', GIT_AUTHOR_EMAIL: 'owner@example.test',
+            GIT_COMMITTER_NAME: 'Session Owner', GIT_COMMITTER_EMAIL: 'owner@example.test' }, gitTurnIdentityFile('session-1'));
+        const author = () => spawnSync('git', ['-C', repository, 'var', 'GIT_AUTHOR_IDENT'], { encoding: 'utf8',
+            env: { ...env, PATH: process.env.PATH, HOME: root } });
+        const own = { status: 0, stdout: expect.stringContaining('Session Owner <owner@example.test>') };
+        const refused = { status: 128, stdout: '' };
+        // The daemon is another process; it writes the file while it admits a turn.
+        mocks.dispatch.mockImplementation(async input => {
+            const { witness: turn } = input.createRequest('B'.repeat(43)).operation;
+            await writeGitTurnIdentity('session-1', turn.actionRequestAttributionV1?.requester?.accountId === 'guest' ? { person: null } : 'own', { isolated: false });
+            return { ok: true, result: { kind: 'turn.admission', status: 'admitted', witness: turn } };
+        });
+        const source = (await createRunnerAgentSessionRuntimeSource({ happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable', authorityFilePath: '/tmp/happier-runner-source/authority.json' }))!;
+        const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => {
+            for (const listener of listeners) listener({ sessionId: 'session-1', emittedAtMs: 1, sequence: ++sequence, ...event } as AgentSessionRuntimeEvent);
+        };
+        const { backend, agent } = createExternalContributionFixtures('acme-self-started');
+        const waiting = Promise.withResolvers<void>();
+        const sent = Promise.withResolvers<void>();
+        const closing = Promise.withResolvers<void>();
+        const settled: string[] = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            runtime: { sessions: { open: async () => ({
+                runtimeCapabilities: { providerContinuations: { supported: true } },
+                async send(request) {
+                    const { turnId } = request.delivery;
+                    if (turnId === 'waiting') { sent.resolve(); await waiting.promise; }
+                    emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                    emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                    return { status: 'admitted' };
+                },
+                watch(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+                dispose() {},
+            }) } },
+            lease: createLease('acme-self-started'), backend, agent, createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            authorizeNewTurn: source.authorizeNewTurn, endTurn: async turnId => { await source.endTurn!(turnId); settled.push(turnId); }, nameNobody: source.nameNobody,
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory: root, backendTarget: { kind: 'backend', backendId: 'acme-self-started' },
+                resolveLateEnvironment: async () => ({ environmentVariables: {}, unsetEnvironmentVariables: [],
+                    sensitiveEnvironmentVariableNames: [], sessionConnectedAccounts: [] }),
+            }),
+        });
+        const created = await plan.config.createSessionRuntime!({
+            directory: root, metadata: {}, machineId: 'machine-1',
+            session: createNativeSessionClientTestPort('session-1', { ownAccountId: 'owner' }),
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {
+                cancelByPluginTurn: async (_plugin: string, turnId: string) => { if (turnId === 'waiting') await closing.promise; } },
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        const { operations } = created;
+        const requester = createTurnRequester({ sessionId: 'session-1', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null });
+        operations.setSelfStartedTurnLimit!(requester.limit);
+        const events: string[] = [];
+        const unsubscribe = operations.subscribeRuntimeEvents(event => { events.push(`${event.kind}:${'turnId' in event ? event.turnId : ''}`); });
+        const ask = (turnId: string, accountId: 'owner' | 'guest', seq: number) => {
+            const actionRequestAttributionV1 = { requestRef: turnId, requester: { serverId: 'home', accountId },
+                persona: { serverId: 'home', sessionId: 'session-1' }, origin: null };
+            requester.observe({ role: 'user', localId: turnId, content: { type: 'text', text: turnId }, meta: {}, actionRequestAttributionV1,
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+                    sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } });
+            return operations.sendTurnPrompt(turnId, { localId: turnId, turnId, userMessageSeq: seq, userMessageSeqs: [seq], actionRequestAttributionV1 });
+        };
+        const end = async (turnId: string) => {
+            emit({ kind: 'turn-complete', turnId });
+            await vi.waitFor(() => expect(events).toContain(`turn-complete:${turnId}`));
+        };
+        try {
+            await ask('starts-work', starter, 1);
+            for (const work of ['one', 'two', 'overlap', 'stopped', 'failed', 'last']) {
+                emit({ kind: 'tool-call', turnId: 'starts-work', toolCallId: work, toolName: 'Bash', input: {} });
+                emit({ kind: 'provider-continuation-registered', continuationId: work, parentTurnId: 'starts-work', parentToolCallId: work });
+            }
+            await end('starts-work');
+            await ask('between', between, 2);
+            await end('between');
+            // Nobody named so far: a guest who only steered a running turn leaves no file, nor its folder.
+            if (starter === 'guest') rmSync(join(gitTurnIdentityFile('session-1'), '..'), { recursive: true, force: true });
+            emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'starts-work', continuationId: 'one' });
+            await vi.waitFor(() => expect(author()).toMatchObject(named === 'owner' ? own : refused));
+            await end('by-itself');
+            // A message of the owner that was already let in when the Agent went on by itself keeps the owner's name.
+            const sending = ask('waiting', 'owner', 3);
+            await sent.promise;
+            emit({ kind: 'turn-start', turnId: 'again', startedBy: 'provider', causedByTurnId: 'starts-work', continuationId: 'two' });
+            await vi.waitFor(() => expect(author()).toMatchObject(starter === 'owner' ? own : refused));
+            await end('again');
+            waiting.resolve();
+            await sending;
+            expect(author()).toMatchObject(own);
+            // The Agent goes on by itself while the owner's turn is still being closed: that end isn't the new turn's.
+            emit({ kind: 'turn-complete', turnId: 'waiting' });
+            emit({ kind: 'turn-start', turnId: 'overlap', startedBy: 'provider', causedByTurnId: 'starts-work', continuationId: 'overlap' });
+            await vi.waitFor(() => expect(author()).toMatchObject(starter === 'owner' ? own : refused));
+            closing.resolve();
+            await vi.waitFor(() => expect(settled).toContain('waiting'));
+            expect(author()).toMatchObject(starter === 'owner' ? own : refused);
+            await end('overlap');
+            await vi.waitFor(() => expect(author()).toMatchObject(own));
+            const byItself = async (work: string) => {
+                emit({ kind: 'turn-start', turnId: `turn-${work}`, startedBy: 'provider', causedByTurnId: 'starts-work', continuationId: work });
+                await vi.waitFor(() => expect(author()).toMatchObject(starter === 'owner' ? own : refused));
+            };
+            // Stop and a failure give the file back like an ordinary end.
+            await byItself('stopped');
+            emit({ kind: 'turn-cancelled', turnId: 'turn-stopped', cause: 'user' });
+            await vi.waitFor(() => expect(author()).toMatchObject(own));
+            await byItself('failed');
+            emit({ kind: 'turn-failed', turnId: 'turn-failed', diagnostic: { code: 'agent_failed', severity: 'error' } });
+            await vi.waitFor(() => expect(author()).toMatchObject(own));
+            // A message sent meanwhile isn't let in yet, so the running turn gets no name from it.
+            await byItself('last');
+            await expect(ask('meanwhile', 'owner', 4)).rejects.toThrow();
+            await vi.waitFor(() => expect(author()).toMatchObject(starter === 'owner' ? own : refused));
+            // The Agent's process is gone, and with it the end of that turn: the next message brings its sender's own name.
+            emit({ kind: 'runtime-ended', cause: 'processExited', retryable: true });
+            await vi.waitFor(() => expect(events).toContain('runtime-ended:'));
+            const next = (accountId: string) => source.authorizeNewTurn({ ...witness, inputId: `next-${accountId}`, turnId: `next-${accountId}`,
+                actionRequestAttributionV1: { requestRef: 'next', requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'session-1' }, origin: null } },
+            { signal: new AbortController().signal });
+            await next('owner');
+            expect(author()).toMatchObject(own);
+            await next('guest');
+            await source.endTurn!('next-guest');
+            expect(author()).toMatchObject(refused);
+        } finally {
+            waiting.resolve();
+            closing.resolve();
+            unsubscribe();
+            await operations.resetOrDisposeRuntime('session_closed');
+            await source.retire?.();
+            await removeGitTurnIdentity('session-1');
             rmSync(root, { recursive: true, force: true });
         }
     });

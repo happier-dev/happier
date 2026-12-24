@@ -127,6 +127,8 @@ export type NativeAgentSessionInteractionLifecycle = Readonly<{
         admissionWitness:
             NativeAgentNewTurnAdmissionWitness | null,
     ): void | Promise<void>;
+    /** Whose limits a turn has that nobody typed; null when that can't be told. Again when a message sent meanwhile was refused. */
+    onSelfStartedTurn?(turnId: string, limit: ReturnType<SelfStartedTurnLimit>): void;
     subscribeCommittedUserMessageSeq?(
         listener: (observation: Readonly<{ localId: string; seq: number }>) => void,
     ): () => void;
@@ -365,6 +367,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     /** Kept apart: a message sent meanwhile already holds the authority of its own later turn. */
     let continuationTurnAuthority: NativeTurnAuthority | null = null;
     let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
+    let selfStartedTurn: Readonly<{ turnId: string; limit: ReturnType<SelfStartedTurnLimit> }> | null = null;
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
         agentStartCaller: AgentStartSessionCallerV1;
@@ -887,6 +890,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 const { actionRequestAttributionV1: startedBy, ...started } = witness;
                 // Nobody typed this turn. Without an answer to whose limits apply it gets nobody's rights.
                 const limit = limitSelfStartedTurn?.(startedBy) ?? null;
+                selfStartedTurn = { turnId: event.turnId, limit };
+                interactionLifecycle?.onSelfStartedTurn?.(event.turnId, limit);
                 continuationTurnAuthority = limit && { admitted: Object.freeze({
                     ...started,
                     turnId: event.turnId,
@@ -1932,6 +1937,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 phase: 'turn_authorization_settled', outcomeCode: cause?.code ?? cause?.actionCause?.errorCode
                                     ?? readActionErrorCodeV1(error) ?? (signal.aborted ? 'aborted' : 'action_failed') });
                             throw error;
+                        } finally {
+                            // This input isn't let in while the Agent's own turn runs, which keeps its own limits.
+                            if (selfStartedTurn && selfStartedTurn.turnId === invariant.read().activeTurnId) {
+                                interactionLifecycle?.onSelfStartedTurn?.(selfStartedTurn.turnId, selfStartedTurn.limit);
+                            }
                         }
                     }
                     // A provider continuation can start while host authorization awaits.

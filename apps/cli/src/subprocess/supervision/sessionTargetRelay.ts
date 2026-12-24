@@ -4,6 +4,7 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { posix } from 'node:path';
 import type { Duplex } from 'node:stream';
 
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -212,17 +213,21 @@ function sessionTargetGitTurnFile(launch: SessionTargetLaunch | undefined): stri
     return runtimeHome && posix.join(runtimeHome, 'git-turn.gitconfig');
 }
 
-/** Carries the turn file this Machine's daemon wrote for an admitted turn to the Agent's target, when it changed. */
-export function createSessionTargetGitTurn(placement: SessionTargetPlacement, hostFile: string): (signal: AbortSignal) => Promise<void> {
+/**
+ * Carries the turn file this Machine's daemon wrote for an admitted turn to the Agent's target, when it changed.
+ * One write at a time, so that an older name never lands on a newer one; a caller stops waiting with its own signal.
+ */
+export function createSessionTargetGitTurn(placement: SessionTargetPlacement, hostFile: string): (signal?: AbortSignal) => Promise<void> {
+    const file = sessionTargetGitTurnFile(placement.launch);
     let published: string | undefined;
-    return async signal => {
-        const file = sessionTargetGitTurnFile(placement.launch);
+    let last = Promise.resolve();
+    const publish = async (signal?: AbortSignal) => {
         if (!file) return;
         const content = await readFile(hostFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
             if (error.code === 'ENOENT') return '';
             throw error;
         });
-        signal.throwIfAborted();
+        signal?.throwIfAborted();
         if (content === published) return;
         published = undefined;
         const q = safeBashSingleQuote;
@@ -230,6 +235,11 @@ export function createSessionTargetGitTurn(placement: SessionTargetPlacement, ho
             .exec(`umask 077; printf %s ${q(content)} > ${q(`${file}.next`)} && mv -f ${q(`${file}.next`)} ${q(file)}`);
         if (status !== 0) throw targetLaunchError('session_target_unavailable', 'The Session target could not take the name for commits');
         published = content;
+    };
+    return signal => {
+        const write = last.then(() => publish(signal));
+        last = write.catch(() => {});
+        return raceWithAbort(write, signal);
     };
 }
 

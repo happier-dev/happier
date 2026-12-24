@@ -1,8 +1,9 @@
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
+import { createGitTurnFile, gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
 import { createSessionTargetGitTurn, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
+import { logger } from '@/ui/logger';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { repositoryCheckpointPhaseUnavailable, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { readMcpRequestAuthDispatchCause, type McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
@@ -753,6 +754,8 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
             return await requireClaimed()
                 .authorizeNewTurn(witness, options);
         },
+        async endTurn(turnId) { await requireClaimed().endTurn?.(turnId); },
+        async nameNobody(turnId) { await requireClaimed().nameNobody?.(turnId); },
         async attestSessionOpen(params) {
             return await requireClaimed()
                 .attestSessionOpen?.(params);
@@ -882,6 +885,14 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
     });
     const placement = input.executionRunSnapshot ? null : readSessionTargetPlacement(sessionProcessEnvironment());
     const publishGitTurn = placement && createSessionTargetGitTurn(placement, gitTurnIdentityFile(authority.sessionId));
+    const gitTurn = createGitTurnFile(authority.sessionId);
+    const publishGitTurnLater = () => {
+        // Not awaited: a connection that hangs must not hold up the turn's end. The next turn waits for its own write.
+        // Only the code: a failed command's own message could hold the name it carried.
+        void publishGitTurn?.().catch((error: NodeJS.ErrnoException) => {
+            logger.debug('[agent-session] The Git name of a turn did not reach the Session target', { code: error?.code });
+        });
+    };
     const runnerManagedServiceOwner =
         await createRunnerManagedServiceInvocationOwner({
             paths: storePaths,
@@ -2030,7 +2041,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         },
         async authorizeNewTurn(witness, options) {
             const response =
-                await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+                await gitTurn.admit(() => dispatchCurrentAgentRuntimeDaemonServiceRequest({
                     authority: expectedAuthority,
                     signal: options.signal,
                     createRequest: (capability) => ({
@@ -2047,7 +2058,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ),
                         },
                     }),
-                });
+                }));
             if (
                 response.ok
                 && response.result.kind === 'turn.admission'
@@ -2081,6 +2092,14 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ? { failureCause: { code: TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT, phase: 'turn_start' as const,
                     failureReason: 'unknown' as const, retryable: true } }
                 : response.ok ? {} : { failureCause: projectDaemonServiceRefusalCause(response.error) });
+        },
+        async endTurn(turnId) {
+            await gitTurn.endTurn(turnId);
+            publishGitTurnLater();
+        },
+        async nameNobody(turnId) {
+            await gitTurn.nameNobody(turnId);
+            publishGitTurnLater();
         },
         async attestSessionOpen(params) {
             const attested = await attestCurrentRunnerAgentSessionOpen({
