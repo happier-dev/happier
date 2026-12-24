@@ -4,6 +4,7 @@ import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildUpdatedSessionFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
+import { useSessionViewShellSession } from './sessionViewStableSession';
 import { useSessionRuntimeStatusSource } from './useSessionRuntimeStatusSource';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
@@ -27,7 +28,8 @@ it.each(['zero', 'absent', 'retained'] as const)('settles the retained composer 
             input: { command: 'sleep 92', permissionId: 'shell', status: 'pending' },
             description: null, uuid: 'shell-message', parentUUID: null }] };
     storage.getState().applyMessages(session.id, [pending]);
-    const hook = await renderHook(() => useSessionStatus(useSessionRuntimeStatusSource(session), {
+    // The composer reads its Session through the shell, which follows the request list as it changes.
+    const hook = await renderHook(() => useSessionStatus(useSessionRuntimeStatusSource(useSessionViewShellSession(session.id, 'home')), {
         subscribeToSession: false, subscribeToTranscript: false,
     }));
     try {

@@ -7,10 +7,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
-import {
-    deriveLatestPendingRequestObservedAtFromSession,
-    derivePendingRequestFlagsFromSession,
-} from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { hasMeaningfulActivityAfterRuntimeIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitActivityStaleness';
 
 type SessionRuntimeStatusFields = Pick<
@@ -73,7 +70,8 @@ function selectSessionRuntimeStatusFields(
         resumingAt: session.resumingAt,
         hasPendingPermissionRequests: pendingFlags.hasPendingPermissionRequests,
         hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
-        pendingRequestObservedAt: deriveLatestPendingRequestObservedAtFromSession(session),
+        // The Home's own time of its counts: with a derived one, counts from before the answer look newer than it.
+        pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
         pendingCount: pendingMessages.length,
     };
 }
