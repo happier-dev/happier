@@ -522,18 +522,20 @@ describe('buildLocalServiceRows', () => {
             inventoryRows: [
                 boundEntry('ssh', '0.0.0.0', 44935, '/usr/bin/ssh -N -L *:44935:localhost:1 box'),
                 boundEntry('cups', '::', 631),
+                boundEntry('npm', '127.0.0.1', 18987, '"npm run dev"'),
                 boundEntry('vite', '127.0.0.1', 5173, 'node /repo/node_modules/.bin/vite'),
             ],
             launchTargets: [
                 boundTarget('ssh', '0.0.0.0:44935'),
                 boundTarget('cups', ':::631'),
+                boundTarget('npm', '127.0.0.1:18987'),
                 boundTarget('vite', 'Vite'),
             ],
             sessionId: 'session-a',
             scope: 'workspace',
         });
 
-        expect(rows.map((row) => row.title).sort()).toEqual(['Vite', 'localhost:631', 'ssh']);
+        expect(rows.map((row) => row.title).sort()).toEqual(['Vite', 'localhost:631', 'npm', 'ssh']);
     });
 
     it('gathers Happier’s own services into one quiet group that the running count leaves out', () => {

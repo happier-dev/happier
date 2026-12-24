@@ -249,7 +249,8 @@ function runningFirstKey(status: ServiceRowStatus): 0 | 1 {
 const ADDRESS_LIKE_TITLE = /^(?:\[?[0-9a-f:.]*\]?|localhost|\*):\d{1,5}$/i;
 
 function executableName(command: string | null): string | null {
-    const first = command?.trim().split(/\s+/)[0];
+    // npm renames its process to one argument, `npm run dev`, which the preview quotes.
+    const first = command?.replace(/["']/g, '').trim().split(/\s+/)[0];
     if (!first) return null;
     const base = first.split(/[\\/]/).pop()?.trim();
     return base && base.length > 0 ? base : null;
