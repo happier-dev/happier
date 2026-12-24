@@ -14,7 +14,7 @@ import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySe
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
-  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
+  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { BotTemplateActionInputSchemasV1, type BotTemplateActionIdV1, type BotTemplateOpenInputV1,
@@ -66,7 +66,7 @@ export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null,
 
 /** `publishedAs` stays with its existing source Artifact; released bodies remain portable. */
 function projectBotTemplateArtifactHeaderV1WithPublishedAs(artifact: BotTemplateArtifactV1, existing: HomeHubArtifactV1 | null) {
-  const header = existing && BotTemplateArtifactHeaderV1Schema.safeParse(existing.header);
+  const header = existing && BotTemplateArtifactHeaderV1StoredSchema.safeParse(existing.header);
   return { ...projectBotTemplateArtifactHeaderV1(artifact),
     ...(header?.success && header.data.publishedAs ? { publishedAs: header.data.publishedAs } : {}) };
 }
@@ -100,7 +100,7 @@ export async function listSharedBotTemplateSummariesV1(input: Readonly<{
   let coverage: 'complete' | 'partial' = page.coverage === 'partial' || page.kindCoverage?.status === 'partial' ? 'partial' : 'complete';
   const items: SharedBotTemplateSummaryV1[] = [];
   for (const row of page.items) {
-    const parsed = BotTemplateArtifactHeaderV1Schema.safeParse(row.header);
+    const parsed = BotTemplateArtifactHeaderV1StoredSchema.safeParse(row.header);
     if (!parsed.success) { coverage = 'partial'; continue; }
     const header = parsed.data;
     if (header.state !== 'released' || (query && !header.title.toLocaleLowerCase().includes(query)

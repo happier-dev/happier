@@ -2,6 +2,7 @@ import { PetPortableImportSourceV1Schema } from '../../pets/importActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BotTemplateVersionV1Schema } from './templateVersionV1.js';
 export { BotTemplateVersionV1Schema, type BotTemplateVersionV1 } from './templateVersionV1.js';
+import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
@@ -151,6 +152,8 @@ export const BotTemplateArtifactHeaderV1Schema = lazyZodSchema(() => z.discrimin
   z.strictObject({ ...artifactHeaderFields(), state: z.literal('draft') }),
   z.strictObject({ ...artifactHeaderFields(), state: z.literal('released'), version: BotTemplateVersionV1Schema, changelog: z.string() }),
 ]));
+/** Every reader of a saved header: a field that a newer version added doesn't hide the template. */
+export const BotTemplateArtifactHeaderV1StoredSchema = createStoredReadSchema(BotTemplateArtifactHeaderV1Schema);
 export type BotTemplateArtifactHeaderV1 = z.infer<typeof BotTemplateArtifactHeaderV1Schema>;
 
 export const BotTemplateArtifactReleaseSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -190,7 +193,7 @@ export type ResolvedBotTemplateReleaseV1 = Readonly<{ release: BotTemplateReleas
 export function resolveBotTemplateArtifactReleaseSourceV2(input: Readonly<{
   serverId: string; artifactId: string; header: unknown;
 }>): BotTemplateReleaseSourceV2 {
-  const header = BotTemplateArtifactHeaderV1Schema.safeParse(input.header);
+  const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(input.header);
   const source = header.success ? header.data.storeCopy?.lineage.source : undefined;
   return source ? { kind: 'registry', registryItem: source } : {
     kind: 'artifact', serverId: input.serverId, artifactId: input.artifactId,
@@ -241,7 +244,7 @@ export function projectBotTemplateArtifactHeaderV1(artifact: BotTemplateArtifact
 export function readBotTemplateArtifactV1(resource: Readonly<{ header: unknown; body?: unknown }>): BotTemplateArtifactV1 | null {
   if (resource.header && typeof resource.header === 'object'
       && Reflect.get(resource.header, 'kind') === BOT_TEMPLATE_ARTIFACT_KIND_V1) assertSupportedVersion(resource.header);
-  const header = BotTemplateArtifactHeaderV1Schema.safeParse(resource.header);
+  const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(resource.header);
   if (!header.success || typeof resource.body !== 'string') return null;
   let body: unknown;
   try { body = JSON.parse(resource.body); } catch { return null; }

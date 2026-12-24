@@ -12,6 +12,7 @@ import {
   type ReviewQualityAggregationV1,
   type ReviewReviewerOutcomeV1,
 } from './reviewPublicationEvidence.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -236,7 +237,7 @@ export type ReviewRecordPortV1 = ReturnType<typeof createReviewRecordPortV1>;
 
 /** Opens one Review Artifact row (header + sealed body) into its record; every reader uses this one decoder. */
 export function openReviewArtifactV1(row: Omit<Opened, 'revision'>): ReviewArtifactV1 {
-  const header = ReviewArtifactHeaderV1Schema.parse(row.header);
+  const header = createStoredReadSchema(ReviewArtifactHeaderV1Schema).parse(row.header);
   if (header.reviewId !== row.artifactId || typeof row.body !== 'string') refused('artifact_content_unavailable');
   return { ...header, ...ReviewArtifactBodyV1Schema.parse(JSON.parse(row.body)) };
 }

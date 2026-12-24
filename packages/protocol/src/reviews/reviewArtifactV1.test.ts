@@ -46,6 +46,13 @@ describe('durable Review rounds', () => {
     expect(artifact.rounds[0]?.reviewerQuestionSummaries).toStrictEqual([legacySummary]);
   });
 
+  it('opens a stored Review whose header has a field from a newer version', () => {
+    const artifactId = '14a4d33e-bb33-4d50-a24b-6fd4f7fb21c2';
+    const artifact = openReviewArtifactV1({ artifactId, body: JSON.stringify({ v: 1, rounds: [] }),
+      header: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Review', addedLater: { value: 1 } } });
+    expect(artifact).toEqual({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: artifactId, title: 'Review', rounds: [] });
+  });
+
   it.each([{ kind: 'branch', base: 'main', head: 'feature' }, { kind: 'commit', commit: 'abc123' }] as const)(
     'persists a cold $kind subject from the creation capture across later rounds', async source => {
       const f = fixture();

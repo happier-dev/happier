@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
+import { BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
     type BotTemplateInstance, type BotTemplateRegistryReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readBotTemplateUpdateOfferV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
@@ -25,7 +25,7 @@ export type BotTemplateReleasedHeader = Readonly<{
 }>;
 
 function projectReleasedHeader(source: Readonly<{ serverId: string; artifactId: string }>, header: unknown, author: string | null): BotTemplateReleasedHeader | null {
-    const parsed = BotTemplateArtifactHeaderV1Schema.safeParse(header);
+    const parsed = BotTemplateArtifactHeaderV1StoredSchema.safeParse(header);
     if (!parsed.success || parsed.data.state !== 'released') return null;
     const effectiveSource = resolveBotTemplateArtifactReleaseSourceV2({ ...source, header: parsed.data });
     return { title: parsed.data.title, version: parsed.data.version, author,
@@ -41,7 +41,7 @@ export function useBotTemplateReleasedHeader(source: Readonly<{ serverId: string
     const [row] = useArtifactRows(ids);
     const { binding } = useServerCredentialAccountScopeBinding(source?.serverId);
     const pushed = row?.sourceServerId && source && areServerProfileIdentifiersEquivalent(row.sourceServerId, source.serverId)
-        ? BotTemplateArtifactHeaderV1Schema.safeParse(row.rawHeader ?? row.header) : null;
+        ? BotTemplateArtifactHeaderV1StoredSchema.safeParse(row.rawHeader ?? row.header) : null;
     const header = source && pushed?.success ? projectReleasedHeader(source, pushed.data, row?.ownerDisplayName ?? null) : null;
     const key = JSON.stringify([source?.serverId, source?.artifactId, binding?.scope, binding?.revision]);
     const [read, setRead] = React.useState<Readonly<{ key: string; header: BotTemplateReleasedHeader | null }> | null>(null);

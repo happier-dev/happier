@@ -234,7 +234,8 @@ describe('template Actions through the executor', () => {
     const items = [
       { artifactId: 'released', header, ownerAccountId: 'author', ownerDisplayName: 'Maya', createdAt: 1, updatedAt: 3 },
       { artifactId: 'draft', header: { v: 1, kind: 'bot_template.v1', state: 'draft', title: 'Draft', description: '' }, ownerAccountId: 'author', createdAt: 1, updatedAt: 2 },
-      { artifactId: 'unknown-author', header: { ...header, title: 'Tree' }, ownerAccountId: 'other', createdAt: 1, updatedAt: 1 },
+      { artifactId: 'unknown-author', // A newer version may have added a field.
+        header: { ...header, title: 'Tree', addedLater: { value: 1 } }, ownerAccountId: 'other', createdAt: 1, updatedAt: 1 },
     ];
     const list: Parameters<typeof listSharedBotTemplateSummariesV1>[0]['list'] = options => listArtifactHeadersV1({ options,
       encodeCursor: item => item.artifactId, readPage: async request => { calls.push(request);
