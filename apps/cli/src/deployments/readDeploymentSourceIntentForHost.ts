@@ -55,7 +55,7 @@ type DeploymentSourceRequest = Readonly<{
     retainFolderExport?: true;
     /** The selected target's retained repository observation. */
     gitRepository?: Readonly<{ access?: DeploymentTargetRepositoryAccessV1 }>;
-    /** The selected Git target requires a clean checkout and a published commit on a declared forge. */
+    /** The selected Git target builds a published commit from a declared forge; local edits stay out of it. */
     publishedGitProviders?: readonly string[];
 }>;
 export type DeploymentSourceIntentForHost = Readonly<{
@@ -281,22 +281,6 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         for (const checkout of machineCheckouts) {
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
-                if (publishedGitProviders) {
-                    // Read only the Git status. Ignored build output does not change the reviewed app.
-                    const status = await runRepositoryGit(() => runScmCommand({ bin: 'git', cwd: checkout.rootPath, signal, args: [
-                        '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none',
-                    ] }));
-                    signal?.throwIfAborted();
-                    if (status.workingDirectoryMissing) continue;
-                    if (!status.success) {
-                        // Status also fails for an unreadable repository. The SCM owner distinguishes absence.
-                        if (!status.executableMissing && !status.timedOut && !status.signal && !status.aborted) {
-                            await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
-                        }
-                        return refuse('deployment_source_unavailable');
-                    }
-                    if (status.stdout.length > 0) return refuse('deployment_source_dirty');
-                }
                 if (!intent && !sha && definition.kind === 'repository') {
                     // The branch as pushed: nothing else updates the checkout Happier keeps for deploys.
                     const cloneUrl = sourceRepository?.protocol === 'ssh'
@@ -305,10 +289,10 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     const readsRemote = !withRepositoryCredentials || readScmRequesterCredentials()?.repositoryRelay === true;
                     sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath,
                         ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal }));
-                } else if (pullRequestHead && !publishedGitProviders) {
-                    // Materialization fetches the approved exact PR head into this repository.
+                } else if (publishedGitProviders || pullRequestHead) {
+                    // The platform builds the published commit; a PR head is fetched into this repository.
                     await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
-                } else if (!publishedGitProviders && pinnedSha) {
+                } else if (pinnedSha) {
                     // Upload must choose a checkout containing the reviewed object.
                     try {
                         const resolved = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: pinnedSha, signal }));

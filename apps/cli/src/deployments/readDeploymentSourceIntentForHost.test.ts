@@ -59,6 +59,9 @@ function repositorySourceRead(id: string, revision: number, options: Readonly<{
 afterEach(() => { withdrawActiveProjectAccountRowsSnapshot(); vi.restoreAllMocks(); });
 
 it.each(['dirty', 'unpushed', 'raw-commit-ref', 'published', 'published-with-newer-remote-head'] as const)('admits the exact reviewed Git-only deployment source when it is %s', async state => {
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+    onTestFinished(() => runtime.dispose());
     await withTempDir('deployment-published-source-', async checkout => {
         const git = (args: string[]) => execFileSync('git', args, { cwd: checkout, encoding: 'utf8' }).trim();
         git(['init', '--quiet', '--initial-branch=main']);
@@ -94,12 +97,12 @@ it.each(['dirty', 'unpushed', 'raw-commit-ref', 'published', 'published-with-new
                     return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                         machineId: 'controller', installationId: 'installation' } };
                 } } });
-        if (state === 'published' || state === 'published-with-newer-remote-head') {
+        if (state === 'dirty' || state === 'published' || state === 'published-with-newer-remote-head') {
             await expect(source).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha } });
         }
-        else await expect(source).rejects.toMatchObject({ code: state === 'dirty' ? 'deployment_source_dirty' : 'deployment_source_unpushed' });
-        expect(resolveRepositoryRef).toHaveBeenCalledTimes(state === 'dirty' ? 0 : 1);
-        if (state !== 'dirty') expect(resolveRepositoryRef).toHaveBeenCalledWith(expect.any(Object),
+        else await expect(source).rejects.toMatchObject({ code: 'deployment_source_unpushed' });
+        expect(resolveRepositoryRef).toHaveBeenCalledTimes(1);
+        expect(resolveRepositoryRef).toHaveBeenCalledWith(expect.any(Object),
             state === 'raw-commit-ref' ? `refs/heads/${sha}` : 'refs/heads/main', {});
     });
 });
