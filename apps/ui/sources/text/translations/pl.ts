@@ -18735,6 +18735,7 @@ settingsSession: {
     saving: "Zapisywanie...",
     error: "Nie udało się załadować artefaktu",
     contentUnavailable: "Ta treść jest niedostępna. Jeśli dopiero ci ją udostępniono, spróbuj ponownie po zakończeniu udostępniania.",
+    storageUnavailable: "Ten Home nie może teraz zapisywać plików, ponieważ jego magazyn plików jest niedostępny. Spróbuj ponownie później.",
   },
 
   friends: {

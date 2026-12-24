@@ -18893,6 +18893,7 @@ settingsSession: {
     saving: "Guardando...",
     error: "Error al cargar el artefacto",
     contentUnavailable: "Este contenido no está disponible. Si se acaba de compartir contigo, vuelve a intentarlo cuando termine de compartirse.",
+    storageUnavailable: "Este Home no puede guardar archivos ahora porque su almacenamiento de archivos no está disponible. Vuelve a intentarlo más tarde.",
   },
 
   friends: {

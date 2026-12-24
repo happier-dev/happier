@@ -17857,6 +17857,7 @@ settingsSession: {
         emptyFieldsError: 'Si us plau, introdueix un títol o contingut',
         createError: 'No s\'ha pogut crear l\'artefacte. Si us plau, torna-ho a provar.',
         contentUnavailable: "Aquest contingut no està disponible. Si te l’acaben de compartir, torna-ho a provar quan s’hagi acabat de compartir.",
+        storageUnavailable: "Aquest Home no pot desar fitxers ara mateix perquè el seu emmagatzematge de fitxers no està disponible. Torna-ho a provar més tard.",
     },
 
     friends: {

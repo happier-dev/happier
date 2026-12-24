@@ -18997,6 +18997,7 @@ settingsSession: {
     emptyFieldsError: "Por favor, insira um título ou conteúdo",
     createError: "Falha ao criar artefato. Por favor, tente novamente.",
     contentUnavailable: "Este conteúdo não está disponível. Se ele acabou de ser compartilhado com você, tente novamente quando o compartilhamento terminar.",
+    storageUnavailable: "Este Home não consegue salvar arquivos agora porque o armazenamento de arquivos está indisponível. Tente novamente mais tarde.",
   },
 
   friends: {

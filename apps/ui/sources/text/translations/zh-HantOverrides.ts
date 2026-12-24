@@ -15767,6 +15767,7 @@ settingsSession: {
         emptyFieldsError: '请输入標題或內容',
         createError: '建立工件失敗。請重試。',
         contentUnavailable: "此內容無法使用。如果剛與你分享，請等分享完成後再試。",
+        storageUnavailable: "此 Home 的檔案儲存空間無法使用，目前無法儲存檔案。請稍後再試。",
     },
 
     friends: {

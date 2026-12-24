@@ -23,6 +23,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
+import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -476,6 +477,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'artifact_content_unavailable') {
         return t((record.status ?? cause?.httpStatus) === 409 ? 'artifacts.contentUnavailable' : 'common.unavailable');
     }
+    if (code === PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1) return t('artifacts.storageUnavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
     if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'

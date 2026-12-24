@@ -776,6 +776,7 @@ describe('Action failure presentation', () => {
             ['artifact_kind_internal', 'errors.permissionDenied'],
             ['project_account_rows_unavailable', 'widgetAdd.refusals.areaUnavailable'],
             ['version_mismatch', 'artifacts.browser.conflict.title'],
+            ['private_storage_unavailable', 'artifacts.storageUnavailable'],
             ['widget_area_not_found', 'artifacts.notFound'],
         ] as const) {
             expect(resolveActionExecutionErrorMessage({ code, error: code }, 'Delete failed')).toBe(t(key));

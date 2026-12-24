@@ -18549,6 +18549,7 @@ settingsSession: {
     emptyFieldsError: "请输入标题或内容",
     createError: "创建工件失败。请重试。",
     contentUnavailable: "此内容不可用。如果刚刚与你共享，请等共享完成后再试。",
+    storageUnavailable: "此 Home 的文件存储不可用，目前无法保存文件。请稍后重试。",
   },
 
   friends: {

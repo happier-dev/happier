@@ -21417,6 +21417,7 @@ const enArtifacts = {
   deleteError: 'Failed to delete artifact. Please try again.',
   notFound: 'Artifact not found',
   contentUnavailable: 'This content is unavailable. If it was just shared with you, try again after the owner has finished sharing.',
+  storageUnavailable: 'This Home can’t save files right now because its file storage is unavailable. Try again later.',
   /** The kind, naming a page whose Artifact can't be shown (its own title is unknown). */
   kind: 'Artifact',
   backToArtifacts: 'Back to Artifacts',
