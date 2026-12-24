@@ -59,6 +59,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { fixture as createNativeProvisioner } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
+import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { logger as daemonLogger } from '@/ui/logger';
@@ -291,6 +292,8 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     const owner = cliFor(credentials);
     const scope = { serverId: home.serverId, machineId: home.machineId };
     if (!installedReceiver) {
+        // Settings that were once left unread stay unread, and then a change is refused.
+        vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
         expect(await owner.execute(ACTION_OPERATION_LIST_ACTION_ID_V1, scope, context())).toMatchObject({ ok: true, result: { items: [] } });
     }
 
@@ -329,7 +332,8 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
         const census = await readMachinePresetRecipientCensus({ accountId: home.accountId, authentication,
             input: { homeId: home.serverId, owner, controller } });
         if (census.kind !== 'ready') throw new Error(`Preset census refused: ${census.code}`);
-        const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee',
+        const sealed = await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', homeId: home.serverId,
+            actor: { accountId: home.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials) },
             content: { v: 1, name: launch.name, launch }, recipientCensus: census.recipients, randomBytes: nacl.randomBytes });
         expect(await createMachinePreset({ accountId: home.accountId, authentication, input: {
             id: presetId, homeId: home.serverId, owner, controller, contentEncryptionMode: 'e2ee',
@@ -338,8 +342,11 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
         // Seed the retained row at the native acquisition report boundary. The provider
         // resource is in the controller's sealed snapshot, just as it is after preset acquisition.
         const resource = { contributionRef, schemaVersion: 1, origin: 'created' as const, value: { guest: guest.id } };
+        const ownKey = sealed.recipients.find(row => row.accountId === home.accountId)?.envelope.encryptedDataKey;
+        const dataKey = ownKey && await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: ownKey, purpose: 'machine-preset' });
+        if (!dataKey) throw new Error('Expected the custodian\u2019s own preset key');
         const content = replaceManagedMachinePresetLaunchNameV1({
-            presetId, mode: 'e2ee', ...sealed, accountId: home.accountId, accountKey: home.encryption.machineKey,
+            presetId, mode: 'e2ee', content: sealed.content, dataKey,
             launchName: launch.name, nativeResult: { kind: 'bound', resource }, randomBytes: nacl.randomBytes,
         });
         if (!content) throw new Error('Expected sealed preset acquisition report');
