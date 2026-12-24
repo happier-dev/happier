@@ -14,6 +14,9 @@ import { MachineAgentInventoryItemSchema, type CapabilitiesDescribeResponse } fr
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
@@ -625,6 +628,22 @@ describe('real execution Run launch admission', () => {
             await start.catch(() => undefined);
             await hook.unmount();
         }
+    });
+
+    it("preselects the Agent of a Session started on somebody else's Machine, whose private facts name none", async () => {
+        const { input, session: hostSession } = await launchFixture();
+        const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode;
+        const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata('machine-shared', {
+            agentTarget: { kind: 'agent', identity }, directory: { kind: 'path', path: '/work/shared' },
+        }) });
+        if (!owner.ok) throw new Error('guest birth facts were refused');
+        const sharedMetadata = StoredSessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'opencode' } });
+        const session = createSessionFixture({ ...hostSession, active: true, metadataLayoutVersion: 1,
+            metadata: MetadataSchema.parse(sharedMetadata),
+            ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
+        storage.setState({ settingsScope: input.accountLifetime.scope, settings: settingsDefaults, sessions: { [session.id]: session } });
+        const hook = await renderHook(() => useExecutionRunLaunchContext(session.id, input.serverId));
+        expect(hook.getCurrent().backendTarget).toEqual({ kind: 'agent', identity });
     });
 
     it('projects the owner-applied draft selection instead of visible pending intent', async () => {

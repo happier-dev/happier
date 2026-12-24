@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -11,6 +10,7 @@ import { useSessionMachineReachability } from '@/components/sessions/model/useSe
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { storage } from '@/sync/domains/state/storage';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
@@ -66,7 +66,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const settings = exactSettings ?? settingsDefaults;
     const enabledAgentIds = React.useMemo(() => getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }), [settings.backendEnabledByTargetKey]);
     const defaultBackend = React.useMemo(() => session ? resolveSessionActionDefaultBackend({ session, enabledAgentIds,
-        fallbackAgentId: resolveAgentIdFromSessionMetadata(session.metadata) ?? undefined }) : null, [enabledAgentIds, session]);
+        fallbackAgentId: readSessionPresentationAgentId(session) }) : null, [enabledAgentIds, session]);
     const backendTarget = React.useMemo(() => resolveSessionActionDefaultTarget(defaultBackend), [defaultBackend]);
     const inheritedAppliedSelection = React.useMemo(() => {
         if (!session || !backendTarget || !defaultBackend?.defaultAgentId) return null;

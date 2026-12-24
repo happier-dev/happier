@@ -53,11 +53,18 @@ import { publishMachineActivity } from '@/sync/domains/machines/machineActivity'
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MetadataSchema } from '@happier-dev/session-core/state';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { ensureSessionDraftRepositoryHydrated } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
@@ -935,6 +942,39 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                     forkPoint: { type: 'latest' } }),
             }),
         })));
+    });
+
+    it.each(['own', "somebody else's"] as const)('opens the "Hand off a task" form for a Session on %s Machine', async (machine) => {
+        const agentTarget = { kind: 'agent' as const, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode };
+        // A runner on somebody else's Machine can't add its Agent to the private facts the person's App wrote at birth.
+        const owner = createSessionOwnerMetadataV1({ metadata: {
+            ...buildScopedSessionBirthMetadata(MACHINE_ID, { agentTarget, directory: { kind: 'path', path: '/workspace' } }),
+            ...(machine === 'own' ? { runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: {} } } : {}),
+        } });
+        if (!owner.ok) throw new Error('birth facts were refused');
+        const sharedMetadata = StoredSessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'opencode' } });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const session = createSessionFixture({ id: 'sess_1', serverId: lifetime.scope.serverId, active: true, metadataLayoutVersion: 1,
+            metadata: MetadataSchema.parse(sharedMetadata),
+            ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
+        storage.setState({ sessions: { [session.id]: session } });
+        await ensureSessionDraftRepositoryHydrated();
+        const pane: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
+        function PaneProbe() {
+            pane.current = useAppPaneScope(createSessionPaneScopeId(session.id, lifetime.scope.serverId, null));
+            return null;
+        }
+        const screen = await renderOpenMenu(<AppPaneProvider><PaneProbe />
+            <SessionHeaderActionMenu sessionId={session.id} session={session} actionAccountLifetime={lifetime} />
+        </AppPaneProvider>);
+        await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items)
+            .toContainEqual(expect.objectContaining({ id: 'subagents.delegate.start' })));
+        await act(async () => { screen.findByType(DropdownMenu).props.onSelect('subagents.delegate.start'); });
+        await flushHookEffects();
+        const details = pane.current?.scopeState?.details;
+        expect(details?.tabs.find(tab => tab.key === details.activeTabKey)?.resource)
+            .toEqual({ kind: 'executionRunLauncher', intent: 'delegate' });
+        await screen.unmount();
     });
 
     it('keeps the open Stop control available as streaming Session facts advance', async () => {

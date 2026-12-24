@@ -1342,12 +1342,11 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       session,
       enabledAgentIds,
     });
-    if (!defaultBackend) return;
     const input = buildExecutionRunActionDraftInputForUi({
       actionId: actionId as ActionId,
       sessionId: props.sessionId,
       defaultBackendTarget: resolveSessionActionDefaultTarget(defaultBackend),
-      defaultBackendId: defaultBackend.defaultBackendId,
+      defaultBackendId: defaultBackend?.defaultBackendId ?? null,
       instructions: '',
     });
     const actionDraftServerId = typeof sessionServerId === 'string' ? sessionServerId.trim() : '';
