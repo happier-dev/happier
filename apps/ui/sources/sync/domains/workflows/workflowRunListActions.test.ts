@@ -280,8 +280,11 @@ describe('workflow Run list Action client through the Account storage transport'
 
     it('keeps unopened accepted content unavailable with a typed reason', async () => {
         const page = await runPage();
-        home.answer(serverId, route, { body: { ...page, acceptedEnvelopesByRunId: {} } });
+        home.answer(serverId, route, { body: { ...page, acceptedEnvelopesByRunId: { [run.id]: null } } });
         expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: { kind: 'unavailable', reason: 'content_unavailable' } });
+        // The Home omits the slot of a Run it has sealed nothing for yet: that Run has no metadata, not unreadable metadata.
+        home.answer(serverId, route, { body: { ...page, acceptedEnvelopesByRunId: {} } });
+        expect((await listWorkflowRuns()).metadataByRunId).toEqual({ [run.id]: null });
     });
 
     it('rejects an incomplete storage response without its accepted-content map', async () => {
