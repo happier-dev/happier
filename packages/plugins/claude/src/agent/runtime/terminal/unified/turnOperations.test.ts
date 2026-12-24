@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -16,6 +16,7 @@ import {
   createTerminalHostFixture,
   expectRuntimeEnvelope,
   withPermissionDecisionApplication,
+  createManualTranscriptFollowFixture,
 } from '../../engine.testkit.js';
 import { createClaudeLegacyActiveInputStatusPublisher } from './bindSession.testkit.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.testkit.js';
@@ -894,6 +895,284 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  describe('a turn Claude opens when background commands end', () => {
+    const providerSessionId = 'claude-provider-session-1';
+    const notice = (...taskIds: string[]) => taskIds.map(id => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`).join('\n');
+    const generating = ['● working', '✶ Forging… (10s · esc to interrupt)', '  ⏸ manual'].join('\n');
+
+    async function openTerminal() {
+      const transcripts = createManualTranscriptFollowFixture();
+      const host = createTerminalHostFixture();
+      let screen: string | null = null;
+      const idleScreen = host.service.captureInputState!;
+      host.service.captureInputState = vi.fn(async (...input: Parameters<typeof idleScreen>) =>
+        screen === null ? await idleScreen(...input) : { stable: true, currentInput: screen, observedAt: Date.now() });
+      const ctx = createPluginContextFixture(host.service, createEventsFixture().service, { transcripts: transcripts.service });
+      const operations = createClaudeUnifiedTerminalProviderOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: 'background-causes', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+      });
+      const session = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId: 'background-causes', cwd: '/tmp/claude-project' },
+        { session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } } } as unknown as AgentSessionRuntimeContext);
+      onTestFinished(() => session.dispose());
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      await operations.startProviderSession();
+      const onSessionHook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]![0].onSessionHook!;
+      const hook = (payload: Record<string, unknown>) => onSessionHook(providerSessionId, { session_id: providerSessionId,
+        transcript_path: '/tmp/claude-provider-session-1.jsonl', ...payload });
+      // Two readers follow the same file; either can be first.
+      const row = async (value: Record<string, unknown> & { uuid: string }, first: 'follow' | 'source' = 'follow') => {
+        const scoped = { sessionId: providerSessionId, ...value };
+        const source = () => session.observeSourceTranscript!({ providerSessionId, sourceId: value.uuid, row: scoped as never });
+        if (first === 'source') await source();
+        await transcripts.emitRow(scoped);
+        if (first === 'follow') await source();
+      };
+      await hook({ hook_event_name: 'SessionStart', source: 'startup' });
+      return {
+        hook, row,
+        shows: (next: string) => { screen = next; },
+        sends: (turnId: string) => session.send({ inputIds: [turnId], input: { text: turnId }, delivery: { kind: 'newTurn', turnId } }),
+        async asks(turnId: string) {
+          await this.sends(turnId);
+          await this.reads(turnId);
+        },
+        async reads(turnId: string) {
+          await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: turnId, prompt: turnId });
+          await row({ type: 'user', uuid: turnId, promptId: turnId, message: { role: 'user', content: turnId } });
+        },
+        starts: (taskId: string) => hook({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: `call-${taskId}`, tool_response: { backgroundTaskId: taskId } }),
+        launchesAgent: (agentId: string, toolCallId: string) => hook({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: toolCallId,
+          tool_response: { isAsync: true, status: 'async_launched', agentId } }),
+        stops: (reply?: string) => hook({ hook_event_name: 'Stop', ...(reply ? { last_assistant_message: reply } : {}) }),
+        notified: (...taskIds: string[]) => hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `notified-${taskIds}`, prompt: notice(...taskIds) }),
+        noticeRow: (taskId: string) => row({ type: 'user', uuid: `notice-${taskId}`, promptId: `notified-${taskId}`,
+          origin: { kind: 'task-notification' }, message: { role: 'user', content: notice(taskId) } }),
+        /** Claude says that a command asks for input. It still runs, so this notice has no status. */
+        async asksForInput(taskId: string) {
+          const content = `<task-notification>\n<task-id>${taskId}</task-id>\n<summary>Background command appears to be waiting for interactive input</summary>\n</task-notification>`;
+          await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `asks-${taskId}`, prompt: content });
+          await row({ type: 'user', uuid: `asks-${taskId}`, promptId: `asks-${taskId}`, origin: { kind: 'task-notification' }, message: { role: 'user', content } });
+        },
+        /** A turn that started a command and an Agent, and waits for the Agent. */
+        async waitsForAgent(turnId: string, command: string) {
+          await this.asks(turnId);
+          await row({ type: 'assistant', uuid: 'launch', message: { role: 'assistant', stop_reason: 'tool_use',
+            content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { run_in_background: true } }] } });
+          await row({ ...claudeAsyncAgentLaunchAck({ taskId: 'agent', toolUseId: 'agent-call', uuid: 'launch-ack' }), parentUuid: 'launch' } as never);
+          await this.launchesAgent('agent', 'agent-call');
+          await this.starts(command);
+          await this.stops('Started');
+          await this.replies('Started', 'launch-ack');
+        },
+        replies: (text: string, parentUuid: string, first?: 'follow' | 'source') => row({ type: 'assistant', uuid: `row-${text}`, parentUuid,
+          message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } }, first),
+        said: (text: string) => events.flatMap(event => event.kind === 'transcript-message-committed' && event.text === text ? [event.turnId] : []),
+        uses: () => hook({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_use_id: 'call-read', tool_response: {} }),
+        own: () => events.filter(event => event.kind === 'turn-start' && event.startedBy === 'provider'),
+        completed: () => events.flatMap(event => event.kind === 'turn-complete' ? [event.turnId] : []),
+        released: () => events.flatMap(event => event.kind === 'provider-continuation-released' ? [event.continuationId] : []),
+      };
+    }
+
+    it('names the turn of the command, also when a message is sent before the first row of the answer', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      claude.shows(generating);
+      await claude.notified('command');
+      const sent = claude.sends('turn-b');
+      await vi.waitFor(() => expect(claude.own()).toHaveLength(1));
+      await sent;
+      expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-a', continuationId: 'command' }]);
+      expect(claude.released()).toEqual(['command']);
+    });
+
+    it('names nobody when commands of two turns end together, or one it never saw start', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command-a');
+      await claude.stops();
+      await claude.asks('turn-b');
+      await claude.starts('command-b');
+      await claude.starts('command-c');
+      await claude.stops();
+      await claude.notified('command-a');
+      await claude.notified('command-b');
+      await claude.uses();
+      await claude.stops();
+      await claude.notified('command-c', 'unseen');
+      await claude.uses();
+      expect(claude.own()).toHaveLength(2);
+      for (const turn of claude.own()) expect(turn).not.toHaveProperty('causedByTurnId');
+      expect(claude.released().sort()).toEqual(['command-a', 'command-b', 'command-c']);
+    });
+
+    it.each([['of another turn', 'command', 'turn-a'], ['it never saw start', 'unseen', undefined]])(
+      'ends the turn that waits for its own Agent before it answers a command %s', async (_case, ended, causedByTurnId) => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.asks('turn-b');
+      await claude.row({ type: 'assistant', uuid: 'launch', message: { role: 'assistant', stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { run_in_background: true } }] } });
+      await claude.row({ ...claudeAsyncAgentLaunchAck({ taskId: 'agent', toolUseId: 'agent-call', uuid: 'launch-ack' }), parentUuid: 'launch' } as never);
+      await claude.launchesAgent('agent', 'agent-call');
+      await claude.starts('own-command');
+      await claude.stops('Started');
+      await claude.replies('Started', 'launch-ack');
+      await claude.notified('own-command');
+      await claude.noticeRow('own-command');
+      await claude.uses();
+      expect(claude.own(), 'its own command').toEqual([]);
+      await claude.stops('Own command done');
+      await claude.replies('Own command done', 'notice-own-command');
+      expect(claude.said('Own command done')).toEqual(['turn-b']);
+      expect(claude.completed(), 'its Agent still runs').toEqual(['turn-a']);
+      await claude.notified(ended);
+      await claude.uses();
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.own()[0]?.causedByTurnId).toBe(causedByTurnId);
+      expect(claude.completed()).toEqual(['turn-a', 'turn-b']);
+      await claude.stops();
+      await claude.notified('agent');
+      await claude.uses();
+      expect(claude.own()[1]).toMatchObject({ causedByTurnId: 'turn-b', continuationId: 'agent' });
+    });
+
+    it('names nobody when a waiting turn\'s own command and one of another turn end before Claude answers', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.waitsForAgent('turn-b', 'own-command');
+      await claude.notified('own-command');
+      await claude.noticeRow('own-command');
+      await claude.notified('command');
+      await claude.noticeRow('command');
+      await claude.stops('Both done');
+      await claude.replies('Both done', 'notice-command');
+      expect(claude.own()).toHaveLength(1);
+      expect(claude.own()[0]).not.toHaveProperty('causedByTurnId');
+      expect(claude.said('Both done')).toEqual([claude.own()[0]!.turnId]);
+      expect(claude.completed()).toEqual(['turn-a', 'turn-b', claude.own()[0]!.turnId]);
+    });
+
+    it.each([['before', true], ['after', false]] as const)(
+      'answers its Agent and its own command in the waiting turn (rows %s the next notice)', async (_case, rowsBetween) => {
+      const claude = await openTerminal();
+      await claude.waitsForAgent('turn-b', 'own-command');
+      await claude.notified('agent');
+      if (rowsBetween) await claude.noticeRow('agent');
+      await claude.notified('own-command');
+      if (!rowsBetween) await claude.noticeRow('agent');
+      await claude.noticeRow('own-command');
+      await claude.stops('All done');
+      await claude.replies('All done', 'notice-own-command');
+      expect(claude.own()).toEqual([]);
+      expect(claude.said('All done')).toEqual(['turn-b']);
+      expect(claude.completed()).toEqual(['turn-b']);
+      expect(claude.released().sort()).toEqual(['agent', 'own-command']);
+    });
+
+    it('answers a command that asks for input in the waiting turn, and does not wait for its end', async () => {
+      const claude = await openTerminal();
+      await claude.waitsForAgent('turn-b', 'own-command');
+      await claude.asksForInput('own-command');
+      await claude.stops('It asks for input');
+      await claude.replies('It asks for input', 'asks-own-command');
+      expect(claude.said('It asks for input')).toEqual(['turn-b']);
+      await claude.notified('agent');
+      await claude.noticeRow('agent');
+      await claude.stops('Agent done');
+      await claude.replies('Agent done', 'notice-agent');
+      expect(claude.completed()).toEqual(['turn-b']);
+      await claude.notified('own-command');
+      await claude.uses();
+      expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-b', continuationId: 'own-command' }]);
+    });
+
+    it('names nobody for a command that asks for input, and still names its turn at its end', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.asksForInput('command');
+      await claude.uses();
+      await claude.stops();
+      await claude.notified('command');
+      await claude.uses();
+      expect(claude.own()).toHaveLength(2);
+      expect(claude.own()[0]).not.toHaveProperty('causedByTurnId');
+      expect(claude.own()[1]).toMatchObject({ causedByTurnId: 'turn-a', continuationId: 'command' });
+    });
+
+    it('names the command when a message typed into the terminal waits for Claude', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.sends('turn-b');
+      await claude.notified('command');
+      await claude.uses();
+      expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-a', continuationId: 'command' }]);
+      expect(claude.own()[0]?.turnId).not.toBe('turn-b');
+      await claude.stops();
+      await claude.reads('turn-b');
+      await claude.stops();
+      expect(claude.completed()).toEqual(['turn-a', claude.own()[0]?.turnId, 'turn-b']);
+    });
+
+    it.each(['follow', 'source', 'stop'] as const)('gives an answer of text only its own turn while a message waits (%s first)', async first => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.sends('turn-b');
+      await claude.notified('command');
+      await claude.noticeRow('command');
+      if (first !== 'stop') await claude.replies('Tests passed', 'notice-command', first);
+      await claude.stops('Tests passed');
+      if (first === 'stop') await claude.replies('Tests passed', 'notice-command');
+      expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-a', continuationId: 'command' }]);
+      const answer = claude.own()[0]!.turnId;
+      expect(answer).not.toBe('turn-b');
+      expect(claude.said('Tests passed')).toEqual([answer]);
+      expect(claude.completed()).toEqual(['turn-a', answer]);
+      await claude.reads('turn-b');
+      await claude.stops();
+      expect(claude.completed()).toEqual(['turn-a', answer, 'turn-b']);
+    });
+
+    it('does not name the turn before for a command that starts while its last reply is still on its way', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops('Late reply');
+      await claude.notified('command');
+      await claude.starts('command-of-answer');
+      await claude.row({ type: 'assistant', uuid: 'late', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Late reply' }] } });
+      await claude.stops();
+      await claude.notified('command-of-answer');
+      await claude.uses();
+      expect(claude.own().at(-1)).not.toHaveProperty('causedByTurnId');
+    });
+
+    it('forgets the command when somebody interrupts its answer', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      await claude.starts('command');
+      await claude.stops();
+      await claude.notified('command');
+      await claude.row({ type: 'user', uuid: 'interrupted', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+      await claude.uses();
+      for (const turn of claude.own()) expect(turn).not.toHaveProperty('causedByTurnId');
+      expect(claude.released()).toEqual(['command']);
+    });
+  });
+
   it.each(['before', 'after', 'no task'] as const)(
     'commits the admitted turn reply before completion (detached notification: %s)',
     async (notificationTiming) => {
@@ -1297,51 +1576,6 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
 
   function hasSplitFlagValue(args: readonly string[], flag: string, value: string): boolean {
     return args.some((arg, index) => arg === flag && args[index + 1] === value);
-  }
-
-  function createManualTranscriptFollowFixture(replayRows: readonly Readonly<Record<string, unknown>>[] = []) {
-    type OnLine = (input: Readonly<{
-      line: string;
-      sourcePath: string;
-      sequence: number;
-    }>) => void | Promise<void>;
-    let onLine: OnLine | null = null;
-    let sequence = 0;
-    return {
-      service: {
-        followSource: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
-        append: vi.fn(async () => undefined),
-        defineSource: vi.fn(async (definition: Readonly<{ id: string }>) => ({
-          id: definition.id,
-          dispose: vi.fn(async () => undefined),
-        })),
-        fileFollow: {
-          follow: vi.fn(async (input: Readonly<{ onLine: OnLine; startAt?: string }>) => {
-            onLine = input.onLine;
-            if (input.startAt === 'beginning') {
-              for (const row of replayRows) {
-                sequence += 1;
-                await onLine({ line: JSON.stringify(row), sourcePath: '/tmp/claude-provider-session-1.jsonl', sequence });
-              }
-            }
-            return {
-              id: 'manual-transcript-follow',
-              drainNow: vi.fn(async () => undefined),
-              close: vi.fn(async () => undefined),
-            };
-          }),
-        },
-      },
-      async emitRow(row: Readonly<Record<string, unknown>>) {
-        if (!onLine) throw new Error('manual transcript follow was not bound');
-        sequence += 1;
-        await onLine(Object.freeze({
-          line: JSON.stringify(row),
-          sourcePath: '/tmp/claude-provider-session-1.jsonl',
-          sequence,
-        }));
-      },
-    };
   }
 
   it.each([

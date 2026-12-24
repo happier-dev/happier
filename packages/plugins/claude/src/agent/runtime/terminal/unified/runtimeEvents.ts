@@ -1,6 +1,7 @@
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import type { ClaudeSessionRuntimeIssue } from '../../issues/runtimeIssues.js';
 import type { ClaudeProviderEvent } from '../../providerEvents.js';
+import type { ClaudeTurnCause } from '../../taskCauseLedger.js';
 
 export type ClaudeUnifiedRuntimeEventHandler = (event: ClaudeProviderEvent) => void;
 
@@ -36,6 +37,7 @@ export function publishClaudeUnifiedTurnStart(params: Readonly<{
   turnId: string;
   emittedAtMs: number;
   startedBy?: string;
+  cause?: ClaudeTurnCause | null;
 }>): void {
   publishClaudeUnifiedRuntimeEvent({
     handlers: params.handlers,
@@ -46,6 +48,7 @@ export function publishClaudeUnifiedTurnStart(params: Readonly<{
       turnId: params.turnId,
       emittedAtMs: params.emittedAtMs,
       ...(params.startedBy ? { startedBy: params.startedBy } : {}),
+      ...params.cause,
     },
   });
 }

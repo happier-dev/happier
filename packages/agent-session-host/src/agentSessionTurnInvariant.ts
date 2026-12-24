@@ -243,6 +243,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
             }
 
             if (event.kind === 'provider-continuation-registered') {
+                // An Agent that publishes no tool calls names one of its running turn here first.
+                if (event.parentTurnId === activeTurnId) providerContinuations?.captureTool(event.parentTurnId, event.parentToolCallId);
                 if (!providerContinuations?.register(event.continuationId, event.parentTurnId, event.parentToolCallId)) {
                     return reject('agent_runtime_provider_continuation_invalid', event);
                 }

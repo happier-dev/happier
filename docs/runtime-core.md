@@ -3806,6 +3806,14 @@ turns that Claude answers together, commands started by a Claude subagent, and
 commands from before a runner restart have no named cause. A changed launch setting
 still replaces the process; the old one closes after its work ends, without an answer.
 
+In terminal mode the runtime reads the same facts from Claude's hooks: a command starts
+with the hook of its returned tool call, and its end is the prompt Claude gives itself.
+The terminal publishes no tool calls, so the registration itself retains the context,
+which only the running turn can give. When a command of another turn ends while Claude's
+turn still waits for its own background work, that turn ends and the answer opens one of
+its own. A notice without an end, such as a command that asks for input, gives its answer
+no named cause and keeps the command's cause for its end.
+
 `provider-continuation-released` retires a registration;
 `provider-tool-contexts-released` retires parent tool contexts after the native
 observer has crossed their registration boundary. Session disposal retires

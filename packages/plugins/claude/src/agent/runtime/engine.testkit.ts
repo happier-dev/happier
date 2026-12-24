@@ -560,6 +560,51 @@ function createPluginStorageFixture() {
   };
 }
 
+export function createManualTranscriptFollowFixture(replayRows: readonly Readonly<Record<string, unknown>>[] = []) {
+  type OnLine = (input: Readonly<{
+    line: string;
+    sourcePath: string;
+    sequence: number;
+  }>) => void | Promise<void>;
+  let onLine: OnLine | null = null;
+  let sequence = 0;
+  return {
+    service: {
+      followSource: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })),
+      append: vi.fn(async () => undefined),
+      defineSource: vi.fn(async (definition: Readonly<{ id: string }>) => ({
+        id: definition.id,
+        dispose: vi.fn(async () => undefined),
+      })),
+      fileFollow: {
+        follow: vi.fn(async (input: Readonly<{ onLine: OnLine; startAt?: string }>) => {
+          onLine = input.onLine;
+          if (input.startAt === 'beginning') {
+            for (const row of replayRows) {
+              sequence += 1;
+              await onLine({ line: JSON.stringify(row), sourcePath: '/tmp/claude-provider-session-1.jsonl', sequence });
+            }
+          }
+          return {
+            id: 'manual-transcript-follow',
+            drainNow: vi.fn(async () => undefined),
+            close: vi.fn(async () => undefined),
+          };
+        }),
+      },
+    },
+    async emitRow(row: Readonly<Record<string, unknown>>) {
+      if (!onLine) throw new Error('manual transcript follow was not bound');
+      sequence += 1;
+      await onLine(Object.freeze({
+        line: JSON.stringify(row),
+        sourcePath: '/tmp/claude-provider-session-1.jsonl',
+        sequence,
+      }));
+    },
+  };
+}
+
 export function createPluginContextFixture(
   terminalHost: AgentTerminalHostService,
   events: ClaudeTestEventsService,

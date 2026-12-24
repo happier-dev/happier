@@ -717,7 +717,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     // Claude can still be finishing a turn it started itself when it receives the next message.
     // Nothing of that turn may be lost when the message is refused.
     const eventTurnId = 'turnId' in event ? event.turnId : 'parentTurnId' in event ? event.parentTurnId : undefined;
-    const isOtherTurn = !unifiedPromptAcceptanceOperations && bufferedTurnId !== null && (eventTurnId === undefined
+    const isOtherTurn = bufferedTurnId !== null && (eventTurnId === undefined
       ? event.kind === 'provider-continuation-released' : eventTurnId !== bufferedTurnId);
     if (!bufferedEvents || isOtherTurn) {
       emit(event, emittedAtMs);
@@ -947,7 +947,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...AGENT_DEFINITION.core.runtimeKinds.byKind[unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk']
           .overrides.sessionCapabilities,
       },
-      ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : { providerContinuations: { supported: true } }),
+      providerContinuations: { supported: true },
+      ...(unifiedPromptAcceptanceOperations ? { localControl: { supported: false } } : {}),
       backend: { session: { media: { acceptsImageInput: { supported: acceptsClaudeImageInput(operations, context.session.services.inputFiles) } } } },
     },
     ...(operations.prepareTerminalPresentation ? {

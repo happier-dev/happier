@@ -537,7 +537,7 @@ describe('createClaudeNativeRuntime', () => {
       }
       // The host keeps this one for itself; the others are facts of the Session.
       const { providerContinuations, ...sessionFacts } = session.runtimeCapabilities ?? {};
-      expect(providerContinuations).toEqual(unifiedTerminalEnabled ? undefined : { supported: true });
+      expect(providerContinuations).toEqual({ supported: true });
       const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: { agentRuntimeCapabilitiesV1: sessionFacts } });
       expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported)
         .toBe(!unifiedTerminalEnabled);
@@ -3042,6 +3042,9 @@ describe('createClaudeNativeRuntime', () => {
           });
         },
         async sendProviderTurnPrompt() {
+          for (const kind of ['turn-start', 'turn-complete'] as const) {
+            native.publish({ kind, sessionId: 'session-unified-provider-rejection', turnId: 'answer', emittedAtMs: 11, startedBy: 'provider' } as never);
+          }
           publishProviderRejection?.();
           return { kind: 'custody_observed' as const };
         },
@@ -3073,7 +3076,9 @@ describe('createClaudeNativeRuntime', () => {
       kind: 'input-rejected',
       inputIds: ['input-unified-provider-rejection'],
     }));
-    expect(events.some((event) => (
+    // The turn Claude was finishing by itself isn't part of the refused message.
+    expect(events.flatMap(event => 'turnId' in event && event.turnId === 'answer' ? [event.kind] : [])).toEqual(['turn-start', 'turn-complete']);
+    expect(events.filter(event => !('turnId' in event && event.turnId === 'answer')).some((event) => (
       event.kind === 'turn-start'
       || event.kind === 'turn-progress'
       || event.kind === 'turn-complete'

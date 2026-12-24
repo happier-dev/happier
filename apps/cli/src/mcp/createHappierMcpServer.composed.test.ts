@@ -87,9 +87,10 @@ import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { NativeRealtimeInputAdmissionV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { withCodexNativeAttachFixture } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { buildCodexAppServerConfigOverrides } from '../../../../packages/plugins/codex/src/agent/runtime/appServer/config/overrides';
-import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createEventsFixture, createManualTranscriptFollowFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createClaudeAgentSdkTurnOperations } from '../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { createClaudeUnifiedTerminalTurnOperations } from '../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { buildPiRpcArgs } from '../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -508,12 +509,12 @@ describe('createHappierMcpServer real host admission', () => {
     });
   });
 
-  it.each((['session', 'account'] as const).flatMap(authority => ([
+  it.each((['session', 'account'] as const).flatMap(authority => (['stream', 'terminal'] as const).flatMap(mode => ([
     { starter: 'owner', between: 'owner', rights: 'owner' },
     { starter: 'guest', between: 'owner', rights: 'guest' },
     { starter: 'owner', between: 'guest', rights: 'guest' },
-  ] as const).map(row => ({ ...row, authority }))))(
-    'lets Claude answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority)', async ({ starter, between, rights, authority }) => {
+  ] as const).map(row => ({ ...row, mode, authority })))))(
+    'lets Claude ($mode) answer a background command of the $starter after a message of the $between with the $rights\'s rights ($authority authority)', async ({ starter, between, rights, mode, authority }) => {
     const sessionId = 'c777777777777777777777779';
     const nativeId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
     const { serverId } = getTestServerBinding();
@@ -522,10 +523,12 @@ describe('createHappierMcpServer real host admission', () => {
     await registryLease.release();
     const lifetime = new AbortController();
     const claude = createSdkExecFixture();
-    const plugin = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: claude.service });
-    const provider = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
-      ctx: plugin, directory: '/tmp', launchEnv: {}, permissionMode: 'default', happierSessionId: sessionId, publishTranscriptMessages: true,
-    }), { kind: 'create', sessionId, cwd: '/tmp' }, { services: { exec: claude.service, logger: plugin.logger }, session: { services: {
+    const transcripts = createManualTranscriptFollowFixture();
+    const plugin = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: claude.service, transcripts: transcripts.service });
+    const launch = { ctx: plugin, directory: '/tmp', launchEnv: {}, permissionMode: 'default' as const, happierSessionId: sessionId };
+    const operations = mode === 'terminal' ? createClaudeUnifiedTerminalTurnOperations({ ...launch, hostPreference: 'zellij' })
+      : createClaudeAgentSdkTurnOperations({ ...launch, publishTranscriptMessages: true });
+    const provider = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: '/tmp' }, { services: { exec: claude.service, logger: plugin.logger }, session: { services: {
       activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) },
     } } } as unknown as AgentSessionRuntimeContext);
     const native = createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
@@ -542,6 +545,59 @@ describe('createHappierMcpServer real host admission', () => {
     const says = (content: Record<string, unknown>) => emit({ type: 'assistant', message: { role: 'assistant', content: [content] } });
     const returns = (toolCallId: string, content: string) => emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolCallId, content }] } });
     const ends = (row: Record<string, unknown> = {}) => emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Done.', queued_turn_count: 0, ...row });
+    const stream = {
+      async starts() {},
+      async takes(messages: number) { await hasSent(messages); },
+      async runsInBackground() {
+        await emit({ type: 'system', subtype: 'init' });
+        await says({ type: 'tool_use', id: 'toolu_background', name: 'Bash', input: { command: 'sleep 20', run_in_background: true } });
+        await emit({ type: 'system', subtype: 'task_started', task_id: 'b-command', tool_use_id: 'toolu_background', task_type: 'local_bash' });
+        await returns('toolu_background', 'Command running in background with ID: b-command.');
+      },
+      async answers(text: string, ending = {}) { await says({ type: 'text', text }); await ends(ending); },
+      async learnsOfTheEnd() {
+        await emit({ type: 'system', subtype: 'task_notification', task_id: 'b-command', tool_use_id: 'toolu_background', status: 'completed', summary: 'Background command completed' });
+        await emit({ type: 'system', subtype: 'init' });
+        await says({ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} });
+      },
+    };
+    // The hooks and rows of Claude Code 2.1.353 in its terminal.
+    const hook = (payload: Record<string, unknown>) =>
+      vi.mocked(plugin.agentRuntime.sessionHooks.startServer).mock.calls[0]![0].onSessionHook!(nativeId, { session_id: nativeId, ...payload });
+    const row = async (value: Record<string, unknown> & { uuid: string }) => {
+      const scoped = { sessionId: nativeId, ...value };
+      await transcripts.emitRow(scoped);
+      await provider.observeSourceTranscript!({ providerSessionId: nativeId, sourceId: value.uuid, row: scoped as never });
+    };
+    const notice = '<task-notification>\n<task-id>b-command</task-id>\n<tool-use-id>toolu_background</tool-use-id>\n<status>completed</status>\n</task-notification>';
+    let answered = 0;
+    const terminal: typeof stream = {
+      async starts() {
+        await operations.startProviderSession({});
+        await hook({ hook_event_name: 'SessionStart', source: 'startup', transcript_path: `/tmp/${nativeId}.jsonl` });
+      },
+      async takes(messages) {
+        const prompt = messages === 1 ? 'starts-command' : 'message-between';
+        await vi.waitFor(() => expect(plugin.agentRuntime.terminalHost.injectUserPrompt).toHaveBeenCalledTimes(messages));
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: prompt, prompt });
+        await row({ type: 'user', uuid: prompt, promptId: prompt, message: { role: 'user', content: prompt } });
+      },
+      async runsInBackground() {
+        await hook({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'toolu_background',
+          tool_input: { command: 'sleep 20', run_in_background: true }, tool_response: { stdout: '', stderr: '', backgroundTaskId: 'b-command' } });
+      },
+      async answers(text) {
+        await row({ type: 'assistant', uuid: `answer-${++answered}`, message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+        await hook({ hook_event_name: 'Stop', last_assistant_message: text });
+      },
+      async learnsOfTheEnd() {
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notified', prompt: notice });
+        await row({ type: 'user', uuid: 'notice', promptId: 'notified', origin: { kind: 'task-notification' }, message: { role: 'user', content: notice } });
+        await row({ type: 'assistant', uuid: 'reaction', parentUuid: 'notice', message: { role: 'assistant', stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} }] } });
+      },
+    };
+    const agent = mode === 'terminal' ? terminal : stream;
     const turnRequester = createTurnRequester({ sessionId, ownAccountId: 'account-1', createdHere: true, readLastTypedSender: async () => null });
     native.setSelfStartedTurnLimit!(turnRequester.limit);
     const ask = (name: string, person: 'owner' | 'guest', seq: number) => {
@@ -557,29 +613,24 @@ describe('createHappierMcpServer real host admission', () => {
       await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
         const act = async (actionId: string, input: Record<string, unknown>) =>
           CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+        await agent.starts();
         const asking = ask('starts-command', starter, 1);
-        await hasSent(1);
-        await emit({ type: 'system', subtype: 'init' });
-        await says({ type: 'tool_use', id: 'toolu_background', name: 'Bash', input: { command: 'sleep 20', run_in_background: true } });
-        await emit({ type: 'system', subtype: 'task_started', task_id: 'b-command', tool_use_id: 'toolu_background', task_type: 'local_bash' });
-        await returns('toolu_background', 'Command running in background with ID: b-command.');
-        await ends();
+        await agent.takes(1);
+        await agent.runsInBackground();
+        await agent.answers('It runs in the background.');
         await asking;
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1));
         const asked = ask('message-between', between, 2);
-        await hasSent(2);
-        await says({ type: 'text', text: 'An answer to the message.' });
-        await ends();
+        await agent.takes(2);
+        await agent.answers('An answer to the message.');
         await asked;
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2));
         expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
 
-        await emit({ type: 'system', subtype: 'task_notification', task_id: 'b-command', tool_use_id: 'toolu_background', status: 'completed', summary: 'Background command completed' });
-        await emit({ type: 'system', subtype: 'init' });
-        await says({ type: 'tool_use', id: 'toolu_happier', name: 'mcp__happier__action_execute', input: {} });
+        await agent.learnsOfTheEnd();
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
         // Claude works on in the process that ran the command.
-        expect(claude.spawnClient).toHaveBeenCalledTimes(1);
+        if (mode === 'stream') expect(claude.spawnClient).toHaveBeenCalledTimes(1);
         const titled = await act('session.title.set', { title: 'Set after the command' });
         expect(titled.isError, JSON.stringify(titled)).not.toBe(true);
         // The Session is reachable for both; the owner's Account only for the owner.
@@ -587,9 +638,8 @@ describe('createHappierMcpServer real host admission', () => {
         if (rights === 'owner') expect(changed).not.toContain('Ask the Session owner to send this request');
         else expect(changed).toContain('Ask the Session owner to send this request');
 
-        await returns('toolu_happier', 'done');
-        await says({ type: 'text', text: 'The command finished.' });
-        await ends({ origin: { kind: 'task-notification' } });
+        if (mode === 'stream') await returns('toolu_happier', 'done');
+        await agent.answers('The command finished.', { origin: { kind: 'task-notification' } });
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).toBeNull());
         const own = events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider');
         expect(own).toMatchObject({ causedByTurnId: 'starts-command' });

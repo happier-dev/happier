@@ -73,6 +73,7 @@ import type { ClaudeRuntimeAccountUsageService } from '../../accountUsage.js';
 import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
 import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
+import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCauseEvent, type ClaudeTurnCause } from '../../taskCauseLedger.js';
 import {
   containsDefinitiveClaudeOAuthRevocationEvidence,
   createClaudeConnectedServiceRuntimeAuthAdapter,
@@ -770,6 +771,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // A foreground Stop with work outstanding keeps the Happier turn open.
     // From then on, only the native chain rooted at its task notification can close it.
     reactionRows: Set<string> | null;
+    /** How Claude stopped, while the turn waits and Claude does nothing. */
+    waitingSince: TurnCompletionEvidence | null;
   } | null = null;
   const publishedFailureTurnIds = new Set<string>();
   const observedCompactionCompletedEventIds = new Set<string>();
@@ -782,6 +785,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
     promptId: string | null;
     transcriptUuid: string | null;
   } | null = null;
+  /** The running turn, when the host can name a person for it. */
+  let namedTurnId: string | null = null;
+  const taskCauses = createClaudeTaskCauseLedger(event => publishTaskCauseEvent(event));
+  const clearTaskNotificationReaction = (): void => {
+    pendingTaskNotificationReaction = null;
+    taskCauses.dropUnanswered();
+  };
   const promptEchoSuppressor = createClaudeUnifiedPromptEchoSuppressor();
   const terminalOriginLocalIds = createClaudeUnifiedTerminalOriginLocalIdAllocator({
     ctx: params.ctx,
@@ -979,9 +989,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
         suppressPriorEraTurnClosure: observation.historicalReplay,
       });
       const taskActivity = observation.historicalReplay ? null : observeProviderTaskActivity(row, observation.providerSessionId);
+      // The answer's first row can be its text; its turn opens before that is published.
+      observeTaskNotificationReactionTranscriptRow(row);
       const orderedPrimary = observation.orderedSource && primary && !isReplayClaudeAgentSdkMessage(row);
       const belongsToTurn = orderedPrimary && observeOrderedTurnTaskRow(row, taskActivity, {
-        notification: taskLifecycle?.subtype === 'task_notification',
+        notification: taskLifecycle?.subtype === 'task_notification' ? taskLifecycle : null,
         independentPrompt: row.type === 'user' && payload?.kind === 'text',
       });
       if (belongsToTurn && state.activeTurnId && row.type === 'assistant') {
@@ -1041,7 +1053,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
           result: row,
         }));
       }
-      observeTaskNotificationReactionTranscriptRow(row);
       if (!observation.historicalReplay) {
         await statuslineApplier.applyModelEvidence({
           source: 'assistant',
@@ -2154,12 +2165,19 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (hookEventName === 'SessionEnd' && !isSidechainSessionHook(payload)) {
             reconcileProviderActivityAfterHostLoss();
           }
+          // An answer without a tool can stop before its first row is read.
+          if (pendingTaskNotificationReaction && (hookEventName === 'Stop' || hookEventName === 'StopFailure') && !isSidechainSessionHook(payload)
+            && readPrimarySessionHookProviderSessionId(providerSessionId, payload) === pendingTaskNotificationReaction.sessionId) {
+            beginTaskNotificationReactionTurn();
+          }
           const taskTurn = readActiveTurnTasks();
           if (taskActivity?.type === 'terminal' && taskActivity.sessionId === state.providerSessionId
             && taskTurn && !taskTurn.reactionRows && !isSidechainSessionHook(payload)) {
             // A foreground TaskOutput/TaskStop can observe the task's result itself.
             taskTurn.awaitingNotification.delete(taskActivity.taskId);
           }
+          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse' || hookEventName === 'Stop' || hookEventName === 'StopFailure')
+            && !isSidechainSessionHook(payload)) resumeWaitingTurn();
           const stopReplyText = hookEventName === 'Stop'
             ? readNonEmptyString(payload.last_assistant_message) ?? readNonEmptyString(payload.lastAssistantMessage)
             : null;
@@ -2198,7 +2216,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
             await resumeChoiceStartupHandler?.observeSessionHook(payload);
           }
           if (hookEventName === 'SessionStart') {
-            pendingTaskNotificationReaction = null;
+            clearTaskNotificationReaction();
             const source = readNonEmptyString(payload.source);
             const observedProviderSessionId = readPrimarySessionHookProviderSessionId(providerSessionId, payload);
             if (requestedResumeProviderSessionId && !explicitResumeIdentityEstablished) {
@@ -2218,7 +2236,31 @@ export function createClaudeUnifiedTerminalTurnOperations(
             // A task notification is detached provider evidence. It neither confirms nor extends
             // the provisional native-resume turn and is never Pending acceptance. Only a later
             // authenticated primary-chain reaction may open a foreground turn.
-            if (!state.activeTurnId) {
+            const notifiedTasks = readNotifiedClaudeTasks(readNonEmptyString(payload.prompt));
+            const waitingTurn = readActiveTurnTasks();
+            const replyOutstanding = pendingStopReply !== null && pendingStopReply.turnId === state.activeTurnId;
+            if (waitingTurn && (waitingTurn.waitingSince || replyOutstanding)) {
+              const evidence = waitingTurn.waitingSince;
+              // The turn waits for its own work only: its person asked for nothing else.
+              if (!notifiedTasks.every(({ taskId }) => waitingTurn.awaitingNotification.has(taskId) || taskCauses.isOf(taskId, waitingTurn.turnId))) {
+                turnTasks = null;
+                if (evidence && !replyOutstanding) completeForegroundTurn(evidence);
+              } else if (evidence || waitingTurn.awaitingNotification.size) {
+                // Its transcript row starts the chain that this turn's reply belongs to.
+                for (const { taskId, ended } of notifiedTasks) if (ended) waitingTurn.awaitingNotification.add(taskId);
+              }
+            }
+            const turnEnded = !state.activeTurnId || isHostTurnWaitingForClaude()
+              || (replyOutstanding && !readActiveTurnTasks()?.awaitingNotification.size);
+            // Claude answers everything that ends before it starts to work in one run, so a waiting turn's own work
+            // stays unanswered until then: work of another turn can still join it.
+            const unanswered = turnEnded || replyOutstanding || !!readActiveTurnTasks()?.waitingSince;
+            for (const { taskId, ended } of notifiedTasks) {
+              if (!unanswered) { if (ended) taskCauses.settle(taskId); }
+              else if (ended) taskCauses.end(taskId);
+              else taskCauses.mention(taskId);
+            }
+            if (turnEnded) {
               const taskNotificationSessionId = readPrimarySessionHookProviderSessionId(providerSessionId, payload);
               if (taskNotificationSessionId) {
                 pendingTaskNotificationReaction = {
@@ -2229,7 +2271,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               }
             }
           } else if (hookEventName === 'UserPromptSubmit') {
-            pendingTaskNotificationReaction = null;
+            clearTaskNotificationReaction();
           }
           let bindResult: Awaited<ReturnType<typeof providerTranscriptPublisher.bindFromSessionHook>>;
           try { bindResult = await providerTranscriptPublisher.bindFromSessionHook(providerSessionId, payload); }
@@ -2269,18 +2311,19 @@ export function createClaudeUnifiedTerminalTurnOperations(
             // the existing generalized dialog controller remains the only parser/decision owner.
             await probeVisibleDialogOnce();
           }
-          if (hookEventName === 'PostToolUse' && pendingTaskNotificationReaction) {
+          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse') && pendingTaskNotificationReaction) {
             const toolSessionId = readPrimarySessionHookProviderSessionId(providerSessionId, payload);
             if (toolSessionId === pendingTaskNotificationReaction.sessionId) {
               beginTaskNotificationReactionTurn();
             }
           }
+          if (hookEventName === 'PostToolUse') observeBackgroundTaskStart(payload);
           if (
             hookEventName === 'Stop'
             || hookEventName === 'StopFailure'
             || hookEventName === 'SessionEnd'
           ) {
-            pendingTaskNotificationReaction = null;
+            clearTaskNotificationReaction();
           }
           if (
             establishedExplicitResumeIdentityNow
@@ -2478,9 +2521,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     publishActiveTurnProgress(nowMs);
   }
 
-  function publishActiveTurnStarted(nowMs: number, startedBy: 'host' | 'provider'): void {
+  function publishActiveTurnStarted(nowMs: number, startedBy: 'host' | 'provider', cause: ClaudeTurnCause | null = null): void {
     const turnId = state.activeTurnId;
     if (!turnId || publishedLifecycleStartTurnIds.has(turnId)) return;
+    namedTurnId = startedBy === 'host' || cause ? turnId : null;
     publishedLifecycleStartTurnIds.add(turnId);
     if (providerActivityLedger.clearScheduledWake()) publishProviderTaskInventory('native-turn-start');
     // A new turn supersedes any pending turn-end/idle dialog re-arm from the previous turn.
@@ -2492,7 +2536,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
       turnId,
       emittedAtMs: nowMs,
       startedBy,
+      cause,
     });
+    if (cause) publishTaskCauseEvent({ kind: 'provider-continuation-released', continuationId: cause.continuationId });
   }
 
   function logTurnCompletionProvenance(turnId: string, emittedAtMs: number, evidence: TurnCompletionEvidence, providerAccepted = state.providerAccepted): void {
@@ -2559,9 +2605,29 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function beginTaskNotificationReactionTurn(): void {
+    // The reply of the turn before can still be on its way.
+    if (state.activeTurnId && !isHostTurnWaitingForClaude()) return;
     pendingTaskNotificationReaction = null;
-    if (state.activeTurnId) return;
-    beginProviderContinuationTurn();
+    state.terminalOriginTurnInFlight = false;
+    state.lastTurnFailure = null;
+    ensureTerminalOriginTurnStarted(undefined, taskCauses.takeCause());
+  }
+
+  function observeBackgroundTaskStart(payload: Readonly<Record<string, unknown>>): void {
+    const lifecycle = readClaudeTaskLifecycleEnvelope(payload);
+    const taskId = isRecord(payload.tool_response) ? readNonEmptyString(payload.tool_response.backgroundTaskId)
+      ?? (lifecycle?.subtype === 'async-launch' || lifecycle?.subtype === 'agent-resume' ? lifecycle.taskId : null) : null;
+    const toolCallId = readNonEmptyString(payload.tool_use_id);
+    if (!taskId || !toolCallId || !state.activeTurnId) return;
+    // An answer whose turn couldn't open yet is still running under the turn before.
+    const turnId = namedTurnId === state.activeTurnId && !pendingTaskNotificationReaction ? namedTurnId : null;
+    taskCauses.start(taskId, turnId, toolCallId);
+    if (turnId) publishTaskCauseEvent({ kind: 'provider-tool-contexts-released', parentTurnId: turnId, toolCallIds: [toolCallId] });
+  }
+
+  function publishTaskCauseEvent(event: ClaudeTaskCauseEvent): void {
+    publishClaudeUnifiedRuntimeEvent({ handlers, logger: params.ctx.logger,
+      event: { ...event, sessionId: params.happierSessionId, emittedAtMs: Date.now() } });
   }
 
   function observeTaskNotificationReactionTranscriptRow(row: unknown): void {
@@ -2619,10 +2685,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return parseSpecialCommand(text ?? '').type === 'compact';
   }
 
-  function ensureTerminalOriginTurnStarted(promptText?: string): void {
+  /** The host has reserved the turn of a message Claude hasn't taken yet. */
+  function isHostTurnWaitingForClaude(): boolean {
+    return state.activeTurnId !== null && state.dispatchAttemptInFlight && !state.providerAccepted;
+  }
+
+  function ensureTerminalOriginTurnStarted(promptText: string | undefined, cause: ClaudeTurnCause | null): void {
     // A host dispatch can still be queued before any bytes reach Claude. Native input owns
     // its own turn; borrowing the reserved host identity consumes that input's correlation.
-    if (!state.activeTurnId || (state.dispatchAttemptInFlight && !state.providerAccepted)) {
+    if (!state.activeTurnId || isHostTurnWaitingForClaude()) {
       state.promptNonce += 1;
       state.activeTurnId = createClaudeUnifiedTurnId(params.happierSessionId, state.promptNonce);
     }
@@ -2632,7 +2703,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.turnCompleted = false;
     const nowMs = Date.now();
     lastTurnProgressPublishedAtMs = nowMs;
-    publishActiveTurnStarted(nowMs, 'provider');
+    publishActiveTurnStarted(nowMs, 'provider', cause);
   }
 
   function readPromptNonce(input: TerminalPromptInput): number | null {
@@ -2757,12 +2828,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return snapshot.queuedCount > 0 && snapshot.headInputState === 'awaiting_provider_acceptance';
   }
 
-  function recordTerminalOriginTurnStarted(promptText?: string): void {
+  function recordTerminalOriginTurnStarted(promptText?: string, answersNotification = false): void {
     if (hasQueuedPromptAwaitingProviderAcceptance()) {
       state.terminalOriginTurnInFlight = true;
       return;
     }
-    ensureTerminalOriginTurnStarted(promptText);
+    ensureTerminalOriginTurnStarted(promptText, answersNotification ? taskCauses.takeCause() : null);
   }
 
   function consumeTerminalOriginTurnCompletion(): boolean {
@@ -2776,6 +2847,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     detail: string,
   ): void {
     nativeResumeTurnBarrier?.observeTerminal();
+    clearTaskNotificationReaction();
     if (consumeTerminalOriginTurnCompletion()) return;
     state.dispatchAttemptInFlight = false;
     publishActiveTurnCancelled(Date.now(), reason);
@@ -2798,18 +2870,29 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return turnTasks?.turnId === state.activeTurnId ? turnTasks : null;
   }
 
+  /** Claude works again in the turn that waited for its own background work. */
+  function resumeWaitingTurn(): void {
+    const taskTurn = readActiveTurnTasks();
+    if (!taskTurn || pendingTaskNotificationReaction) return;
+    taskTurn.waitingSince = null;
+    taskCauses.dropUnanswered();
+  }
+
   function observeOrderedTurnTaskRow(
     row: Readonly<Record<string, unknown>>,
     activity: ClaudeProviderTaskActivity | null,
-    provenance: Readonly<{ notification: boolean; independentPrompt: boolean }>,
+    provenance: Readonly<{ notification: Readonly<{ taskId: string | null }> | null; independentPrompt: boolean }>,
   ): boolean {
     const turnId = state.activeTurnId;
     if (!turnId || !state.providerAccepted || state.turnCompleted) return true;
     const taskTurn = readActiveTurnTasks();
     const rowId = readClaudeProviderIdentityValue(row.uuid);
     if (provenance.notification) {
-      if (row.type === 'user' && rowId && activity?.type === 'terminal'
-        && taskTurn?.awaitingNotification.delete(activity.taskId) && taskTurn.reactionRows) {
+      const { taskId } = provenance.notification;
+      if (row.type !== 'user' || !rowId || !taskTurn || !taskId) return false;
+      const own = taskTurn.awaitingNotification.has(taskId) || taskCauses.isOf(taskId, turnId);
+      if (activity?.type === 'terminal') taskTurn.awaitingNotification.delete(taskId);
+      if (own && taskTurn.reactionRows) {
         taskTurn.reactionRows.clear();
         taskTurn.reactionRows.add(rowId);
       }
@@ -2819,10 +2902,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const parentId = readClaudeProviderIdentityValue(row.parentUuid) ?? readClaudeProviderIdentityValue(row.parent_uuid);
       if (!rowId || !parentId || provenance.independentPrompt || !taskTurn.reactionRows.has(parentId)) return false;
       taskTurn.reactionRows.add(rowId);
+      // The last reply before the wait can still be on its way; that one is no new work.
+      if (row.type === 'assistant' && pendingStopReply?.turnId !== turnId) resumeWaitingTurn();
     }
     if (activity?.type === 'started' && !activity.parentTaskId
       && (activity.admission === 'launch' || activity.admission === 'resume')) {
-      turnTasks = taskTurn ?? { turnId, awaitingNotification: new Set(), reactionRows: null };
+      turnTasks = taskTurn ?? { turnId, awaitingNotification: new Set(), reactionRows: null, waitingSince: null };
       turnTasks.awaitingNotification.add(activity.taskId);
     }
     return true;
@@ -2841,6 +2926,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const taskTurn = readActiveTurnTasks();
     if (taskTurn?.awaitingNotification.size) {
       taskTurn.reactionRows ??= new Set();
+      taskTurn.waitingSince = evidence;
       stopStaleTurnWake();
       return;
     }
@@ -3256,7 +3342,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // Native generation is positive turn-start evidence even when lifecycle hooks were lost.
         // Reuse the terminal-origin lifecycle owner before deriving steer readiness and acceptance.
         if (screen.generating && !isCanonicalTurnActive()) {
-          recordTerminalOriginTurnStarted();
+          recordTerminalOriginTurnStarted(undefined, pendingTaskNotificationReaction !== null);
         }
         const turnRunning = isCanonicalTurnActive();
         const steerVeto = captureStyleUnavailablePlaceholder
@@ -4111,7 +4197,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     async cancelProviderTurn(expectedTurnId?: string) {
       if (expectedTurnId !== undefined && state.activeTurnId !== expectedTurnId) return false;
       nativeResumeTurnBarrier?.observeTerminal();
-      pendingTaskNotificationReaction = null;
+      clearTaskNotificationReaction();
       stopReadinessWake();
       staleTurnDemandActive = false;
       stopStaleTurnWake();
@@ -4394,6 +4480,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           sessionStartObservedForReadiness = false;
           nativeResumeTurnBarrier?.dispose();
           pendingTaskNotificationReaction = null;
+          taskCauses.dispose();
           state.providerSessionId = null;
           state.activeTurnId = null;
           state.activePromptText = null;
