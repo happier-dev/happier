@@ -117,18 +117,24 @@ function serializeTomlConfigEntries(config: Readonly<Record<string, JsonValue>>)
     return Object.entries(config).map(([key, value]) => `${key}=${serializeTomlValue(value)}`);
 }
 
-/** Disables every MCP server the user's Codex config declares; the host supplies the Session's own. */
+/**
+ * Disables every MCP server the user's Codex config declares; the host supplies the Session's own.
+ *
+ * Codex in a container has its own config without these servers. It refuses to start over an entry with
+ * neither a command nor a URL, so each entry also names its transport. Nothing disabled is ever started.
+ */
 export function buildCodexUserMcpServerDisableConfig(env: Readonly<Record<string, string | undefined>>): Record<string, JsonValue> {
     const config: Record<string, JsonValue> = {};
-    for (const key of readCodexMcpServerKeysFromConfigToml(env)) {
+    for (const { key, transport } of readCodexMcpServerKeysFromConfigToml(env)) {
+        if (transport) config[`mcp_servers.${key}.${transport}`] = transport === 'url' ? 'http://localhost' : 'disabled';
         config[`mcp_servers.${key}.enabled`] = false;
     }
     return config;
 }
 
-/** Disables every MCP server the user's Codex config declares; the host supplies the Session's own. */
+/** {@link buildCodexUserMcpServerDisableConfig} as command-line overrides. */
 export function buildCodexUserMcpServerDisableOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
-    return readCodexMcpServerKeysFromConfigToml(env).map((key) => `mcp_servers.${key}.enabled=false`);
+    return serializeTomlConfigEntries(buildCodexUserMcpServerDisableConfig(env));
 }
 
 export function assignInjectedServerKeys(serverNames: readonly string[]): Map<string, string> {

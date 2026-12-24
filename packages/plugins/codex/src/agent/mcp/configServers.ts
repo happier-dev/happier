@@ -43,10 +43,18 @@ function readCodexMcpConfig(env: Readonly<Record<string, string | undefined>>, p
     }
 }
 
-export function readCodexMcpServerKeysFromConfigToml(env: Readonly<Record<string, string | undefined>>): string[] {
-    return Object.keys(readCodexMcpConfig(env).entries).sort().map((name) => (
-        /^[A-Za-z0-9_-]+$/u.test(name) ? name : JSON.stringify(name)
-    ));
+/** The servers the user's Codex config declares, as quoted TOML keys with the transport each one uses. */
+export function readCodexMcpServerKeysFromConfigToml(env: Readonly<Record<string, string | undefined>>): ReadonlyArray<Readonly<{
+    key: string;
+    transport: 'url' | 'command' | null;
+}>> {
+    return Object.entries(readCodexMcpConfig(env).entries).sort(([left], [right]) => (left < right ? -1 : 1)).map(([name, value]) => {
+        const entry = readRecord(value);
+        return {
+            key: /^[A-Za-z0-9_-]+$/u.test(name) ? name : JSON.stringify(name),
+            transport: entry && 'url' in entry ? 'url' : entry && 'command' in entry ? 'command' : null,
+        };
+    });
 }
 
 export async function readCodexMcpConfigServers(

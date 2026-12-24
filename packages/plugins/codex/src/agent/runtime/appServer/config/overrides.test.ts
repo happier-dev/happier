@@ -1,13 +1,39 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
-import { buildCodexAppServerConfigOverrides } from './overrides';
+import { buildCodexAppServerConfigOverrides, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
 
 function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
     const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
     return [...processOverrides, ...mcpOverrides];
 }
+
+it('switches the user MCP servers off in a form that a Codex without them accepts', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'codex-user-mcp-'));
+    try {
+        await writeFile(join(codexHome, 'config.toml'), [
+            '[mcp_servers.local]', 'command = "/fixture/private-server"', 'env = { TOKEN = "secret" }',
+            '[mcp_servers."remote server"]', 'url = "https://private.example.test/mcp"',
+        ].join('\n'));
+        // A Session in a container runs a Codex whose own config lacks these servers, and Codex refuses
+        // to start over an entry that has neither a command nor a URL.
+        const expected = {
+            'mcp_servers.local.command': 'disabled',
+            'mcp_servers.local.enabled': false,
+            'mcp_servers."remote server".url': 'http://localhost',
+            'mcp_servers."remote server".enabled': false,
+        };
+        expect(buildCodexUserMcpServerDisableConfig({ CODEX_HOME: codexHome })).toEqual(expected);
+        expect(buildCodexUserMcpServerDisableOverrides({ CODEX_HOME: codexHome }))
+            .toEqual(Object.entries(expected).map(([key, value]) => `${key}=${JSON.stringify(value)}`));
+    } finally {
+        await rm(codexHome, { recursive: true, force: true });
+    }
+});
 
 describe('buildCodexAppServerConfigOverrides', () => {
     it('uses the shared auto-approval catalog for the Code Mode bridge tools', () => {
