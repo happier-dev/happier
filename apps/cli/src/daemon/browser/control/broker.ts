@@ -102,7 +102,9 @@ export function createBrowserDaemonControlBroker(): BrowserDaemonControlBroker {
           commandId: command.commandId,
           code: 'adapter_unavailable',
           completion: 'known',
-          message: 'No Browser daemon adapter can open this target. Open workspace-owned targets with browser.workspace.open; a mounted Browser pane is not required.',
+          message: command.engineOverride === 'userBrowser'
+            ? 'The person\'s own browser is not connected. Ask them to open the Happier extension in it and press Connect.'
+            : 'No Browser daemon adapter can open this target. Open workspace-owned targets with browser.workspace.open; a mounted Browser pane is not required.',
         });
       }
       // One view has one page, so the browser it leaves gives up its identity first.
