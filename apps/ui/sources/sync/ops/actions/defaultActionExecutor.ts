@@ -541,6 +541,7 @@ import { createSessionManagerAction } from '@/sync/api/session/sessionManagerAct
 import { createSessionBoardActionAdapter, prepareSessionBoardItemForUi } from '@/sync/api/session/sessionBoardActions';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readNewWorkFeatureAdmission } from './newWorkFeatureAdmission';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { sync } from '@/sync/sync';
 import { executeListReorderAction } from './listReorderAction';
@@ -1184,13 +1185,14 @@ function deferActionPort<T>(create: () => T): () => T {
       if (disposition?.kind === 'refused') return disposition.result;
       let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
       // The first use of another person's Machine is asked about in the app. A start the Home made scoped says what that
-      // person can see; a Full use also offers Restrict, which narrows the person's own share first.
+      // person can see; a Full use also offers Restrict where the Home has that choice, which narrows the person's own share first.
       const restrictableSources = startsScoped ? [] : disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full'
         ? disposition.accessClass.restrictableSources : null;
       if (disposition?.kind === 'requester' && restrictableSources && context.surface === 'ui') {
         const answer = await askBeforeFirstMachineUse(accountContext, { serverId, machineId: executionTarget.machineId,
           owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
-          canRestrict: restrictableSources.length > 0, startsScoped });
+          canRestrict: restrictableSources.length > 0 && await isRuntimeFeatureEnabled({ featureId: 'machines.restrictedChoice',
+            scope: { scopeKind: 'spawn', serverId }, ...(signal ? { signal } : {}) }), startsScoped });
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
         if (answer === 'restrict') for (const principal of restrictableSources) {

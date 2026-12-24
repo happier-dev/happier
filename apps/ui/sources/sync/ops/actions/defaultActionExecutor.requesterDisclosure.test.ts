@@ -36,10 +36,10 @@ import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/manage
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 
-async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.addHome>[0]): Promise<string> {
+async function addHomeWithMachineAccessClass(options: Parameters<typeof harness.addHome>[0], restrictedChoice = false): Promise<string> {
     const serverId = await harness.addHome(options);
     const features = createRootLayoutFeaturesResponse({
-        features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+        features: { machines: { enabled: true, accessClassRead: { enabled: true }, restrictedChoice: { enabled: restrictedChoice } } },
         capabilities: { serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
             guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
     });
@@ -767,10 +767,10 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(machineDispatch).not.toHaveBeenCalled();
     });
 
-    it.each(['restricted', 'restricted-direct', 'full', 'dismissed', 'told'] as const)('discloses Full before the first use of a shared Machine and offers Restricted (%s)', async choice => {
+    it.each(['restricted', 'restricted-direct', 'full', 'full, no Restricted choice', 'dismissed', 'told'] as const)('discloses Full before the first use of a shared Machine and offers Restricted where the Home has it (%s)', async choice => {
         const homeId = 'srv_teammate_full_use';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://teammate-full-use.test',
-            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true }, choice !== 'full, no Restricted choice');
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] } },
@@ -821,7 +821,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         } });
         const { t } = await import('@/text');
         choiceAnswer.text = restrict ? t('machines.sharing.accessClass.firstUseRestrict')
-            : choice === 'full' ? t('machines.sharing.accessClass.firstUseContinue') : null;
+            : choice.startsWith('full') ? t('machines.sharing.accessClass.firstUseContinue') : null;
         const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
@@ -829,6 +829,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         }), { surface: 'ui', serverId, actionRequestId: `teammate-full-${choice}` });
         // Told once already on any device: no second disclosure. Otherwise it leads the first use.
         expect(choiceAnswer.titles).toHaveLength(choice === 'told' ? 0 : 1);
+        for (const { buttons } of choiceAnswer.asked) expect(buttons.includes(t('machines.sharing.accessClass.firstUseRestrict')))
+            .toBe(choice !== 'full, no Restricted choice');
         expect(restrictWrites).toEqual(restrict ? [{ principal, restrictSelf: true }] : []);
         // A Restricted birth carries only scoped Session material; that sealing is covered at the Account transport.
         if (!restrict) expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
@@ -904,7 +906,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://encrypted-restricted-${scenario}.test`,
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
         const features = createRootLayoutFeaturesResponse({
-            features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+            features: { machines: { enabled: true, accessClassRead: { enabled: true }, restrictedChoice: { enabled: scenario === 'answers-restrict' } } },
             capabilities: { serverIdentity: { serverIdentityId: homeId }, guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
         });
         Reflect.set(features.features, 'workflows', { enabled: true });
@@ -959,6 +961,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
         expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
             ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' }), scopedTitle] : [scopedTitle]);
+        // An encrypted guest's Full start is scoped already, so there is nothing to restrict.
+        expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
+            .toBe(scenario === 'answers-restrict');
         expect(sent, JSON.stringify(result)).toEqual(scenario === 'rules-unreadable' ? [] : [[]]);
         expect(result).toMatchObject(scenario === 'rules-unreadable'
             ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
