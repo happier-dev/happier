@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { loadRemoteHostCatalogProjectionV1 } from '@happier-dev/protocol/remoteHosts/remoteHostCatalogV1';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRowReadResponseV1Schema, RemoteHostCatalogRowMutationV1Schema,
-  RemoteHostCatalogRowMutationResponseV1Schema, RemoteHostRecordV1Schema, readRetainedRemoteHostCatalogV1,
+  RemoteHostCatalogRowMutationResponseV1Schema, RemoteHostRecordV1Schema, readRemoteHostSavedCredentialRefV1, readRetainedRemoteHostCatalogV1,
   sealRemoteHostCatalogContentV1, loadRemoteHostCatalogV1, type RemoteHostCatalogRowMutationV1, type RemoteHostCatalogSnapshotV1,
   type LegacyRemoteHostRecordV1, type RemoteHostRecordV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import type { RemoteHostActionInputByIdV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
@@ -256,7 +256,7 @@ function createCapturedStore(input: Readonly<{
     const catalog = await readCatalogForOperation();
     const ssh = catalog.status === 'ready' ? catalog.hosts.find(host => host.id === hostId)?.ssh : undefined;
     if (!ssh || ssh.authMode === 'agent') throw unavailable();
-    const ref = ssh.authMode === 'password' ? ssh.passwordSecretRef : ssh.identityPrivateKeySecretRef;
+    const ref = readRemoteHostSavedCredentialRefV1(ssh);
     if (!ref) throw unavailable();
     const connection = { target: ssh.target, ...(ssh.port == null ? {} : { port: ssh.port }) };
     const knownHostsPath = await establishSshHostTrust(connection);

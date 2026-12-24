@@ -18959,6 +18959,7 @@ const settingsProfilesRemoteHostsPageTranslations = { es: translated({
             useSection: "Usar este host",
             useSectionDescription: "Lo que este dispositivo puede hacer con él.",
             useFoldersHere: "Usar carpetas aquí sin instalar Happier",
+            foldersNeedSavedCredential: "Para usar carpetas aquí, guarda una contraseña o una clave privada con este host.",
             maintenanceSection: "Happier en este host",
             maintenanceSectionDescription: "Instala, actualiza y ejecuta allí la línea de comandos, el servicio en segundo plano y el Home de Happier.",
             discard: "Descartar",

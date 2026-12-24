@@ -18965,6 +18965,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hant': translated({
             useSection: "使用此主機",
             useSectionDescription: "此裝置可以用它做什麼。",
             useFoldersHere: "無需安裝 Happier，直接使用這裡的資料夾",
+            foldersNeedSavedCredential: "若要使用這裡的資料夾，請為此主機儲存密碼或私鑰。",
             maintenanceSection: "此主機上的 Happier",
             maintenanceSectionDescription: "在那裡安裝、更新並執行 Happier 的命令列、背景服務和 Home。",
             discard: "捨棄",

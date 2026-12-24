@@ -19108,6 +19108,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ru: translated({
             useSection: "Использовать этот хост",
             useSectionDescription: "Что это устройство может с ним сделать.",
             useFoldersHere: "Использовать папки здесь без установки Happier",
+            foldersNeedSavedCredential: "Чтобы использовать папки здесь, сохраните пароль или приватный ключ для этого хоста.",
             maintenanceSection: "Happier на этом хосте",
             maintenanceSectionDescription: "Установка, обновление и запуск командной строки, фоновой службы и Home Happier на нём.",
             discard: "Отменить",

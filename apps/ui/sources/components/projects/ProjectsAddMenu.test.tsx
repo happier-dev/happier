@@ -352,6 +352,24 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     expect(retryAccount).toHaveBeenCalledTimes(1);
   });
 
+  it('says a Remote host without a saved password or key needs one, instead of opening it and failing', async () => {
+    attachableStateMock.current = {
+      kind: 'groups', controllerName: 'pc', accounts: [], attach: vi.fn(),
+      remoteHosts: [{ bindingId: 'ssh-1', workspaceId: 'host-gpu', title: 'gpu-box', target: 'leeroy@gpu-box.lan',
+        needsSavedCredential: true, controller: { machineId: 'm1', installationId: 'i1', name: 'pc' } }],
+    };
+    const screen = await renderScreen(
+      <ProjectsAddMenu testID="add" machines={[{ id: 'm1', metadata: null } as never]} onAdd={async () => {}}
+        remote={{ serverId: 'srv-1', onAdd: async () => {} }} />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const remoteItem = () => screen.findAllByType(DropdownMenu)[0]!.props.items.find((entry: { id: string }) => entry.id === 'remoteFolder');
+    await act(async () => { remoteItem().submenu.onOpen(); });
+    expect(remoteItem().submenu.items.find((entry: { id: string }) => entry.id === 'remote:host:ssh-1')).toMatchObject({
+      disabled: true, subtitle: t('settingsRemoteHostsPage.foldersNeedSavedCredential') });
+  });
+
   it('includes repository-less Sources in the Add menu with Stored in Happier subtitle and routes selection through onOpen', async () => {
     const onOpen = vi.fn();
     const storedSource = {

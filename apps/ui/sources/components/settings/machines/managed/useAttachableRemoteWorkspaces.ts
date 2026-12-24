@@ -4,6 +4,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { isMachineProvisionerCredentialPurposeRequiredV1,
     isMachineProvisionerWorkspaceAttachmentV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readRemoteHostSavedCredentialRefV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { createManagedCredentialSelectionV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -34,7 +35,7 @@ type Account = Readonly<{
     controller: ManagedControllerV1 & Readonly<{ name: string }>;
     workspaces: AttachableRemoteWorkspaceAccount['workspaces'];
 }>;
-type AccountChoice = Omit<Account, 'workspaces'>;
+type AccountChoice = Omit<Account, 'workspaces'> & Readonly<{ needsSavedCredential?: boolean }>;
 type Candidate = Readonly<{ account: AccountChoice; request: AttachableRemoteWorkspaceRequest }>;
 type Settlement = Readonly<{
     request: AttachableRemoteWorkspaceRequest;
@@ -97,6 +98,8 @@ export type AttachableRemoteHostEntry = Readonly<{
     workspaceId: string;
     title: string;
     target: string | null;
+    /** Its password or key isn't saved with the host, so no other Machine can sign in there yet. */
+    needsSavedCredential?: boolean;
     controller: ManagedControllerV1 & Readonly<{ name: string }>;
 }>;
 export type AttachableRemoteWorkspaces = Readonly<{ kind: 'loading' }>
@@ -152,15 +155,16 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             const controller = { ...selectedController, name: controllerName };
             if (bindsSavedRemoteHost(descriptor)) {
                 const hosts = remoteHostId
-                    ? [{ id: remoteHostId, name: resolvePluginLocalizedStringV2Text(descriptor.title), target: null }]
-                    : (savedHosts ?? []).map((host) => ({ id: host.id, name: host.name, target: host.ssh?.target ?? null }));
-                return hosts.flatMap(({ id, name, target }) => {
+                    ? [{ id: remoteHostId, name: resolvePluginLocalizedStringV2Text(descriptor.title), target: null, needsSavedCredential: false }]
+                    : (savedHosts ?? []).map((host) => ({ id: host.id, name: host.name, target: host.ssh?.target ?? null,
+                        needsSavedCredential: readRemoteHostSavedCredentialRefV1(host.ssh) === null }));
+                return hosts.flatMap(({ id, name, target, needsSavedCredential }) => {
                     const selectors = { remoteHostId: id };
                     if (!isMachineProvisionerWorkspaceAttachmentV1(descriptor, selectors, 'options')
                         || credentialPurposes?.some(({ purpose }) =>
                             isMachineProvisionerCredentialPurposeRequiredV1(descriptor, purpose.purpose, selectors))) return [];
                     return [{
-                        account: { bindingId: JSON.stringify([selectedController, occurrenceId, id]), title: name, target, controller, workspaceId: id },
+                        account: { bindingId: JSON.stringify([selectedController, occurrenceId, id]), title: name, target, needsSavedCredential, controller, workspaceId: id },
                         request: { ...request, selectors },
                     }];
                 });
@@ -391,6 +395,7 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             workspaceId: account.workspaceId!,
             title: account.title,
             target: account.target ?? null,
+            needsSavedCredential: account.needsSavedCredential === true,
             controller: account.controller,
         }));
         return {

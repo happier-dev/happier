@@ -17,6 +17,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { readRemoteHostSavedCredentialRefV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import type { RemoteHost } from '@/sync/domains/remoteHosts/remoteHostModel';
 
@@ -125,15 +126,16 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
 
     // Folders here without installing Happier (F6): the host's own Set up as machine is the unsupported-platform way on.
     const [foldersPending, setFoldersPending] = React.useState(false);
+    const foldersNeedCredential = host != null && readRemoteHostSavedCredentialRefV1(host.ssh) === null;
     const actions = React.useMemo((): ItemAction[] => {
         if (!host) return [];
         const built = collection.buildHostActions(host);
         if (built.length === 0) return built;
         const folders: ItemAction = { id: 'useFoldersHere', title: t('settingsRemoteHostsPage.useFoldersHere'), icon: 'folder',
-            disabled: foldersPending, onPress: () => setFoldersPending(true) };
+            disabled: foldersPending || foldersNeedCredential, onPress: () => setFoldersPending(true) };
         const setup = built.findIndex((action) => action.id === 'setupAsMachine');
         return [...built.slice(0, setup + 1), folders, ...built.slice(setup + 1)];
-    }, [collection, foldersPending, host]);
+    }, [collection, foldersNeedCredential, foldersPending, host]);
     const setupAsMachine = actions.find((action) => action.id === 'setupAsMachine');
     const settleFolders = React.useCallback(() => setFoldersPending(false), []);
     const useActions = actions.filter((action) => USE_ACTION_IDS.has(action.id));
@@ -164,7 +166,7 @@ const RemoteHostEditorPage = React.memo(function RemoteHostEditorPage(props: Rea
             {useActions.length > 0 ? (
                 <ItemGroup
                     title={t('settingsRemoteHostsPage.useSection')}
-                    description={t('settingsRemoteHostsPage.useSectionDescription')}
+                    description={t(foldersNeedCredential ? 'settingsRemoteHostsPage.foldersNeedSavedCredential' : 'settingsRemoteHostsPage.useSectionDescription')}
                 >
                     <HostActionButtons actions={useActions} />
                 </ItemGroup>

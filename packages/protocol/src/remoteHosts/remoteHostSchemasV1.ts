@@ -21,6 +21,10 @@ export const RemoteHostSshProfileV1Schema = lazyDefinition(() => z.strictObject(
 }));
 export const RemoteHostRecordV1Schema = lazyDefinition(() => z.strictObject({ ...remoteHostFields(), ssh: RemoteHostSshProfileV1Schema }));
 export type RemoteHostRecordV1 = z.infer<typeof RemoteHostRecordV1Schema>;
+/** The saved sign-in another Machine can use for this host. An SSH agent or a local key file stays on its own device. */
+export function readRemoteHostSavedCredentialRefV1(ssh: RemoteHostRecordV1['ssh']): string | null {
+    return (ssh.authMode === 'password' ? ssh.passwordSecretRef : ssh.authMode === 'keyfile' ? ssh.identityPrivateKeySecretRef : null) ?? null;
+}
 export const StoredRemoteHostRecordV1Schema = createStoredReadSchema(RemoteHostRecordV1Schema);
 /** Only the bounded development cutover opens these retired material fields. */
 export const LegacyRemoteHostRecordV1Schema = lazyDefinition(() => z.strictObject({ ...remoteHostFields(), ssh: z.strictObject({ ...sshFields(),

@@ -23,6 +23,7 @@ export const english = {
         useSection: "Use this host",
         useSectionDescription: "What this device can do with it.",
         useFoldersHere: "Use folders here without installing Happier",
+        foldersNeedSavedCredential: "To use folders here, save a password or private key with this host.",
         maintenanceSection: "Happier on this host",
         maintenanceSectionDescription: "Install, update and run Happier's command line, background service and Home there.",
         discard: "Discard",

@@ -221,7 +221,9 @@ export function useRemoteWorkspaceAddItem(
           grouped.push(
             row(`host:${host.bindingId}`, {
               title: host.title,
-              ...(host.target ? { subtitle: host.target } : {}),
+              ...(host.needsSavedCredential
+                ? { disabled: true, subtitle: t('settingsRemoteHostsPage.foldersNeedSavedCredential') }
+                : host.target ? { subtitle: host.target } : {}),
               icon: <Icon name="hard-drives" size={16} />,
               category: hostsCategory,
               keepMenuOpen: true,

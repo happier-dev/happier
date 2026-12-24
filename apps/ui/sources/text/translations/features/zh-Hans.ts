@@ -18945,6 +18945,7 @@ const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hans': translated({
             useSection: "使用此主机",
             useSectionDescription: "此设备可以用它做什么。",
             useFoldersHere: "无需安装 Happier，直接使用这里的文件夹",
+            foldersNeedSavedCredential: "要使用这里的文件夹，请为此主机保存密码或私钥。",
             maintenanceSection: "此主机上的 Happier",
             maintenanceSectionDescription: "在那里安装、更新并运行 Happier 的命令行、后台服务和 Home。",
             discard: "丢弃",

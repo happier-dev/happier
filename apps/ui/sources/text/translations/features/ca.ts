@@ -19060,6 +19060,7 @@ const settingsProfilesRemoteHostsPageTranslations = { ca: translated({
             useSection: "Fes servir aquest amfitrió",
             useSectionDescription: "Què pot fer aquest dispositiu amb ell.",
             useFoldersHere: "Fes servir carpetes aquí sense instal·lar Happier",
+            foldersNeedSavedCredential: "Per fer servir carpetes aquí, desa una contrasenya o una clau privada amb aquest amfitrió.",
             maintenanceSection: "Happier en aquest amfitrió",
             maintenanceSectionDescription: "Instal·la, actualitza i executa la línia d'ordres, el servei en segon pla i el Home de Happier allà.",
             discard: "Descarta",
