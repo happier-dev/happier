@@ -13,7 +13,7 @@ import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachi
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
-import { isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1 } from "@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1";
+import { isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1 } from "@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1";
 import type { RetentionCapabilitiesV1 } from "@happier-dev/protocol/machines/managed/providerFactsV1";
 import { isMachineProvisionerWorkspaceAttachmentV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readInputPath } from '@happier-dev/protocol/inputs';
@@ -43,8 +43,6 @@ import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContex
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
-
-const DEFAULT_HOSTED_QUIET_STOP_MS = 5 * 60_000;
 
 /** Admission evidence comes from the write owner, never an absent-row read. */
 export class ExternalActionAdmissionUnexpectedError extends Error {
@@ -317,17 +315,9 @@ Promise<ManagedAcquireAdmissionResult> {
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
                 const configuredRetention = sharedKeptRetention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
-                const quietStop = params.hostedPreset && configuredRetention?.kind !== 'deadline'
-                    ? selected.preset.stopWhenQuiet : undefined;
                 // The hosted sweep consumes the retention admitted on the Machine.
-                const retention = quietStop === undefined
-                    ? (configuredRetention ?? (params.hostedPreset
-                        ? { kind: 'unused' as const, afterMs: DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
-                        : undefined))
-                    : quietStop
-                        ? { kind: 'unused' as const, afterMs: configuredRetention?.kind === 'unused'
-                            ? configuredRetention.afterMs : DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
-                        : { kind: 'until-delete' as const };
+                const retention = params.hostedPreset
+                    ? resolveHomeMadeMachineRetentionV1(configuredRetention, selected.preset.stopWhenQuiet) : configuredRetention;
                 const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)
                     ?? (params.hostedPreset && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);

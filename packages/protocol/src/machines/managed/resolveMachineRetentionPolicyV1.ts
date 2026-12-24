@@ -171,6 +171,16 @@ export function getMachineRetentionCategoryDefaultV1(category: MachineRetentionC
   };
 }
 
+const HOME_MADE_QUIET_STOP_MS_V1 = 5 * 60_000;
+
+/** How long a computer lives that its Home makes by itself: the Preset's own rule, else it stops soon after its work. */
+export function resolveHomeMadeMachineRetentionV1(retention: RetentionV1 | undefined, stopWhenQuiet: boolean | null | undefined): RetentionV1 {
+  if (stopWhenQuiet == null || retention?.kind === 'deadline') return retention ?? { kind: 'unused', afterMs: HOME_MADE_QUIET_STOP_MS_V1, effect: 'stop' };
+  return stopWhenQuiet
+    ? { kind: 'unused', afterMs: retention?.kind === 'unused' ? retention.afterMs : HOME_MADE_QUIET_STOP_MS_V1, effect: 'stop' }
+    : { kind: 'until-delete' };
+}
+
 /** Sole policy resolver. Callers snapshot its output; preferences never rewrite an allocation. */
 export function resolveMachineRetentionPolicyV1(input: Readonly<{
   billing: Pick<BillingCapabilitiesV1, 'location' | 'stoppedBilling'>;

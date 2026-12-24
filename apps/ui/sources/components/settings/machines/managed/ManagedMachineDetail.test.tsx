@@ -2407,18 +2407,20 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.policy).toMatchObject({ intentRevision: 3 });
         expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.defaultPolicy).toBeDefined();
     });
-    it.each(['modal', 'aws', 'gcp', 'descriptor-fallback', 'unavailable', 'different-launch', 'refresh-unavailable', 'refresh-equal'] as const)(
+    it.each(['modal', 'aws', 'gcp', 'descriptor-fallback', 'unavailable', 'different-launch', 'refresh-unavailable', 'refresh-equal', 'home-made', 'home-made-changed'] as const)(
         'qualifies live BYOC retention from the current exact native variant, not the creation receipt (%s)', async variant => {
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-live-variant-${variant}.test`, scope: 'tab' });
         const homeId = `srv_managed_live_variant_${variant}`;
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
         const controller = { machineId: 'variant-controller', installationId: 'variant-installation' };
+        const homeMade = variant === 'home-made' || variant === 'home-made-changed';
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
-            id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now() })]);
+            id: controller.machineId, installationId: controller.installationId, updatedAt: Date.now() }),
+            ...(homeMade ? [createMachineFixture({ id: 'variant-guest', managedMachineRef: { homeId, managedId: 'variant-resource' }, metadata: { ...createMachineFixture().metadata!, host: 'hosted-sandbox' } })] : [])]);
         const finite = variant === 'modal' || variant === 'unavailable' || variant === 'different-launch' || variant === 'refresh-unavailable';
-        const cloud = variant === 'aws' || variant === 'gcp' ? variant : 'modal';
+        const cloud = variant === 'aws' || variant === 'gcp' ? variant : homeMade ? 'aws' : 'modal';
         const provider = { pluginId: 'happier.machine.cua', localId: 'byoc' };
         const choices = PluginJsonValueV2Schema.parse({
             cloud, region: 'native-region', nativeImageId: 'native-image', nativeSizeId: 'native-size',
@@ -2431,6 +2433,9 @@ describe('managed Machine detail', () => {
             resource: { contributionRef: provider, schemaVersion: 1, value: {} },
             retention: finite ? { kind: 'unused', afterMs: 3_600_000, effect: 'delete' } : { kind: 'until-delete' },
             wakeOnAcceptedMessage: !finite,
+            // The Home made it for a Run and gave it the Home's own short stop.
+            ...(homeMade ? { homeStop: true as const, enrolledMachineId: 'variant-guest' } : {}),
+            ...(variant === 'home-made' ? { retention: { kind: 'unused' as const, afterMs: 300_000, effect: 'stop' as const } } : {}),
             observation: { observedAt: 1_790_001_000_000, availability: 'present', nativeExpiry: 1_790_008_200_000 },
             // Deliberately opposite to today's native variant: historical review is not live capability authority.
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
@@ -2467,6 +2472,7 @@ describe('managed Machine detail', () => {
                 machineRetentionDefaultsV1: { v: 1, 'stopped-billed': { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } },
             } }, version: 1 });
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (homeMade && url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             if (url.pathname.startsWith('/v1/actions/')) {
                 const actionId = url.pathname.slice('/v1/actions/'.length);
                 const request = readNativeControllerRequest(init);
@@ -2487,8 +2493,10 @@ describe('managed Machine detail', () => {
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
-        const screen = await renderScreen(<ModalProvider><ManagedMachineDetail managedId={machine.id} serverId={target.id}
-            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} /></ModalProvider>);
+        const executeAction = createFrontDoorActionExecute(createDefaultActionExecutor());
+        const screen = await renderScreen(<ModalProvider>{homeMade
+            ? <ManagedEnrolledMachineSections enrolledMachineId="variant-guest" serverId={target.id} executeAction={executeAction} />
+            : <ManagedMachineDetail managedId={machine.id} serverId={target.id} executeAction={executeAction} />}</ModalProvider>);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(optionInputs).toHaveLength(1);
@@ -2561,10 +2569,11 @@ describe('managed Machine detail', () => {
             // The observation reports no power: neither Start nor Stop is offered until Check now observes it.
             expect(screen.findByTestId('managed-machine.start')).toBeNull();
             expect(screen.findByTestId('managed-machine.stop')).toBeNull();
-            expect(keep.defaultPolicy).toMatchObject({ retention: finite ? { kind: 'unused', effect: 'delete' }
-                : { kind: 'until-delete' }, wakeOnAcceptedMessage: !finite });
+            expect(keep.defaultPolicy).toMatchObject({ retention: homeMade ? { kind: 'unused', afterMs: 300_000, effect: 'stop' }
+                : finite ? { kind: 'unused', effect: 'delete' } : { kind: 'until-delete' }, wakeOnAcceptedMessage: !finite });
             // A machine that kept its parent's rule is not "changed for" it: the parent is compared as a policy, not its resolution record.
-            expect(screen.tree.findByType(ManagedMachinePolicySection).props.description).toBe(t('managedRetention.policyDescription'));
+            expect(screen.tree.findByType(ManagedMachinePolicySection).props.description).toBe(variant === 'home-made-changed'
+                ? t('managedRetention.changedFor', { name: 'Retained BYOC' }) : t('managedRetention.policyDescription'));
             if (screen.tree.findByType(ManagedMachinePolicySection).props.compactSummary)
                 await act(async () => screen.tree.findByType(ManagedMachinePolicySection).props.compactSummary.onPress());
             if (finite) {

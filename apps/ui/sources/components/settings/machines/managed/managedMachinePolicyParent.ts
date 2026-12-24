@@ -1,8 +1,8 @@
-import { projectRetainedManagedCredentialSelectionsV1, type ManagedMachineFullV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, projectRetainedManagedCredentialSelectionsV1, type ManagedMachineFullV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { BillingCapabilitiesV1, RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { resolveHomeMadeMachineRetentionV1, resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -145,10 +145,13 @@ export async function readManagedMachinePolicyParent(input: ManagedMachineNative
         if (!current()) return { kind: 'failed', code: 'action_account_scope_changed' };
         const currentPreset = preset?.kind === 'succeeded' && preset.value.kind === 'found' ? preset.value.preset : null;
         const descriptor = provisioner.descriptor;
+        // The Home gave a computer it made for a Run its own default, not this person's.
+        const homeDefault = isManagedHomeOwnedControlV1(machine, 'machines.managed.delete', {})
+            ? resolveHomeMadeMachineRetentionV1(currentPreset?.retention, currentPreset?.stopWhenQuiet) : undefined;
         const policy = resolveMachineRetentionPolicyV1({ billing, nativeCapabilities: capabilities,
             categoryPreferences: settings.machineRetentionDefaultsV1,
-            ...(currentPreset ? { presetOverride: { retention: currentPreset.retention,
-                wakeOnAcceptedMessage: currentPreset.wakeOnAcceptedMessage } } : {}) });
+            ...(currentPreset || homeDefault ? { presetOverride: { retention: homeDefault ?? currentPreset?.retention,
+                wakeOnAcceptedMessage: currentPreset?.wakeOnAcceptedMessage } } : {}) });
         // The parent is the policy itself; its resolution record (category, sources) would never equal a machine's rule.
         return { kind: 'ready', parent: { policy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
             billing, capabilities,

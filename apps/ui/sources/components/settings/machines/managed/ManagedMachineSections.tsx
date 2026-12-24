@@ -177,7 +177,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // sentences that would name it say "the computer that manages it", never "Loading…" or "Unknown".
     const controllerName = controllerNameOrPending(controller, controllerMachines);
     // The page's name for this resource: its enrolled Machine's, else what Create was given.
-    const machineName = readDisplayedMachineName(enrolledMachine, controllerMachines ?? []) ?? machine.launch.name;
+    const machineName = React.useMemo(() => {
+        const named = enrolledMachine && { ...enrolledMachine, managedName: machine.launch.name };
+        return readDisplayedMachineName(named, controllerMachines?.map(row => named && row.id === named.id ? named : row)) ?? machine.launch.name;
+    }, [enrolledMachine, controllerMachines, machine.launch.name]);
     const credentialTargets = React.useMemo(() => managedCredentialReceiptTargets(machine.launch), [machine.launch]);
     const credentialPresentation = useQualifiedConnectedAccountTargetPresentations({
         binding: props.binding ?? null, targets: credentialTargets,
