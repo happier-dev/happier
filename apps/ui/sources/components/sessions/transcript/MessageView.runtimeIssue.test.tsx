@@ -159,8 +159,12 @@ describe('MessageView runtime failure rows', () => {
             expect(submitted).toEqual([input.text]);
             expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
             expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
-            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...source.useSessionTurns()[0]!, turnId: 'newer', updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
+            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...source.useSessionTurns()[0]!, turnId: 'newer', startedAt: 1_500, updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
             expect(historical.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            // Once a later turn ran, such as the work going on by itself at a limit's reset, sending the old input again would do it twice.
+            const wentOn = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { turnId: 'went-on', status: 'completed' as const, startedAt: 1_500, updatedAt: 2_000 }] });
+            expect(wentOn.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            expect(wentOn.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
             expect(historical.findByTestId('transcript-turn-failure-change-model')).toBeNull();
             expect(historical.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
         } finally { await act(() => unregister()); }
