@@ -1269,8 +1269,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         ? approvalProfileOverride.value : configuredSetup?.draft.defaultApprovalProfileId;
     const canChooseApprovalProfile = sourceStatus === 'configured' && !setupAvailabilityFailure
         && configuredSetup !== null && !configuredSetup.draft.source.observationOnly;
+    // A check that only observes starts no Run, so there is nothing to choose.
     const strangersCanWrite = currentSetupEvent?.event.automation.source.strangersCanWrite === true
-        && configuredSetup?.draft.source.strangersCanWrite !== false;
+        && configuredSetup?.draft.source.strangersCanWrite !== false && !configuredSetup?.draft.source.observationOnly;
     // Anything else runs by itself. A profile chosen there before stays on screen, so it can be changed.
     const showsApprovalProfile = canChooseApprovalProfile && (strangersCanWrite || initialEditSeed?.defaultApprovalProfileId != null);
     const createDraft = React.useMemo<PluginEventAutomationCreateDraft | null>(() => {
