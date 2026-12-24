@@ -28,6 +28,9 @@ type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
 // the smallest plan (docs.e2b.dev/billing, 2026-12-24). Setup fits inside it,
 // and `renew` moves the end on while the Home or a device wants the machine on.
 const RUN_SECONDS = 3600;
+// Room before the end that a plan sets: enough for the caller's retries when a
+// request fails, and for a pause and a connect, which take seconds.
+const PLAN_END_ROOM_MS = 5 * 60_000;
 /** Only a finite allocation, which ends for good, carries its own time. */
 const resourceOf = (sandboxId: string, managedId: string, launch: E2bLaunch): E2bResource => ({ sandboxId, managedId,
   ...(launch.onTimeout === 'kill' && launch.timeoutSeconds !== undefined ? { timeoutSeconds: launch.timeoutSeconds } : {}) });
@@ -212,18 +215,35 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     }
     return { kind: 'unknown', code: 'e2b_power_unconfirmed' };
   }
+  /** Asked for only while the Home or a device wants this computer on. */
   async function renew(resource: E2bResource, deadlineAt?: number): Promise<MachineProvisionerRenewResultV1> {
-    const current = await read(resource);
-    if (!current) throw new E2bNativeError({ code: 'e2b_resource_absent' });
-    if (current.state !== 'running') return { kind: 'unnecessary' };
     const timeout = deadlineAt === undefined ? RUN_SECONDS
       : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
-    requireSuccess(await http(pathOf(resource) + '/timeout', 'POST', { timeout }));
-    // E2B shortens the timeout to what the plan still allows and answers 204 all the same; only a read tells the real end.
-    const renewed = await read(resource);
-    if (renewed?.state !== 'running') return { kind: 'unnecessary' };
-    const nativeExpiry = Date.parse(renewed.endAt);
-    const renewAt = nativeExpiry - RUN_SECONDS * 1000 / 2;
+    async function turn(intent: 'suspend' | 'resume') {
+      const result = await power(resource, intent);
+      if (result.kind !== 'confirmed') throw new E2bNativeError({ code: result.code ?? 'e2b_power_unconfirmed' });
+    }
+    async function moveEnd() {
+      requireSuccess(await http(pathOf(resource) + '/timeout', 'POST', { timeout }));
+      // E2B shortens the timeout to what the plan still allows and answers 204 all the same; only a read tells the real end.
+      const renewed = await read(resource);
+      if (renewed?.state !== 'running') throw new E2bNativeError({ code: 'e2b_power_unconfirmed' });
+      const nativeExpiry = Date.parse(renewed.endAt);
+      return { nativeExpiry, planEndsIt: nativeExpiry < observedAt + timeout * 1000 - PLAN_END_ROOM_MS };
+    }
+    const current = await read(resource);
+    if (!current) throw new E2bNativeError({ code: 'e2b_resource_absent' });
+    // Paused by E2B at its end, or by a renewal whose connect failed.
+    if (current.state === 'paused') await turn('resume');
+    let end = await moveEnd();
+    if (end.planEndsIt && end.nativeExpiry - PLAN_END_ROOM_MS <= observedAt) {
+      // A plan's longest run counts from the last start: processes and memory outlive this short break, and the time starts again.
+      await turn('suspend');
+      await turn('resume');
+      end = await moveEnd();
+    }
+    const { nativeExpiry, planEndsIt } = end;
+    const renewAt = nativeExpiry - (planEndsIt ? PLAN_END_ROOM_MS : RUN_SECONDS * 1000 / 2);
     return { kind: 'renewed', nativeExpiry, ...(renewAt > observedAt && (deadlineAt === undefined || nativeExpiry < deadlineAt) ? { renewAt } : {}) };
   }
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {

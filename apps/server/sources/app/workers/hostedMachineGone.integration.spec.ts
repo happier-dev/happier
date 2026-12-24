@@ -73,7 +73,7 @@ function createE2bWeb() {
             if (action === 'pause') { sandbox.state = 'paused'; return new Response(null, { status: 204 }); }
             if (action === 'timeout') return new Response(null, { status: 204 });
             if (action === 'connect') { sandbox.state = 'running'; return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' }); }
-            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 300_000).toISOString(),
+            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 3_600_000).toISOString(),
                 envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': sandbox.managedId } });
         }
         const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');

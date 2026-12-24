@@ -193,42 +193,69 @@ describe('E2B native REST leaf', () => {
   });
   describe('renew', () => {
     const minute = 60_000;
-    /** E2B counts the timeout from the call and silently shortens it to the plan's longest run since the start. */
-    function running(input: { nowMinute: number; planMinutes: number; state?: 'running' | 'paused'; present?: boolean }) {
-      const timeouts: number[] = [];
-      let endAt = 60 * minute;
+    /** E2B counts the timeout from the call and silently shortens it to the plan's longest run since the start or the last connect. */
+    function running(input: { nowMinute: number; planMinutes: number; state?: 'running' | 'paused'; present?: boolean; refuses?: 'pause' | 'connect' }) {
+      const timeouts: number[] = [], power: string[] = [];
       const now = input.nowMinute * minute;
+      const vendorState = { state: input.state ?? 'running', refuses: input.refuses };
+      let startedAt = 0;
+      let endAt = Math.min(60, input.planMinutes) * minute;
+      const setEnd = (init: RequestInit | undefined) => {
+        const { timeout } = JSON.parse(String(init?.body)) as { timeout: number };
+        endAt = Math.min(now + timeout * 1000, startedAt + input.planMinutes * minute);
+        return timeout;
+      };
       const request: typeof fetch = async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (input.present === false) return path === '/v2/sandboxes' ? Response.json([]) : new Response(null, { status: 404 });
-        if (path === '/sandboxes/sandbox-one/timeout' && init?.method === 'POST') {
-          const { timeout } = JSON.parse(String(init.body)) as { timeout: number };
-          timeouts.push(timeout);
-          endAt = Math.min(now + timeout * 1000, input.planMinutes * minute);
-          return new Response(null, { status: 204 });
+        const change = /\/(pause|connect)$/u.exec(path)?.[1] as 'pause' | 'connect' | undefined;
+        if (change) {
+          power.push(change);
+          if (vendorState.refuses === change) return new Response(null, { status: 500 });
+          if (change === 'pause') { vendorState.state = 'paused'; return new Response(null, { status: 204 }); }
+          vendorState.state = 'running';
+          startedAt = now;
+          setEnd(init);
+          return Response.json(native, { status: 201 });
         }
-        return Response.json({ ...native, state: input.state ?? 'running', endAt: new Date(endAt).toISOString() });
+        if (path === '/sandboxes/sandbox-one/timeout' && init?.method === 'POST') { timeouts.push(setEnd(init)); return new Response(null, { status: 204 }); }
+        return Response.json({ ...native, state: vendorState.state, endAt: new Date(endAt).toISOString() });
       };
-      return { timeouts, client: createE2bNativeClient(request, new AbortController().signal, now) };
+      return { timeouts, power, vendorState, client: createE2bNativeClient(request, new AbortController().signal, now) };
     }
     it('keeps a running computer on and asks again halfway', async () => {
       const h = running({ nowMinute: 30, planMinutes: 24 * 60 });
       expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 90 * minute, renewAt: 60 * minute });
       expect(h.timeouts).toEqual([3600]);
+      expect(h.power).toEqual([]);
     });
-    it('reports the end E2B really set when the plan allows no more, without asking again and again', async () => {
+    it('lets the computer work until shortly before the end when the plan allows no more', async () => {
       const h = running({ nowMinute: 40, planMinutes: 60 });
-      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 60 * minute });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 60 * minute, renewAt: 55 * minute });
+      expect(h.power).toEqual([]);
+    });
+    it('pauses and connects once shortly before the end the plan sets, so that the time starts again', async () => {
+      const h = running({ nowMinute: 55, planMinutes: 60 });
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 115 * minute, renewAt: 85 * minute });
+      expect(h.power).toEqual(['pause', 'connect']);
+    });
+    it('connects at the next try when connecting failed after the pause', async () => {
+      const h = running({ nowMinute: 55, planMinutes: 60, refuses: 'connect' });
+      await expect(h.client.renew(resource)).rejects.toMatchObject({ code: 'e2b_http_500' });
+      h.vendorState.refuses = undefined;
+      expect(await h.client.renew(resource)).toEqual({ kind: 'renewed', nativeExpiry: 115 * minute, renewAt: 85 * minute });
+      expect(h.power).toEqual(['pause', 'connect', 'connect']);
+    });
+    it('leaves the computer on when it cannot be paused', async () => {
+      const h = running({ nowMinute: 55, planMinutes: 60, refuses: 'pause' });
+      await expect(h.client.renew(resource)).rejects.toMatchObject({ code: 'e2b_http_500' });
+      expect(h.vendorState.state).toBe('running');
+      expect(h.power).toEqual(['pause']);
     });
     it('ends at the deadline a device chose for an unused computer', async () => {
       const h = running({ nowMinute: 30, planMinutes: 24 * 60 });
       expect(await h.client.renew(resource, 45 * minute)).toEqual({ kind: 'renewed', nativeExpiry: 45 * minute });
       expect(h.timeouts).toEqual([900]);
-    });
-    it('leaves a paused computer alone', async () => {
-      const h = running({ nowMinute: 30, planMinutes: 60, state: 'paused' });
-      expect(await h.client.renew(resource)).toEqual({ kind: 'unnecessary' });
-      expect(h.timeouts).toEqual([]);
     });
     it('says that a computer which no longer exists is missing', async () => {
       const h = running({ nowMinute: 30, planMinutes: 60, present: false });

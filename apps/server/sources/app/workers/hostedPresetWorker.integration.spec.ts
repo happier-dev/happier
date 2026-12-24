@@ -689,7 +689,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                     return new Response(null, { status: 204 });
                 }
                 if (deleted) return new Response(null, { status: 404 });
-                return Response.json({ sandboxID: 'sandbox-1', state: sandboxState, endAt: new Date(Date.now() + 300_000).toISOString(),
+                return Response.json({ sandboxID: 'sandbox-1', state: sandboxState, endAt: new Date(Date.now() + 3_600_000).toISOString(),
                     envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': (await db.managedMachine.findFirstOrThrow({
                         where: { presetId }, select: { id: true },
                     })).id } });
