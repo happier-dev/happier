@@ -6,7 +6,7 @@ import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol';
 import type {
   PluginContributionIdentity,
 } from '@happier-dev/protocol/plugins/manifest';
-import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { isExternalSessionTakeoverRequiredV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import type { AgentId } from '../../types.js';
 import { getAgentResumeConfig, isRuntimeCheckedExperimentalVendorResume } from '../../manifest.js';
@@ -73,7 +73,8 @@ export function isLinkedVendorResumeIdentityCurrent(input: Readonly<{
     return false;
   }
 
-  if (resolution.source === 'released') return true;
+  // Its own runner wrote both ids, so there is no outside contribution to match.
+  if (resolution.source === 'released' || !isExternalSessionTakeoverRequiredV1(metadata)) return true;
 
   const qualifiedIdentity = link.qualifiedIdentity;
   const currentAgent = input.linkedSessionCurrentAgent;

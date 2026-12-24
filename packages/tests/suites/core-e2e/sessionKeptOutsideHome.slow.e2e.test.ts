@@ -85,10 +85,12 @@ describe('a Session whose conversation is kept outside the Home', () => {
       } finally { db.close(); }
       const before = facts();
       const sent: Array<{ localId: string; body: Record<string, unknown> }> = [];
+      let steps = 0;
 
       const exchange = async (step: string) => {
         const words = `ASKED_${step}_${encryptionMode}`;
-        const [known, from, turnBefore] = [new Set(entries().map(entry => entry.localId)), Date.now(), facts().turnId];
+        steps += 1;
+        const [known, from, { turnId: turnBefore, active }] = [new Set(entries().map(entry => entry.localId)), Date.now(), facts()];
         let waiting: Record<string, string> | undefined;
         const settled = settle(step, async () => {
           waiting ??= entries().find(entry => !known.has(entry.localId) && entry.status === 'queued');
@@ -109,7 +111,11 @@ describe('a Session whose conversation is kept outside the Home', () => {
         expect(entry).toMatchObject({ status: 'discarded' });
         expect(JSON.parse(entry!.content!)).toEqual(encryptionMode === 'plain' ? { t: 'plain', v: null } : { t: 'encrypted', c: '' });
         expect(kept(words)).toEqual([]);
-        if (!waiting) throw new Error('The waiting message was never seen');
+        // A running Session can take it before this looks; a stopped one has to start first.
+        if (!waiting) {
+          expect(active).toBe(1);
+          return;
+        }
         const stored = JSON.parse(waiting.content!) as { t: string; c?: string };
         expect(stored.t).toBe(encryptionMode);
         if (stored.c) expect(kept(stored.c)).toEqual([]);
@@ -122,7 +128,7 @@ describe('a Session whose conversation is kept outside the Home', () => {
         say(`${step} answer`, { status: response.status, data: response.data });
         expect(response.status).toBe(200);
         expect(facts()).toMatchObject({ waiting: 0 });
-        expect(entries()).toHaveLength(sent.length);
+        expect(entries()).toHaveLength(steps);
       };
 
       await exchange('WAKE');
@@ -135,6 +141,33 @@ describe('a Session whose conversation is kept outside the Home', () => {
       await exchange('RESTARTED');
       await repeat('repeated send after the restart');
       expect(await delivered(`ASKED_WAKE_${encryptionMode}`)).toBe(1);
+
+      // A Session started Direct by 0.2 also keeps a link to its conversation; only a plain Account's can be written from here.
+      if (encryptionMode === 'plain') {
+        expect((await cli('stop-linked', ['session', 'stop', sessionId, '--json'])).ok).toBe(true);
+        await settle('stopped before the link', () => facts().active === 0);
+        const owner = JSON.parse(String(read(db => db.prepare('select ownerMetadata from Session where id = ?').get(sessionId)?.ownerMetadata))) as {
+          v: { nativeSession: Record<string, unknown>; runtime: Record<string, unknown> } };
+        const writeOwner = (value: unknown) => {
+          const db = new DatabaseSync(database);
+          try {
+            db.exec('pragma busy_timeout = 30000');
+            expect(db.prepare('update Session set ownerMetadata = ? where id = ?').run(JSON.stringify(value), sessionId).changes).toBe(1);
+          } finally { db.close(); }
+        };
+        expect(owner.v.runtime.startedBy).toBe('daemon');
+        owner.v.nativeSession.externalSessionV1 = { v: 1, agentId: 'codex', machineId: machine.target.machineId,
+          remoteSessionId: owner.v.nativeSession.codexSessionId, source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1 };
+        // The same link without a runner's mark is a conversation begun outside: it needs takeover.
+        const { startedBy: _startedBy, ...runtime } = owner.v.runtime;
+        writeOwner({ ...owner, v: { ...owner.v, runtime } });
+        expect(await cli('send-outside', ['session', 'send', sessionId, 'ASKED_OUTSIDE', '--json']))
+          .toMatchObject({ ok: false, error: { code: 'takeover_required' } });
+        writeOwner(owner);
+        await exchange('LINKED');
+        await machine.restart();
+        await exchange('LINKED_RESTARTED');
+      }
       say('done', facts());
     } catch (error) {
       say('failed with', { error: String(error).slice(0, 1_500), facts: facts(), entries: entries().map(({ content: _content, ...entry }) => entry) });

@@ -591,6 +591,19 @@ export function resolveLinkedExternalSessionAuthorityV1(
 }
 
 /**
+ * Whether a stopped Session may only be started again through takeover.
+ *
+ * A link alone doesn't say so: a Session Happier itself ran without keeping its conversation on the Home has
+ * one too. Only a runner writes `startedBy`, linking never does. An unreadable link always needs takeover.
+ */
+export function isExternalSessionTakeoverRequiredV1(metadata: unknown): boolean {
+  const authority = resolveLinkedExternalSessionAuthorityV1(metadata);
+  if (!authority.ok) return true;
+  const startedBy = asRecord(metadata)?.startedBy;
+  return authority.transcriptStorage === 'direct' && startedBy !== 'daemon' && startedBy !== 'terminal';
+}
+
+/**
  * Best-effort optional read for presentation and other non-authoritative
  * consumers: an unusable link reads as absent.
  *

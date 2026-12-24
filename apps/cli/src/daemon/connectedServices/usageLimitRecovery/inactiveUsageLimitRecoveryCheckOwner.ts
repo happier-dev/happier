@@ -2,7 +2,7 @@ import type { AccountEncryptionCurrentnessResponse, SessionUsageLimitRecoveryV1 
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema, type SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { StoredCredentials } from '@/persistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -68,8 +68,7 @@ async function readRestorableSessionRecord(
     currentMachineId: input.machineId, currentMachineHost: input.currentMachineHost,
     currentMachineHomeDir: input.currentMachineHomeDir,
   })) return { status: 'stale' };
-  const linkAuthority = resolveLinkedExternalSessionAuthorityV1(metadata);
-  if (!linkAuthority.ok || linkAuthority.transcriptStorage === 'direct') return { status: 'stale' };
+  if (isExternalSessionTakeoverRequiredV1(metadata)) return { status: 'stale' };
   if (!input.isCurrent()) return { status: 'stale' };
   return { status: 'ready', recovery: recovery.data, active: rawSession.active === true,
     interrupted: rawSession.latestTurnStatus == null || rawSession.latestTurnStatus === 'failed' };

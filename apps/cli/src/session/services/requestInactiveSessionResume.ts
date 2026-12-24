@@ -1,6 +1,6 @@
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
-import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SpawnSessionErrorCodeSchema, type SpawnSessionErrorDetail, type SpawnSessionErrorCode } from '@happier-dev/protocol/spawnSession';
 import { PendingActivationRuntimeFailureReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -282,13 +282,11 @@ export async function requestInactiveSessionResume(params: Readonly<{
     return { ok: false, code: 'unsupported', message: 'Inactive session has no recorded machine target' };
   }
 
-  // A linked External Session's hosted runtime is owned by the takeover
-  // operation, not by automatic resume. The single link authority decides:
-  // `direct` means still linked, and an unresolved link must refuse before an
-  // effect rather than fall through to "hosted here". Unlinked sessions keep
-  // the canonical auto-resume behavior.
-  const linkAuthority = resolveLinkedExternalSessionAuthorityV1(params.metadata);
-  if (!linkAuthority.ok || linkAuthority.transcriptStorage === 'direct') {
+  // The runtime of a conversation begun outside Happier is owned by the takeover
+  // operation, not by automatic resume. An unresolved link must refuse before an
+  // effect rather than fall through to "hosted here". A Session Happier ran
+  // keeps the canonical auto-resume behavior.
+  if (isExternalSessionTakeoverRequiredV1(params.metadata)) {
     return {
       ok: false,
       code: 'takeover_required',

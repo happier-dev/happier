@@ -244,6 +244,25 @@ describe('vendorResumePolicy', () => {
     }
   });
 
+  it('resumes a converted 0.2 Session by the link of its own runner, and no other linked one', () => {
+    // Released links name no contribution. Conversion keeps the link and who ran the Session.
+    const convert = (metadata: Record<string, unknown>) => {
+      const owner = createSessionOwnerMetadataV1({ metadata }, 'stored');
+      if (!owner.ok) throw new Error('Expected owner metadata');
+      return projectSessionOwnerCompatibilityViewV1({
+        sharedMetadata: projectSessionSharedMetadataV1({ metadata }), ownerMetadata: owner.ownerMetadata });
+    };
+    const released = { path: '/repo', flavor: 'claude', claudeSessionId: 'native-1', directSessionV1: { v: 1, providerId: 'claude',
+      machineId: 'machine-1', remoteSessionId: 'native-1', source: { kind: 'claudeConfig', configDir: '/tmp/claude' }, linkedAtMs: 1 } };
+    const evaluate = (metadata: Record<string, unknown>) => evaluateVendorResumeEligibility({ agentId: 'claude', metadata: convert(metadata), accountSettings: {} });
+
+    expect(evaluate({ ...released, startedBy: 'daemon' })).toEqual({ eligible: true, vendorResumeId: 'native-1' });
+    expect(evaluate(released)).toEqual({ eligible: false, reasonCode: 'linked_session_identity_unverified' });
+    // Another conversation than the one it shows is never continued.
+    expect(evaluate({ ...released, startedBy: 'daemon', claudeSessionId: 'native-2' }))
+      .toEqual({ eligible: false, reasonCode: 'linked_session_identity_unverified' });
+  });
+
   it('rejects linked vendor resume when the qualified identity is missing or malformed', () => {
     for (const qualifiedIdentity of [
       undefined,

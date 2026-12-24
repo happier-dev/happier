@@ -842,6 +842,20 @@ describe('activatePendingInactiveSession', () => {
 
     expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
     expect(reportPendingSessionActivationFailure).toHaveBeenCalledOnce();
+
+    // The same link on a Session a Happier runner ran: its waiting message starts it.
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue({ ...linked,
+      metadata: JSON.stringify({ ...JSON.parse(linked.metadata), startedBy: 'daemon' }) });
+    spawnSessionForInternalResume.mockResolvedValue({ type: 'success', sessionId: 'session-1', runnerAcceptance: 'preexisting_or_adopted' });
+    await expect(activatePendingInactiveSession({
+      credentials: tokenOnlyCredentials,
+      machineId: 'machine-1',
+      sessionId: 'session-1',
+      requestId: 'pending-after-ui-death',
+      pendingVersion: 9,
+      spawnSessionForInternalResume,
+    })).resolves.toEqual({ status: 'activated' });
+    expect(spawnSessionForInternalResume).toHaveBeenCalledOnce();
   });
 
   it('rejects Pending activation when the external link exists but is unresolved', async () => {

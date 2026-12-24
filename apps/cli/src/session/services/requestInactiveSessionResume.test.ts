@@ -571,6 +571,14 @@ describe('requestInactiveSessionResume', () => {
     })).resolves.toMatchObject({ ok: false, code: 'takeover_required' });
 
     expect(callMachineRpc).not.toHaveBeenCalled();
+
+    // The same link on a Session a Happier runner ran: it is ours to start again.
+    callMachineRpc.mockResolvedValueOnce({ type: 'success', sessionId: 'session-1' });
+    await expect(requestInactiveSessionResume({
+      credentials, sessionId: 'session-1', localId: 'local-1', rawSession: rawSession(),
+      metadata: { ...linkedMetadata, startedBy: 'daemon' },
+    })).resolves.toEqual({ ok: true });
+    expect(callMachineRpc).toHaveBeenCalledOnce();
   });
 
   it('refuses an inactive session whose external link exists but is unresolved instead of spawning it', async () => {
@@ -580,7 +588,7 @@ describe('requestInactiveSessionResume', () => {
       sessionId: 'session-1',
       localId: 'local-1',
       rawSession: rawSession(),
-      metadata: { ...metadata, externalSessionV1: { v: 1 } },
+      metadata: { ...metadata, startedBy: 'daemon', externalSessionV1: { v: 1 } },
     })).resolves.toMatchObject({ ok: false, code: 'takeover_required' });
 
     expect(callMachineRpc).not.toHaveBeenCalled();

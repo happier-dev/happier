@@ -29,7 +29,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1, type SessionInputResultGetResultV1,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingRequestedActionV1, ParticipantRecipientV1, ExecutionRunPublicState } from '@happier-dev/protocol';
@@ -1719,8 +1719,8 @@ export async function sendSessionMessage(
     accountEncryptionMode: accountEncryptionCurrentness.mode,
     ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
   });
-  // Externally linked Sessions receive Agent-visible input only after External
-  // Sessions takeover. This is the canonical pre-admission refusal for every
+  // A conversation begun outside Happier receives Agent-visible input only after
+  // External Sessions takeover. This is the canonical pre-admission refusal for every
   // caller — plugin `sessions.current.send`, `session.message.send`, CLI/MCP
   // send, and contributed Actions — so admission happens at this owner rather
   // than as a per-Action UI gate. Unlinked inactive sessions keep the
@@ -1730,12 +1730,11 @@ export async function sendSessionMessage(
     if (usesScopedSessionKey) {
       throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired());
     }
-    const linkAuthority = resolveLinkedExternalSessionAuthorityV1(
+    if (isExternalSessionTakeoverRequiredV1(
       decryptedMetadata && typeof decryptedMetadata === 'object' && !Array.isArray(decryptedMetadata)
         ? decryptedMetadata
         : {},
-    );
-    if (!linkAuthority.ok || linkAuthority.transcriptStorage === 'direct') {
+    )) {
       return {
         ok: false,
         code: 'takeover_required',

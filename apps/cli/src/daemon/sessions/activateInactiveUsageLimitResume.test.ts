@@ -150,4 +150,11 @@ describe('activateInactiveUsageLimitResume', () => {
       metadata: { ...metadata, externalSessionV1 } })).resolves.toBe(false);
     expect(http.post).not.toHaveBeenCalled();
   });
+
+  it('continues a linked Session that a Happier runner ran', async () => {
+    await expect(activateInactiveUsageLimitResume({ ...params, metadata: { ...metadata, startedBy: 'daemon',
+      externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'vendor-1',
+        source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1 } } })).resolves.toEqual({ status: 'continued' });
+    expect(http.post).toHaveBeenCalledOnce();
+  });
 });

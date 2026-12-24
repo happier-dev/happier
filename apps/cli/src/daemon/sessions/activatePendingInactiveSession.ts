@@ -4,7 +4,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
-import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readPendingQueueV2ActivationEligibilityFromServer, readPendingQueueV2ActivationCandidateFromServer } from '@/api/session/pendingQueueV2Transport';
 import { readSessionAccessGrants, SessionAccessGrantEnvelopeHostError } from '@/api/sessionAccessGrantEnvelopeHost';
 import { SessionTeamShareStatementV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -315,14 +315,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
     ? { status: 'not-needed', reason: 'already-running' }
     : await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
   if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
-  // Pending delivery must not spawn a hosted runtime for a Session whose
-  // transcript lives with an external Agent — External Sessions takeover owns
-  // that activation. An unresolved link fails closed the same way.
-  const linkAuthority = resolveLinkedExternalSessionAuthorityV1(metadata);
-  if (!linkAuthority.ok) {
-    return await rejectTerminal('takeover-required');
-  }
-  if (linkAuthority.transcriptStorage === 'direct') {
+  // Pending delivery must not spawn a runtime for a conversation begun outside
+  // Happier — External Sessions takeover owns that activation. An unresolved
+  // link fails closed the same way.
+  if (isExternalSessionTakeoverRequiredV1(metadata)) {
     return await rejectTerminal('takeover-required');
   }
   let admittedPendingSessionAttach: SpawnSessionOptions['admittedPendingSessionAttach'];

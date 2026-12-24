@@ -1848,12 +1848,15 @@ describe('sendSessionMessage', () => {
         expect(requestInactiveSessionResume).toHaveBeenCalledTimes(1);
     });
 
-    it('rejects an externally linked inactive session before admission instead of enqueueing or resuming', async () => {
+    it.each([
+        { ranBy: 'an outside program', mark: {}, goesOn: false },
+        { ranBy: 'a Happier runner', mark: { startedBy: 'daemon' }, goesOn: true },
+    ])('takes a message for a stopped linked Session only when Happier ran it: $ranBy', async ({ mark, goesOn }) => {
         // Message admission and automatic resume are canonical seams: a
         // contributed Action or CLI caller must not enqueue Agent-visible input
         // for an externally linked Session before External Sessions takeover.
-        const enqueuePendingQueueV2MessageViaHttp = vi.fn();
-        const requestInactiveSessionResume = vi.fn();
+        const enqueuePendingQueueV2MessageViaHttp = vi.fn(async () => ({ didWrite: true, terminal: false, suppressed: false }));
+        const requestInactiveSessionResume = vi.fn(async () => ({ ok: true as const }));
         vi.doMock('@/api/session/pendingQueueV2Transport', () => ({
             enqueuePendingQueueV2MessageViaHttp,
             materializeNextPendingQueueV2MessageViaHttp: vi.fn(),
@@ -1877,6 +1880,7 @@ describe('sendSessionMessage', () => {
                         machineId: 'machine-session',
                         path: '/repo',
                         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+                        ...mark,
                         externalSessionV1: {
                             v: 1,
                             agentId: 'claude',
@@ -1904,10 +1908,10 @@ describe('sendSessionMessage', () => {
             localId: 'contributed-action:test',
             wait: false,
             timeoutMs: 1,
-        })).resolves.toMatchObject({ ok: false, code: 'takeover_required' });
+        })).resolves.toMatchObject(goesOn ? { ok: true, sessionId: 'sess-1' } : { ok: false, code: 'takeover_required' });
 
-        expect(enqueuePendingQueueV2MessageViaHttp).not.toHaveBeenCalled();
-        expect(requestInactiveSessionResume).not.toHaveBeenCalled();
+        expect(enqueuePendingQueueV2MessageViaHttp).toHaveBeenCalledTimes(goesOn ? 1 : 0);
+        expect(requestInactiveSessionResume).toHaveBeenCalledTimes(goesOn ? 1 : 0);
     });
 
     it('uses the layout-v1 owner envelope for inactive permission, model, and resume policy', async () => {
