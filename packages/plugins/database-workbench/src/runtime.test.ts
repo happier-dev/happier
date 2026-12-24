@@ -337,7 +337,8 @@ describe('semantic database Action runtime', () => {
         const privateValue = 'postgresql://workbench:synthetic-secret@example.invalid/analytics';
         const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: databasePlugin.manifest.id });
         const grant = vi.fn<typeof collection.sharing.setGrant>(async () => ({ changed: true }));
-        const boundary = { ...collection, sharing: { ...collection.sharing, setGrant: grant } };
+        const boundary = { ...collection, sharing: { ...collection.sharing, setGrant: grant,
+            listGrants: async () => ({ grants: [] }) as never } };
         const account: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Promotion requires the connection Collection'); },
             collection(declared) {

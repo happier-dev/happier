@@ -3009,6 +3009,7 @@ describe('Database workbench surfaces', () => {
     const shown = { ...descriptor, target };
     const teamLogin = 'happier:shared-secret:v1:team-read-login';
     let shared = false;
+    let leftLogin = false;
     const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
       shared = request.action !== DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
@@ -3024,7 +3025,7 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
         if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
-          engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared ? { teamReadSecretRef: teamLogin } : {}),
+          engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared || leftLogin ? { teamReadSecretRef: teamLogin } : {}),
         };
         if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [['analytics', 'Analytics'], ['support', 'Support']].map(([id, name]) => ({ id, name, description: null, logo: null,
           archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
@@ -3079,13 +3080,22 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
       expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref: teamLogin }, signal: expect.any(AbortSignal) });
+      // A login that could not be turned off goes to nobody else: the form only offers to stop sharing again.
+      leftLogin = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.getByText('The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.')).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Team' })).toBeUndefined();
+      expect(control.presentation('Stop sharing with Team')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      leftLogin = false;
       // The owner's own login is the other choice, once the read-only share has ended.
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await fixture.press(await fixture.getByRole('radio', { name: 'My own login, The Team can only look here, but holds your login and keeps it after you stop sharing.' }));
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
-      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['analytics'] } } });
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['support'] } } });
     } finally { await fixture.dispose(); }
   });
 

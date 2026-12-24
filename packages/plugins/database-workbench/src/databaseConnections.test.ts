@@ -15,7 +15,10 @@ import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
-import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
+import {
+    DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+} from './actionIdsDatabaseConnections.js';
 import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
@@ -244,6 +247,126 @@ it('connects a database on the chosen Machine without a checkout, named after it
         await kit.dispose();
         await rm(directory, { recursive: true, force: true });
     }
+});
+
+describe('a connection that is already shared with a Team', () => {
+    const ownerLogin = formatSharedSavedSecretRefV1('owner-login');
+    const teamLogin = formatSharedSavedSecretRefV1('team-login');
+    /** Home owns grants and shared Saved Secrets; both are recorded here. No database is contacted unless a test connects again. */
+    async function sharedConnection(directory: string, teamReadSecretRef?: string) {
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+        const file = join(directory, 'shop.db');
+        new DatabaseSync(file).close();
+        const teams = ['shop'];
+        const boundary = { ...collection, sharing: { ...collection.sharing,
+            async listGrants() { return { grants: teams.map(teamId => ({ principal: { kind: 'team' as const, teamId } })) } as never; },
+            async setGrant(_rowId: string, grant: { principal: { kind: string; teamId?: string } }) {
+                teams.push(grant.principal.teamId!);
+                return { changed: true };
+            } } };
+        const accountStorage = {
+            get kv(): never { throw new Error('Connections are stored in their Collection'); },
+            collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, boundary),
+        } as never;
+        const saved = new Map([[ownerLogin, { value: `sqlite:${file}`, teams: [] as readonly string[] }],
+            [teamLogin, { value: 'postgresql://team_reader:synthetic@example.invalid/shop', teams: ['shop'] }]]);
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
+            storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage },
+            secrets: {
+                readSavedSecret: async ref => saved.get(ref)!.value,
+                async saveShared(_id, { bytes, audience }) {
+                    const ref = formatSharedSavedSecretRefV1(`saved-${saved.size}`);
+                    saved.set(ref, { value: new TextDecoder().decode(bytes), teams: audience.teamGrants ?? [] });
+                    return { ref, resourceRevision: 1 };
+                },
+                status: unexpected, get: unexpected, set: unexpected, delete: unexpected,
+            } } });
+        const invocation = { requesterAccount: { accountId: 'olivia' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' as const };
+        const connect = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+            { scope: { kind: 'machine', serverId: 'home', accountId: 'olivia' }, savedSecretRef: ownerLogin }, invocation);
+        const { target } = DatabaseDescriptorV1Schema.parse(await connect());
+        if (target.kind !== 'connection') throw new Error('Expected a saved connection');
+        const { connectionId } = target;
+        const row = (await collection.get(connectionId))!;
+        if (teamReadSecretRef) await collection.put({ ...row.value, teamReadSecretRef }, { expectedRevision: row.revision });
+        const share = (action: string, teamGrants: readonly string[]) => kit.invokeAction(action, {
+            target: { ownerAccountId: 'olivia', connectionId }, id: DATABASE_CONNECTION_SHARED_SECRET_ID,
+            purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience: { teamGrants: [...teamGrants] },
+        }, invocation);
+        return { kit, saved, teams, connect, share, read: async () => (await collection.get(connectionId))!.value };
+    }
+
+    it('keeps the login the Team reads with when its owner connects the same database again', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-shared-again-'));
+        const world = await sharedConnection(directory, teamLogin);
+        try {
+            await world.connect();
+            expect((await world.read()).teamReadSecretRef).toBe(teamLogin);
+        } finally {
+            await world.kit.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps the owner’s shared login while a Team reads with it, and takes the chosen one again afterwards', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-shared-own-'));
+        const world = await sharedConnection(directory);
+        try {
+            await world.share(DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, ['shop']);
+            const { savedSecretRef } = await world.read();
+            expect(savedSecretRef).not.toBe(ownerLogin);
+            await world.connect();
+            expect((await world.read()).savedSecretRef).toBe(savedSecretRef);
+            world.teams.length = 0;
+            await world.connect();
+            expect((await world.read()).savedSecretRef).toBe(ownerLogin);
+        } finally {
+            await world.kit.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('gives a login that Stop sharing could not turn off to no other Team', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-left-login-'));
+        const world = await sharedConnection(directory, teamLogin);
+        try {
+            world.teams.length = 0;
+            const before = await world.read();
+            await expect(world.share(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, ['support']))
+                .rejects.toMatchObject({ code: 'database_connection_already_shared' });
+            expect(await world.read()).toEqual(before);
+            expect(world.teams).toEqual([]);
+        } finally {
+            await world.kit.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        ['the read-only login', DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, teamLogin],
+        ['the owner’s login', DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, undefined],
+    ])('gives %s to a second Team and leaves the first Team reading', async (_name, action, teamReadSecretRef) => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-second-team-'));
+        const world = await sharedConnection(directory, teamReadSecretRef);
+        try {
+            const before = await world.read();
+            // A share that leaves out a Team would take the login away from people who still see the connection.
+            await expect(world.share(action, ['support'])).rejects.toMatchObject({
+                code: 'database_connection_already_shared', details: { teamIds: ['shop'] } });
+            expect(await world.read()).toEqual(before);
+
+            await expect(world.share(action, ['shop', 'support'])).resolves.toEqual({ ok: true });
+            const after = await world.read();
+            const ref = after.teamReadSecretRef ?? after.savedSecretRef;
+            expect(world.saved.get(ref)).toEqual({ value: world.saved.get(teamReadSecretRef ?? ownerLogin)!.value, teams: ['shop', 'support'] });
+            expect(world.teams).toEqual(['shop', 'support']);
+        } finally {
+            await world.kit.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
 });
 
 it('opens a connection shared with a teammate on the teammate’s own Machine', async () => {

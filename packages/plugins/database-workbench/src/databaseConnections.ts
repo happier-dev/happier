@@ -103,10 +103,14 @@ export function requireDatabaseConnectionCollection(context: PluginInvocationCon
     return requireAccountStorage(context, { code: 'database_target_unavailable', message: 'Database connection storage is unavailable.' }).collection(databaseConnections);
 }
 
+function sharedTeamIds({ grants }: Awaited<ReturnType<ConnectionCollection['sharing']['listGrants']>>): string[] {
+    return grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []);
+}
+
 export async function connectDatabasePrivately(input: Readonly<{
     scope: ConnectionOrigin; savedSecretRef: string; label?: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
 }>, context: PluginInvocationContext): Promise<DatabaseConnectionV1> {
-    const { scope, savedSecretRef, target } = input;
+    const { scope, target } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
     if (scope.kind === 'environment' || !ownerAccountId || scope.accountId !== ownerAccountId) {
@@ -125,13 +129,17 @@ export async function connectDatabasePrivately(input: Readonly<{
     }
     const collection = requireDatabaseConnectionCollection(context);
     const { signal, services } = context;
-    const connectionId = databaseConnectionId(scope, savedSecretRef, target, originMachine);
+    const connectionId = databaseConnectionId(scope, input.savedSecretRef, target, originMachine);
     const storedRead = collection.get(connectionId, { signal });
-    const secretRead = services.secrets.readSavedSecret(savedSecretRef, { signal });
+    const secretRead = services.secrets.readSavedSecret(input.savedSecretRef, { signal });
     // Preserve the collection refusal when both reads fail.
     void secretRead.catch(() => {});
     const stored = await storedRead;
-    const connectionString = await secretRead;
+    // Sharing the owner's login moved it into a shared Saved Secret. While a Team reads with it, the connection keeps it.
+    const sharedLogin = stored && stored.value.savedSecretRef !== input.savedSecretRef
+        && sharedTeamIds(await collection.sharing.listGrants(connectionId, { signal })).length > 0;
+    const savedSecretRef = sharedLogin ? stored.value.savedSecretRef : input.savedSecretRef;
+    const connectionString = await (sharedLogin ? services.secrets.readSavedSecret(savedSecretRef, { signal }) : secretRead);
     const providerEndpoint = target ? await services.deploymentDatabases?.captureConnectionEndpoint?.(target) : undefined;
     if (target && !providerEndpoint) throw new PluginError({ code: 'deployment_target_role_unavailable' });
     const agentAccess = input.agentAccess ?? stored?.value.agentAccess ?? 'read';
@@ -140,7 +148,9 @@ export async function connectDatabasePrivately(input: Readonly<{
     const connection = await openDatabaseConnection({ connectionString, access: 'read', signal,
         databaseEngines: services.databaseEngines, providerEndpoint, verify: true });
     try {
-        const record = { ...fields, label: input.label?.trim() || connection.databaseName || connection.engine, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}) };
+        const record = { ...fields, label: input.label?.trim() || connection.databaseName || connection.engine, engine: connection.engine, ...(providerEndpoint ? { providerEndpoint } : {}),
+            // The Team keeps reading through its own login, and only this row lets a later Stop sharing turn it off.
+            ...(stored?.value.teamReadSecretRef ? { teamReadSecretRef: stored.value.teamReadSecretRef } : {}) };
         await collection.put(record, { expectedRevision: stored?.revision ?? 'absent', signal });
         return record;
     } finally {
@@ -173,7 +183,7 @@ const connectionTeamInput = defineProtocolObject({
     target: DatabaseConnectionRefV1Schema,
     id: defineProtocolLiteral(DATABASE_CONNECTION_SHARED_SECRET_ID),
     purpose: defineProtocolLiteral(DATABASE_CONNECTION_SHARED_SECRET_PURPOSE),
-    audience: defineProtocolObject({ teamGrants: defineProtocolArray(text, { minItems: 1, maxItems: 1 }) }, closed),
+    audience: defineProtocolObject({ teamGrants: defineProtocolArray(text, { minItems: 1 }) }, closed),
 }, closed);
 const connectionAdministration = {
     hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
@@ -188,11 +198,11 @@ export const readConnectionSavedSecretAction = {
     async run(input: JsonValue, context: PluginInvocationContext) {
         const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
         const { engine, savedSecretRef, teamReadSecretRef } = row.value;
-        const { grants } = await collection.sharing.listGrants(row.rowId, { signal: context.signal });
+        const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
         const ref = parseSavedSecretRefV1(savedSecretRef);
         return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
             ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
-            teamIds: grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []) };
+            teamIds };
     },
 } satisfies PluginActionDefinition;
 
@@ -201,6 +211,39 @@ function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
     if (!connection.teamReadSecretRef) return;
     throw new PluginError({ code: 'database_connection_already_shared',
         message: 'This connection is already shared read-only. Stop sharing it before you share it again.' });
+}
+
+type OwnedConnection = Awaited<ReturnType<typeof ownedConnection>>;
+
+/**
+ * Save one login for every Team of the connection, then let the new Teams see it. A share that leaves out a Team
+ * which already has the connection is refused: that Team would still see it, without a login it may read.
+ */
+async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: ReturnType<typeof connectionTeamInput.parse>,
+    context: PluginInvocationContext, login: Readonly<{
+        field: 'savedSecretRef' | 'teamReadSecretRef'; read(): Promise<string>; onSaveFailure?(error: unknown): never;
+    }>) {
+    const { signal, services: { secrets } } = context;
+    const { teamGrants } = input.audience;
+    const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal }));
+    // Without a Team, a left login is one that Stop sharing could not turn off yet. It goes to nobody else.
+    if (teamIds.length === 0) requireNoTeamReadLogin(row.value);
+    if (teamIds.some(teamId => !teamGrants.includes(teamId))) {
+        throw new PluginError({ code: 'database_connection_already_shared', details: { teamIds },
+            message: 'This connection is already shared. Name every Team it is shared with, together with the new one.' });
+    }
+    const bytes = new TextEncoder().encode(await login.read());
+    try {
+        const saving = secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants } }, { signal });
+        const shared = await (login.onSaveFailure ? saving.catch(login.onSaveFailure) : saving);
+        const updated = await collection.put({ ...row.value, [login.field]: shared.ref }, { expectedRevision: row.revision, signal });
+        for (const teamId of teamGrants.filter(id => !teamIds.includes(id))) {
+            await collection.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated.revision }, { signal });
+        }
+        return { ok: true as const };
+    } finally {
+        bytes.fill(0);
+    }
 }
 
 export const saveDatabaseConnectionForTeamAction = {
@@ -216,19 +259,11 @@ export const saveDatabaseConnectionForTeamAction = {
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(raw: JsonValue, context: PluginInvocationContext) {
         const input = raw as ReturnType<typeof connectionTeamInput.parse>;
-        const { collection, row } = await ownedConnection(input.target, context);
-        requireNoTeamReadLogin(row.value);
-        const { signal, services: { secrets } } = context;
-        const teamId = input.audience.teamGrants[0]!;
-        const bytes = new TextEncoder().encode(await secrets.readSavedSecret(row.value.savedSecretRef, { signal }));
-        try {
-            const shared = await secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [teamId] } }, { signal });
-            const updated = await collection.put({ ...row.value, savedSecretRef: shared.ref }, { expectedRevision: row.revision, signal });
-            await collection.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated.revision }, { signal });
-            return { ok: true as const };
-        } finally {
-            bytes.fill(0);
-        }
+        const owned = await ownedConnection(input.target, context);
+        const { savedSecretRef } = owned.row.value;
+        requireNoTeamReadLogin(owned.row.value);
+        return shareLoginWithTeams(owned, input, context, { field: 'savedSecretRef',
+            read: () => context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal }) });
     },
 } satisfies PluginActionDefinition;
 
@@ -313,27 +348,23 @@ export const shareDatabaseConnectionReadOnlyAction = {
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(raw: JsonValue, context: PluginInvocationContext) {
         const input = raw as ReturnType<typeof connectionTeamInput.parse>;
-        const { collection, row } = await ownedConnection(input.target, context);
-        requireNoTeamReadLogin(row.value);
+        const owned = await ownedConnection(input.target, context);
         const { signal, services: { secrets } } = context;
-        const teamId = input.audience.teamGrants[0]!;
-        const login = await createTeamReadLogin(row.value, context);
-        const bytes = new TextEncoder().encode(login);
-        try {
-            const shared = await secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [teamId] } }, { signal })
-                .catch((error: unknown) => {
-                    signal.throwIfAborted();
-                    const inner = isPluginError(error) ? error.data : undefined;
-                    throw new PluginError({ code: 'database_read_role_binding_failed', effectAttempted: true,
-                        message: 'The read-only login was created, but Workbench could not finish sharing it.',
-                        ...(inner?.failureCause ? { failureCause: inner.failureCause } : {}) });
-                });
-            const updated = await collection.put({ ...row.value, teamReadSecretRef: shared.ref }, { expectedRevision: row.revision, signal });
-            await collection.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated.revision }, { signal });
-            return { ok: true as const };
-        } finally {
-            bytes.fill(0);
+        const { teamReadSecretRef } = owned.row.value;
+        // Another Team reads with the login the first one has, so Stop sharing still turns off one login for all of them.
+        if (teamReadSecretRef) {
+            return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
+                read: () => secrets.readSavedSecret(teamReadSecretRef, { signal }) });
         }
+        return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
+            read: () => createTeamReadLogin(owned.row.value, context),
+            onSaveFailure(error) {
+                signal.throwIfAborted();
+                const inner = isPluginError(error) ? error.data : undefined;
+                throw new PluginError({ code: 'database_read_role_binding_failed', effectAttempted: true,
+                    message: 'The read-only login was created, but Workbench could not finish sharing it.',
+                    ...(inner?.failureCause ? { failureCause: inner.failureCause } : {}) });
+            } });
     },
 } satisfies PluginActionDefinition;
 

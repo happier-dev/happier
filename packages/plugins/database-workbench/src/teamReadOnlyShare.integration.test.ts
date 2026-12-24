@@ -70,6 +70,7 @@ function createTeamWorld() {
   const secrets = new Map<string, StoredSecret>();
   const teams = new Map<string, readonly string[]>([
     ['member', [teamId]],
+    ['supporter', ['support']],
     ['owner', [teamId]],
   ]);
   const grants = new Map<string, Set<string>>();
@@ -198,6 +199,7 @@ function resolution(
     requesterAccount: { accountId },
     chosenMachine: machine,
     signal: new AbortController().signal,
+    databaseEngines: computerOwnerEngines,
     ...(requester === 'agent'
       ? {
           agentCaller: true,
@@ -458,16 +460,29 @@ describe('read-only Team sharing enforced by the database', () => {
       world.secretsFor('stranger').readSavedSecret(teamRef!),
     ).rejects.toMatchObject({ code: 'saved_secret_unavailable' });
 
-    // Unshare revokes the Team grant, detaches the login and names the shared Saved Secret to retire.
+    // A second Team reads with the login the first one has; the first keeps reading.
     const again = await ownerKit(world);
+    let bothRef: string | undefined;
     try {
+      await again.invokeAction(
+        DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+        { ...shareInput(ref), audience: { teamGrants: [teamId, 'support'] } },
+        owner,
+      );
+      bothRef = (await world.owner.get(ref.connectionId))?.value.teamReadSecretRef;
+      expect(world.secrets.get(bothRef!)).toMatchObject({ value: shared.value, teamGrants: [teamId, 'support'] });
+      for (const account of ['member', 'supporter']) {
+        const opened = await resolveConnection(target, 'read', resolution(world, account));
+        await opened.connection.close();
+      }
+      // Unshare revokes both grants, detaches the login and names the shared Saved Secret to retire.
       expect(
         await again.invokeAction(
           DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
           { target: ref },
           owner,
         ),
-      ).toEqual({ ok: true, sharedSecretRef: teamRef, teamLogin: { status: 'disabled' } });
+      ).toEqual({ ok: true, sharedSecretRef: bothRef, teamLogin: { status: 'disabled' } });
     } finally {
       await again.dispose();
     }
@@ -475,9 +490,11 @@ describe('read-only Team sharing enforced by the database', () => {
       (await world.owner.get(ref.connectionId))?.value.teamReadSecretRef,
     ).toBeUndefined();
     expect(world.grants.get(ref.connectionId)?.size ?? 0).toBe(0);
-    await expect(
-      resolveConnection(target, 'read', resolution(world, 'member')),
-    ).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+    for (const account of ['member', 'supporter']) {
+      await expect(
+        resolveConnection(target, 'read', resolution(world, account)),
+      ).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+    }
     // The member still holds the Saved Secret until the owner deletes it; the database refuses the login.
     await expect(loginWorks(shared.value)).resolves.toBe(false);
     await expect(loginWorks(ownerUrl)).resolves.toBe(true);

@@ -313,13 +313,16 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
     });
     return () => controller.abort();
   }, [host, presenting, ref, t]);
+  // Teams that read through the read-only login already have what this form gives.
+  const choices = Array.isArray(teams) && shared?.readOnly ? teams.filter(({ id }) => !shared.teamIds.includes(id)) : teams;
   // Only a Team the list still shows by name is sent.
-  const team = Array.isArray(teams) ? teams.find(({ id }) => id === teamId) : undefined;
+  const team = Array.isArray(choices) ? choices.find(({ id }) => id === teamId) : undefined;
   const input = !team ? null : {
     target: ref,
     id: DATABASE_CONNECTION_SHARED_SECRET_ID,
     purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
-    audience: { teamGrants: [team.id] },
+    // Every Team of the connection gets the login that is saved, so adding one leaves the others reading.
+    audience: { teamGrants: [...new Set([...shared?.teamIds ?? [], team.id])] },
   };
   const unshare = { target: ref };
   const settle = (result: Parameters<typeof projectPluginActionControlExecutionV1>[0]) => {
@@ -330,8 +333,11 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
   const retiredLogin = retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
   const sharedNames = shared?.teamIds.map(id => (Array.isArray(teams) ? teams.find(entry => entry.id === id)?.name : undefined)
     ?? t('plugins.database.savedQuery.team', 'Team')).join(', ');
-  // A read-only share ends before another one starts, so the Team and login choices would only lead to a refusal.
-  const canShare = !shared?.readOnly;
+  // Stop sharing took the Teams away but couldn't turn their login off; it has to end before another share.
+  const stopUnfinished = shared?.readOnly === true && shared.teamIds.length === 0;
+  const canShare = !stopUnfinished && (!shared?.readOnly || !Array.isArray(choices) || choices.length > 0);
+  // A second Team reads through the login the first one has.
+  const sharedLogin = shared?.readOnly ? 'read-only' : login;
   const close = () => { setPresenting(false); setExecution({ status: 'idle' }); };
   return <Stack gap="small">
     <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => setPresenting(true)} />
@@ -341,20 +347,22 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
       title={t('plugins.database.connect.shareWithTeam', 'Share with Team')}>
     {!presenting ? null : <Stack gap="medium">
     {sharedNames ? <Text value={t('plugins.database.connect.sharedWith', 'Shared with {teams}', { teams: sharedNames })} /> : null}
-    {canShare ? <><TeamField teams={teams} value={teamId} onChange={setTeamId} />
+    {stopUnfinished ? <Text tone="warning" value={t('plugins.database.failure.database_team_login_not_disabled',
+      'The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.')} /> : null}
+    {canShare ? <><TeamField teams={choices} value={teamId} onChange={setTeamId} />
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
-    <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
+    {shared?.readOnly ? null : <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
       accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
       value={login} onChange={setLogin} options={[
         { id: 'read-only', icon: 'shield', title: t('plugins.database.connect.teamReadOnly', 'A read-only login'),
           subtitle: t('plugins.database.connect.teamReadOnlyDetail', 'The database makes a new one that can only read, also tables your login creates later.') },
         { id: 'own', icon: 'locked', title: t('plugins.database.connect.teamFullLogin', 'My own login'),
           subtitle: t('plugins.database.connect.teamFullLoginDetail', 'The Team can only look here, but holds your login and keeps it after you stop sharing.') },
-      ]} /></> : null}
+      ]} />}</> : null}
     <Action.Failure execution={execution} />
     <ConnectActions onCancel={close}>
-    {canShare ? <Action.Control key={login} variant="primary"
-      action={login === 'own' ? DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
+    {canShare ? <Action.Control key={sharedLogin} variant="primary"
+      action={sharedLogin === 'own' ? DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
       title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} disabled={!input}
       {...(input ? { reviewedInput: input } : {})}
       controller={{ prepare: () => input ? { input } : null, onSettled: result => {
