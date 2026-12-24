@@ -204,10 +204,13 @@ export async function createRunnerManagedProviderConsumerAccess(input: Readonly<
                 return result;
             }
             const { response } = result;
-            let refusal: ArrayBuffer | undefined;
+            let refusal: Buffer<ArrayBuffer> | undefined;
             const failure = record && await readProviderLimitFailure({ status: response.status, headers: response.headers,
                 readBody: async () => {
-                    refusal = await new Response(response.body).arrayBuffer();
+                    const reader = response.body?.getReader();
+                    const chunks: Uint8Array[] = [];
+                    for (let part = await reader?.read(); part && !part.done; part = await reader?.read()) chunks.push(part.value);
+                    refusal = Buffer.concat(chunks);
                     return new TextDecoder().decode(refusal);
                 } });
             record?.(failure ? { kind: 'provider_limit', limit: failure.evidence } : null);

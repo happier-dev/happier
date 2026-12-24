@@ -5572,7 +5572,7 @@ async function reapproveExistingConversationConnection(
     transferInput: { ...createInput, connectionId, expectedRevision: current.configurationRevision },
     basis: current, provider, prepared, row, current,
   }, context);
-  return result.kind === 'transferred' || result.kind === 'rejoined' ? { kind: 'rejoined', connectionId } : result;
+  return result.kind === 'notReady' || result.kind === 'endpointRequired' ? result : { kind: 'rejoined', connectionId };
 }
 
 /** One persistence owner for public creation and the admitted PR journey. */

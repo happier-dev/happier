@@ -156,7 +156,7 @@ export function createPluginActionExecutor(params: Readonly<{
       try { remote = params.requestPluginActionExecution
         ? await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
           { actionId, ...(context ? { context } : {}) })
-        : { matched: true, result: await params.base.execute(actionId, input, context) }; }
+        : { matched: true, result: await params.base.execute('action.spec.search', input, context) }; }
       catch { context?.signal?.throwIfAborted(); return local; }
       if (!remote.matched || !remote.result.ok) return local;
       const parsedRemote = ActionSpecSearchResultSchema.safeParse(remote.result.result);

@@ -928,7 +928,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         };
         const current = settled(await read(options?.signal));
         if (current) return current;
-        const answered = Promise.withResolvers<NonNullable<typeof current>>();
+        const answered = Promise.withResolvers<NonNullable<ReturnType<typeof settled>>>();
         // Opening the observation can fail first; the answer then has no reader.
         answered.promise.catch(() => undefined);
         const abort = () => answered.reject(options?.signal?.reason);

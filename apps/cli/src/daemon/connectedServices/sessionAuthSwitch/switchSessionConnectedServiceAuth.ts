@@ -672,7 +672,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1 | null;
   }>): Promise<void | Readonly<{ endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null }>>;
   recoverAfterRuntimeAuthSwitch?(input: SwitchPostAuthRecoveryInput): Promise<SwitchPostAuthRecoveryResult>;
-  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<void>;
+  continueAfterRuntimeAuthSwitch?(input: SwitchContinuationRecoveryInput): Promise<unknown>;
   verifyProviderAccountAdoption?(input: Readonly<{
     tracked: TrackedSession;
     sessionId: string;
