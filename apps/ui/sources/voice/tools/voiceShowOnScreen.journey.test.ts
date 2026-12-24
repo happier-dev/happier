@@ -269,6 +269,13 @@ describe('Voice shows a Run or a message on the screen', () => {
         expect(call.shown()).toEqual([{ path: '/session/amber-notes', home: call.serverId, message: '25' }]);
     });
 
+    it('opens it on the device of the call when the model makes up a device', async () => {
+        call = await startCall();
+        const result = await call.calls('openSession', { presentation: 'main', clientId: 'voice', sessionId: 'amber-notes', destination: { kind: 'message', seq: 25 } });
+        expect(result, JSON.stringify(result)).toMatchObject({ status: 'success' });
+        expect(call.shown()).toEqual([{ path: '/session/amber-notes', home: call.serverId, message: '25' }]);
+    });
+
     // As the model calls it by itself, in a call that no Session is bound to.
     it.each([
         ['no scope and a field that does not exist', { corpora: ['sessions', 'documents'], minItems: 1, query: 'delivery Thursday', v: 1, mode: 'auto' }],

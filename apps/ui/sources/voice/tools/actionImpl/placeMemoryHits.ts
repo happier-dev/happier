@@ -18,14 +18,14 @@ async function readMatchingMessages(hit: MemorySearchHitV1, { query, scope, cont
     const page = await readSessionTranscriptForAction({ context, sessionId: hit.sessionId, cursor, direction: 'after',
       limit: Math.min(hit.seqTo - Number(cursor), SESSION_TRANSCRIPT_GET_MAX_LIMIT),
       roles: ['user', 'assistant'], ...(context.signal ? { signal: context.signal } : {}) }, scope);
-    if (!page.ok) return [];
+    if (!page.ok || 'projection' in page) return [];
     for (const { seq, role, text } of page.items) {
-      if (!text || seq > hit.seqTo) continue;
+      if (!text || seq === undefined || seq > hit.seqTo) continue;
       const has = new Set(tokenizeMemoryText(text));
       const matched = words.filter(word => has.has(word)).length;
       if (matched > 0) found.push({ seq, role, text, matched });
     }
-    cursor = page.nextCursor !== null && Number(page.nextCursor) < hit.seqTo ? page.nextCursor : null;
+    cursor = page.nextCursor && Number(page.nextCursor) < hit.seqTo ? page.nextCursor : null;
   }
   return found.sort((left, right) => right.matched - left.matched || left.seq - right.seq);
 }

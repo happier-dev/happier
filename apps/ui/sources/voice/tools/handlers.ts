@@ -14,6 +14,7 @@ import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/wo
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { withoutClientActionInput } from '@happier-dev/protocol/actions/clientActionInput';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
@@ -657,6 +658,9 @@ export function createVoiceToolHandlers(
       spawnAgentTarget = bound.input.agentTarget;
       spawnSelection = bound.input;
     }
+    // A call acts on the device it runs on; it learns of no other device, so an id here is made up.
+    const { executionPlacement, executionPlacements } = getActionSpec(actionId);
+    if (executionPlacement === 'client' || executionPlacements?.includes('client')) actionInput = withoutClientActionInput(actionInput);
     const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
     const allRuns = actionId === 'execution.run.list' && !normalizeId(input?.sessionId);
@@ -738,13 +742,13 @@ export function createVoiceToolHandlers(
     }
     const listed = allRuns && res.ok
       ? (res.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
-    if (listed) {
+    if (listed && res.ok) {
       res = { ...res, result: { runs: listed.filter(run => input?.status === undefined || run.status === input.status)
         .slice(0, typeof input?.limit === 'number' ? input.limit : undefined) } };
     }
     const found = memoryQuery && res.ok ? MemorySearchResultV1Schema.safeParse(res.result) : null;
     const foundScope = found?.success ? readToolAccountScope(ctx) : null;
-    if (found?.success && foundScope) {
+    if (found?.success && foundScope && res.ok) {
       res = { ...res, result: await placeMemoryHits(found.data, { query: String(memoryQuery?.query), scope: foundScope,
         context: { surface: 'voice', serverId: foundScope.serverId, ...(ctx?.signal ? { signal: ctx.signal } : {}) } }) };
     }

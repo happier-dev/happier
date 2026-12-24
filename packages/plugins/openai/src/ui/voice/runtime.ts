@@ -3,6 +3,7 @@ import type {
   VoiceConnectionMediaHost,
   RealtimeVoiceProviderRuntime,
   VoiceClientAuthArtifact,
+  VoiceHostTextPlayback,
   VoiceHostedConversationService,
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
@@ -428,7 +429,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     })]),
     ...(mode === 'hosted' ? {
       readImageTurnDestination: () => hostedImageInputAvailable?.() ? 'Happier Voice · Gemini' : null,
-      playHostText: async input => !answeringTypedTurn && hostedHostText ? await hostedHostText.play(input)
+      playHostText: async (input: Parameters<VoiceHostTextPlayback>[0]): ReturnType<VoiceHostTextPlayback> => !answeringTypedTurn && hostedHostText ? await hostedHostText.play(input)
         : { status: 'unavailable', code: 'host_text_playback_unavailable' },
     } : {}),
     encodeTextTurn: (text, images, turn) => {
