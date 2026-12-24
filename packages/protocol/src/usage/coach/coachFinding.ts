@@ -1,7 +1,7 @@
 import { USAGE_COACH_APPLY_ACTION_ID } from '../usageActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
-import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { projectZodProtocolSchema, asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import type { UsageAnalyticsQueryResponse } from '../usageAnalyticsContracts.js';
 import type { UsageModelPriceOverridesV1 } from '../usageModelPriceCatalog.js';
 import { UsageRequestAttributionSchema } from '../usageAnalyticsContracts.js';
@@ -13,6 +13,8 @@ import type { UsageMcpBindingUsage } from './usageMcpBindingUsage.js';
 import type { UsageCoachModelRequest } from './usagePromptComposition.js';
 import { ProviderConnectionIdSchema, ProviderAgentTargetKeySchema } from '../../providers/ids.js';
 import { UsageCoachDigestSuggestionSchema } from './coachDigestSuggestion.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import type { UsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
 import { USAGE_COACH_DETECTOR_IDS, UsageCoachDetectorIdSchema, type UsageCoachDetectorId } from './coachDetectorIds.js';
 import type { UsageCoachPreferencesV1Schema } from '../../account/settings/usageCoachPreferencesV1.js';
 export { USAGE_COACH_DETECTOR_IDS, UsageCoachDetectorIdSchema, type UsageCoachDetectorId } from './coachDetectorIds.js';
@@ -24,12 +26,13 @@ export const UsageCoachCapabilitySchema = lazyZodSchema(() => z.enum([
     'permission_request_decision_pairs', 'mcp_schema_and_tool_use', 'file_identity_version_reads',
     'compaction_events', 'loop_operation_outcomes', 'native_prefix_cache_cause',
     'accounting_origin', 'context_composition_capacity',
-    'cache_accounting', 'recorded_effort', 'subagent_accounting',
+    'cache_accounting', 'recorded_effort', 'subagent_accounting', 'plan_pace',
 ]));
 export type UsageCoachCapability = z.infer<typeof UsageCoachCapabilitySchema>;
 export const USAGE_COACH_REQUIRED_EVIDENCE = {
     duplicated_instructions: ['instruction_injections'], model_misfit: ['model_outcome_comparison'],
     idle_recaching: ['native_cache_cause'], approval_friction: ['permission_request_decision_pairs'],
+    unused_allowance: ['plan_pace'],
     mcp_overhead: ['mcp_schema_and_tool_use'], repeated_file_reads: ['file_identity_version_reads'],
     compaction_storms: ['compaction_events'], anomalous_looping_usage: ['loop_operation_outcomes'],
     cache_busting_prompt_changes: ['native_prefix_cache_cause'], outside_usage: ['accounting_origin'],
@@ -42,7 +45,7 @@ const Amount = lazyZodSchema(() => z.number().check(z.nonnegative()));
 export const UsageCoachPeriodSchema = lazyZodSchema(() => z.strictObject({ startMs: Time, endMs: Time }).check(z.refine(value => value.endMs >= value.startMs)));
 export const UsageCoachCurrentnessSchema = lazyZodSchema(() => z.enum(['current', 'stale', 'unknown']));
 export const UsageCoachEvidenceReferenceSchema = lazyZodSchema(() => z.strictObject({
-    kind: z.enum(['accounting', 'permission', 'composition', 'file_read', 'compaction', 'model_comparison', 'native_cache', 'tool', 'loop', 'mcp_usage', 'effort', 'subagent']),
+    kind: z.enum(['accounting', 'permission', 'composition', 'file_read', 'compaction', 'model_comparison', 'native_cache', 'tool', 'loop', 'mcp_usage', 'effort', 'subagent', 'plan']),
     id: Id, observedAtMs: Time,
 }));
 export const UsageCoachMeasurementSchema = lazyZodSchema(() => z.strictObject({
@@ -50,7 +53,7 @@ export const UsageCoachMeasurementSchema = lazyZodSchema(() => z.strictObject({
         'permission_wait', 'permission_requests', 'unused_schema_bytes', 'unused_mcp_bindings', 'unchanged_reads', 'compactions',
         'failed_repetitions', 'outside_tokens', 'composed_tokens', 'context_window_tokens', 'cache_read_tokens', 'input_tokens',
         'cache_hit_ratio', 'cache_replacement_premium', 'cache_cost_share', 'cached_history_cost',
-        'output_tokens', 'thinking_tokens', 'parent_tokens', 'subagent_tokens', 'fanout_multiplier', 'loaded_schema_tokens']),
+        'output_tokens', 'thinking_tokens', 'parent_tokens', 'subagent_tokens', 'fanout_multiplier', 'loaded_schema_tokens', 'unused_allowance_share']),
     value: Amount, unit: z.enum(['count', 'bytes', 'tokens', 'milliseconds', 'currency']),
     currency: z.optional(Id),
     costKind: z.optional(z.enum(['reported', 'estimated', 'api_equivalent', 'invoice'])),
@@ -103,7 +106,8 @@ export const UsageCoachFindingSchema = lazyZodSchema(() => z.strictObject({
         'approval_wait_observed', 'unused_mcp_schema_observed', 'unused_mcp_binding_observed', 'redundant_unchanged_read_observed',
         'repeated_compaction_observed', 'failed_loop_observed', 'prefix_change_cache_miss_observed',
         'outside_happier_usage_observed', 'comparable_completed_request_cost_difference', 'compaction_thrash_observed',
-        'context_growth_cost_observed', 'cache_economics_observed', 'effort_audit_observed', 'subagent_fanout_observed', 'mcp_definition_overhead_observed']),
+        'context_growth_cost_observed', 'cache_economics_observed', 'effort_audit_observed', 'subagent_fanout_observed', 'mcp_definition_overhead_observed',
+        'unused_allowance_projected']),
     evidence: z.array(UsageCoachEvidenceReferenceSchema).check(z.minLength(1)), measurements: z.array(UsageCoachMeasurementSchema),
     evidenceSeries: z.optional(z.array(UsageCoachEvidenceSeriesSchema).check(z.minLength(1))),
     remedy: z.nullable(UsageCoachRemedySchema),
@@ -113,6 +117,9 @@ export const UsageCoachFindingSchema = lazyZodSchema(() => z.strictObject({
     modelComparison: z.optional(UsageCoachModelComparisonDetailSchema),
     cacheCauses: z.optional(z.array(z.strictObject({ cause: z.enum(['ttl_expired', 'prefix_change']), cacheWriteTokens: Amount,
         premiumUsd: z.nullable(Amount) }))),
+    /** The plan window an unused-allowance finding speaks about, and when it resets. */
+    allowance: z.optional(z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), meterId: Id, resetAtMs: Time,
+        qualification: z.enum(['confirmed', 'estimated']) })),
     state: UsageCoachFindingStateSchema,
 }).check(z.superRefine((value, context) => {
     if (value.modelComparison && (value.detectorId !== 'model_misfit'
@@ -249,6 +256,7 @@ export interface UsageCoachEvaluationInput {
     compositionCoverage?: 'complete' | 'partial' | 'unknown';
     /** Previous evaluation admitted by the same projection, never a transport input. */
     previousEvaluation?: UsageCoachEvaluation;
+    unusedAllowance?: UsageCoachUnusedAllowance;
     admittedRemedies?: readonly UsageCoachAdmittedRemedy[];
     findingStates?: readonly { detectorId: UsageCoachDetectorId; evidenceKey: string;
         state: z.infer<typeof UsageCoachFindingStateSchema> }[];

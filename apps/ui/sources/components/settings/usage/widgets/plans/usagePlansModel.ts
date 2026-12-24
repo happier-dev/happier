@@ -18,6 +18,7 @@ import { presentConnectedServiceQuotaReportedAmount, type ConnectedServiceQuotaR
 import { deriveQuotaUtilizationPct } from '@/sync/domains/connectedServices/deriveQuotaUtilizationPct';
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { readConnectedServiceQuotaExhaustion } from '@/sync/domains/connectedServices/connectedServiceQuotaBadges';
+import { pickConnectedServiceQuotaHeadlineWindow } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { isConnectedServiceQuotaMeterPercentRankable } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import { isUsageCoverageFailure } from '@/sync/api/account/usageReadFailure';
@@ -206,28 +207,6 @@ function projectWindow(
   };
 }
 
-function pickHeadline(
-  windows: readonly UsagePlanWindow[],
-): UsagePlanWindow | null {
-  let best: UsagePlanWindow | null = null;
-  for (const window of windows) {
-    if (!window.comparable || window.remainingFraction === null) continue;
-    if (!best) {
-      best = window;
-      continue;
-    }
-    const duration = window.windowDurationMs ?? -1;
-    const bestDuration = best.windowDurationMs ?? -1;
-    if (
-      duration > bestDuration ||
-      (duration === bestDuration &&
-        window.remainingFraction < best.remainingFraction!)
-    )
-      best = window;
-  }
-  return best;
-}
-
 /**
  * Projects admitted `connectedServices.quota.get` reads for the Plans bodies. The read order is the
  * Account's own connected-account order; pools keep their members in that order. Nothing here ranks
@@ -296,7 +275,7 @@ export function projectUsagePlans(
       planLabel: snapshot?.planLabel ?? null,
       accountLabel: snapshot?.accountLabel ?? null,
       windows,
-      headline: pickHeadline(windows),
+      headline: pickConnectedServiceQuotaHeadlineWindow(windows),
       quotaExhausted: readConnectedServiceQuotaExhaustion(snapshot?.meters ?? []) === true,
       stale: stale || state.status !== 'available',
       observedAtMs: snapshot && wasConnectedServiceQuotaObserved(snapshot) ? snapshot.observedAtMs : null,
@@ -342,7 +321,7 @@ export function projectUsagePlans(
       key, accountId, groupId, service, source: null, read: null,
       ...(shared ? { shared } : {}),
       state: { source: 'quota', status: windows.length === 0 ? 'unknown' : stale ? 'stale' : 'available' },
-      planLabel: null, accountLabel: null, windows, headline: pickHeadline(windows),
+      planLabel: null, accountLabel: null, windows, headline: pickConnectedServiceQuotaHeadlineWindow(windows),
       stale, quotaExhausted: readConnectedServiceQuotaExhaustion(meters) === true,
       observedAtMs: windows.length > 0 ? observedAtMs : null,
       subscription: null, prices: projectProviderAccountSubscriptionMonetaryFacts({ subscription: null, nowMs }),
@@ -484,7 +463,7 @@ export function readUsagePlanReadingExpiry(snapshot: QuotaRead['current'] | unde
 export function expireUsagePlanAccount(account: UsagePlanAccount): UsagePlanAccount {
   const windows = account.windows.map(window => window.paceUnavailable === 'stale'
     ? window : { ...window, pace: null, paceUnavailable: 'stale' as const });
-  return { ...account, stale: true, windows, headline: pickHeadline(windows) };
+  return { ...account, stale: true, windows, headline: pickConnectedServiceQuotaHeadlineWindow(windows) };
 }
 
 /** Every window the B pace owner derived a pace for, in the Account's own order. */

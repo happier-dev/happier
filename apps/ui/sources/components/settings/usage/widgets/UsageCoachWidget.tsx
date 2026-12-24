@@ -42,7 +42,8 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { UsagePlanDisclosure } from './plans/UsagePlanParts';
+import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanParts';
+import { accountKeyOf, useUsagePlans } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
@@ -80,6 +81,7 @@ const DETECTOR_GLYPHS: Readonly<Record<UsageCoachDetectorId, IconName>> = {
   model_misfit: 'cpu',
   idle_recaching: 'timer',
   approval_friction: 'hand',
+  unused_allowance: 'speedometer',
   mcp_overhead: 'plug',
   repeated_file_reads: 'eye',
   compaction_storms: 'arrows-in',
@@ -129,12 +131,15 @@ function formatMeasurement(
   precision?: 'exact',
 ): string {
   if (precision === 'exact') {
-    const value = measurement.metric === 'cache_hit_ratio' ? formatHappierDataExactShare(measurement.value, getPreferredLanguage())
+    const value = isShareCoachMetric(measurement.metric) ? formatHappierDataExactShare(measurement.value, getPreferredLanguage())
       : formatExactCoachValue(measurement.value, measurement.unit, measurement.currency);
     return `${value} ${coachMetricLabel(measurement)}`;
   }
   return `${formatMeasurementValue(measurement)} ${coachMetricLabel(measurement)}`;
 }
+
+/** A measured part of a whole: it reads as the share it is ("0% of input from cache"), never a bare "0". */
+const isShareCoachMetric = (metric: CoachMetric) => metric === 'cache_hit_ratio' || metric === 'unused_allowance_share';
 
 /** What was found, with its size where the finding measures one share. */
 function coachFindingTitle(finding: UsageCoachFinding): string {
@@ -157,15 +162,14 @@ function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][n
           ? formatTokenCount(measurement.value)
           : measurement.unit === 'milliseconds'
             ? formatUsageDuration(measurement.value)
-            : measurement.metric === 'cache_hit_ratio'
-              // A ratio reads as the share it is ("0% of input from cache"), never a bare "0".
+            : isShareCoachMetric(measurement.metric)
               ? `${Math.round(measurement.value * 100)}%`
               : formatWithCachedNumberFormatter(measurement.value));
 }
 
 function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
   const value = measurement.unit === 'milliseconds' ? measurement.value / 1000
-    : measurement.metric === 'cache_hit_ratio' ? measurement.value * 100 : measurement.value;
+    : isShareCoachMetric(measurement.metric) ? measurement.value * 100 : measurement.value;
   return !formatMeasurement(measurement).includes(formatHappierDataExactValue(value, getPreferredLanguage()));
 }
 
@@ -446,6 +450,8 @@ export function UsageCoachWidget(props: UsageBodyProps) {
       controller={controller}
       snapshot={snapshot}
       query={props.slice.requestedQuery}
+      slice={finding.allowance ? props.slice : undefined}
+      refresh={refresh}
       serverId={props.serverId}
       testID={`${props.testID}.finding.${finding.detectorId}`}
     />
@@ -652,13 +658,16 @@ function UsageCoachSummaryBand(props: Readonly<{ facts: readonly Readonly<{ key:
 }
 
 /** A finding's next step when it is a decision the person makes elsewhere: one navigation row, also a page command. */
-function UsageCoachNextStep(props: Readonly<{ testID: string }>) {
+function UsageCoachNextStep(props: Readonly<{ detectorId: 'approval_friction' | 'unused_allowance'; testID: string }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const title = t('usage.board.coach.nextStep_approval_friction');
-  const commands = useCurrentUiContextLocalCommands([{ key: 'open', title,
-    invoke: () => { router.push(SETTINGS_ROUTES.permissions as Parameters<typeof router.push>[0]); return true; } }]);
-  return <Item testID={props.testID} title={title} icon={<Icon name="shield-check" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
+  const openNewSession = useOpenNewSession();
+  const [title, icon, open] = props.detectorId === 'approval_friction'
+    ? [t('usage.board.coach.nextStep_approval_friction'), 'shield-check' as const,
+      () => router.push(SETTINGS_ROUTES.permissions as Parameters<typeof router.push>[0])] as const
+    : [t('usage.board.coach.firstUseAction'), 'plus' as const, () => openNewSession()] as const;
+  const commands = useCurrentUiContextLocalCommands([{ key: 'open', title, invoke: () => { open(); return true; } }]);
+  return <Item testID={props.testID} title={title} icon={<Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
     onPress={() => { void commands.invoke('open'); }} />;
 }
 
@@ -668,6 +677,15 @@ function UsageCoachMcpServerName(props: Readonly<{ homeServerId: string; mcpServ
   const catalog = useMcpServerCatalogForServer(props.homeServerId);
   const server = catalog.value?.servers.find(entry => entry.id === props.mcpServerId);
   return props.children(server ? mcpServerDisplayName(server) : null);
+}
+
+/** The plan an allowance finding speaks about, by the name Limits gives it, and when its window resets. */
+function UsageCoachAllowancePlan(props: Readonly<{ allowance: NonNullable<UsageCoachFinding['allowance']>; slice: UsageBodyProps['slice'];
+  refresh: UsageBodyProps['model']['refresh']; children: (name: string | null, reset: string | null) => React.ReactNode }>) {
+  const { account: { service, accountId }, resetAtMs } = props.allowance;
+  const { projection, nameOf, nowMs } = useUsagePlans(props.slice, props.refresh);
+  const account = projection.accounts.find(entry => entry.key === accountKeyOf(service, accountId));
+  return props.children(account ? nameOf(account).title : null, formatPlanResetPhrase(resetAtMs, nowMs));
 }
 
 const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
@@ -681,6 +699,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     controller: UsageCoachController | null;
     snapshot: UsageCoachSnapshot;
     query: UsageBodyProps['query'];
+    /** Only a finding about a plan reads the page's plans. */
+    slice?: UsageBodyProps['slice'];
+    refresh: UsageBodyProps['model']['refresh'];
     serverId: string;
     testID: string;
   }>,
@@ -723,10 +744,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   // A remedy for one MCP server names it, in place of a count of one that only repeats the title (lab ucoach-C: the
   // body names where).
   const mcpServerId = finding.remedy?.kind === 'mcp_binding' ? finding.remedy.serverId : null;
-  const evidenceLine = (mcpServerName: string | null) => [
-    ...(mcpServerName === null ? [] : [mcpServerName]),
-    ...lineMeasurements.filter(measurement => mcpServerName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
+  const evidenceLine = (subjectName: string | null, reset: string | null = null) => [
+    ...(subjectName === null ? [] : [subjectName]),
+    ...lineMeasurements.filter(measurement => subjectName === null || measurement.metric !== 'unused_mcp_bindings' || measurement.value !== 1)
       .map(measurement => formatMeasurement(measurement)),
+    ...(reset === null ? [] : [reset]),
     ...(finding.currentness === 'stale' && ownAsOf !== null && ownAsOf !== pageAsOf
       ? [t('surfaceState.asOf', { time: ownAsOf })]
       : []),
@@ -771,7 +793,11 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     lineHeight: metrics[size].lineHeight,
   });
   const evidenceText = (line: string) => <Text style={[styles.evidence, text('subtitle')]} testID={`${props.testID}.meta`}>{line}</Text>;
-  const evidenceInk = mcpServerId === null ? evidenceText(evidence)
+  const evidenceInk = finding.allowance && props.slice
+    ? <UsageCoachAllowancePlan allowance={finding.allowance} slice={props.slice} refresh={props.refresh}>
+      {(name, reset) => evidenceText(evidenceLine(name, reset))}
+    </UsageCoachAllowancePlan>
+    : mcpServerId === null ? evidenceText(evidence)
     : <UsageCoachMcpServerName homeServerId={props.serverId} mcpServerId={mcpServerId}>
       {name => evidenceText(evidenceLine(name))}
     </UsageCoachMcpServerName>;
@@ -846,8 +872,9 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             subtitle: method }}>{evidenceInk}</ChartDatum> : evidenceInk : null}
         {/* A narrow row keeps its trend under the measured line (lab d2coach-P); the Overview strip stays text. */}
         {!wide && props.layout === 'row' ? <UsageCoachFindingTrend finding={finding} layout="below" testID={`${props.testID}.trend`} /> : null}
-        {/* Approval friction has no Apply by design: its next step is the page where the person decides it. */}
-        {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
+        {/* These have no Apply by design: the next step is the page where the person decides it. */}
+        {(finding.detectorId === 'approval_friction' || finding.detectorId === 'unused_allowance') && !action
+          ? <UsageCoachNextStep detectorId={finding.detectorId} testID={`${props.testID}.nextStep`} /> : null}
         <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
         <View testID={`${props.testID}.evidence`} style={styles.why}>
           {/* What it means and what to do, then where that comes from. The figures and how they were measured wait in the fold. */}

@@ -3189,6 +3189,35 @@ describe('Work and Coach widget bodies', () => {
     }
   });
 
+  it('says which plan would leave allowance unused, how much and until when, and offers a session to use it', async () => {
+    const now = Date.UTC(2026, 9, 10, 12);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const recordKey = { providerId: 'codex', accountSubjectId: 'work', subjectKind: 'account' as const, quotaScope: 'account' as const };
+      const day = 86_400_000;
+      const quota = projectProviderAccountUsageQuotaReadV1({ nowMs: now,
+        input: { source: { ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' }, bindingKind: 'account' } },
+        current: ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+          providerId: 'codex', accountSubject: { kind: 'providerSubject', id: 'work' }, observedAtMs: now, fetchedAtMs: now,
+          staleAfterMs: 3_600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+          meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, remaining: 80, limit: 100, unit: 'requests', utilizationPct: 20,
+            resetsAt: now + 3.5 * day, windowDurationMs: 7 * day, status: 'ok', details: {} }] }) });
+      const planQuery = normalizeUsageQuery({ period: { startMs: now - 7 * day, endMs: now + 1 }, includeSessionEvidence: true });
+      const planned = resolveUsagePageAggregation({ queries: [planQuery], nowMs: now, quota: { status: 'available', value: [quota] },
+        howYouWork: [{ query: planQuery, asOfMs: now, detail: { status: 'partial', facts: [], permissions: [], acceptedInputs: [] } }],
+      }, bundledUsageModelPriceCatalog).results[0]!;
+      const screen = await renderScreen(<UsageCoachWidget {...props} query={planQuery} slice={{ ...planned, accounting: slice.accounting }}
+        id="usage_coach" testID="coach" />);
+      const line = screen.findHostByTestId('coach.finding.unused_allowance.meta')!.children.join('');
+      // Half the week used 20%, so 60% is left when it resets.
+      expect(line).toContain(`60% ${t('usage.board.coach.metric_unused_allowance_share')}`);
+      expect(line.split(' · ')).toHaveLength(3);
+      expect(line).toContain('3d 12h');
+      expect(screen.findAllHostsByTestId('coach.finding.unused_allowance.nextStep')).toHaveLength(1);
+      expect(screen.getTextContent()).toContain(t('usage.board.coach.firstUseAction'));
+    } finally { clock.mockRestore(); }
+  });
+
   it('lists a finding\'s many records inside Method as a led list with Show all, not a wall of lines', async () => {
     const first = coach.findings[0]!;
     const observation = first.evidence[0]!;

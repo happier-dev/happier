@@ -201,6 +201,11 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             case 'approval_friction': return { method: 'permission_wait_request_ttl_v1', kind: 'derived',
                 citations: [facts.costs.citation], limitations: ['Counted only when a wait was long enough that the next reply may have cost more. It does not prove extra cost.'],
                 advice: ['Let the commands you always approve run without asking, and keep the approvals that matter.'] };
+            case 'unused_allowance': return { method: 'plan_pace_at_reset_v1', kind: 'derived',
+                citations: [facts.costs.citation],
+                limitations: ['This assumes the rest of the window goes like the part so far. One busy or quiet day can change it.',
+                    'An unused share is not money lost.'],
+                advice: ['Bring forward work you would do anyway, such as a review, a test run or a refactor, and choose this plan’s account for it.'] };
             case 'mcp_overhead': return { method: 'witnessed_mcp_definition_loading_v1', kind: 'vendor_fact',
                 citations: [facts.mcp.citation], limitations: ['An unused connection alone is informational. No assumed tokens-per-tool or dollar saving.',
                     'The context-share threshold is Claude Code tool-search policy, not a research harm threshold.'],
@@ -238,7 +243,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
         coverage: UsageCoachFinding['coverage'] = detail?.coverage ?? 'partial',
         modelComparison?: UsageCoachFinding['modelComparison'],
         classification: UsageCoachFinding['classification'] = 'informational',
-        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries'> = {}): FindingEvaluation | Promise<FindingEvaluation> => {
+        details: Pick<UsageCoachFinding, 'cacheCauses' | 'evidenceSeries' | 'allowance'> = {}): FindingEvaluation | Promise<FindingEvaluation> => {
         evidence.sort((a, b) => a.observedAtMs - b.observedAtMs || a.id.localeCompare(b.id));
         const evidenceBasis = basis(detectorId);
         if (measurements.some(row => row.unit === 'currency' && row.costKind === 'api_equivalent')) {
@@ -273,7 +278,10 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
         // range and calendar. An advancing witnessed display end is presentation.
         const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
         const domain = 'happier.usage.coach.finding.v1';
-        const parts = [detectorId, input.queryKey, summaryCode, JSON.stringify(identityEvidence), ...identityTail];
+        // A projection moves with every reading of the same plan window. Its evidence id names that window, so
+        // hiding the finding lasts until the reset.
+        const parts = [detectorId, input.queryKey, summaryCode, ...(details.allowance ? evidence.map(row => row.id)
+            : [JSON.stringify(identityEvidence), ...identityTail])];
         return hash ? computeCanonicalDomainSeparatedDigest(domain, parts, hash).then(present)
             : present(computeCanonicalDomainSeparatedDigest(domain, parts));
     };
@@ -543,6 +551,22 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                         value: row.decidedAtMs! - row.requestedAtMs! })))] });
                 return negative(id, capability, complete && rows.every(row => row.requestedAtMs !== null && row.decidedAtMs !== null
                     && row.decidedAtMs >= row.requestedAtMs));
+            }
+            case 'unused_allowance': {
+                const allowance = input.unusedAllowance;
+                // A reset ahead of now says nothing about a period that has ended.
+                if (!allowance || input.asOfMs === null || input.asOfMs > input.period.endMs || allowance.resetAtMs <= input.asOfMs
+                    || allowance.observedAtMs < input.period.startMs) return insufficient(id, capability);
+                const { observedAtMs, unusedFraction, ...window } = allowance;
+                // Less than the 1% a person can read is used up.
+                if (Math.round(unusedFraction * 100) === 0) return { detectorId: id, requiredEvidence: [capability], status: 'no_finding' };
+                // Providers restate a reset a few seconds apart; the hour names the window.
+                return finding(id, capability, 'unused_allowance_projected', [{ kind: 'plan',
+                    id: JSON.stringify([window.account.service.pluginId, window.account.service.localId, window.account.accountId, window.meterId, Math.round(window.resetAtMs / 3_600_000)]),
+                    // The plan is read beside usage, so its reading can be moments newer than this evaluation's clock.
+                    observedAtMs: Math.min(observedAtMs, input.asOfMs, input.period.endMs - 1) }],
+                    [{ metric: 'unused_allowance_share', value: unusedFraction, unit: 'count' }], 'partial', undefined, 'informational',
+                    { allowance: window });
             }
             case 'mcp_overhead': {
                 const observed = unique((detail?.mcpUsage ?? []).filter(row => inPeriod(row.window.startMs)));

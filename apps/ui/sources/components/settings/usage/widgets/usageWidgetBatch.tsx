@@ -78,7 +78,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_project_ledger: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_session_value: { includeSessionEvidence: false, includeWorkEvidence: true },
   usage_outcomes: { includeSessionEvidence: false, includeWorkEvidence: true },
-  usage_coach: { includeSessionEvidence: true, includeCoach: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
+  usage_coach: { includeSessionEvidence: true, includeCoach: true, includeQuota: true, includeTranscriptEvidence: true, includeWorkEvidence: false },
   // Rhythm's declared default metric is Busy time, which only witnessed intervals can answer.
   usage_rhythm: { includeActivity: true, includeInsights: true, includeSessionEvidence: true, includeWorkEvidence: false },
   usage_parallel: { includeActivity: true, includeSessionEvidence: true, includeWorkEvidence: false },

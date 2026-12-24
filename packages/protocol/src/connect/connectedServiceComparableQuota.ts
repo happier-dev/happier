@@ -136,6 +136,24 @@ export function isConnectedServiceQuotaMeterPercentRankable(meter: ConnectedServ
     return isConnectedServiceQuotaAllowanceRankable(meter) && deriveQuotaUtilizationPct(meter) !== null;
 }
 
+/**
+ * The window that speaks for a whole plan: the longest one that can be compared as a percentage, and the
+ * tightest of those when several run equally long. A window without a known length never outranks one with it.
+ */
+export function pickConnectedServiceQuotaHeadlineWindow<T extends Readonly<{
+    comparable: boolean; remainingFraction: number | null; windowDurationMs: number | null;
+}>>(windows: readonly T[]): T | null {
+    let best: T | null = null;
+    for (const window of windows) {
+        if (!window.comparable || window.remainingFraction === null) continue;
+        const duration = window.windowDurationMs ?? -1;
+        const bestDuration = best?.windowDurationMs ?? -1;
+        if (!best || duration > bestDuration
+            || duration === bestDuration && window.remainingFraction < best.remainingFraction!) best = window;
+    }
+    return best;
+}
+
 type ConnectedServiceQuotaComparableFamily = Readonly<{
     key: string;
     category: 'usage_limit' | 'rate_limit';

@@ -17,6 +17,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { AccountProfile } from '../account/profile.js';
 import { isConnectedServiceQuotaObservationFresh, wasConnectedServiceQuotaObserved } from '../connect/quotaObservationTime.js';
 import { evaluateUsageCoach, projectRetainedCoachConfiguration } from './coach/evaluateUsageCoach.js';
+import { projectUsageCoachUnusedAllowance } from './coach/usageCoachUnusedAllowance.js';
 import { createUsageCoachDigestSuggestion } from './coach/coachDigestSuggestion.js';
 import { createUsagePricingReuse, projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse, type UsagePricingReuse, type UsagePricingReuseSource } from './usageCostProjection.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
@@ -988,6 +989,12 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const coachEndMs = endMs ?? coachAsOfMs;
     const coachCurrentness = coachAsOfMs === null ? 'unknown' : detailSnapshot?.errorCode || snapshot?.status === 'error' || snapshot?.status === 'stale' ? 'stale'
       : snapshot?.status === 'available' || admittedDetail ? 'current' : 'unknown';
+    // Keep the last projection's object while the plan reading says the same, so it re-evaluates nothing.
+    const readAllowance = query.includeSessionEvidence && query.includeCoach !== false
+      ? projectUsageCoachUnusedAllowance(quotaFields.quota) : undefined;
+    const admittedAllowance = admitted?.coach.inputs.unusedAllowance as typeof readAllowance;
+    const unusedAllowance = readAllowance && admittedAllowance && sameStrictJsonValue(readAllowance, admittedAllowance)
+      ? admittedAllowance : readAllowance;
     const priorCoachInputs = (prior as ProjectedUsageSlice | undefined)?.[usagePageProjections]?.coach.inputs;
     // Compact delivery retains accounting totals, but lacks the requests needed
     // to re-evaluate Coach. Keep the witnessed evaluation if private admission
@@ -1008,7 +1015,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const coachFacts = projectAdmittedUsageInputs<UsagePageProjections['coach']['value']>(admitted?.coach, {
       accounting: snapshot?.value, evidence: coachEvidence, hasDetail: admittedDetail !== undefined,
       permissions: admittedDetail?.permissions, startMs, endMs: coachEndMs, asOfMs: coachAsOfMs,
-      currentness: coachCurrentness, pricingOverrides, preferences: coachPreferences,
+      currentness: coachCurrentness, pricingOverrides, preferences: coachPreferences, unusedAllowance,
       selectedSessions: coachSessionCoverage?.selected, admittedSessions: coachSessionCoverage?.admitted,
       unreadSessions: coachSessionCoverage?.notRead, retaining: retainedCoach !== undefined,
       retained: retainedCoach === admitted?.coach.value && admitted?.coach.inputs.retaining
@@ -1032,6 +1039,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
         accounting: snapshot?.value,
         pricingOverrides,
         preferences: coachPreferences,
+        unusedAllowance,
         previousEvaluation: admitted?.coach.value,
       }, fallbackCatalog, snapshot?.priceProjection?.input
         ? pricingReuseFor(snapshot.priceProjection.input, pricingOverrides, query.costBasis) : undefined, hash);

@@ -2,7 +2,10 @@ import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { evaluateUsageCoach } from './evaluateUsageCoach.js';
-import { UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
+import { projectUsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
+import { projectProviderAccountUsageQuotaReadV1 } from '../../connect/providerAccountUsageHistory.js';
+import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
+import { UsageCoachEvaluationSchema, UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
 import { USAGE_COACH_DETECTOR_IDS } from './coachDetectorIds.js';
 import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
 import { UsageModelPriceCatalogSchema } from '../usageModelPriceCatalog.js';
@@ -32,6 +35,61 @@ const accounting = (reads: number[]) => {
             cacheWrite: reads.length * 100, total: reads.reduce((sum, value) => sum + value + 100, 0) },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' }, eventCount: reads.length } });
 };
+
+const HOUR = 3_600_000;
+const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[]) => {
+    const now = 1_000 * HOUR;
+    const recordKey = { providerId: 'test', accountSubjectId: accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
+    return projectProviderAccountUsageQuotaReadV1({ nowMs: now,
+        input: { source: { bindingKind: 'account', ref: { service: { pluginId: 'example.usage', localId: 'usage' }, accountId } } },
+        current: ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+            providerId: 'test', accountSubject: { kind: 'providerSubject', id: accountId }, observedAtMs: now, fetchedAtMs: now,
+            staleAfterMs: HOUR, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data',
+            meters: meters.map(meter => ({ meterId: meter.id, label: meter.id, used: meter.usedPct, remaining: 100 - meter.usedPct, limit: 100,
+                utilizationPct: meter.usedPct, unit: 'requests', windowDurationMs: meter.hours * HOUR, status: 'ok', details: {},
+                resetsAt: meter.resetInHours === undefined ? null : now + meter.resetInHours * HOUR })) }) });
+};
+const allowance = (quota: ReturnType<typeof quotaRead>[], period = { startMs: 900 * HOUR, endMs: 1_001 * HOUR }) =>
+    evaluateUsageCoach({ ...base, period, asOfMs: 1_000 * HOUR, unusedAllowance: projectUsageCoachUnusedAllowance(quota) },
+        bundledUsageModelPriceCatalog);
+const allowanceRow = (...input: Parameters<typeof allowance>) =>
+    allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
+
+describe('allowance that would go unused', () => {
+    it('says how much of the most unused plan would be left at its reset, and when that is', () => {
+        const evaluation = allowance([
+            // Half the week gone, 40% used: 80% by the reset. The short window is not the plan's allowance.
+            quotaRead('steady', [{ id: 'weekly', hours: 168, usedPct: 40, resetInHours: 84 }, { id: 'five_hour', hours: 5, usedPct: 0, resetInHours: 1 }]),
+            quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct: 10, resetInHours: 84 }]),
+        ]);
+        const finding = evaluation.findings.find(row => row.detectorId === 'unused_allowance')!;
+        expect(finding).toMatchObject({ summaryCode: 'unused_allowance_projected', classification: 'informational',
+            allowance: { account: { accountId: 'idle' }, meterId: 'weekly', resetAtMs: 1_084 * HOUR, qualification: 'confirmed' } });
+        expect(finding.measurements).toEqual([{ metric: 'unused_allowance_share', value: expect.closeTo(0.8, 6), unit: 'count' }]);
+        expect(finding.basis.advice).toHaveLength(1);
+        expect(UsageCoachEvaluationSchema.safeParse(evaluation).success).toBe(true);
+    });
+    it('counts what the tightest of a plan’s longest windows leaves, not a wider one beside it', () => {
+        expect(allowanceRow([quotaRead('plan', [{ id: 'weekly_model', hours: 168, usedPct: 5, resetInHours: 84 },
+            { id: 'weekly', hours: 168, usedPct: 30, resetInHours: 84 }])]))
+            .toMatchObject({ finding: { allowance: { meterId: 'weekly' }, measurements: [{ value: expect.closeTo(0.4, 6) }] } });
+    });
+    it('says nothing without a known reset, without a reading, or about a period that is over', () => {
+        const idle = quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct: 10, resetInHours: 84 }]);
+        expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 10 }])])?.status).toBe('insufficient_evidence');
+        // The week's reset is unknown, so its five-hour window cannot speak for the plan.
+        expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 10 }, { id: 'five_hour', hours: 5, usedPct: 0, resetInHours: 1 }])])?.status)
+            .toBe('insufficient_evidence');
+        expect(allowanceRow([])?.status).toBe('insufficient_evidence');
+        expect(allowanceRow([idle], { startMs: 800 * HOUR, endMs: 900 * HOUR })?.status).toBe('insufficient_evidence');
+        // On pace to use all of it: checked, nothing to say.
+        expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 50, resetInHours: 84 }])])?.status).toBe('no_finding');
+    });
+    it('stays the same finding while the reading moves, so hiding it lasts until the reset', () => {
+        const keyOf = (usedPct: number) => allowance([quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct, resetInHours: 84 }])]).findings[0]!.evidenceKey;
+        expect(keyOf(11)).toBe(keyOf(10));
+    });
+});
 
 describe('research-grounded Coach rules', () => {
     it('reports measured cache inputs from Claude when reasoning usage is unknown', () => {

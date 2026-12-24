@@ -5004,6 +5004,11 @@ facts, so those conditional candidates are explicitly `not_available`. Native
 refill, effort and tree-accounting facts are not inferred from transcript counts
 or current Session defaults.
 
+`unused_allowance` repeats the published plan pace (the same projection as Limits
+and Projections): it names the plan's current window, the share that would be left
+at its known reset, and starting a Session as the use for it. Without a known
+reset or a pace projection it reports `insufficient_evidence`.
+
 Host prompt preparation retains content-free composition in the existing
 Session-protected transcript event path. UI and CLI/daemon Usage queries feed
 their existing protected Session readers into one neutral Protocol projection.
