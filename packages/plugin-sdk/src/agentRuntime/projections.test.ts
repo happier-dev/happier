@@ -347,6 +347,7 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'readNonBlankOpaqueIdentifier',
   'sessionRuntimeScheduledWakesEqual',
   'AgentAccountSettingsContributionV1',
+  'AgentSessionCloudLaunchV1',
   'AgentSessionCompactionCapability',
   'AgentSessionCompactionIdleCapability',
   'PluginAgentSessionCompactionCapabilityV2',
