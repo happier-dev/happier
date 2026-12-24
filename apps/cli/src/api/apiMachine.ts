@@ -2487,23 +2487,25 @@ export class ApiMachineClient {
                     () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
                 resolvePluginProjectionExecutionOriginContext: async () =>
                     await resolveCurrentMachineExecutionOriginContext(),
-                resolveMessageActionReference: async ({ reference, signal }) => {
-                    const credentials = await readStoredCredentials().catch(() => null);
+                resolveMessageActionReference: async ({ reference, signal, requester }) => {
+                    const credentials = requester?.credentials ?? await readStoredCredentials().catch(() => null);
                     signal?.throwIfAborted();
                     if (!credentials) return { status: 'unavailable' as const };
-                    return await resolveMessageActionReferenceSnapshotV1({
-                        token: this.token,
+                    const token = requester ? credentials.token : this.token;
+                    const resolve = () => resolveMessageActionReferenceSnapshotV1({
+                        token,
                         reference,
                         ...(signal ? { signal } : {}),
                         readCurrentMessage: async ({ reference, durableMessage, signal: rowSignal }) =>
                             await readCurrentMessageActionReferenceRowV1({
                                 credentials,
-                                token: this.token,
+                                token,
                                 reference,
                                 durableMessage,
                                 ...(rowSignal ? { signal: rowSignal } : {}),
                             }),
                     });
+                    return requester ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, resolve) : await resolve();
                 },
                 resolveConnectedAccountPurposeBindingRuntime: () => (
                     this.connectedAccountPurposeBindingRuntime

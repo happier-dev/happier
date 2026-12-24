@@ -54,6 +54,8 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 
 import { configuration } from '@/configuration';
+import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { loadBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
@@ -3316,6 +3318,76 @@ describe('daemon contribution registry projection rpc handler', () => {
             expect(resolveMessageActionReference).toHaveBeenCalledTimes(3);
             expect(executePluginActionIfAvailableMock).not.toHaveBeenCalled();
         } finally { post.mockRestore(); }
+    });
+
+    it('reads the selected message as the person its Session runs for, but never for the owner of the computer', async () => {
+        const fixture = createStructuredActionFixture({
+            id: 'guest-message', executionTarget: 'client', placementBindings: ['message.menu'],
+        });
+        const registry = createRuntimeRegistry(createResolvedContributionRegistry({
+            agents: Object.freeze([]),
+            occurrenceIdsByPluginId: { 'acme.preview': '7' as PluginRuntimeOccurrenceId },
+            actions: [fixture],
+        }));
+        const serverId = 'message-home';
+        const serverUrl = 'https://message-home.example';
+        const machineId = 'machine-1';
+        const [owner, guest, editor] = ['message-owner', 'message-guest', 'message-editor'];
+        const [ownerSession, guestSession] = ['owner-session', 'guest-session'];
+        const { withSessionAccountContext } = createRequesterSessionAccountContextCustody({
+            trackedSessions: new Map(), serverId, machineId, externalActionAccountId: owner, isRetired: () => false,
+            // Substitutes only the opener of the credentials kept since the Session started.
+            resolveRequesterSessionRuntimeContext: async sessionId => sessionId === guestSession ? {
+                bootstrap: {
+                    attribution: { serverId, machineId, installationId: 'message-installation', accountId: guest },
+                    credentials: { token: guest, encryption: null }, serverHttpBaseUrl: serverUrl,
+                },
+            } as unknown as RequesterSessionRuntimeContext : null,
+        });
+        const { handlers, registrar } = createRegistrar();
+        // The Home answers only the Account that can read the Session.
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, data, config) => {
+            const { sessionId, messageId, observedRevision } = data as { sessionId: string; messageId: string; observedRevision: string };
+            return config?.headers?.Authorization === `Bearer ${sessionId === guestSession ? guest : owner}`
+                ? { status: 200, data: { status: 'available', message: { sessionId, messageId, observedRevision, seq: 1, messageRole: 'agent' } } }
+                : { status: 404, data: { error: 'not_found' } };
+        });
+        onTestFinished(() => { post.mockRestore(); });
+        const projection = await import('./daemonContributionRegistryProjection');
+        projection.registerDaemonContributionRegistryProjectionHandler(registrar as never, {
+            resolveRuntimeRegistry: async () => registry,
+            resolveGeneration: async () => 7,
+            resolveInstalledPackages: async () => [],
+            sessionAccountContext: { serverId, withSessionAccountContext },
+            resolveMessageActionReference: async ({ reference, requester }) => resolveMessageActionReferenceSnapshotV1({
+                reference, token: requester?.credentials.token ?? owner, serverUrl: requester?.serverHttpBaseUrl ?? serverUrl,
+                readCurrentMessage: async () => ({
+                    ...reference, seq: 1, messageRole: 'agent',
+                    decryptedContent: buildAcpAgentMessageEnvelope({ provider: 'acme.agent',
+                        body: { type: 'message', message: reference.sessionId } }),
+                }),
+            }),
+        });
+        const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)!;
+        const read = async (actorAccountId: string, sessionId: string) => {
+            const reference = { v: 1, sessionId, messageId: 'message-1', observedRevision: 'revision-1' };
+            return await handler({
+                machineId, expectedContributorOccurrenceId: '7', qualifiedActionId: 'acme.preview/guest-message',
+                executionSurface: 'ui', resolveClientMessageContext: true, messageActionReference: reference,
+                invocation: { kind: 'hostPresentedMessage', currentMessageIntent: reference },
+            }, {
+                signal: new AbortController().signal,
+                machineAdmission: { machineId, installationId: 'message-installation', actorAccountId, custodianAccountId: owner,
+                    role: actorAccountId === owner ? 'manage' : 'use', encryptionMode: 'plain' },
+            });
+        };
+        await expect(read(owner, ownerSession)).resolves.toMatchObject({ ok: true, result: { visibleText: ownerSession } });
+        await expect(read(guest, guestSession)).resolves.toMatchObject({ ok: true, result: { visibleText: guestSession } });
+        // The Home admitted both only because they may write to this exact Session.
+        await expect(read(editor, guestSession)).resolves.toMatchObject({ ok: true, result: { visibleText: guestSession } });
+        await expect(read(editor, ownerSession)).resolves.toMatchObject({ ok: true, result: { visibleText: ownerSession } });
+        // The computer's owner can call without the Home's check, so the guest's credentials are never lent to them.
+        await expect(read(owner, guestSession)).resolves.toEqual({ ok: false, code: 'plugin_message_action_unavailable' });
     });
 
     it('resolves a whole-message action reference before dispatch and makes its Session snapshot authoritative', async () => {

@@ -141,6 +141,7 @@ import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lif
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import {
     assertLocalSettingsDeclarationsAccessible,
@@ -206,6 +207,8 @@ export type DaemonContributionRegistryProjectionRegistrationOptions = Readonly<{
     resolveMessageActionReference?: (params: Readonly<{
         reference: MessageActionReferenceV1;
         signal?: AbortSignal;
+        /** Set when the message's Session runs for another person: it opens as them. */
+        requester?: Pick<RequesterSessionRuntimeContext['bootstrap'], 'credentials' | 'serverHttpBaseUrl'>;
     }>) => Promise<MessageActionResolutionV1>;
     // G-RC4: the SAME async server-features provider shape as the inventory/quotas/browser gates.
     // Threaded so the four plugin-UI-tier fallback decisions resolve against the live server
@@ -3615,14 +3618,26 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 }
             }
             let messageAction: Extract<MessageActionResolutionV1, { status: 'available' }>['snapshot'] | undefined;
-            if (request.data.messageActionReference) {
-                const resolution = opts?.resolveMessageActionReference
-                    ? await opts.resolveMessageActionReference({
-                        reference: request.data.messageActionReference,
-                        ...(context?.signal ? { signal: context.signal } : {}),
-                    })
-                    : { status: 'unavailable' as const };
-                if (resolution.status !== 'available') {
+            const reference = request.data.messageActionReference;
+            if (reference) {
+                const resolveReference = async (requester: RequesterSessionRuntimeContext | null) => await opts?.resolveMessageActionReference?.({
+                    reference,
+                    ...(context?.signal ? { signal: context.signal } : {}),
+                    ...(requester ? { requester: requester.bootstrap } : {}),
+                });
+                let resolution: MessageActionResolutionV1 | undefined;
+                try {
+                    // The Home admitted another person for this exact Session, so it opens as whom it runs for. This
+                    // computer's owner can also call directly, without the Home: they read only what their Account may.
+                    const admission = context?.machineAdmission;
+                    resolution = opts?.sessionAccountContext && admission && !isCustodianMachineAdmission(admission)
+                        ? await opts.sessionAccountContext.withSessionAccountContext(reference.sessionId, resolveReference, undefined, context?.signal)
+                        : await resolveReference(null);
+                } catch (error) {
+                    if (!isPluginError(error)) throw error;
+                    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: false, code: error.code });
+                }
+                if (resolution?.status !== 'available') {
                     return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
                         ok: false,
                         code: 'plugin_message_action_unavailable',
