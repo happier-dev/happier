@@ -9,14 +9,15 @@ import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machine
 import signedRelease from './managedMachineOrigination.signedRelease.fixture.json';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { allowRealServerSocketBoundary, configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount,
+    withManagedPresetFixtureDataKey } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import nacl from 'tweetnacl';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -97,15 +98,6 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-function e2eeRecipient(accountId: string, contentPublicKey: Uint8Array) {
-    return {
-        account: { kind: 'account' as const, accountId, name: null, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
-        readiness: { status: 'available' as const, contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
-            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
-        envelopeStatus: 'missing' as const,
-    };
-}
-
 export function registerManagedAccountHostTests(host: 'native' | 'browser') {
 const cases: ReadonlyArray<[string, boolean, 'machines.managed.delete' | 'machines.managed.cancel' | null, boolean, boolean, boolean, boolean, ('bound' | 'unknown')?]> = host === 'native' ? [
     ['native', false, null, false, false, false, false],
@@ -175,6 +167,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     const encryption = e2eeAccount ? await createEncryptionFromAuthCredentials(e2eeCredentials) : null;
     const serverUrl = 'https://native-managed-account.test';
     const homeId = 'srv_native_managed_account';
+    const sealingCurrentness = e2eeAccount ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId,
+        secret: decodeBase64(e2eeCredentials.secret, 'base64url') }) : null;
     const serverId = await homes.addHome({ name: 'Native managed', serverUrl, accountId, credentials, serverIdentityId: homeId,
         accountEncryptionMode: e2eeAccount ? 'e2ee' : 'plain', credentialResourcesEnabled: true });
     // Model the current Home connection's observed descriptor, rather than the
@@ -199,7 +193,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
     // Match the connection's pushed public snapshot to this Home's HTTP identity.
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: homeFeatures } });
-    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: sealingCurrentness && !keylessE2ee
+        ? sealingCurrentness : createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     const declaredProvisioner = PLUGIN_MANIFEST.contributes.machineProvisioners?.[0];
     if (!declaredProvisioner) throw new Error('Missing Vercel declaration');
     const provisioner = { ...declaredProvisioner,
@@ -257,18 +252,20 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 ...(brokerPreset ? { credentialBroker: true } : {}),
                 ...(startAgent ? { projectFiles: { kind: 'none' as const } } : {}) },
             randomBytes: (length: number) => new Uint8Array(length).fill(7) };
-        const sealed = encryption ? sealManagedMachinePresetContentV1({ ...sealContent, mode: 'e2ee',
-            recipientCensus: [e2eeRecipient(accountId, encryption.contentDataKey)] })
+        const sealed = encryption && sealingCurrentness ? await sealManagedPresetForFixtureAccount({ homeId, accountId, encryption,
+            preset: { ...sealContent, recipientCensus: [createManagedPresetRecipientCensusFixture({ accountId,
+                contentPublicKey: encryption.contentDataKey, currentness: sealingCurrentness })] } })
             : sealManagedMachinePresetContentV1({ ...sealContent, mode: 'plain' });
         admittedPresetContent = { content: sealed.content, recipients: sealed.recipients };
         sourcePresetContent = admittedPresetContent;
-        presetReadProjection = projectManagedMachinePresetForRecipientV1({ content: sealed.content, recipients: sealed.recipients,
+        const projection = projectManagedMachinePresetForRecipientV1({ content: sealed.content, recipients: sealed.recipients,
             recipientAccountId: accountId });
-        const overrideContent = { presetId: 'opaque-preset', projection: presetReadProjection,
+        presetReadProjection = projection;
+        const overrideContent = { presetId: 'opaque-preset', projection,
             launchName: privateOverrideName, enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } };
-        const override = encryption ? createManagedMachinePresetAcquireOverrideV1({ ...overrideContent,
-            mode: 'e2ee', accountId, accountKey: encryption.getContentPrivateKey(),
-            randomBytes: length => new Uint8Array(length).fill(11) })
+        const override = encryption ? await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption, projection },
+            dataKey => createManagedMachinePresetAcquireOverrideV1({ ...overrideContent, mode: 'e2ee', dataKey,
+                randomBytes: length => new Uint8Array(length).fill(11) }))
             : createManagedMachinePresetAcquireOverrideV1({ ...overrideContent, mode: 'plain' });
         if (!override) throw new Error('Expected a same-DEK private acquire override');
         presetContentOverride = override;
@@ -367,7 +364,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             const path = address.pathname;
             homePaths.push(path);
             if (typeof init?.body === 'string') homeBodies.push(init.body);
-            if (exportedHomePayload && path === homeRetryArchive.url) return new Response(retryArchiveBytes);
+            if (exportedHomePayload && (path === homePayloadArchive.url || path === homeRetryArchive.url)) return new Response(retryArchiveBytes);
             if (path === '/v1/home/governance/get') {
                 expect(HomeGovernanceGetInputV1Schema.parse(await new Response(init?.body).json()))
                     .toEqual({ projection: 'session_defaults' });
@@ -948,7 +945,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             if (address.origin === 'https://github.com') {
                 throw new TypeError('GitHub release asset downloads lack browser CORS');
             }
-            return exportedHomePayload && address.pathname === homeRetryArchive.url ? requestHome(url, init) : homes.request(url, init);
+            return exportedHomePayload && (address.pathname === homePayloadArchive.url || address.pathname === homeRetryArchive.url) ? requestHome(url, init) : homes.request(url, init);
         });
         const executor = createDefaultActionExecutor();
         const context = bindPresentUserActionConfirmation('machines.managed.acquire', input, { surface: 'ui', authority: 'present_user',
@@ -1118,7 +1115,8 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     onAcquisitionChange: value => { acquisition = value; }, onProgress: value => { progress.push(value); },
                     onApprovalPending: () => { throw new Error('Installation retry must use the present-user confirmation'); },
                 });
-                expect(reviews).toEqual([retryInput]);
+                // This page's Retry goes on with the computer already reviewed; only Machine details asks again.
+                expect(reviews).toEqual([]);
                 expect(homeBoundaryFailures).toEqual([]);
                 if (exportedHomePayload) {
                     expect(managed?.guestCli?.payloads).toEqual([homePayloadArchive]);
@@ -1228,10 +1226,11 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             : undefined);
         if (exportedHomePayload) {
             expect(releaseRequests).toBe(0);
-            const installCommands = [...commands.values()].filter(command => command.includes(homePayloadArchive.url));
+            // The app reads the admitted archive itself and hands it over; the guest never contacts the Home for it.
+            expect(homePaths.filter(path => path.includes('/guest-cli/payloads/'))).toEqual([homePayloadArchive.url]);
+            const installCommands = [...commands.values()].filter(command => command.includes(homePayloadArchive.sha256));
             expect(installCommands).toHaveLength(1);
-            expect(installCommands[0]).toContain(homePayloadArchive.sha256);
-            expect(installCommands[0]).toContain(serverUrl);
+            expect(installCommands[0]).toContain('/bootstrap-upload.test/archive');
         }
         expect(JSON.stringify({ interrupted, retried })).not.toContain(secret);
         if (missingPolicy) {
@@ -1250,10 +1249,10 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 || managed.preset.contentEncryptionMode !== 'e2ee') throw new Error('Missing opaque resize custody');
             const projection = projectManagedMachinePresetForRecipientV1({ content: admittedPresetContent.content,
                 recipients: admittedPresetContent.recipients, recipientAccountId: accountId });
-            const override = createManagedMachinePresetResizeOverrideV1({ presetId: managed.preset.id,
-                mode: 'e2ee', projection, accountId,
-                accountKey: encryption.getContentPrivateKey(), size: { memoryBytes: 6 * 1024 ** 3 },
-                randomBytes: length => new Uint8Array(length).fill(19) });
+            const presetId = managed.preset.id;
+            const override = await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption, projection },
+                dataKey => createManagedMachinePresetResizeOverrideV1({ presetId, mode: 'e2ee', projection, dataKey,
+                    size: { memoryBytes: 6 * 1024 ** 3 }, randomBytes: length => new Uint8Array(length).fill(19) }));
             if (!override) throw new Error('Expected a sealed opaque resize override');
             const resizeInput = { homeId, managedId: managed.id, presetContentOverride: override };
             resized = await executor.execute('machines.managed.resize', resizeInput,
@@ -1295,7 +1294,9 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             expect(managed?.allocation).toBe('confirmed-absent');
             // Actual external Action responses retain the structural/ciphertext
             // projection, never the local declaration or native resource.
-            expect(homePaths.filter(path => path.includes('/machines/presets/') || path.includes('/machines/pools/')))
+            // The Account's own check for people still owed a preset key runs beside these Actions.
+            expect(homePaths.filter(path => (path.includes('/machines/presets/') || path.includes('/machines/pools/'))
+                && !path.endsWith('/recipient-census/owed')))
                 .toEqual(Array.from({ length: missingPolicy ? 2 : 1 }, () => '/v1/machines/presets/get'));
             const homeWire = homeBodies.join('\n');
             expect(homeWire).not.toContain(privatePresetName);

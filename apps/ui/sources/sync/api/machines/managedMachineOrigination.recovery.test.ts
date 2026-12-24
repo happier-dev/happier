@@ -53,10 +53,13 @@ it.each([
         serverIdentityId: homeId, accountEncryptionMode: mode, credentialResourcesEnabled: true });
     await adoptHomeProfile({ descriptor: { v: 1, homeServerIdentityId: homeId,
         canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, source: 'manual' });
-    homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({
+    const homeFeatures = createRootLayoutFeaturesResponse({
         features: { encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } } },
         capabilities: { serverIdentity: { serverIdentityId: homeId } },
-    }) });
+    });
+    homes.answer(serverId, '/v1/features', { body: homeFeatures });
+    // Pairing asks the signed-in route whether this Home still admits a Plain machine.
+    homes.answer(serverId, '/v1/features/authenticated', { body: homeFeatures });
     homes.answer(serverId, '/v1/account/encryption/currentness', {
         body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });

@@ -235,9 +235,9 @@ it.each(['confirmed', 'admission-refused', 'guest-startup-report-failed', 'nativ
         return;
     }
     if (reportFailed || nativeRefused) {
-        // The first guest command is the public provider's platform probe;
-        // its nonzero exit authors this bootstrap failure before daemon start.
-        expect(result).toMatchObject({ ok: false, errorCode: guestStartup ? 'vercel_guest_unsupported'
+        // The first guest command is the public provider's platform probe; its nonzero
+        // exit leaves the computer running without a confirmed Happier start.
+        expect(result).toMatchObject({ ok: false, errorCode: guestStartup ? 'native_boot_unconfirmed'
             : nativeRefused ? 'provider_unavailable' : 'managed_request_failed' });
         if (nativeRefused) expect(result).toMatchObject({ details: {
             kind: 'managedNative', nativeCause: { httpStatusClass: '4xx' },

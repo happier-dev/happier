@@ -83,6 +83,8 @@ describe('delegated managed guest command origination', () => {
                 expect(envelope.managedAdmission).toEqual(managedAdmission);
                 if (path === `${route}/execution-authorization`) return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({
                     v: 1, token: 'home-signed-exec-authorization', binding: { ...binding, ...controller, custodianAccountId,
+                        // Home signs the sleeping-computer demand the caller declared beside its sealed input.
+                        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                         accountEncryptionMode: 'e2ee', managedAdmission, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 }));
                 if (!executionAuthorization) throw new Error('Expected signed installation carrier');
