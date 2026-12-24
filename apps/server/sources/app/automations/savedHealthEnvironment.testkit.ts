@@ -105,12 +105,14 @@ export async function seedSavedChecksEnvironment(serverId: string, teamId?: stri
     }
     const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
         serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
-        purpose: 'standard', controllerMachineId: withoutController ? null : controller.id,
+        purpose: 'standard', controllerMachineId: controller.id,
         ...(deployerAccountId ? { deployerMode: 'chosen', deployerPrincipals: [{ kind: 'account', accountId: deployerAccountId }] }
             : { deployerMode: 'managers' }),
         contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
     }));
     if (!environment.ok) throw new Error(environment.error);
+    // Only an Environment the Home deploys itself has no controller; its own admission is proven elsewhere.
+    if (withoutController) await db.deploymentEnvironment.update({ where: { id: environment.environmentId }, data: { controllerMachineId: null } });
 
     const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
     const manifest = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL('../../../../cli/assets/bundled-plugin-manifests/machine-services.json', import.meta.url)));

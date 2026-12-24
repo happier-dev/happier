@@ -312,6 +312,10 @@ async ({ mode, checkSessionIsolation }) => {
             const editingLifetime = await restoreAccount(author.owner.id, authorToken, authorMaterial);
             const { sync } = await import('../../../../ui/sources/sync/syncEngine');
             await sync.refreshMachines({ serverId: editingLifetime.scope.serverId });
+            // The refreshed rows arrive first; the App opens their encrypted content right after.
+            const { storage } = await import('../../../../ui/sources/sync/domains/state/storageStore');
+            await vi.waitFor(() => expect(storage.getState().machineListByServerId[editingLifetime.scope.serverId]
+                ?.find(machine => machine.id === machineId)?.metadata).toMatchObject({ installationPublicKey: expect.any(String) }));
             await publishSavedHealthWatcherPin(editingLifetime, { receipt }, signal);
         } else {
             for (const [credentials, payload] of [[authorToken, authorSave], [readerToken, readerSave]] as const) {
