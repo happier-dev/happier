@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "此主機無法確認唯讀登入帳號。",
   "plugins.database.readSetup.attach": "使用現有的唯讀登入帳號",
   "plugins.database.readSetup.back": "返回設定選項",
+  "plugins.database.readSetup.openProvider": "開啟供應商頁面",
   "plugins.database.readSetup.confirmAttach": "使用此帳號",
   "plugins.database.readSetup.create": "建立唯讀登入帳號",
   "plugins.database.readSetup.description": "請選擇一個唯讀帳號，以便瀏覽此資料庫中的資料表。",

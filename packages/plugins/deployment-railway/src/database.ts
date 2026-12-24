@@ -4,7 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
-import { engines, railway, readFailure, selectedService, type Engine } from './provider.js';
+import { engines, railway, railwayServiceUrl, readFailure, selectedService, type Engine } from './provider.js';
 
 function descriptor(engine: Engine, target: DatabaseManagedDeploymentTargetV1,
   placement: DatabaseDescriptorV1['placement']): DatabaseDescriptorV1 {
@@ -38,7 +38,8 @@ export function railwayDatabaseRuntime(engine: Engine): DeploymentTargetDatabase
       if (proxiesResult.status === 'rejected') throw proxiesResult.reason;
       const proxy = proxiesResult.value.find(candidate => candidate.applicationPort === engines[engine].port);
       if (!proxy) throw new PluginError({ code: 'database_public_networking_required',
-        message: 'Turn on Public Networking for this database service in Railway, then try again.' });
+        message: 'Turn on Public Networking for this database service in Railway, then try again. This gives the database a public address.',
+        remediation: { kind: 'openUrl', url: railwayServiceUrl(service) } });
       const url = new URL(address.value);
       url.username = ''; url.password = ''; url.search = ''; url.hash = '';
       url.hostname = proxy.domain;

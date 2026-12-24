@@ -61,6 +61,7 @@
   "plugins.database.readSetup.actionUnavailable": "This host can’t confirm the read-only login.",
   "plugins.database.readSetup.attach": "Use existing read-only login",
   "plugins.database.readSetup.back": "Back to setup options",
+  "plugins.database.readSetup.openProvider": "Open provider page",
   "plugins.database.readSetup.confirmAttach": "Use this login",
   "plugins.database.readSetup.create": "Create read-only login",
   "plugins.database.readSetup.description": "Choose a read-only login so you can browse this database’s tables.",

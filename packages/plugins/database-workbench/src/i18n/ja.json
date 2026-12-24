@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "このホストでは読み取り専用のログインを確認できません。",
   "plugins.database.readSetup.attach": "既存の読み取り専用ログインを使う",
   "plugins.database.readSetup.back": "設定オプションに戻る",
+  "plugins.database.readSetup.openProvider": "プロバイダーのページを開く",
   "plugins.database.readSetup.confirmAttach": "このログインを使う",
   "plugins.database.readSetup.create": "読み取り専用ログインを作成",
   "plugins.database.readSetup.description": "このデータベースのテーブルを閲覧するための読み取り専用ログインを選択してください。",

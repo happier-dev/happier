@@ -2900,6 +2900,47 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('leads to the provider page a refused read-only login names', async () => {
+    const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+        targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
+        platformProjectId: 'project', branchId: 'branch', database: 'billing_dev' } as const;
+    const url = 'https://railway.com/project/project/service/database?environmentId=branch';
+    const code = 'database_public_networking_required';
+    // The refusal crosses the daemon's own failure projection, as a provider's PluginError does.
+    const control = createPluginUiActionControlTestHost(async () => PluginUiActionControlExecutionV1Schema.parse(
+      projectNativeJsonValueForTransport(projectContributedActionFailure({ errorCode: code, error: 'Turn on Public Networking.',
+        data: { remediation: { kind: 'openUrl', url } } }))));
+    const openExternalLink = vi.fn(async () => undefined);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'read-setup-provider-page', mountNonce: 'read-setup-provider-page' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath(target),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        async watchResource() { throw new PluginError({ code: 'read_role_setup_required' }); },
+        executeAction: daemonAnswers([{ ...descriptor, target }]),
+        actionControl: control.handler,
+        openExternalLink,
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.queryByRole('button', { name: 'Open provider page' })).toBeUndefined();
+      await act(async () => control.press('Create read-only login'));
+      await settle(20);
+      expect(document.body.textContent).toContain('Turn on Public Networking.');
+      await fixture.press(await fixture.getByRole('button', { name: 'Open provider page' }));
+      expect(openExternalLink.mock.calls.map(call => JSON.stringify(call)).join()).toContain(url);
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens the Overview directory as the selected page detail', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'page-overview', mountNonce: 'page-overview' },

@@ -13,7 +13,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RAILWAY_PROJECT_KEY } from '@happier-dev/railway-api';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { connectionReference, inspect, previewDatabaseVolume, provision, removeDatabase, workflow } from './vendor.js';
-import { ACCOUNT_PURPOSE, engines, exactSelectionSchema, nativeSelectorSchema, pluginId, railway, readFailure, selectedService, type Engine, type Scope } from './provider.js';
+import { ACCOUNT_PURPOSE, engines, exactSelectionSchema, nativeSelectorSchema, pluginId, railway, railwayServiceUrl, readFailure, selectedService, type Engine, type Scope } from './provider.js';
 
 export const networkAccess = 'railway-api';
 export const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
@@ -148,15 +148,13 @@ export function engineActions(engine: Engine): Record<string, AccountAction> {
     [ids.link]: action<ServiceInput>(name('inspect', `Inspect Railway ${label} database for adoption`),
       `Verify the selected ${label} service and return the identity required to link it to an Environment.`, selection, linkResult, async (input, context) => {
       const service = await inspect(engine, serviceCoordinates(input), context);
-      const project = encodeURIComponent(input.providerAccountId);
-      const serviceId = encodeURIComponent(service.id);
-      const environment = encodeURIComponent(input.railwayEnvironmentId);
       // The data presentation speaks the deployment template's engine vocabulary, as every database page reads it.
       return { engine: engines[engine].template, serviceName: service.name, providerIdentity: { providerAccountId: input.providerAccountId,
         providerResourceId: service.id, providerEnvironment: input.railwayEnvironmentId },
       providerEnvironment: { kind: 'native', selection: { projectId: input.providerAccountId,
         environmentId: input.railwayEnvironmentId, serviceId: service.id } },
-      providerConsole: { label: 'Open in Railway', url: `https://railway.com/project/${project}/service/${serviceId}?environmentId=${environment}` } };
+      providerConsole: { label: 'Open in Railway', url: railwayServiceUrl({ projectId: input.providerAccountId,
+        environmentId: input.railwayEnvironmentId, serviceId: service.id }) } };
     }, { fields }),
     [ids.reference]: action<Scope & { runtimeProviderIdentity: NonNullable<Scope['providerIdentity']>;
       runtimeProviderEnvironment: Scope['providerEnvironment'] }>(

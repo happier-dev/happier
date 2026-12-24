@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Ten host nie może potwierdzić konta tylko do odczytu.",
   "plugins.database.readSetup.attach": "Użyj istniejącego konta tylko do odczytu",
   "plugins.database.readSetup.back": "Wróć do opcji konfiguracji",
+  "plugins.database.readSetup.openProvider": "Otwórz stronę dostawcy",
   "plugins.database.readSetup.confirmAttach": "Użyj tego konta",
   "plugins.database.readSetup.create": "Utwórz konto tylko do odczytu",
   "plugins.database.readSetup.description": "Wybierz konto z dostępem tylko do odczytu, aby przeglądać tabele tej bazy danych.",

@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Este anfitrião não consegue confirmar o utilizador com acesso só de leitura.",
   "plugins.database.readSetup.attach": "Usar um utilizador existente com acesso só de leitura",
   "plugins.database.readSetup.back": "Voltar às opções de configuração",
+  "plugins.database.readSetup.openProvider": "Abrir a página do provedor",
   "plugins.database.readSetup.confirmAttach": "Usar este utilizador",
   "plugins.database.readSetup.create": "Criar um utilizador com acesso só de leitura",
   "plugins.database.readSetup.description": "Escolha um utilizador com acesso só de leitura para consultar as tabelas desta base de dados.",

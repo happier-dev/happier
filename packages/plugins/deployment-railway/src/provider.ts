@@ -48,6 +48,11 @@ export function selectedService({ providerEnvironment, providerIdentity }:
   return coordinates.data;
 }
 
+/** The service's own page in Railway. */
+export function railwayServiceUrl({ projectId, environmentId, serviceId }: ServiceSelection): string {
+  return `https://railway.com/project/${encodeURIComponent(projectId)}/service/${encodeURIComponent(serviceId)}?environmentId=${encodeURIComponent(environmentId)}`;
+}
+
 export function readFailure(error: unknown): never {
   if (isPluginError(error)) throw error;
   if (error instanceof RailwayNativeError) {

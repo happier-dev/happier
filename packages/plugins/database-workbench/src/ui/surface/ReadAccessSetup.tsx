@@ -109,6 +109,11 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
     // Editing off is the Environment's policy, not a failure: the same line, drawn as a refusal by policy.
     : notice?.kind === 'failure' ? <Action.Failure execution={notice.execution} {...(editingOff ? { kind: 'denied' as const } : {})} />
     : notice?.kind === 'unexpected' ? <ErrorState layout="line" title={notice.text} /> : undefined;
+  // A provider that refuses until something changes in its own console names that page.
+  const remediation = notice?.kind === 'failure' && (notice.execution.status === 'error' || notice.execution.status === 'outcomeUnknown')
+    ? notice.execution.remediation : undefined;
+  const openProvider = remediation?.kind === 'openUrl' ? <Action.OpenExternal
+    title={t('plugins.database.readSetup.openProvider', 'Open provider page')} url={remediation.url} /> : null;
   if (!attaching && !review) {
     // A prerequisite on a reachable database: its mark, not the unavailable kind's offline glyph.
     return <SurfaceState kind="unavailable" icon="database" size="page" title={title}
@@ -122,6 +127,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
       live={notice?.kind === 'pending' ? { text: notice.text } : undefined}
       alternative={<Row gap="small" wrap justify="center">
         {editingOffWatch}
+        {openProvider}
         <Button title={attachTitle} variant={editingOff || recovery ? 'primary' : 'secondary'} size="small" disabled={notice?.kind === 'pending'}
           onPress={() => openAttach(recovery ? recovery.selection : secret)} />
         {editingOff || recovery ? null : <Action.Control action={createAction} title={createTitle} variant={writeSetupStands ? 'secondary' : 'primary'}
@@ -162,6 +168,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
         reviewedInput={input}
         controller={{ prepare: () => { setNotice(null); return { input }; }, onSettled: execution => settled(execution, 'configured') }}
         fallback={<Text tone="secondary" value={unavailable}/>} />}
+      {openProvider}
       <Button title={t('plugins.database.readSetup.back', 'Back to setup options')} variant="plain"
         onPress={() => { setNotice(null); setReview(null); setAttaching(false); }} />
     </Stack>

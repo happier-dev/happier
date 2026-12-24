@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Этот хост не может подтвердить учётную запись с доступом только для чтения.",
   "plugins.database.readSetup.attach": "Использовать существующую учётную запись с доступом только для чтения",
   "plugins.database.readSetup.back": "Вернуться к вариантам настройки",
+  "plugins.database.readSetup.openProvider": "Открыть страницу провайдера",
   "plugins.database.readSetup.confirmAttach": "Использовать эту учётную запись",
   "plugins.database.readSetup.create": "Создать учётную запись с доступом только для чтения",
   "plugins.database.readSetup.description": "Выберите учётную запись с доступом только для чтения, чтобы просматривать таблицы этой базы данных.",

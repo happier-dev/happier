@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Aquest amfitrió no pot confirmar les credencials de només lectura.",
   "plugins.database.readSetup.attach": "Fes servir unes credencials de només lectura existents",
   "plugins.database.readSetup.back": "Torna a les opcions de configuració",
+  "plugins.database.readSetup.openProvider": "Obre la pàgina del proveïdor",
   "plugins.database.readSetup.confirmAttach": "Fes servir aquestes credencials",
   "plugins.database.readSetup.create": "Crea unes credencials de només lectura",
   "plugins.database.readSetup.description": "Tria unes credencials de només lectura per poder explorar les taules d’aquesta base de dades.",

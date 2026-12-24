@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Questo host non può confermare l’utente con accesso in sola lettura.",
   "plugins.database.readSetup.attach": "Usa un utente con accesso in sola lettura già esistente",
   "plugins.database.readSetup.back": "Torna alle opzioni di configurazione",
+  "plugins.database.readSetup.openProvider": "Apri la pagina del fornitore",
   "plugins.database.readSetup.confirmAttach": "Usa questo utente",
   "plugins.database.readSetup.create": "Crea un utente con accesso in sola lettura",
   "plugins.database.readSetup.description": "Scegli un utente con accesso in sola lettura per esplorare le tabelle di questo database.",

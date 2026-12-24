@@ -102,7 +102,8 @@ describe('Railway read-role endpoint', () => {
         scopes: ['global'], surfaces: ['cli'], dangerLevel: 'safe', readOnly: true,
         async run(_input: JsonValue, context: PluginAccountActionContext): Promise<JsonValue> {
           try { return { ok: true, endpoint: { ...await read({ preparation: scope(selection), target }, context) } }; }
-          catch (error) { return { ok: false, code: (error as { code?: string }).code ?? 'unknown', message: (error as Error).message }; }
+          catch (error) { return { ok: false, code: (error as { code?: string }).code ?? 'unknown', message: (error as Error).message,
+            remediation: (error as { remediation?: JsonValue }).remediation ?? null }; }
         },
       } } });
       const runner = await createPluginTestkit({ manifest: probe.manifest, module: probe, services: { http } });
@@ -128,10 +129,12 @@ describe('Railway read-role endpoint', () => {
       ]);
     });
 
-  it('tells the person to turn on Public Networking when the service has no database proxy', async () => {
+  it('leads the person to the service in Railway to turn on Public Networking when the service has no database proxy', async () => {
     const { result } = await readEndpoint('postgresql', [{ domain: 'web.proxy.rlwy.net', proxyPort: 40000, applicationPort: 8080 }]);
     expect(result).toMatchObject({ ok: false, code: 'database_public_networking_required',
-      message: expect.stringContaining('Public Networking') });
+      message: expect.stringContaining('Public Networking'),
+      // The page "Open in Railway" leads to for this same service.
+      remediation: { kind: 'openUrl', url: 'https://railway.com/project/project-one/service/database-one?environmentId=railway-env' } });
   });
 
   it('starts both endpoint reads before the private address returns', async () => {

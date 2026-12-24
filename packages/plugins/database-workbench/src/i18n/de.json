@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "Dieser Host kann den Nur-Lese-Zugang nicht bestätigen.",
   "plugins.database.readSetup.attach": "Vorhandenen Nur-Lese-Zugang verwenden",
   "plugins.database.readSetup.back": "Zurück zu den Einrichtungsoptionen",
+  "plugins.database.readSetup.openProvider": "Seite des Anbieters öffnen",
   "plugins.database.readSetup.confirmAttach": "Diesen Zugang verwenden",
   "plugins.database.readSetup.create": "Nur-Lese-Zugang erstellen",
   "plugins.database.readSetup.description": "Wähle einen Nur-Lese-Zugang, damit du die Tabellen dieser Datenbank durchsuchen kannst.",

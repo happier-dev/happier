@@ -60,6 +60,7 @@
   "plugins.database.readSetup.actionUnavailable": "此主机无法确认只读登录账号。",
   "plugins.database.readSetup.attach": "使用现有的只读登录账号",
   "plugins.database.readSetup.back": "返回设置选项",
+  "plugins.database.readSetup.openProvider": "打开提供商页面",
   "plugins.database.readSetup.confirmAttach": "使用此账号",
   "plugins.database.readSetup.create": "创建只读登录账号",
   "plugins.database.readSetup.description": "请选择一个只读账号，以便浏览此数据库中的表。",
