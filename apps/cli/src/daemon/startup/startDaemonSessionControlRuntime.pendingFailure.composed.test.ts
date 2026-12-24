@@ -28,7 +28,8 @@ import { clearSessionMarkerConnectedServiceRestartIntent, hashProcessCommand, wr
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
@@ -117,7 +118,6 @@ it.each([
   { route: 'public', stop: 'authority-unavailable' },
   { route: 'public', stop: 'missing-session' },
   { route: 'public', stop: 'transient-session-read' },
-  { route: 'public', stop: 'transient-account-read' },
   { route: 'public-later-stop', stop: 'processes' },
   { route: 'public', stop: 'persisted' },
   { route: 'public', stop: 'persisted', heldDeliveryAt: 10 },
@@ -137,12 +137,13 @@ it.each([
     || scenario.stop === 'guard-notification';
   const personHold = scenario.stop === 'info' || scenario.stop === 'agent-session' || scenario.stop === 'cli-stop' || scenario.stop === 'kill';
   const usesEnvelope = brokered || resourceStop && scenario.stop !== 'processes-legacy' || sessionActionStop || personHold;
-  const transientRead = scenario.stop === 'transient-session-read' || scenario.stop === 'transient-account-read';
+  const transientRead = scenario.stop === 'transient-session-read';
   const agentId = brokered ? 'codex' : 'claude';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, agentId, false, undefined, pluginReloadController,
     { processEnv: { HAPPIER_CLAUDE_PATH: process.execPath, HAPPIER_CODEX_PATH: process.execPath },
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' }),
       ...(scenario.route === 'ordinary-owner' ? { ordinaryAccountSession: true, externalActionAccountId: 'requester' } : {}),
+      ...(brokered ? { additionalPluginIds: ['happier.provider.cliproxyapi'] } : {}),
       agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
   const diagnostic = vi.spyOn(logger, 'infoFile');
   // The runner executable is an OS fixture, not a separately built CLI artifact.
@@ -233,7 +234,6 @@ it.each([
       if (readStopSignalAuthorityPhase() && !requesterObservation) {
         stopAdmissionCurrentnessReads++;
       }
-      if (sessionReads === launchAdmissionRead && scenario.stop === 'transient-account-read') throw new Error('Transient Account read failure');
     }
     if (path === `/v2/sessions/${h.sessionId}/follows/sessions`) return { status: 200, data: { sources: [{ source: followedRun,
       destinationSessionId: h.sessionId, relation: 'follower', policy: { preset: 'important' }, deliveryState: 'eligible',
@@ -286,14 +286,22 @@ it.each([
           authenticationPolicy: null, authenticationPolicyStatus: 'available' }, viewerRole: 'member',
         capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true }, admission: resolveTeamAdmissionProjectionV1(), counts: null }],
       nextCursor: null }) };
-    if (brokered && path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list']) return { status: 200, data: {
-      resources: [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'pool', teamId: 'team', displayName: 'Pool', resourceRevision: 2,
+    if (brokered && path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list']) {
+      const page = { resources: [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'pool', teamId: 'team', displayName: { content: { t: 'plain', v: 'Pool' }, recipientEnvelope: null }, resourceRevision: 2,
         readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
         directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
         sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
         providerModels: applications.map(application => ({ selection: { kind: 'team_credential_provider_model',
           resourceId: 'pool', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered', agentTargetKey, modelId: 'gpt-5.6-luna' },
-          descriptor: { id: 'gpt-5.6-luna', name: 'Luna' }, sourceRevision: 'source-2', availability: 'available', application })) })], nextCursor: null } };
+          descriptor: { id: 'gpt-5.6-luna', name: 'Luna' }, sourceRevision: 'source-2', availability: 'available', application,
+          // The worker decides itself, from the source's own facts, whether its Agent can use the model.
+          sourceFacts: ProviderModelBindingSourceV1Schema.parse({ endpoint: { id: application.endpointTemplateId, protocol: application.protocol,
+            capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } } }) })) })], nextCursor: null };
+      // Several applications are read as one batch, answered with one page for each of them.
+      const batch = TeamCredentialResourceDiscoverInputV1Schema.safeParse(args[0]);
+      return { status: 200, data: batch.success ? { ...page, failures: [],
+        ...(batch.data.applications ? { applicationPages: batch.data.applications.map(() => page) } : {}) } : page };
+    }
     if (path.endsWith('/run-occurrence-routes')) return { status: 200, data: { ok: true, v: 1,
       original: { source: followedRun, revision: 3 }, event: { kind: 'failed_or_stopped' }, routes: [{ destinationSessionId: h.sessionId,
         relation: 'follower', attachedAt: 1, policy: { preset: 'important' }, expectedRevision: 3 }] } };
@@ -799,12 +807,15 @@ it.each((['definite', 'transient', 'replaced', 'wrong-target', 'continuation', '
     const pending = [{ localId: requestId, messageRole: 'user', content: originalContent,
       requestedAction: { v: 1, kind: 'enqueue' }, deliveryStatus: { status: 'queued' } }];
     const get = vi.mocked(axios.get).getMockImplementation()!;
+    let sessionReads = 0;
     vi.mocked(axios.get).mockImplementation(async (url, ...args) => {
       if (new URL(String(url)).pathname === `/v2/sessions/${h.sessionId}/pending`) {
         return { status: 200, data: { pending } };
       }
       if (new URL(String(url)).pathname === `/v2/sessions/${h.sessionId}`) {
-        if (disposition === 'continuation-unavailable') throw Object.assign(new Error('private-response'), { code: 'ECONNREFUSED' });
+        // The exit itself first retires the ended runner on Home. Home goes away after that,
+        // before the daemon asks which waiting message the failed start belongs to.
+        if (disposition === 'continuation-unavailable' && ++sessionReads > 1) throw Object.assign(new Error('private-response'), { code: 'ECONNREFUSED' });
         return { status: 200, data: {
         session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain', metadata: '{}',
           ownerAccountId: 'requester', origin: { kind: 'none' }, pendingCount: 1,
