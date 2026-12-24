@@ -43,6 +43,7 @@ import type {
 } from '@/plugins/projection/registry/types';
 import { toActionDefinition } from '@/plugins/projection/registry/normalize/registry';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { readsBeyondSessionRepository } from './hostingRepositoryRead';
 import { resolveActionContribution } from '@/plugins/projection/registry/actions';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { logger } from '@/ui/logger';
@@ -643,11 +644,13 @@ export async function executeContributedAction(params: Readonly<{
     || contributedActionSettingsId !== null && action.definition.changesAccount !== true
       && hasOwnWorkflowStepSecretsV1(params.approvalContext, contributedActionSettingsId);
   // Comments, reviews and merges go out with the hosting account this Action's plugin signs in with.
-  const actsAtHostingService = action.definition.dangerLevel !== 'safe' && action.definition.dangerLevel !== 'writesLocal'
-    && (contributes.scmHostingProviders ?? []).some(provider => provider.pluginId === pluginId);
+  const reachesHostingService = (contributes.scmHostingProviders ?? []).some(provider => provider.pluginId === pluginId);
+  const actsAtHostingService = reachesHostingService && action.definition.dangerLevel !== 'safe' && action.definition.dangerLevel !== 'writesLocal';
+  const readsAtHostingService = reachesHostingService && action.admittedTarget?.hostAccessRequests.some(({ request }) => request.capability === 'connectedAccounts');
   const accountChangeRefusal = chosenByAccount ? null
     : actsAtHostingService ? readHostingAccountRefusalV1(params.approvalContext)
-    : pluginActionDeclarationChangesAccountForInput(action.definition, params.input) ? readAccountChangeRefusalV1(params.approvalContext) : null;
+    : pluginActionDeclarationChangesAccountForInput(action.definition, params.input)
+      || readsAtHostingService && await readsBeyondSessionRepository(params.approvalContext, params.input) ? readAccountChangeRefusalV1(params.approvalContext) : null;
   if (accountChangeRefusal) {
     return { matched: true, result: actionHandlerNotStartedFailure(accountChangeRefusal.errorCode, accountChangeRefusal.error) };
   }

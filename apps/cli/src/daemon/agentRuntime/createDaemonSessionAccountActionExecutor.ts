@@ -68,6 +68,7 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import { isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { bindScmActionToSessionWorkspace } from '@/scm/actions/placement';
+import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { readContributedActionExecutionPlacement } from '@/session/actions/readContributedActionExecutionPlacement';
 import { withSessionActionConsentRead } from '@/session/actions/approvals/sessionActionConsentRead';
@@ -768,6 +769,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           sessionId === authority.sessionId && requestId === operation.requestId
             ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }
         : {}),
+      ...(admitted.sessionOwnerMetadata?.path && admitted.sessionOwnerMetadata.machineId === params.machineId ? {
+        readSessionRepository: async () => (await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: admitted.sessionOwnerMetadata!.path,
+          includeRepositoryIdentity: true, ...(authority.signal ? { signal: authority.signal } : {}) }))?.repositoryIdentity ?? null,
+      } : {}),
       ...(sessionAccountCatalogRead ? { readSessionAccountCatalog: async () => {
         const { accountEncryptionMode, sessionOwnerRead } = admitted;
         if (!params.prepareSessionAccountCatalog || !accountEncryptionMode || !sessionOwnerRead) return null;

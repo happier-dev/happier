@@ -10178,7 +10178,9 @@ A step that a Workflow itself starts carries a host-only fact, so what the Workf
 counted as the requester's change.
 Work that signs in at a code hosting service is refused for another person in the same place, with its own sentence
 (`readHostingAccountRefusalV1`): the Actions marked `hostingCredentials`, those that call a hosting provider on the
-way (`scmHostingActionIdsV1.ts`), and an Action of a hosting plugin that writes remotely. An Action that leaves a commit or stash behind
+way (`scmHostingActionIdsV1.ts`), and an Action of a hosting plugin that writes remotely. Its Actions that read with the
+connected account stay open for the one repository this Session's folder is a checkout of; one that names another, several
+or none is refused (`hostingRepositoryRead.ts`). An Action that leaves a commit or stash behind
 (`writesScmPersonNameV1`) is refused too (`readCommitNameRefusalV1`), because Git would sign it with the owner's name,
 unless the person's turn brought their own name (`nameRequesterCommitV1`). The Action's input, its Ask and its request then
 carry whose turn it is, never the name; see [CLI architecture](cli-architecture.md#agent-git-identity-at-native-launch-03-development).

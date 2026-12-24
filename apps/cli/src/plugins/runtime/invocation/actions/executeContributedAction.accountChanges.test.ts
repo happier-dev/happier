@@ -83,16 +83,38 @@ describe('a plugin Action that changes the Account it runs as', () => {
 });
 
 describe('a plugin that signs in at a hosting service', () => {
-  async function runAtHost(dangerLevel: 'safe' | 'writesRemote', approvalContext: ActionExecutorContext) {
+  async function runAtHost(dangerLevel: 'safe' | 'writesRemote', approvalContext: ActionExecutorContext, input: JsonValue = {}, signsIn = false) {
     let effects = 0;
     const runtime = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
-      dangerLevel, undefined, { surfaces: ['agent', 'plugin'], onInput: () => { effects += 1; } });
+      dangerLevel, undefined, { surfaces: ['agent', 'plugin'], onInput: () => { effects += 1; }, ...(signsIn ? { hostAccess: [{
+        capability: 'connectedAccounts' as const, id: 'account', reason: 'Read as the connected account.',
+        scope: { materializationKinds: ['httpHeaders' as const], operations: ['select' as const, 'use' as const], serviceRefs: ['account'] } }] } : {}) });
     const hosting = { pluginId: 'acme.sharing' } as NonNullable<typeof runtime.contributes.scmHostingProviders>[number];
     const attempt = await executeContributedAction({ runtimeRegistry: { ...runtime, contributes: { ...runtime.contributes, scmHostingProviders: [hosting] } },
-      actionId: 'acme.sharing/inspect', input: {}, context: { surface: 'agent' }, approvalContext });
+      actionId: 'acme.sharing/inspect', input, context: { surface: 'agent' }, approvalContext });
     if (!attempt.matched) throw new Error('Expected the contributed Action');
     return { effects, result: attempt.result };
   }
+
+  it('reads for another person only the repository this Session works in', async () => {
+    const readSessionRepository = async () => ({ kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/fern' });
+    const guest = turnOf('guest', { readSessionRepository });
+    const named = (repository: string) => ({ repository: { kind: 'github', deployment: 'https://github.com', repository } });
+    const provider = (nameWithOwner: string) => ({ id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com', nameWithOwner });
+    const refusal = { effects: 0, result: { ok: false, errorCode: 'permission_denied', actionHandlerInvocation: 'notStarted',
+      error: expect.stringContaining('Ask the Session owner to send this request.') } };
+    const reads = async (context: ActionExecutorContext, input: JsonValue) => JSON.stringify((await runAtHost('safe', context, input, true)).result)
+      .includes('permission_denied') ? 'refused' : 'read';
+    for (const input of [named('acme/fern'), { provider: provider('Acme/Fern'), reference: { number: 7 } }]) expect(await reads(guest, input)).toBe('read');
+    for (const input of [{}, named('acme/private'), { provider: provider('acme/private') }, { instance: { id: 'all' } },
+      { provider: provider('acme/fern'), owner: 'acme', repositoryName: 'private' }, { provider: provider('acme/fern'), repository: { nameWithOwner: 'acme/private' } },
+      { provider: provider('acme/fern'), reference: { url: 'https://github.com/acme/private/pull/7' } },
+      { provider: provider('acme/fern'), defaultRepositoryName: 'fern' }]) {
+      expect(await runAtHost('safe', guest, input, true), JSON.stringify(input)).toMatchObject(refusal);
+    }
+    expect(await runAtHost('safe', turnOf('guest'), named('acme/fern'), true)).toMatchObject(refusal);
+    for (const context of [turnOf('owner'), turnOf(null)]) expect(await reads(context, named('acme/private'))).toBe('read');
+  });
 
   it('sends no comment or merge of another person with the owner\u2019s account', async () => {
     expect(await runAtHost('writesRemote', turnOf('guest'))).toMatchObject({ effects: 0, result: { ok: false, errorCode: 'permission_denied',

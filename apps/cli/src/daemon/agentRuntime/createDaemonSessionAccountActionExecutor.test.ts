@@ -739,6 +739,24 @@ describe('daemon Session Account authority', () => {
       expect(publications).toEqual([]);
     }
   });
+  it.each([['alice-machine', true], ['another-machine', false]] as const)('lets a contributed Action read the repository of the Session folder only on its own Machine (%s)', async (machineId, readable) => {
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord({}, 'token') } });
+    const contexts: Array<Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]> = [];
+    const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('token'), serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'token', machineId,
+      createExecutor: () => ({ execute: async (id, _input, context) => {
+        if (id === 'action.spec.get') return { ok: true, result: { actionSpec: ActionDefinitionV1Schema.parse({
+          id: 'acme.hosting/actions/pulls', title: 'Pull requests', description: null, safety: 'safe',
+          executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
+          surfaces: { agent: true, mcp: true, cli: true }, inputHints: null, inputSchema: { type: 'object' },
+        }) } };
+        contexts.push(context);
+        return { ok: true, result: null };
+      } }),
+    });
+    expect(await execute({ ...operation, actionId: 'action.invoke', input: { action: { pluginId: 'acme.hosting', localId: 'pulls' }, input: {} } },
+      { sessionId: 'bob-session', isCurrent: async () => true })).toMatchObject({ ok: true });
+    expect(contexts.map(context => typeof context?.readSessionRepository)).toEqual([readable ? 'function' : 'undefined']);
+  });
   it('retains the host-bound external Agent principal through credentialed comment reads', async () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'comment-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };

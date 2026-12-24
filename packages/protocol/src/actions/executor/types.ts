@@ -1169,6 +1169,9 @@ export type ActionExecutorContext = Readonly<{
   /** What the current Session's Project is named by: its key and its checkout, as the Session's host holds them. */
   defaultSessionProjectIds?: readonly string[];
 
+  /** In-process only: the repository at a hosting service that this Session's folder is a checkout of, read on its Machine. */
+  readSessionRepository?: () => Promise<import('../../scm/hostingRepositoryIdentity.js').ScmHostingRepositoryIdentityV1 | null>;
+
   /** Invocation-private original placement from admitted host preparation; never requester or wire authority. */
   admittedMachineTarget?: ActionPreparedMachineTargetV1;
 
