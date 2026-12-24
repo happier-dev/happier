@@ -3,6 +3,8 @@ import {
     updateMetadataWithUnreadExternalSessionProgress,
     updateMetadataWithViewedExternalSessionProgress,
 } from '@/sync/domains/session/external/externalSessionAttentionMetadata';
+import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { getFocusedSessionId } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { hasUnreadActivityForSessionViewer } from '@/sync/domains/session/readState/sessionViewer';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -230,29 +232,35 @@ export async function sessionSetManualReadStateWithServerScope(
                 : outcome.error };
         }
         const parsed = outcome.value;
+        // A conversation the Agent keeps has no position on the Home. Its read mark is in the Session's own details.
+        const keptOutside = cachedSession !== undefined && readExternalSessionLink(ownerMetadataForAttention(cachedSession)) !== null;
+        if (keptOutside) await sync.patchSessionMetadataWithRetry(sessionId, metadata =>
+            applyManualReadStateToMetadata({ metadata, readState }) ?? metadata, { serverId: targetServerId });
+        if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
+        const settledReadState = parsed.state === 'empty' ? (keptOutside ? readState : undefined) : parsed.state;
         sync.retireSessionListSnapshot(targetServerId);
         applyReadStateToLocalState({
             sessionId,
-            readState: parsed.state === 'empty' ? undefined : parsed.state,
+            readState: settledReadState,
             lastViewedSessionSeq: parsed.lastViewedSessionSeq,
             ownerServerId: targetServerId,
             viewer: parsed.viewer,
         });
 
         const isActiveHome = areServerProfileIdentifiersEquivalent(targetServerId, getActiveServerSnapshot().serverId);
-        if (isActiveHome && parsed.state === 'unread' && getFocusedSessionId() === sessionId) {
+        if (isActiveHome && settledReadState === 'unread' && getFocusedSessionId() === sessionId) {
             holdManualUnreadForActivation({
                 sessionId,
                 sessionSeq: storage.getState().sessions[sessionId]?.seq ?? 0,
                 activationId: getCurrentSessionViewingActivationId(sessionId),
             });
-        } else if (isActiveHome && parsed.state === 'read') {
+        } else if (isActiveHome && settledReadState === 'read') {
             clearManualUnreadHold({ sessionId });
         }
 
         return {
             success: true,
-            ...(parsed.state === 'empty' ? {} : { readState: parsed.state }),
+            ...(settledReadState ? { readState: settledReadState } : {}),
             lastViewedSessionSeq: parsed.lastViewedSessionSeq,
             didChange: parsed.didChange,
         };

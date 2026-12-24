@@ -474,8 +474,8 @@ export function deriveSessionListRenderableHasUnreadMessagesFromSession(
     admittedLinkedSession?: ExternalSessionLink | null,
 ): boolean {
     const viewer = normalizeSessionViewerCompatibility(session);
-    if (viewer.kind === 'current') return hasUnreadActivityForSessionViewer(viewer.viewer);
     if (viewer.kind === 'untracked') return false;
+    if (viewer.kind === 'current' && hasUnreadActivityForSessionViewer(viewer.viewer)) return true;
     const metadata = admittedMetadata === undefined ? readSessionListRenderableSourceMetadata({
         metadata: session.metadata,
         metadataLayoutVersion: session.metadataLayoutVersion,
@@ -484,6 +484,8 @@ export function deriveSessionListRenderableHasUnreadMessagesFromSession(
         accessLevel: session.accessLevel,
     }, admittedLinkedSession) : admittedMetadata;
     const externalSessionHasUnread = deriveSessionListRenderableExternalSessionUnread(metadata, admittedLinkedSession);
+    // The Home answers for what it stores. What an outside conversation got since, only the owner's own metadata says.
+    if (viewer.kind === 'current') return viewer.viewer.readState.state === 'tracking' && externalSessionHasUnread === true;
     if (externalSessionHasUnread !== null) {
         return externalSessionHasUnread;
     }
@@ -502,6 +504,8 @@ export function deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch(pa
     access?: SessionListRenderableSession['access'];
     accessLevel?: SessionListRenderableSession['accessLevel'];
     metadata: SessionUnreadMetadata | null | undefined;
+    /** What the row holds when the update itself brings no metadata. */
+    rowMetadata?: SessionUnreadMetadata | null;
     nextSessionSeq: number;
     nextLastViewedSessionSeq?: number | null;
     nextLatestTurnStatus?: PrimaryTurnStatusV1 | null;
@@ -512,7 +516,9 @@ export function deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch(pa
     recomputeUnread?: boolean;
 }>): boolean {
     const viewer = normalizeSessionViewerCompatibility(params);
-    if (viewer.kind === 'current') return hasUnreadActivityForSessionViewer(viewer.viewer);
+    if (viewer.kind === 'current') return hasUnreadActivityForSessionViewer(viewer.viewer)
+        || viewer.viewer.readState.state === 'tracking'
+            && deriveSessionListRenderableExternalSessionUnread(params.metadata ?? params.rowMetadata) === true;
     if (viewer.kind === 'untracked') return false;
     if (params.metadata !== undefined) {
         const externalSessionHasUnread = deriveSessionListRenderableExternalSessionUnread(params.metadata);

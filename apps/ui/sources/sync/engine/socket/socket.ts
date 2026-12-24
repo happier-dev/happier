@@ -959,6 +959,7 @@ function buildCacheOnlySessionProjectionPatch(params: Readonly<{
             access: renderable.access,
             accessLevel: renderable.accessLevel,
             metadata: undefined,
+            rowMetadata: renderable.metadata,
             nextSessionSeq,
             nextLastViewedSessionSeq,
             nextLatestTurnStatus,

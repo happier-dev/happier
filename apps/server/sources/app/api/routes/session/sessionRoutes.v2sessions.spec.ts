@@ -805,7 +805,7 @@ describe("sessionRoutes v2 sessions snapshot", () => {
                 publishedThroughServerSeq: null,
             },
             ceiling: 0,
-            recency: 1_000,
+            recency: 9_000,
             rollbackStarts: [],
             // Its owner sees it run; nobody else is admitted to it.
             retainsLiveFacts: true,

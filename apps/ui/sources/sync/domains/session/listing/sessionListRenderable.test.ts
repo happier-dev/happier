@@ -4,6 +4,7 @@ import {
     applySessionListRenderablePatch,
     buildSessionListRenderableFromSession,
     areSessionListRenderablesEqual,
+    deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch,
     deriveSessionListRenderableHasUnreadMessagesFromSession,
     derivePendingRequestFlagsFromAgentState,
     didSessionListRenderableReachabilityPeerFieldsChange,
@@ -608,6 +609,34 @@ describe('buildSessionListRenderableFromSession', () => {
                 notification: { level: 'none', source: 'none' },
             },
         })).toBe(false);
+    });
+
+    it('shows new content of a conversation that stays with its Agent, which the Home cannot know', () => {
+        const viewer = (state: 'tracking' | 'not_started') => ({
+            latestFailureSeq: null,
+            readState: state === 'tracking' ? { state, lastViewedSessionSeq: 0, unreadSince: null } : { state },
+            relevance: { relevant: true, reasons: [] },
+            attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' as const },
+            follow: { follows: false, notificationLevel: null },
+            notification: { level: 'none' as const, source: 'none' as const },
+        });
+        const metadata = (viewedProgressToken: string) => ({
+            path: '/repo', host: 'host', externalSessionV1: canonicalExternalSessionLink,
+            externalSessionAttentionV1: { v: 1 as const, observedProgressToken: '2:b', observedAtMs: 2, viewedProgressToken },
+        });
+        const isUnread = (viewed: string, state: 'tracking' | 'not_started' = 'tracking') =>
+            deriveSessionListRenderableHasUnreadMessagesFromSession({
+                seq: 0, lastViewedSessionSeq: 0, metadata: metadata(viewed), viewer: viewer(state),
+            });
+        expect(isUnread('1:a')).toBe(true);
+        expect(isUnread('2:b')).toBe(false);
+        // Somebody who doesn't follow the Session isn't told.
+        expect(isUnread('1:a', 'not_started')).toBe(false);
+
+        // A later update that carries no metadata (a turn began) leaves it unread.
+        expect(deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch({
+            viewer: viewer('tracking'), metadata: undefined, rowMetadata: metadata('1:a'), nextSessionSeq: 0, recomputeUnread: true,
+        })).toBe(true);
     });
 
     it('fails a malformed current viewer projection closed instead of reviving owner legacy facts', () => {

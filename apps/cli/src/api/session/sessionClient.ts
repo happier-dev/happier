@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import { updateMetadataWithExternalSessionObservedProgress } from './external/backgroundFollow/externalSessionBackgroundFollowMetadata';
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -3856,7 +3857,17 @@ export class ApiSessionClient extends EventEmitter {
                 readSessionFollowTerminalSourceTurnV1({ content: { type: 'event', data: event } }))),
         } : {}) }));
         this.trackPendingUpdate(this.pendingTranscriptMessageUpdates, update);
+        // The Home has no position to be unread at, so a finished answer counts as progress of the outside conversation.
+        if (this.transcriptKeptOutsideHome && event.type === 'ready') this.recordOutsideConversationProgress();
         return update;
+    }
+
+    private recordOutsideConversationProgress(): void {
+        const atMs = Date.now();
+        void this.updateMetadata(metadata => updateMetadataWithExternalSessionObservedProgress(metadata, {
+            observedProgress: { token: `${atMs}:${randomUUID()}`, atMs }, lastKnownActivityAtMs: atMs })).catch(error => {
+            logger.debug('[API] A finished answer could not be recorded as new content', error);
+        });
     }
 
     private async readPersonalFollowCommit(

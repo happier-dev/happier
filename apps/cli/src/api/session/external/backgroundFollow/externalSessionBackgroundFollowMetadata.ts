@@ -112,14 +112,16 @@ export function updateMetadataWithExternalSessionObservedProgress(
     params: Readonly<{
         observedProgress?: ExternalSessionObservedProgress | null;
         lastKnownActivityAtMs?: number | null;
-        expectedLinkGeneration: string;
+        /** The link a follower read. The Session's own runner reports its own answer, whatever the link says now. */
+        expectedLinkGeneration?: string;
     }>,
 ): Metadata {
     const currentExternalSession = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
     if (!currentExternalSession) {
         return metadata;
     }
-    if (String(currentExternalSession.linkedAtMs) !== params.expectedLinkGeneration) {
+    if (params.expectedLinkGeneration !== undefined
+        && String(currentExternalSession.linkedAtMs) !== params.expectedLinkGeneration) {
         throw new Error('linked_session_identity_mismatch');
     }
 

@@ -739,6 +739,8 @@ async function tryReadSimpleOwnerActivityBranchRowsPostgres(params: Readonly<{
         AND s."publishedThroughServerSeq" >= 0
         AND s."publishedThroughServerSeq" <= s."seq"`;
 
+    const keptOutsideActivityPred = `s."currentStorageState" = 'machine_only' AND s."meaningfulActivityAt" IS NOT NULL`;
+
     const selectCols = `s."id", s."accountId", s."seq", s."createdAt", s."meaningfulActivityAt",
         s."currentStorageState", s."acceptedThroughServerSeq",
         s."materializationPublicationId", s."materializedThroughSourceAt", s."publishedThroughServerSeq"`;
@@ -757,11 +759,15 @@ async function tryReadSimpleOwnerActivityBranchRowsPostgres(params: Readonly<{
          ORDER BY s."createdAt" DESC, s."id" DESC ${limitSql})
         UNION ALL
         (SELECT ${selectCols} FROM "Session" s ${joinSql}
+         WHERE ${baseWhereSql} AND ${keptOutsideActivityPred} ${hostedActCursor}
+         ORDER BY s."meaningfulActivityAt" DESC, s."id" DESC ${limitSql})
+        UNION ALL
+        (SELECT ${selectCols} FROM "Session" s ${joinSql}
          WHERE ${baseWhereSql} AND (${completeSnapshotPred}) ${snapshotCursor}
          ORDER BY s."materializedThroughSourceAt" DESC, s."id" DESC ${limitSql})
         UNION ALL
         (SELECT ${selectCols} FROM "Session" s ${joinSql}
-         WHERE ${baseWhereSql} AND s."currentStorageState" <> 'hosted' AND NOT (${completeSnapshotPred}) ${createdCursor}
+         WHERE ${baseWhereSql} AND s."currentStorageState" <> 'hosted' AND NOT (${completeSnapshotPred}) AND NOT (${keptOutsideActivityPred}) ${createdCursor}
          ORDER BY s."createdAt" DESC, s."id" DESC ${limitSql})
     ) AS activity_branches`;
 
@@ -854,7 +860,7 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     const merged = mergeV2SessionListRowsByEffectiveActivity(branchRows.flat());
     const candidates = typeof take === "number" ? merged.slice(0, take) : merged;
     if (candidates.length === 0) return [];
-    // The four publication/recency branches decide membership from this same
+    // The publication/recency branches decide membership from this same
     // snapshot. Load private relations, envelopes and turns only for their
     // merged page, instead of repeating the full projection in every branch.
     const rows: V2SessionListRowCompat[] = [];

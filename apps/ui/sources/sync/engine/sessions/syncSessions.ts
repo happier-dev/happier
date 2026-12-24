@@ -1180,6 +1180,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
             access: renderable.access,
             accessLevel: renderable.accessLevel,
             metadata: parsedMetadata,
+            rowMetadata: renderable.metadata,
             nextSessionSeq,
             nextLastViewedSessionSeq,
             nextLatestTurnStatus,

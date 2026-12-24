@@ -1,5 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { verifySparseSessionListing, verifySessionListExclusions } from "./sparseListing.test-support";
+import { verifyKeptOutsideSessionOrder } from "./keptOutsideOrder.test-support";
 import { verifyFolderSessionListing } from "./folderListing.test-support";
 import { verifySessionSpaceMembershipListing } from "./spaceMembership.test-support";
 import { randomUUID } from "node:crypto";
@@ -1346,6 +1347,8 @@ describe("Session listing predicate composition (SQLite)", () => {
             expect(page3?.hasNext).toBe(false);
         } finally { stop(); }
     });
+
+    it("orders a Session whose conversation is kept outside the Home by its last activity, across pages", verifyKeptOutsideSessionOrder);
 
     it("reuses pageRows for on-page pinned sessions without issuing a redundant Session query", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });

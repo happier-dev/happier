@@ -51,6 +51,7 @@ export function buildCacheOnlyDurableMessageProjectionPatch(params: Readonly<{
             access: renderable.access,
             accessLevel: renderable.accessLevel,
             metadata: undefined,
+            rowMetadata: renderable.metadata,
             nextSessionSeq,
             nextLastViewedSessionSeq: renderable.lastViewedSessionSeq ?? null,
             nextLatestTurnStatus: renderable.latestTurnStatus ?? null,

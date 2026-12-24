@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -40,5 +41,26 @@ describe('session viewed reminder lifecycle', () => {
             request: { sessionIds: [address.sessionId], op: { kind: 'attentionStanding', request: { remindAt: null } } },
         }));
         store.getState().clearSessionOrganizationForServer(address.serverId);
+    });
+
+    it('marks an answer viewed that arrives while the Session is open and has no position on the Home', async () => {
+        await loadSyncSingletonForTests();
+        const { sync } = await import('@/sync/sync');
+        const { holdManualUnreadForActivation, getCurrentSessionViewingActivationId } = await import('@/sync/domains/session/readState/sessionManualUnreadHold');
+        const viewed = vi.spyOn(sync, 'markSessionViewed').mockResolvedValue();
+        const address = { serverId: 'srv_lifecycle', sessionId: 'outside-session' };
+        const at = (unseenProgress: string | null, surfaceFocused = true): UseSessionViewedLifecycleInput =>
+            ({ address, surfaceFocused, visibleReadSeq: 0, unseenProgress });
+        const hook = await renderHook((input: UseSessionViewedLifecycleInput) => useSessionViewedLifecycle(input), { initialProps: at(null) });
+        await vi.waitFor(() => expect(viewed).toHaveBeenCalledTimes(1));
+        await hook.rerender(at('answer-1'));
+        await vi.waitFor(() => expect(viewed).toHaveBeenCalledTimes(2));
+        await hook.rerender(at(null));
+        holdManualUnreadForActivation({ sessionId: address.sessionId, sessionSeq: 0,
+            activationId: getCurrentSessionViewingActivationId(address.sessionId) });
+        await hook.rerender(at('answer-1'));
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(viewed).toHaveBeenCalledTimes(2);
+        await hook.unmount();
     });
 });

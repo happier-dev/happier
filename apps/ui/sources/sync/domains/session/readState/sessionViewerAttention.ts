@@ -22,7 +22,7 @@ import { resolveLastViewedSessionSeq } from '../readCursor/resolveLastViewedSess
 import { resolveSessionListReadableSeq } from '../listing/sessionListRenderable';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
 import { readExternalSessionLink } from '../external/readExternalSessionLink';
-import { deriveExternalSessionAttentionHasUnread } from '../external/readExternalSessionAttention';
+import { deriveExternalSessionAttentionHasUnread, readExternalSessionAttention } from '../external/readExternalSessionAttention';
 import { isSessionPersonallyTrackedForViewer } from './sessionViewer';
 import type { SessionListRenderableSession } from '../listing/sessionListRenderable';
 import { createSessionListPresentationSource, readSessionListRenderableOwnerMetadataView, readSessionListPresentationRuntime, readSessionListPresentationOwnerMetadata, readSessionListPresentationOwnerMetadataField,
@@ -36,8 +36,24 @@ export type SessionPersonalRuleMatch = Readonly<{ policy: FollowPolicyV1; rule?:
 
 type ViewerAttentionSession = Session | SessionListRenderableSession;
 
-function ownerMetadataForAttention(session: ViewerAttentionSession, source?: SessionListPresentationSource) {
+export function ownerMetadataForAttention(session: ViewerAttentionSession, source?: SessionListPresentationSource) {
     return source ? readSessionListPresentationOwnerMetadata(source) : 'agentState' in session ? readSessionOwnerMetadataView(session) : readSessionListRenderableOwnerMetadataView(session);
+}
+
+/** New content of a conversation the Agent keeps, which has no position on the Home. Null for every other Session. */
+function readExternalSessionUnread(session: ViewerAttentionSession, source?: SessionListPresentationSource): boolean | null {
+    const metadata = ownerMetadataForAttention(session, source);
+    return readExternalSessionLink(metadata)
+        ? deriveExternalSessionAttentionHasUnread(source ? {
+            externalSessionAttentionV1: readSessionListPresentationOwnerMetadataField(source, 'externalSessionAttentionV1'),
+        } : metadata) : null;
+}
+
+/** Names the unseen answer of such a conversation, so a view that is already open can mark the next one too. */
+export function readUnseenExternalSessionProgress(session: ViewerAttentionSession | null): string | null {
+    if (!session || readExternalSessionUnread(session) !== true) return null;
+    const attention = readExternalSessionAttention(ownerMetadataForAttention(session));
+    return `${attention?.observedProgressToken ?? ''}:${attention?.observedAtMs ?? ''}`;
 }
 
 function formatRuleReadStatesSignature(
@@ -262,7 +278,9 @@ export function resolveSessionPersonalAttentionForViewer(
         const delivery = session.viewer.follow.onceDelivery;
         const current = delivery?.event === 'permission_required' || delivery?.event === 'user_action_required'
             ? readCurrentPersonalFollowOnceOccurrenceForViewer(session, messages, source, statesCache) : null;
-        const attention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
+        const homeAttention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
+        const attention = session.viewer.readState.state === 'tracking' && readExternalSessionUnread(session, source) === true
+            ? addSessionPersonalAttentionReasonV1(homeAttention, 'unread') : homeAttention;
         const pending = attention.reasons.includes('user_action_required') ? source ? readSessionListPresentationPendingFlags(source, messages)
             : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache) : null;
         const reasons = pending && !pending.hasPendingUserActionRequests
@@ -285,10 +303,7 @@ export function resolveSessionPersonalAttentionForViewer(
     const runtime = projectUiSessionRuntimeAwareness(
         buildPreViewerRuntimeInput(session, nowMs, messages, source, statesCache),
     );
-    const externalUnread = readExternalSessionLink(metadata)
-        ? deriveExternalSessionAttentionHasUnread(source ? {
-            externalSessionAttentionV1: readSessionListPresentationOwnerMetadataField(source, 'externalSessionAttentionV1'),
-        } : metadata) : null;
+    const externalUnread = readExternalSessionUnread(session, source);
     const legacyCursor = source ? source.row.viewer !== undefined ? resolveLastViewedSessionSeq(source.row)
         : source.row.hasUnreadMessages === true ? 0 : source.lifecycle.seq : resolveLastViewedSessionSeq(session);
     return resolveSessionPersonalAttentionV1({

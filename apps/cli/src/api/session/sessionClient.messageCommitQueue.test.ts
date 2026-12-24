@@ -10,6 +10,7 @@ import {
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { FeaturesResponseSchema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { deriveExternalSessionAttentionHasUnread } from '@happier-dev/protocol/sessions/external/linked-metadata';
 
 type Ack = { ok: true; id: string; seq: number; localId: string };
 
@@ -208,6 +209,28 @@ describe('ApiSessionClient message commit queue', () => {
 
     await client.sendAgentMessageEphemeral('codex', { type: 'message', message: 'LIVE_WORDS' }, { localId: 'reply', createdAt: 1 });
     expect(sent.filter(({ body }) => body.includes('LIVE_WORDS')).map(({ event }) => event)).toEqual(['transcript-stream-segment']);
+  });
+
+  it.each([
+    { kept: 'with its Agent', currentStorageState: 'machine_only' as const, recorded: true },
+    { kept: 'on the Home', currentStorageState: 'hosted' as const, recorded: false },
+  ])('records a finished answer as new content for a conversation kept $kept: $recorded', async ({ currentStorageState, recorded }) => {
+    vi.resetModules();
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: false, error: 'internal' } });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const session = createPlainSessionFixture({ id: 's1', currentStorageState });
+    const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok', { ...session, metadata: { ...session.metadata,
+      externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1',
+        source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 100 } } }));
+    let metadata: any = client.getMetadataSnapshot();
+    vi.spyOn(client, 'updateMetadata').mockImplementation(async (update) => { metadata = update(metadata); });
+
+    void client.enqueueSessionEventCommitted({ type: 'message', message: 'note' }, 'note', { awaitDelivery: false });
+    expect(metadata.externalSessionAttentionV1).toBeUndefined();
+    void client.enqueueSessionEventCommitted({ type: 'ready' }, 'ready-1', { awaitDelivery: false });
+    expect(deriveExternalSessionAttentionHasUnread(metadata.externalSessionAttentionV1) === true).toBe(recorded);
+    expect(metadata.externalSessionV1.linkedAtMs).toBe(100);
   });
 
   it('flush waits for queued session turn mutation writes', async () => {

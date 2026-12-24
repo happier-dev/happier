@@ -157,6 +157,7 @@ import type { SessionParticipantTarget } from "@/sync/domains/session/participan
 import type { PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useSessionViewBootstrap } from "./view/useSessionViewBootstrap";
 import { SessionPaneUrlSyncHost } from "./view/SessionPaneUrlSyncHost";
+import { readUnseenExternalSessionProgress } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { useSessionViewedLifecycle } from "./view/useSessionViewedLifecycle";
 import { resolveMobileWorkspaceExperienceToggleActionId } from "@/components/workspaceCockpit/mobileWorkspaceExperience";
 import { useMobileWorkspaceExperienceState } from "@/components/workspaceCockpit/useMobileWorkspaceExperienceState";
@@ -437,10 +438,13 @@ const SessionTranscriptViewedLifecycle = React.memo(function SessionTranscriptVi
         sessionSeq,
         latestTurnStatus,
     });
+    const unseenProgress = useSessionSelector(sessionId, serverId, readUnseenExternalSessionProgress);
+    const { isLoaded } = useSessionTranscriptCommittedPresence(sessionId);
     useSessionViewedLifecycle({
         address: { serverId, sessionId },
         surfaceFocused,
         visibleReadSeq,
+        unseenProgress: isLoaded ? unseenProgress : null,
     });
     return null;
 });
@@ -2376,7 +2380,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     bottomNotice,
     followBottomIntentSeq,
     handleEditPendingMessage,
-    readPendingMessageEditText,
+    readVisibleComposerText,
     isBoardPresentationUndoCurrent,
     actionExecutor,
     presentSessionActionOutcome,
@@ -2617,7 +2621,8 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
       const openContinuation = () => { openNewSessionSourceContextNavigation({
           sourceSessionId: sessionId,
           forkPoint: { type: 'latest' },
-          restoredDraftText: readPendingMessageEditText(),
+          restoredDraftText: readVisibleComposerText(),
+          withDraftFiles: true,
           serverId: sessionRouteServerId ?? null,
           accountLifetime: sessionAccountLifetime,
           navigateToNewSession: route => router.push(route),

@@ -997,7 +997,7 @@ describe("sessionRoutes v2 session by id", () => {
                 publishedThroughServerSeq: null,
             },
             ceiling: 0,
-            recency: 1_000,
+            recency: 9_000,
             rollbackStarts: [],
             // The Session runs like any other, and only its owner can read it: the runner
             // learns from this record that a message is waiting.

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, it, vi } from "vitest";
 import { db, initDbMysql, initDbPostgres, requireDbProviderFromEnv, shutdownDbClient } from "@/storage/db";
 import { verifySparseSessionListing, verifySessionListExclusions } from "./sparseListing.test-support";
 import { verifyFolderSessionListing } from "./folderListing.test-support";
+import { verifyKeptOutsideSessionOrder } from "./keptOutsideOrder.test-support";
 
 describe("Filtered Session listing provider contract", () => {
     let connected = false;
@@ -23,6 +24,8 @@ describe("Filtered Session listing provider contract", () => {
     afterAll(async () => {
         if (connected) await shutdownDbClient();
     });
+
+    it("orders a Session whose conversation is kept outside the Home by its last activity, across pages", verifyKeptOutsideSessionOrder);
 
     it('excludes tags and applicable audiences before paging without widening access', verifySessionListExclusions);
 

@@ -15,6 +15,20 @@ it('admits only the fulfilled one-shot request still present at the real request
     } } }, 3).needsAttention).toBe(false);
 });
 
+it('tells Activity and the badge about new content of a conversation that stays with its Agent', () => {
+    const attentionFor = (viewedProgressToken: string) => resolveSessionPersonalAttentionForViewer(createSessionFixture({
+        access: createSessionAccessFixture('owner'),
+        viewer: createSessionViewerFixture({ readState: { state: 'tracking', lastViewedSessionSeq: 0, unreadSince: null } }),
+        metadata: {
+            path: '/repo', host: 'host',
+            externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' } },
+            externalSessionAttentionV1: { v: 1, observedProgressToken: '2:b', observedAtMs: 2, viewedProgressToken },
+        },
+    }), 3);
+    expect(attentionFor('1:a')).toMatchObject({ needsAttention: true, reasons: ['unread'], primary: 'unread' });
+    expect(attentionFor('2:b').needsAttention).toBe(false);
+});
+
 import {
     hasUnreadActivityForSessionViewer,
     isSessionPersonallyTrackedForViewer,

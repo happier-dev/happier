@@ -234,6 +234,11 @@ function createCompleteSnapshotPublicationWhere(): Prisma.SessionWhereInput {
     };
 }
 
+/** A Session that runs with its conversation kept outside the Home has live activity like a hosted one. */
+function createKeptOutsideHomeActivityWhere(): Prisma.SessionWhereInput {
+    return { currentStorageState: "machine_only", meaningfulActivityAt: { not: null } };
+}
+
 function createIncompletePublicationWhere(): Prisma.SessionWhereInput {
     return {
         currentStorageState: { not: 'hosted' },
@@ -319,42 +324,6 @@ export function createSessionTranscriptShareableRecencyQueryBranches(): readonly
 }
 
 /**
- * Owned list reads have the same single public-recency authority as every
- * other ordinary projection. Unlike share admission, finite rows remain
- * visible to their owner; their mutable `updatedAt` is never allowed to
- * decide a bounded database window.
- */
-export function createSessionTranscriptPublicationRecencyQueryBranches(): readonly Readonly<{
-    where: Prisma.SessionWhereInput;
-    orderBy: readonly Prisma.SessionOrderByWithRelationInput[];
-}>[] {
-    const completeSnapshotWhere = createCompleteSnapshotPublicationWhere();
-    return [
-        {
-            where: { currentStorageState: "hosted" },
-            orderBy: [
-                { updatedAt: "desc" },
-                { id: "desc" },
-            ],
-        },
-        {
-            where: completeSnapshotWhere,
-            orderBy: [
-                { materializedThroughSourceAt: "desc" },
-                { id: "desc" },
-            ],
-        },
-        {
-            where: createIncompletePublicationWhere(),
-            orderBy: [
-                { createdAt: "desc" },
-                { id: "desc" },
-            ],
-        },
-    ];
-}
-
-/**
  * Database-side admission for the ready-event attention arm. A ready event
  * can participate in attention only if its own sequence is within the same
  * publication ceiling as every other transcript-derived fact.
@@ -418,6 +387,14 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
             ],
         },
         {
+            where: createKeptOutsideHomeActivityWhere(),
+            cursorWheres: createMeaningfulActivityCursorWheres(cursor),
+            orderBy: [
+                { meaningfulActivityAt: "desc" },
+                { id: "desc" },
+            ],
+        },
+        {
             where: completeSnapshotWhere,
             cursorWheres: createMaterializedObservationCursorWheres(cursor),
             orderBy: [
@@ -426,7 +403,7 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
             ],
         },
         {
-            where: createIncompletePublicationWhere(),
+            where: { AND: [createIncompletePublicationWhere(), { NOT: createKeptOutsideHomeActivityWhere() }] },
             cursorWheres: createCreatedAtCursorWheres(cursor),
             orderBy: [
                 { createdAt: "desc" },
@@ -442,7 +419,7 @@ export function createSessionTranscriptPublicationActivityQueryBranches(
 
 /**
  * Resolves the one activity/recency fact ordinary list projections may use.
- * Hosted rows retain their historical live activity. Every finite ceiling is
+ * Rows with live facts retain their live activity. Every other finite ceiling is
  * fixed at the completed snapshot observation when available, otherwise at
  * creation, so updates above the publication boundary cannot reorder pages.
  */
@@ -451,7 +428,7 @@ export function resolveSessionTranscriptPublicationRecencyMs(params: Readonly<{
     liveRecencyAt?: Date | null;
 }>, publication: object): number {
     const createdAt = readDateMs(params.createdAt) ?? 0;
-    if (resolveSessionTranscriptPublicationCeiling(publication) === null) {
+    if (hasSessionTranscriptPublicationLiveFacts(publication)) {
         return readDateMs(params.liveRecencyAt) ?? createdAt;
     }
     return readPublishedObservationAtMs(publication) ?? createdAt;

@@ -18,6 +18,8 @@ export type UseSessionViewedLifecycleInput = Readonly<{
     address: SessionAddress;
     visibleReadSeq: number | null;
     surfaceFocused: boolean;
+    /** An unseen answer of a conversation the Agent keeps: it moves no position the read cursor could follow. */
+    unseenProgress?: string | null;
 }>;
 
 function normalizeVisibleReadSeq(value: number | null): number | null {
@@ -42,6 +44,10 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
     } | null>(null);
     const currentVisibleReadSeq = normalizeVisibleReadSeq(input.visibleReadSeq);
     visibleReadSeqRef.current = currentVisibleReadSeq;
+    const unseenProgress = input.unseenProgress ?? null;
+    const unseenProgressRef = React.useRef(unseenProgress);
+    unseenProgressRef.current = unseenProgress;
+    const openedWithProgressRef = React.useRef<string | null>(null);
 
     const clearDelayedMark = React.useCallback(() => {
         if (markViewedTimeoutRef.current) {
@@ -91,6 +97,8 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
             visibleReadSeq: initialVisibleSeq,
         };
         lastMarkedRef.current = initialVisibleSeq === null ? null : { sessionSeq: initialVisibleSeq };
+        // Opening marks what is there already; only a later answer needs its own mark.
+        openedWithProgressRef.current = initialVisibleSeq === null ? null : unseenProgressRef.current;
         const cancelMarkViewed = initialVisibleSeq === null
             ? () => {}
             : runAfterInteractionsWithFallback(() => {
@@ -158,4 +166,9 @@ export function useSessionViewedLifecycle(input: UseSessionViewedLifecycleInput)
 
         return clearDelayedMark;
     }, [clearDelayedMark, input.visibleReadSeq, input.surfaceFocused, markSessionViewed, sessionId]);
+
+    React.useEffect(() => {
+        if (!input.surfaceFocused || unseenProgress === null || openedWithProgressRef.current === unseenProgress) return;
+        markSessionViewed({ sessionSeq: visibleReadSeqRef.current ?? 0, activationId: activationIdRef.current });
+    }, [input.surfaceFocused, markSessionViewed, unseenProgress]);
 }
