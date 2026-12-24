@@ -1,3 +1,4 @@
+import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import type { LimitTable } from '@/app/plans/accountLimits';
 import { retainByAccountTier } from './retentionTierBatches';
 import { isSessionRetentionEnforcing } from '@/app/retention/retentionNotice';
@@ -148,7 +149,10 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
  * expiry passes records carry themselves (webhook leases/credentials/deliveries,
  * Account encryption transitions), which no operator policy switches off.
  */
-export function createRetentionRuleRegistry(table?: LimitTable): readonly RetentionRule[] {
+export function createRetentionRuleRegistry(
+    table?: LimitTable,
+    forwardManagedPluginWebhook?: ForwardManagedPluginWebhookOperation,
+): readonly RetentionRule[] {
     return Object.freeze([
         ...readRetentionDomainDefinitions().map((definition) => RETENTION_RULE_FACTORIES[definition.id](table)),
         createDeleteManyRetentionRule({
@@ -165,6 +169,6 @@ export function createRetentionRuleRegistry(table?: LimitTable): readonly Retent
             cutoffField: 'endedAt',
             intrinsicExpiry: true,
         }),
-        ...createIntrinsicExpiryRetentionRules(),
+        ...createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook),
     ]);
 }

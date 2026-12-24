@@ -14,7 +14,8 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 
-const SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
+/** Longer than the hourly maintenance interval, so a pass always renews before the subscription lapses. */
+const SEP3415_RENEWAL_LEAD_MS_V1 = 75 * 60_000;
 type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor" | "sep3415DeliveryAttention";
 
 export function sep3415RenewalDeadline(now: Date): Date {
@@ -126,12 +127,13 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
         routeId: string;
         accountId: string;
         targetMachineId: string | null;
+        targetMachineInstallationId: string | null;
         targetMaterializationId: string | null;
         sourceInstanceId: string | null;
         policyJson: string;
     }>>(sql`
         SELECT ${identifier("id")}, ${identifier("routeId")}, ${identifier("accountId")},
-            ${identifier("targetMachineId")}, ${identifier("targetMaterializationId")},
+            ${identifier("targetMachineId")}, ${identifier("targetMachineInstallationId")}, ${identifier("targetMaterializationId")},
             ${identifier("sourceInstanceId")}, ${policyAsText} AS ${identifier("policyJson")}
         FROM ${identifier("PluginWebhookEndpoint")}
         WHERE ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}

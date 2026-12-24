@@ -1,3 +1,4 @@
+import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 
 import { resolveSweepLimitTable } from './retentionTierBatches';
@@ -24,10 +25,12 @@ export async function runRetentionSweep(params: {
     now?: Date;
     scheduled?: true;
     readClockMs?: () => number;
+    /** Present where this process serves the computers' connections. */
+    forwardManagedPluginWebhook?: ForwardManagedPluginWebhookOperation;
 }): Promise<RetentionSweepResult> {
     const now = params.now ?? new Date();
     const readClockMs = params.readClockMs ?? Date.now;
-    const registry = createRetentionRuleRegistry(resolveSweepLimitTable(params.env))
+    const registry = createRetentionRuleRegistry(resolveSweepLimitTable(params.env), params.forwardManagedPluginWebhook)
         .filter(rule => params.scheduled || !rule.scheduledMaintenance);
     const byRule: Record<string, number> = {};
     const details: Record<string, {

@@ -811,10 +811,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(stored.routingPolicy).toHaveProperty("sep3415Subscription.expiresAt", expiresAt);
         };
         expect(noExpiry.routingPolicy).not.toHaveProperty("sep3415Subscription.expiresAt");
-        await storeRetainedExpiry(fresh, "2025-11-18T10:15:00.001Z");
+        await storeRetainedExpiry(fresh, "2025-11-18T11:15:00.001Z");
         await storeRetainedExpiry(malformed, "not-an-iso-deadline");
         // Preserve the retained offset spelling even if setup starts normalizing new writes.
-        await storeRetainedExpiry(due, "2025-11-18T11:15:00+01:00");
+        await storeRetainedExpiry(due, "2025-11-18T12:15:00+01:00");
 
         const extendedExpiry = "2025-11-19T10:00:00.000Z";
         const renewSubscription = vi.fn(async () => ({ expiresAt: extendedExpiry }));
@@ -960,6 +960,49 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             ]));
             for (const { routingPolicy } of policies) expect(routingPolicy).not.toHaveProperty("sep3415Subscription.expiresAt");
         });
+    });
+
+    it("hourly maintenance renews through a computer that stays online and warns only when it cannot be reached", async () => {
+        const online = await seedOfflineAutomationTriggerFixture();
+        const offline = await seedOfflineAutomationTriggerFixture();
+        const now = new Date();
+        // It expires before the next hourly pass.
+        const expiry = new Date(now.getTime() + 50 * 60_000).toISOString();
+        const renewedExpiry = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
+        const setup = async (fixture: typeof online) => await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+            serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            target: { machineId: fixture.machineId, installationId: "declaring-installation", materializationId: "declaring-materialization" },
+            subscribe: async () => ({
+                subscription: { id: fixture.triggerId, refreshBefore: expiry, cursor: "older-cursor" }, requiresMachineOnlySecret: true,
+            }),
+        });
+        const onlineSub = await setup(online);
+        const offlineSub = await setup(offline);
+        const env = {};
+        const policy = readRetentionPolicyFromEnv(env);
+        const asked: string[] = [];
+        const sweep = async () => await runRetentionSweep({
+            policy, env, now, scheduled: true,
+            forwardManagedPluginWebhook: async ({ target, operation }) => {
+                asked.push(operation.endpointId);
+                return target.machineId === online.machineId
+                    ? { kind: "subscribedSep3415", subscription: { id: online.triggerId, refreshBefore: renewedExpiry }, requiresMachineOnlySecret: true }
+                    : { kind: "unavailable", code: "target_unavailable" };
+            },
+        });
+        await sweep();
+        expect(asked.sort()).toEqual([onlineSub.endpointId, offlineSub.endpointId].sort());
+        const readSubscription = async (id: string) => (await db.pluginWebhookEndpoint.findUniqueOrThrow({
+            where: { id }, select: { routingPolicy: true },
+        })).routingPolicy;
+        const renewed = await readSubscription(onlineSub.endpointId);
+        expect(renewed).toHaveProperty("sep3415Subscription.expiresAt", renewedExpiry);
+        expect(renewed).not.toHaveProperty("sep3415Subscription.warningCode");
+        expect(await readSubscription(offlineSub.endpointId))
+            .toHaveProperty("sep3415Subscription.warningCode", "mcp_webhook_subscription_expiring_machine_required");
+        await sweep();
+        expect(asked.filter(id => id === onlineSub.endpointId)).toHaveLength(1);
     });
 
     it("MCP round two: verified gap and termination update Trigger Health without admitting a Run", async () => {

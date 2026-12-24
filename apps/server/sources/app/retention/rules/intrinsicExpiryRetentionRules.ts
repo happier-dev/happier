@@ -1,3 +1,4 @@
+import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
 import { pruneExpiredKeyChallengesV2 } from '@/app/auth/keyChallengeV2';
 import { cleanupExpiredAccountEncryptionTransitions } from '@/app/encryption/accountEncryptionTransitionCoordinator';
 import {
@@ -123,7 +124,7 @@ function intrinsicRule(
  * (claim selection, credential verification, status reads, transition admission);
  * these passes only persist what those readers already treat as expired.
  */
-export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] {
+export function createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook?: ForwardManagedPluginWebhookOperation): readonly RetentionRule[] {
     let hostedSandboxLeaseCursorLoaded = false;
     let afterHostedSandboxLease: HostedSandboxLeasePruneCursor | null = null;
     return [
@@ -151,6 +152,7 @@ export function createIntrinsicExpiryRetentionRules(): readonly RetentionRule[] 
                 ...(afterSep3415EndpointId === undefined ? {} : { afterEndpointId: afterSep3415EndpointId }),
                 now,
                 renewSubscription: renewSep3415WebhookSubscriptionOverHttpV1,
+                ...(forwardManagedPluginWebhook ? { forward: forwardManagedPluginWebhook } : {}),
             });
             afterSep3415EndpointId = result.nextEndpointId;
             return {

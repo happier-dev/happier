@@ -45,6 +45,9 @@ export function readManagedSep3415WebhookRequest(trigger: AutomationTriggerItem,
     return { trigger, binding, envelope: outer.envelope, source: source.data, sourceInstanceId: definition.data.sourceInstanceId, existingEndpointId, mode } as const;
 }
 
+/** The server decides; a day keeps renewal traffic small and outlasts missed maintenance passes. */
+const REQUESTED_SUBSCRIPTION_LIFETIME_MS = 24 * 60 * 60_000;
+
 /** Dispatches the admitted subscription on the Machine declaring the MCP server config. */
 export async function registerManagedSep3415Webhook(params: Readonly<{
     accountId: string;
@@ -71,15 +74,15 @@ export async function registerManagedSep3415Webhook(params: Readonly<{
                 ? { mode: request.mode, existingEndpointId: request.existingEndpointId }
                 : { serverId: request.source.serverId, eventName: request.source.eventName, inputArgs: request.source.input,
                     ...(existingEndpointId ? { existingEndpointId } : {}) }),
-            publicBaseUrl, ...(target ? { target } : {}),
-            subscribe: async ({ endpointId, callbackUrl, signingSecret, target, sourceInstanceId }) => {
+            publicBaseUrl, ttlMs: REQUESTED_SUBSCRIPTION_LIFETIME_MS, ...(target ? { target } : {}),
+            subscribe: async ({ endpointId, callbackUrl, signingSecret, target, sourceInstanceId, ttlMs }) => {
                 if (!target) throw new Sep3415WebhookSetupError('target_unavailable');
                 const result = await params.forward({
                     target: { accountId, machineId: target.machineId, installationId: target.installationId },
                     operation: {
                         kind: 'subscribeSep3415', endpointId, operationId: `${endpointId}:subscribe`,
                         materializationId: target.materializationId, binding, storedDefinitionEnvelope: envelope,
-                        publicUrl: callbackUrl, signingSecret, ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
+                        publicUrl: callbackUrl, signingSecret, ttlMs, ...(request.mode === 'e2ee' ? { sourceInstanceId } : {}),
                     },
                 });
                 if (result.kind === 'unavailable') throw new Sep3415WebhookSetupError(result.code);

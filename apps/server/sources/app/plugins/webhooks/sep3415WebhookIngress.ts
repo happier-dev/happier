@@ -374,13 +374,14 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
     });
 }
 
-/** Reoffers a due subscription through the declaring Machine's newly registered private RPC. */
+/** Reoffers due subscriptions to the declaring Machine, as it connects and on each maintenance pass while it is connected. */
 export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonly<{
     target: Parameters<ForwardManagedPluginWebhookOperation>[0]["target"];
     forward: ForwardManagedPluginWebhookOperation;
+    now?: Date;
 }>): Promise<void> {
     const { accountId, machineId } = params.target;
-    const now = new Date();
+    const now = params.now ?? new Date();
     const endpoints = await readDueSep3415WebhookSubscriptions({ now, target: params.target });
     const due = endpoints.flatMap(endpoint => {
         const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
@@ -720,9 +721,27 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     afterEndpointId?: string;
     now: Date;
     renewSubscription: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
+    /** Reaches a connected computer for the subscriptions only it can renew. */
+    forward?: ForwardManagedPluginWebhookOperation;
 }>): Promise<Readonly<{ examined: number; renewed: number; warned: number; nextEndpointId?: string }>> {
-    const { batchSize, afterEndpointId, now, renewSubscription } = params;
-    const endpoints = await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize });
+    const { batchSize, afterEndpointId, now, renewSubscription, forward } = params;
+    let endpoints = await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize });
+    const examined = endpoints.length;
+    const nextEndpointId = examined === batchSize ? endpoints.at(-1)!.id : undefined;
+    if (forward) {
+        const targets = new Map<string, Parameters<ForwardManagedPluginWebhookOperation>[0]["target"]>();
+        for (const { accountId, targetMachineId: machineId, targetMachineInstallationId: installationId, routingPolicy } of endpoints) {
+            const meta = readStoredSep3415SubscriptionMetadata(routingPolicy);
+            if (!meta?.expiresAt || !machineId || !installationId
+                || decideDueSep3415Renewal({ ...meta, expiresAt: meta.expiresAt }, machineId).kind === "renewOnHomeSweep") continue;
+            targets.set(`${accountId}:${machineId}:${installationId}`, { accountId, machineId, installationId });
+        }
+        if (targets.size > 0) {
+            await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now })));
+            endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize }))
+                .filter(({ id }) => nextEndpointId === undefined || id <= nextEndpointId);
+        }
+    }
     const evaluated = endpoints.flatMap((endpoint) => {
         const meta = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!meta?.expiresAt) return [];
@@ -812,9 +831,9 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
 
     await updateSep3415SubscriptionPolicies(pendingUpdates);
     return {
-        examined: endpoints.length,
+        examined,
         renewed,
         warned,
-        ...(endpoints.length === batchSize ? { nextEndpointId: endpoints.at(-1)!.id } : {}),
+        ...(nextEndpointId === undefined ? {} : { nextEndpointId }),
     };
 }
