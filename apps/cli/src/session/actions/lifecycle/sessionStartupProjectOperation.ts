@@ -66,9 +66,16 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             return projectDaemonSpawnUnavailable('session_startup_observation_unavailable', 'Session native startup observation or retirement unavailable');
         }
         const spawnOptions = startupOperation ? { ...options, projectSetupOperation: startupOperation } : options;
-        const result = context?.signal
-            ? await input.spawnSession(spawnOptions, context.signal)
-            : await input.spawnSession(spawnOptions);
+        let result: Awaited<ReturnType<typeof input.spawnSession>>;
+        try {
+            result = context?.signal
+                ? await input.spawnSession(spawnOptions, context.signal)
+                : await input.spawnSession(spawnOptions);
+        } catch (error) {
+            // The launch owner throws only before it starts anything; from then on it returns its result.
+            if (!context?.signal?.aborted) throw error;
+            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
+        }
         if (result.type !== 'success') return result;
         if (result.adoptedExistingRunner) return { type: 'success', sessionId: result.sessionId };
         if (!result.sessionId || !observeNativeOpen) return result;

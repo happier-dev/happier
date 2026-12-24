@@ -7,6 +7,7 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -198,6 +199,25 @@ describe('resume native startup observation', () => {
         });
         await expect(spawn({ directory: '/repo', existingSessionId: 'resumed-session' }))
             .resolves.toEqual({ type: 'success', sessionId: 'resumed-session' });
+    });
+
+    it('answers a start stopped before anything was launched as cancelled, and passes any other failure on', async () => {
+        const start = (stop: boolean) => {
+            const controller = new AbortController();
+            return createSessionStartupProjectSpawn({
+                context: { signal: controller.signal },
+                stopSession: async () => true,
+                // The launch owner throws only while it still prepares: no Agent was started.
+                spawnSession: async () => {
+                    if (stop) controller.abort('person-stop');
+                    controller.signal.throwIfAborted();
+                    throw new Error('preparation failed');
+                },
+                awaitAgentSessionOpen: async () => { throw new Error('No Agent to observe'); },
+            })({ directory: '/repo' });
+        };
+        await expect(start(true)).resolves.toEqual({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' });
+        await expect(start(false)).rejects.toThrow('preparation failed');
     });
 
     it('retains the exact admitted spawn Action for setup autostart rather than inferring a new parent', async () => {
