@@ -104,6 +104,7 @@ function Entry() {
     <>
       <Pressable testID="open-dock" onPress={() => open()} />
       <Pressable testID="close-dock" onPress={shell?.close} />
+      <Pressable testID="picked-on-page" onPress={() => shell?.returnToHost(String(shell.host.params.draftId), {})} />
       <Pressable testID="hand-off-created" onPress={() => shell?.host.onHandedOff('/session/s-created')} />
       {React.createElement('DockState', {
         visible: shell?.visible,
@@ -513,6 +514,32 @@ describe('web shell Docked composer', () => {
     expect(boundary.push.mock.calls.map((call) => call[0])).toContain('/session/s-created');
     expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props.pointerEvents).toBe('none');
     expect(state().visible).toBe(true);
+    await act(async () => screen.unmount());
+  });
+
+  it('uncovers the page a composer link opened and keeps the draft', async () => {
+    const { screen, state, input } = await openDockedDraft('Read the release notes');
+    const pills = () => screen.findAllHostsByTestId('new-session-docked-pill').length;
+    await screen.pressByTestIdAsync('agent-input-profile-chip');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(screen.findAllHostsByTestId('start-as-edit-all').length).toBeGreaterThan(0);
+    });
+    expect(pills()).toBe(0);
+    boundary.push.mockClear();
+    await screen.pressByTestIdAsync('start-as-edit-all');
+    await vi.waitFor(() => expect(pills()).toBe(1));
+    expect(boundary.push).toHaveBeenCalledTimes(1);
+    expect(state().visible).toBe(true);
+    await screen.pressByTestIdAsync('new-session-docked-pill');
+    await vi.waitFor(() => expect(pills()).toBe(0));
+    expect(input()?.props.value).toBe('Read the release notes');
+
+    // A page that returns its choice to the draft (Add a computer) opens the composer it had folded.
+    await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
+    await vi.waitFor(() => expect(pills()).toBe(1));
+    await screen.pressByTestIdAsync('picked-on-page');
+    await vi.waitFor(() => expect(pills()).toBe(0));
     await act(async () => screen.unmount());
   });
 

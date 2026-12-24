@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { useLocalSearchParams, useNavigation, useRouter, type HrefObject } from 'expo-router';
+import { resolveHref } from 'expo-router/build/link/href';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useWorkspaceRouterFacts, type WorkspaceRouterFacts } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { readNewSessionPromptLinkOffer, readNewSessionRouteParams, type NewSessionRouteDto, type PromptLinkOffer } from '@/components/appShell/workspace/promptLinkParams';
 import { noteOrdinaryNewSessionPickerOrigin } from './newSessionPickerReturns';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { isNewSessionPickerSubflowPath, pickNewSessionRouteParams, type NewSessionRouteParams } from './setNewSessionPickerReturnParams';
 
 import type { View } from 'react-native';
@@ -166,6 +168,11 @@ export function useNewSessionHostEntry(): Readonly<{ params: NewSessionRouteDto;
     return { params, promptLink: host ? host.promptLink ?? null : standaloneLink };
 }
 
+/** The composer's own pickers, and another draft in this same composer, are not another page. */
+export function leavesNewSession(href: string): boolean {
+    return !/^\/(?:\(app\)\/)?new(?:[/?]|$)/.test(href);
+}
+
 /** The embedding host's creation profile, when it fixes part of the creation. */
 export function useNewSessionHostCreationProfile(): NewSessionCreationProfile | undefined {
     return React.useContext(NewSessionEmbeddedHostContext)?.creationProfile;
@@ -233,6 +240,7 @@ export function useNewSessionHostNavigation(): Readonly<{
     const setParams = host?.setParams;
     const openHostDraft = host?.openDraft;
     const onHandedOff = host?.onHandedOff;
+    const willNavigate = React.useContext(ModalRoutePresentationContext)?.willNavigate;
     const presentsInPlace = host?.createdSessionPresentation === 'inPlace';
     const docked = host?.kind === 'docked';
     const ordinaryDraft = host?.params.draftOrigin === 'ordinary';
@@ -263,6 +271,7 @@ export function useNewSessionHostNavigation(): Readonly<{
             setParams: (patch: Readonly<Record<string, unknown>>) => setParams(patch ?? {}),
             push: ((href: Parameters<RouterLike['push']>[0], options?: Parameters<RouterLike['push']>[1]) => {
                 const { hostDraftId: currentHostDraftId, ordinaryDraft: isOrdinaryDraft } = hostDraftRef.current;
+                if (docked) willNavigate?.(resolveHref(href));
                 if (currentHostDraftId && (docked || !presentsInPlace)) {
                     let pickerHref: HrefObject | string = href;
                     let isPicker = false;
@@ -311,7 +320,7 @@ export function useNewSessionHostNavigation(): Readonly<{
             navigation: embeddedNavigation,
             openDraft: (entry: NewSessionHostDraftEntry) => openHostDraft(entry),
         };
-    }, [docked, navigation, onHandedOff, openHostDraft, presentsInPlace, router, setParams, workspace]);
+    }, [docked, navigation, onHandedOff, openHostDraft, presentsInPlace, router, setParams, willNavigate, workspace]);
 }
 
 /** Applies a `router.setParams`-style patch: `undefined` removes a key. */

@@ -7,7 +7,9 @@ import { NavigationContext } from 'expo-router/build/react-navigation/native/ind
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import {
+    leavesNewSession,
     mergeNewSessionHostParams,
     NewSessionEmbeddedHostProvider,
     useNewSessionHostDemanded,
@@ -272,6 +274,29 @@ describe('newSessionHost', () => {
             expect(routeBoundary.replace).not.toHaveBeenCalled();
             expect(routeBoundary.push).toHaveBeenCalledTimes(1);
         } finally { await hook.unmount(); }
+    });
+
+    it('docked, tells its card about another page it opens, with the picker rule deciding which pages those are', async () => {
+        const opened: string[] = [];
+        const host: NewSessionEmbeddedHost = {
+            kind: 'docked', params: { draftId: 'dock-draft' }, demanded: true, createdSessionPresentation: 'inPlace',
+            setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn(),
+        };
+        const links = { willNavigate: (href: string) => { opened.push(href); } };
+        const hook = await renderHook(useHostSurface, {
+            wrapper: ({ children }: React.PropsWithChildren) => <ModalRoutePresentationContext.Provider value={links}>
+                <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>
+            </ModalRoutePresentationContext.Provider>,
+        });
+        const { router } = hook.getCurrent().navigation;
+        await act(async () => {
+            router.push('/workflows/automation-1');
+            router.push({ pathname: '/settings/machines/add', params: {} });
+            router.push({ pathname: '/new/pick/path', params: {} });
+            router.push({ pathname: '/new', params: { draftId: 'other' } });
+        });
+        expect(opened.filter(leavesNewSession)).toEqual(['/workflows/automation-1', '/settings/machines/add']);
+        await hook.unmount();
     });
 
     it('docked in a workspace, opens a picker inside the pane that holds the page (#5, UI refinements ruling 14:10Z)', async () => {

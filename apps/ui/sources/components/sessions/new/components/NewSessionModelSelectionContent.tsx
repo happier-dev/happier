@@ -1,7 +1,7 @@
 import type { FavoriteModelRef } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import type { TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import * as React from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View, type View as RNView } from 'react-native';
 import type { ProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';

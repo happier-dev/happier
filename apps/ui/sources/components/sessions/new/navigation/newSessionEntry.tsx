@@ -145,6 +145,8 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     // composer holding that draft takes the result, so no route replacement reopens the dock as a side effect.
     const returnToHost = React.useCallback((draftId: string, patch: Readonly<Record<string, unknown>>) => {
         holdNewSessionPickerReturn(draftId, patch);
+        // A page the composer opened for this choice had folded it.
+        setCollapsed(false);
         return true;
     }, []);
     const onHandedOff = React.useCallback((destination: Href, outcome?: Readonly<{ opened: boolean }>) => {

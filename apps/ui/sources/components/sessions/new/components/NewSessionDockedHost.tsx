@@ -12,7 +12,8 @@ import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBo
 import { useAtmosphereStageSnapshot } from '@/components/atmosphere/atmosphereStage';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '../NewSessionScreenEntry';
-import { NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
+import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
+import { leavesNewSession, NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
 import type { NewSessionDockMove } from './newSessionDockMove';
@@ -442,7 +443,10 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
     // The seat follows the route, the window and the bar under it; the card's content does not. One element per
     // content input lets a seat-only render (a navigation or resize, also while folded) stop at the card's frame
     // instead of redrawing the New Session screen.
+    // A page opened from inside the composer uncovers itself. A phone shows it on its own screen, above the composer.
+    const links = React.useMemo(() => phone ? null : { willNavigate: (href: string) => { if (leavesNewSession(href)) fold(); } }, [fold, phone]);
     const cardContent = React.useMemo(() => <AtmosphereBandBoundary.Provider value={bandBoundary}>
+        <ModalRoutePresentationContext.Provider value={links}>
         <NewSessionEmbeddedHostProvider host={host}>
             <AgentInputPopoverWidthContext.Provider value="window">
                 <ComposerBannerCollapseProvider key={draftId}>
@@ -450,7 +454,8 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
                 </ComposerBannerCollapseProvider>
             </AgentInputPopoverWidthContext.Provider>
         </NewSessionEmbeddedHostProvider>
-        </AtmosphereBandBoundary.Provider>, [bandBoundary, draftId, host]);
+        </ModalRoutePresentationContext.Provider>
+        </AtmosphereBandBoundary.Provider>, [bandBoundary, draftId, host, links]);
     const card = <Animated.View onLayout={entrance.onComposerLayout} style={entrance.style}>{cardContent}</Animated.View>;
     const dock = <View
         ref={dockRef}
