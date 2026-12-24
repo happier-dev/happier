@@ -154,7 +154,8 @@ describe('usage approvals', () => {
             { v: 1, status: 'open', actionId: consent, actionArgs: { ...input, enabled } } as never);
         for (const [enabled, title] of [[true, 'Allow usage collection'], [false, 'Stop collecting usage']] as const) {
             for (const actionArgs of [{ ...input, enabled }, settledArgs(enabled)]) {
-                expect(presentActionApproval({ actionId: consent, actionArgs }).title).toBe(title);
+                expect(presentActionApproval({ actionId: consent, actionArgs, kind: 'confirmation' }))
+                    .toMatchObject({ title, confirmLabel: title });
             }
         }
         const allow = await renderReview(consent, { ...input, enabled: true });

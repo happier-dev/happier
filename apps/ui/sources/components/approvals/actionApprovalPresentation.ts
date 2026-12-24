@@ -422,7 +422,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const botDraftTitle = draft?.isBot ? resolveBotDraftActionTitle(spec.id) : null;
     const pluginUpdateTitle = spec.id === 'plugins.install' && readPluginInstallApprovalChange(input.preview) === 'update'
         ? t('settingsPlugins.updatePluginTitle') : null;
-    // One Action allows and stops collection. Its title says which, because allowing also reads what is already there.
+    // One Action allows and stops collection. Its title and button say which, because allowing also reads what is already there.
     // A settled request keeps its reviewed facts in place of the switch it carried.
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
@@ -512,7 +512,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
                 : subject ?? draftSubject ?? null });
     return {
-        confirmLabel,
+        confirmLabel: usageConsentTitle ?? confirmLabel,
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
             readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
