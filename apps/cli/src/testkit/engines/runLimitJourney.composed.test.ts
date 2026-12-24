@@ -137,7 +137,8 @@ async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, acc
 }
 
 /** As the App sends into a Run that is working. */
-const sendWhileBusy = (ask: Ask, runId: string, message: string) => ask('execution.run.send', { runId, message, delivery: 'steer_if_supported' });
+const sendWhileBusy = (ask: Ask, runId: string, delivery: 'steer_if_supported' | 'prompt' | 'interrupt') =>
+  ask('execution.run.send', { runId, message: 'Also run the tests', delivery });
 
 function replayPlainRateLimit(engine: SimulatedEngine) {
   const [, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
@@ -200,27 +201,44 @@ it('changes to the other login at a limit, gives its one result to the person wh
     await finishWith(ask, engine, runId, 'I repaired the build');
   })), 60_000);
 
-it('takes a message while it works after the login changed, once and in the right turn', () =>
+// What Claude received after the login changed decides, for each of the person's choices on its own.
+it('adds a message to the running turn after the login changed', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
     const { ask, runId } = await startAndHitLimit(computer, engine, OWNER);
-    const sent = sendWhileBusy(ask, runId, 'Also run the tests');
-    // Claude takes it into the running turn or gets it as the very next one, in the same conversation.
-    expect(await Promise.race([sent, new Promise(resolve => setTimeout(resolve, 200, { ok: true }))])).toMatchObject({ ok: true });
-    const waitsForSuccessor = vendor.steers.length === 0;
-    if (waitsForSuccessor) {
-      await vendor.say('The build is repaired');
-      await vendor.finishTurn();
-    }
-    const reply = await sent;
-    expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true });
-    if (waitsForSuccessor) {
-      await prompted(ask, engine, runId, 3);
-      expect(vendor.prompts[2]!.conversation).toBe(vendor.prompts[0]!.conversation);
-    }
+    const sent = sendWhileBusy(ask, runId, 'steer_if_supported');
+    await vi.waitFor(() => expect(vendor.steers).toEqual(['Also run the tests']), { timeout: 5_000 });
+    expect(await sent).toMatchObject({ ok: true });
     await finishWith(ask, engine, runId, 'The build is repaired and the tests pass');
-    expect([...vendor.steers, ...vendor.prompts.map(prompt => prompt.text)].filter(text => text.includes('Also run the tests'))).toEqual(['Also run the tests']);
-    expect(computer.logins).toHaveLength(2);
+    expect({ turns: vendor.prompts.length, stops: vendor.stops, logins: computer.logins.length }).toEqual({ turns: 2, stops: 0, logins: 2 });
+  })), 60_000);
+
+it('keeps a message for the next turn after the login changed when the person chose to wait', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { vendor } = engine;
+    const { ask, runId } = await startAndHitLimit(computer, engine, OWNER);
+    const sent = sendWhileBusy(ask, runId, 'prompt');
+    await vendor.say('The build is repaired');
+    expect({ turns: vendor.prompts.length, steers: vendor.steers, stops: vendor.stops }).toEqual({ turns: 2, steers: [], stops: 0 });
+    await vendor.finishTurn();
+    expect(await sent).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 3);
+    expect(vendor.prompts[2]).toMatchObject({ text: 'Also run the tests', conversation: vendor.prompts[0]!.conversation });
+    await finishWith(ask, engine, runId, 'The tests pass');
+    expect({ steers: vendor.steers, stops: vendor.stops, logins: computer.logins.at(-1) })
+      .toEqual({ steers: [], stops: 0, logins: computer.daemon.loginDirectory(OWNER, 'backup') });
+  })), 60_000);
+
+it('stops the turn and sends the message after the login changed when the person chose that', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { vendor } = engine;
+    const { ask, runId } = await startAndHitLimit(computer, engine, OWNER);
+    expect(await sendWhileBusy(ask, runId, 'interrupt')).toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 3);
+    expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 1 });
+    expect(vendor.prompts[2]).toMatchObject({ text: expect.stringMatching(/Also run the tests$/), conversation: vendor.prompts[0]!.conversation });
+    await finishWith(ask, engine, runId, 'The tests pass');
+    expect(computer.logins.at(-1)).toBe(computer.daemon.loginDirectory(OWNER, 'backup'));
   })), 60_000);
 
 it("gives a guest's result to the guest, not to the computer's owner", () =>
@@ -233,7 +251,16 @@ it("gives a guest's result to the guest, not to the computer's owner", () =>
   })), 60_000);
 
 // `captureExecutionRunConnectedServicesRunnerIdentity` gives a guest's own background Run no accounts; only a Workflow's Run gets them.
-// It goes away when Runs are Sessions (track CORE).
+// Both cases change when Runs are Sessions (track CORE): the first shows today's exact end, the second what the guest should get.
+it("refuses a guest's Run on the guest's own logins with a reason and never spends the owner's", () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(GUEST);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({ status: 'failed',
+      error: { code: 'connected_service_run_materialization_blocked', inputDispatch: 'not_attempted' } }), { timeout: 5_000 });
+    expect({ prompts: engine.vendor.prompts, logins: computer.logins, changes: computer.daemon.readChanges(OWNER) }).toEqual({ prompts: [], logins: [], changes: [] });
+  })), 60_000);
+
 it.fails("goes on with the guest's own other login when a guest started it", () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { ask, runId } = await startAndHitLimit(computer, engine, GUEST);
@@ -246,7 +273,7 @@ it('ends for good when the person presses Stop after the login changed', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
     const { ask, runId } = await startAndHitLimit(computer, engine, OWNER);
-    const waiting = sendWhileBusy(ask, runId, 'Also run the tests').catch(error => error);
+    const waiting = sendWhileBusy(ask, runId, 'steer_if_supported').catch(error => error);
 
     expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
     await waiting;

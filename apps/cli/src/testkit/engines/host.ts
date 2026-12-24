@@ -29,6 +29,8 @@ import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOpt
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
+import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
+import { createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
@@ -158,7 +160,8 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
-  if (stored && !resume) throw new Error('The vendor conversation was not stored with the Session');
+  // After a change of Agent there is no conversation with the new vendor yet; the hand-over is stored instead.
+  if (stored && !resume && !readReplaySeedV1FromMetadata(stored)) throw new Error('The vendor conversation was not stored with the Session');
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
   const written: unknown[] = [];
@@ -232,10 +235,13 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     providerSessionMetadataKey: plan.config.providerSessionMetadataKey });
   const stopIdentityEvents = operations.subscribeRuntimeEvents(identity.observeRuntimeEvent);
   const refused = new Map<string, string>();
+  // Home's boundary: this Session keeps no waiting messages of its own, so an accepted one has only its effects to settle.
+  const accepted = createSessionProviderInputOutcomeBinding({ getTarget: () => ({ sessionId: session.sessionId,
+    hasPendingProviderInput: () => false, observeProviderInputSettlement: () => undefined }) });
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
-    steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: () => undefined,
+    steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     rejectPromptBeforeProvider: ({ localIds, reason }) => { for (const id of localIds ?? []) refused.set(id, reason ?? 'refused'); },
     interruptActiveTurn: async () => {
       if (operations.canInterruptForPendingInput?.() === false) return { status: 'deferred_until_turn_end' };
@@ -247,6 +253,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
   } });
   // A message of which nobody knows whether it arrived starts no turn; the person sees it on the message itself.
   operations.setOnPromptDeliveryOutcome?.(outcome => {
+    accepted.observeProviderInputOutcome(outcome);
     if (outcome.type === 'input-custody-unknown') outcomes.push({ status: 'failed', reason: 'It is unknown whether the message arrived' });
   });
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
@@ -256,6 +263,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
   const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
+    registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
     config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
