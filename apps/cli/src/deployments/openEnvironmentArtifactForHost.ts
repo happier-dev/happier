@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
@@ -39,12 +39,20 @@ function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean 
     return Boolean(read && ('databaseTarget' in read || 'databaseEnvironment' in read));
 }
 
-/** Temporary: a deploy the Home admitted for somebody else has no way to open an encrypted Environment yet. */
-function isDeployForAnotherPerson(context: ActionExecutorContext): boolean {
+/**
+ * Temporary: a deploy or address change the Home admitted for somebody else has no way to open an encrypted
+ * Environment yet. Its locked content is refused with the ask for the owner; every other error stays as it is.
+ * `installed` is the Account of the computer that opens it, when that is not the one the root was admitted on.
+ */
+export function explainEnvironmentLockedForAnotherPerson(error: unknown, context: ActionExecutorContext,
+    installed?: StoredCredentials): unknown {
     const binding = context.externalActionExecutionAuthorization?.binding;
-    if (!binding || binding.accountId === binding.custodianAccountId) return false;
+    if (!(error instanceof ArtifactEncryptionMaterialUnavailableError) || !binding) return error;
+    const custodianAccountId = (installed && readAccountIdFromToken(installed.token)) ?? binding.custodianAccountId;
+    if (binding.accountId === custodianAccountId) return error;
     const operation = deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission);
-    return operation !== undefined && operation !== 'teardown';
+    return operation !== undefined && operation !== 'teardown' || isDeploymentDomainChildActionIdV1(binding.actionId)
+        ? createActionExecuteFailureError(createDeploymentEnvironmentOwnerDeployRefusalV1()) : error;
 }
 
 /**
@@ -92,10 +100,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
         && await isServerProfileHomeIdentity(serverId, custodian.serverIdentityId ?? ''),
     );
     if (!canFallback) {
-        if (requesterError instanceof ArtifactEncryptionMaterialUnavailableError && isDeployForAnotherPerson(context)) {
-            throw createActionExecuteFailureError(createDeploymentEnvironmentOwnerDeployRefusalV1());
-        }
-        if (requesterThrew) throw requesterError;
+        if (requesterThrew) throw explainEnvironmentLockedForAnotherPerson(requesterError, context);
         return { document: null, custodianOpened: false };
     }
     await assertRequesterCurrent();

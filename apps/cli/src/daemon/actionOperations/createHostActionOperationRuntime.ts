@@ -33,7 +33,7 @@ import { DeploymentActionInputSchemasV1, DeploymentReceiptResultV1Schema, Deploy
   type DeploymentPendingAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentChildEffectActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { projectDeploymentDomainFailureStorageDetailsV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { deploymentEnvironmentNeedsOwnerV1, projectDeploymentDomainFailureStorageDetailsV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { isDeploymentTargetLinkActionIdV1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -516,7 +516,8 @@ export function createHostActionOperationRuntime(deps: Readonly<{
             // Keep the owner's closed refusal arm before supplying a step for legacy native facts.
             const details = DeploymentDomainFailureDetailsV1Schema.safeParse({ ...address, ...authored }).data
               ?? DeploymentDomainFailureDetailsV1Schema.safeParse({ ...native, ...authored }).data;
-            const diagnostic = details?.environmentId === address.environmentId && details.domainId === domainId ? details : native;
+            const diagnostic = details?.environmentId === address.environmentId && details.domainId === domainId ? details
+              : authored.requiredFact === deploymentEnvironmentNeedsOwnerV1.requiredFact ? { ...native, requiredFact: authored.requiredFact } : native;
             const recovery = { ...projectDeploymentFailureRecoveryV1(diagnostic, result.errorCode), ...diagnostic };
             const withOperation = { ...recovery, operation: { serverId, machineId: scope.machineId, operationId: observedOperationId } };
             // A closed refusal need not duplicate the address of the operation that retains it.

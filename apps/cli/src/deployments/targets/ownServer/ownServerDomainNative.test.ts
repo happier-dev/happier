@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
 import { nativeCaddyImage, nativeCaddyProfile, nativeCaddyTelemetryNetwork } from '@happier-dev/cli-common/machineSetup';
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, verifyNativeCaddyRemovalProofV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { DeploymentDomainDiscoverChildRpcV1Schema, DeploymentDomainReviewChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -180,12 +181,13 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'missing' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, dns: 'mismatch' },
-    { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'mismatch' },
+    { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'mismatch', ownComputer: true },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, publicListener: true, offer: true },
     { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, preview: true, publicListener: true, offer: 'wildcard' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'unavailable' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, publicListener: true, dns: 'ipv6' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
+    { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', ownComputer: true },
     { encryptionMode: 'e2ee', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
     { encryptionMode: 'plain', missingEngine: true, mismatchedEngine: false, cutover: false, connectorRetirement: 'none' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: true, cutover: false, connectorRetirement: 'none' },
@@ -213,7 +215,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'accessRefused' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', publicListener: true, firewall: 'replaced' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', repeatedOrdinaryDomain: 'edgeCaddy', firewall: 'closedListener' },
-] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain, firewall: $firewall)', async scenario => withSocketTempDir(async directory => {
+] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer, repeated ordinary Domain: $repeatedOrdinaryDomain, firewall: $firewall, own computer: $ownComputer)', async scenario => withSocketTempDir(async directory => {
     const { encryptionMode, missingEngine, mismatchedEngine, cutover, connectorRetirement } = scenario;
     const verifying = 'verify' in scenario && scenario.verify;
     const preview = 'preview' in scenario && scenario.preview;
@@ -222,6 +224,7 @@ it.each([
     const dns = 'dns' in scenario ? scenario.dns : 'ready';
     const offer = 'offer' in scenario && scenario.offer;
     const firewall = 'firewall' in scenario ? scenario.firewall : undefined;
+    const ownComputer = 'ownComputer' in scenario && scenario.ownComputer;
     vi.spyOn(os, 'networkInterfaces').mockReturnValue(dns === 'ipv6' || offer ? { eth0: [
         { address: '93.184.216.34', family: 'IPv4', internal: false, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: '93.184.216.34/24' },
     ] } : {});
@@ -436,6 +439,7 @@ it.each([
                 targetLinkContent: { contentArtifactId: link.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 content: { contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 } } });
         const fixture = await createDeploymentChildRequesterHarness({ encryptionMode, job, profileId: placement.serverId,
+            ...(ownComputer ? { requesterOwnsReceiver: true as const } : {}),
             rootInput: preview ? previewInput : collectorAdd && job.kind === 'domain'
                 ? { ...job.input, ...job.capture.content, expectedRevision: environment.environment.revision,
                     targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'add' }
@@ -767,6 +771,7 @@ it.each([
                 } },
             }));
         }
+        const custodianAccountId = ownComputer ? 'bob' : 'ann';
         registerDaemonDeploymentChildRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
             machineId: placement.machineId,
             ...(setupClient ? { captureNativeSetup: () => ({ readDesired: setupClient!.captureMachineSetupDesired().read,
@@ -776,9 +781,9 @@ it.each([
             resolveRequesterRuntime: ingress => resolveAdmittedRequesterAccountReadRuntime({ ingress,
                 serverId: fixture.profileId, machineId: placement.machineId, installationId: placement.installationId, isInstalledCurrent: () => true }),
             resolveInstalledRuntime: async () => ({ serverId: fixture.profileId, machineId: placement.machineId,
-                accountId: 'ann', credentials: { ...fixture.ann,
+                accountId: custodianAccountId, credentials: { ...fixture.receivingCredentials,
                     // The installed HTTP credential names its real fixture subject.
-                    token: `e30.${Buffer.from(JSON.stringify({ sub: 'ann' })).toString('base64url')}.fixture` },
+                    token: `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.fixture` },
                 serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true }),
             acquirePluginRuntimeRegistryLease: async () => mounted!.lease,
         });
@@ -786,7 +791,7 @@ it.each([
         let admissionReads = 0;
         const rawResult = await handler(job, { signal: new AbortController().signal, callerInputAuthorization: prepared.authorization,
             originalActionEnvelope: fixture.envelope, workspaceSyncSourceExecution: fixture.packet,
-            machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'ann', machineId: placement.machineId,
+            machineAdmission: { actorAccountId: 'bob', custodianAccountId, machineId: placement.machineId,
                 installationId: placement.installationId, role: 'manage', encryptionMode },
             verifyMachineAdmissionCurrent: async () => { admissionReads++; return true; } });
         if (desktop) {
@@ -883,6 +888,13 @@ it.each([
         }
         if (missingEngine || mismatchedEngine) {
             expect(rawResult).toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+            expect(mutations).toEqual([]);
+            return;
+        }
+        if (encryptionMode === 'e2ee' && !ownComputer) {
+            // Another person's computer receives no Account key, so it cannot open this address and changes nothing.
+            const { errorCode, details } = createDeploymentEnvironmentOwnerDeployRefusalV1();
+            expect(rawResult).toMatchObject({ ok: false, errorCode, effectAttempted: false, details });
             expect(mutations).toEqual([]);
             return;
         }

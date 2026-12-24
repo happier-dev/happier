@@ -11,7 +11,7 @@ import { getActionSpec, listActionSpecs } from '@happier-dev/protocol/actions/ac
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentDomainIdInUseFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
-import { deploymentDomainIdInUseV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createDeploymentEnvironmentOwnerDeployRefusalV1, deploymentDomainIdInUseV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { PtyExitEvent, PtyProcess } from '@/terminal/pty/provider';
 import { executeProjectFiniteProcess } from '@/workspaces/projectSetup/projectSetupExecution';
@@ -334,6 +334,24 @@ describe('finite host operation custody', () => {
       errorCode: expected.errorCode, error: expected.error, effectAttempted: false, details: expected.details,
     } } });
     expect(await runtime.observeExecution(request)).toEqual(expected);
+  });
+
+  it.each([
+    ['deployments.domains.add', { domainId: 'domain', targetLinkId: 'link', expectedRevision: 1, expectedTargetLinkRevision: 1,
+      requestKey: 'change-domain', contentArtifactId: 'content', contentHeaderVersion: 1, contentBodyVersion: 1 }],
+    ['deployments.domains.verify', { domainId: 'domain', expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'change-domain' }],
+    ['deployments.domains.remove', { domainId: 'domain', expectedRevision: 1, expectedDomainRevision: 1, requestKey: 'change-domain' }],
+  ] as const)('keeps the ask for the Environment owner in the immediate and any retained result of %s', async (actionId, input) => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'controller', serverId: 'home',
+      resolveAccountId: async () => 'owner', generateOperationId: () => 'locked-domain' });
+    const refusal = createDeploymentEnvironmentOwnerDeployRefusalV1();
+    const { errorCode, details } = refusal;
+    const result = await runtime.observeExecution({ actionId, input: { serverId: 'home', environmentId: 'environment', ...input },
+      execute: async () => refusal });
+    expect(result).toMatchObject({ ok: false, errorCode, effectAttempted: false, details });
+    // Verify settles without a retained operation; its answer is the immediate result alone.
+    if (actionId !== 'deployments.domains.verify') expect(await runtime.handlers.getV2({ operationId: 'locked-domain', waitForTerminal: true }))
+      .toMatchObject({ kind: 'found', operation: { state: 'failed', error: { errorCode, details } } });
   });
 
   it('keeps the partial Domain removal remedy in the immediate and retained Action results', async () => {

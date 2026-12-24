@@ -6,7 +6,7 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { deploymentCollectorTailscaleSourceFailureV1, readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentDomainTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createOwnServerDomainActions, prepareOwnServerMembershipDomainReviewedChildren, prepareOwnServerTeardownDomainReviewedChildren } from './ownServerDomainActions';
@@ -174,7 +174,7 @@ it.each([DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, 'deployments.domains.verify'] as co
             expectedRevision: environment.environment.revision, requestKey: 'verify-collector' }
         : { serverId, environmentId: environment.environment.id, targetLinkId: link.id, domainId: 'collector-domain',
             expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision, requestKey: 'reviewed-add', ...content };
-    const requiredFact = verify ? deploymentCollectorTailscaleSourceFailureV1.requiredFact : 'reachabilityPosture';
+    const requiredFact = 'reachabilityPosture';
     const target = { kind: 'machine' as const, machineId: machine.machineId };
     const envelope = { v: 1 as const, requestId: 'request', target, input };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: {
@@ -227,7 +227,7 @@ it.each([DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, 'deployments.domains.verify'] as co
             { listener: 'public', state: 'active', kind: 'ready' }]]);
         expect(result).toMatchObject({ ok: false, errorCode: 'private_scope_unenforceable', details: { requiredFact } });
         expect(readDeploymentFailureRecoveryV1('private_scope_unenforceable', 'details' in result ? result.details : undefined)).toMatchObject({
-            remedy: expect.stringContaining(verify ? 'hides callers' : 'native interface'), nextAction: { destination: 'domains' },
+            remedy: expect.stringContaining('native interface'), nextAction: { destination: 'domains' },
         });
     } finally { transition.mockRestore(); }
 });

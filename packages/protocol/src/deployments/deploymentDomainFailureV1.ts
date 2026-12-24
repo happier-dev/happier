@@ -4,7 +4,7 @@ import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js
 import { ActionOperationAddressV1Schema } from '../actions/operations/addressV1.js';
 import { MachineElevatedNotAppliedResultV1Schema, MachineElevationFailureV1Schema } from '../machines/adminAccessV1.js';
 import { ExternalActionAuthorizationRefusalPhaseSchema } from '../actions/externalActionAuthorizationRefusalPhase.js';
-import { deploymentDomainIdInUseV1 } from './deploymentFailureRecoveryV1.js';
+import { deploymentDomainIdInUseV1, deploymentEnvironmentNeedsOwnerV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentDomainNativeRequiredFactV1Schema } from './deploymentDomainRequiredFactV1.js';
 
 export const DeploymentDomainCloudflareRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -68,12 +68,12 @@ export const DeploymentDomainFailureDetailsV1Schema = lazyZodSchema(() => z.unio
         providerOutput: z.optional(z.string().check(z.minLength(1))),
         reason: z.optional(z.literal('target_link_revision_mismatch')),
         requiredFact: z.optional(z.union([DeploymentDomainNativeRequiredFactV1Schema, ExternalActionAuthorizationRefusalPhaseSchema,
-            MachineElevationFailureV1Schema.shape.requiredFact, z.literal('expectedTargetLinkRevision')])),
+            MachineElevationFailureV1Schema.shape.requiredFact, z.literal(deploymentEnvironmentNeedsOwnerV1.requiredFact), z.literal('expectedTargetLinkRevision')])),
         failure: z.optional(z.union([DeploymentDomainCaddyFailureV1Schema, MachineElevationFailureV1Schema])),
         remedy: z.optional(z.string().check(z.trim(), z.minLength(1))),
         operation: z.optional(ActionOperationAddressV1Schema) }).check(z.refine(value => value.reason !== undefined
             ? value.requiredFact === 'expectedTargetLinkRevision'
-            : value.requiredFact === undefined
+            : value.requiredFact === undefined || value.requiredFact === deploymentEnvironmentNeedsOwnerV1.requiredFact
                 || DeploymentDomainNativeRequiredFactV1Schema.safeParse(value.requiredFact).success
                 || ExternalActionAuthorizationRefusalPhaseSchema.safeParse(value.requiredFact).success
                 || value.failure?.requiredFact === value.requiredFact)),

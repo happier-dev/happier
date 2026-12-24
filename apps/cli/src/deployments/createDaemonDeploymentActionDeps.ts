@@ -166,7 +166,7 @@ import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
+import { explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
@@ -403,7 +403,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         await assertCurrent(context);
         const artifact = await atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
             includeSharedAudience: false, authorizationHeaders, ...(expectedOwner ? { expectedOwner } : {}),
-            allowHostedDeploymentRead: context.authority !== 'account_automation' }));
+            allowHostedDeploymentRead: context.authority !== 'account_automation' })).catch((error: unknown) => {
+            throw explainEnvironmentLockedForAnotherPerson(error, context, host.installedCredentials);
+        });
         return artifact?.encryptionMode === 'e2ee' && !hasResourceContentRoot(host.credentials.encryption)
             ? { ...artifact, finishDeviceUpdate: true as const }
             : artifact;

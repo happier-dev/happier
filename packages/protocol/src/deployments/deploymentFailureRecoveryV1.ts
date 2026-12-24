@@ -380,10 +380,10 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
-/** Temporary: an encrypted Environment cannot be opened yet for somebody its owner let deploy. */
-const environmentDeployNeedsOwner = { errorCode: 'artifact_encryption_material_unavailable', requiredFact: 'environmentOpenedForDeployer' } as const;
+/** Temporary: an encrypted Environment cannot be opened yet for somebody its owner let deploy or change its addresses. */
+export const deploymentEnvironmentNeedsOwnerV1 = { errorCode: 'artifact_encryption_material_unavailable', requiredFact: 'environmentOpenedForDeployer' } as const;
 export function createDeploymentEnvironmentOwnerDeployRefusalV1() {
-    const { errorCode, requiredFact } = environmentDeployNeedsOwner;
+    const { errorCode, requiredFact } = deploymentEnvironmentNeedsOwnerV1;
     return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
         details: { requiredFact, remedy: cases.environment_deploy_needs_owner.remedy } };
 }
@@ -443,10 +443,6 @@ const occupiedCheckoutRecovery = recovery(
 );
 
 export const DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 = 'deployment.telemetry.collector.private_binding';
-export const deploymentCollectorTailscaleSourceFailureV1 = {
-    requiredFact: 'collectorTailscalePreservedSource',
-    phase: 'deployment.telemetry.collector.tailscale_source_rewritten',
-} as const;
 
 export const deploymentDomainIdInUseV1 = {
     reason: 'domain_id_in_use',
@@ -462,12 +458,11 @@ const cases = {
     preview_parent_required: previewParentRecovery,
     checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
-    environment_deploy_needs_owner: recovery('Your Team can deploy here, but the encrypted Environment can’t be opened for you yet. Ask its owner to deploy.', 'permissions', 'View permissions'),
+    environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this.', 'permissions', 'View permissions'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),
     source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
-    collector_source_address_hidden: recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.', 'domains', 'Open Domains'),
     private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
     collector_private_binding_unconfirmed: recovery('The Machine could not confirm the collector’s private firewall binding. In Domains, use Add address for the telemetry collector and review the private route again.', 'domains', 'Open Domains'),
     clone_provider_unknown: unsupportedCloneProviderRecovery(undefined),
@@ -572,9 +567,6 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (sourceFile) return sourceFile;
     if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
     const fact = failure?.requiredFact ?? details.requiredFact;
-    if (code === 'private_scope_unenforceable' && (fact === deploymentCollectorTailscaleSourceFailureV1.requiredFact
-        || failureCause?.phase === deploymentCollectorTailscaleSourceFailureV1.phase))
-        return cases.collector_source_address_hidden;
     if (code === 'private_scope_unenforceable' && fact === 'reachabilityPosture')
         return cases.private_network_interface_missing;
     if (code === 'private_scope_unenforceable' && (fact === 'collectorPrivatePlacementBinding' || fact === 'privateCaddyListener'
@@ -583,7 +575,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'required_fact_unavailable' && typeof fact === 'string' && Object.hasOwn(missingFacts, fact)) {
         return missingFacts[fact as keyof typeof missingFacts];
     }
-    if (errorCode === environmentDeployNeedsOwner.errorCode && fact === environmentDeployNeedsOwner.requiredFact)
+    if (errorCode === deploymentEnvironmentNeedsOwnerV1.errorCode && fact === deploymentEnvironmentNeedsOwnerV1.requiredFact)
         return cases.environment_deploy_needs_owner;
     return code ? recoveries[code] : fallback;
 }
