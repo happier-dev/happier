@@ -47,7 +47,7 @@ import { readWidgetActionSurfaceV1 } from '../widgets/actionsV1.js';
 import { unwrapActionInputSchema } from './actionInputSchemaPath.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import {
-  readApprovalAgentReference, readApprovalConnectedAccountTarget, readApprovalDeclaredModelSelection, readApprovalEngineReference, readApprovalModelReference, readApprovalArtifactReference, readApprovalPurposeBindings, readApprovalSavedSecretReference,
+  readApprovalAgentReference, readApprovalConnectedAccountReference, readApprovalConnectedAccountTarget, readApprovalDeclaredModelSelection, readApprovalEngineReference, readApprovalModelReference, readApprovalArtifactReference, readApprovalPurposeBindings, readApprovalSavedSecretReference,
 } from './actionApprovalValueReferences.js';
 import { ReachPlaceV1Schema } from '../reach/reachPlaceV1.js';
 import { ReachRuleDraftV1Schema } from '../reach/reachRuleV1.js';
@@ -463,7 +463,7 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
   if (leaf === 'modelSelection') return readApprovalModelReference(value);
   // A declared target binding or model selection reads as what it names wherever an Action carries it.
   const declared = readApprovalDeclaredModelSelection(value) ?? readApprovalConnectedAccountTarget(value)?.reference
-    ?? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? readApprovalArtifactReference(value);
+    ?? readApprovalConnectedAccountReference(value) ?? readApprovalPrincipalReference(value) ?? readApprovalEngineReference(value) ?? readApprovalArtifactReference(value);
   if (declared) return declared;
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const savedSecret = readApprovalSavedSecretReference(actionId, leaf, value, inputType);

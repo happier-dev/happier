@@ -437,6 +437,19 @@ describe('approval field presentation', () => {
     ]);
   });
 
+  it('names the exact Connected Account a plugin operand carries, and keeps anything beside it in view', () => {
+    const account = { service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId: 'one' };
+    const read = (input: Record<string, unknown>) => describeApprovalRequestFields({
+      kind: 'plugin_target_action', secretInputPaths: [], input,
+      inputFields: [{ path: 'account', title: 'Connected Account' }],
+    }).rows.find(row => row.path === 'input.account' && !(row.kind === 'value' && row.technical));
+    const named = read({ account });
+    expect(named).toMatchObject({ title: 'Connected Account',
+      reference: { kind: 'connectedAccount', id: 'one', service: 'happier.social/mastodon' } });
+    expect(named).not.toHaveProperty('entries');
+    expect(read({ account: { ...account, scope: 'everyone' } })).not.toHaveProperty('reference');
+  });
+
   it('associates each admitted publication preview with its qualified account', () => {
     const account = (localId: string, accountId: string) => ({ service: { pluginId: 'happier.social', localId }, accountId });
     const first = account('x', 'one');

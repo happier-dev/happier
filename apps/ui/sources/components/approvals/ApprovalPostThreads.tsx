@@ -6,10 +6,13 @@ import {
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/presentation';
 import { measureApprovalPostLength, type ApprovalPostThreadPreview } from '@happier-dev/protocol/actions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+
+import { useApprovalReferenceReading } from './approvalReferenceReading';
 
 const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm']);
 
@@ -50,6 +53,20 @@ function toPreviewPart(
   };
 }
 
+type SocialThreadPreviewProps = React.ComponentProps<typeof HappierSocialThreadPreview>;
+
+/** The account a post goes out from, by the same name every other approval row gives it. */
+function AccountPostThread({ account, serverId, ...preview }: SocialThreadPreviewProps & Readonly<{
+  account: NonNullable<ApprovalPostThreadPreview['account']>;
+  serverId: string | null;
+}>) {
+  const reference = React.useMemo(() => ({ kind: 'connectedAccount' as const, id: account.accountId,
+    service: buildQualifiedPluginContributionKey(account.service) }), [account]);
+  const { text } = useApprovalReferenceReading(reference, '', serverId);
+  const author = React.useMemo(() => ({ name: text }), [text]);
+  return <HappierSocialThreadPreview {...preview} author={author} />;
+}
+
 /**
  * The exact post or thread an Action would publish, read as it goes out: each part, its counter in the network's
  * unit, its attachments and their alt text. Its exact operand still lives under Technical details.
@@ -57,6 +74,7 @@ function toPreviewPart(
 export const ApprovalPostThreads = React.memo(function ApprovalPostThreads(
   props: Readonly<{
     threads: readonly ApprovalPostThreadPreview[];
+    serverId: string | null;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -66,10 +84,7 @@ export const ApprovalPostThreads = React.memo(function ApprovalPostThreads(
     () =>
       props.threads.map((thread) => ({
         path: thread.path,
-        author: thread.account ? {
-          name: thread.account.accountId,
-          handle: `${thread.account.service.pluginId}/${thread.account.service.localId}`,
-        } : undefined,
+        account: thread.account,
         // The publisher's own count in the network's unit (the one that refuses `too_long`).
         length: thread.length ? { max: thread.length.max,
           measure: (text: string) => measureApprovalPostLength(text, thread.length!.unit) } : undefined,
@@ -79,17 +94,15 @@ export const ApprovalPostThreads = React.memo(function ApprovalPostThreads(
   );
   return (
     <View style={styles.threads}>
-      {threads.map((thread) => (
-        <HappierSocialThreadPreview
-          key={thread.path}
-          theme={presentationTheme}
-          parts={thread.parts}
-          {...(thread.author ? { author: thread.author } : {})}
-          {...(thread.length ? { length: thread.length } : {})}
-          narrow={narrow}
-          testID={`approvals.post-thread:${thread.path}`}
-        />
-      ))}
+      {threads.map((thread) => {
+        const preview = {
+          theme: presentationTheme, parts: thread.parts, narrow, testID: `approvals.post-thread:${thread.path}`,
+          ...(thread.length ? { length: thread.length } : {}),
+        };
+        return thread.account
+          ? <AccountPostThread key={thread.path} {...preview} account={thread.account} serverId={props.serverId} />
+          : <HappierSocialThreadPreview key={thread.path} {...preview} />;
+      })}
     </View>
   );
 });

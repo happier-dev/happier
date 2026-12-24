@@ -1,6 +1,7 @@
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { InputTypeReferenceV1 } from '../inputs/inputTypes.js';
 import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import { BackendTargetRefV2InputSchema, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -121,6 +122,14 @@ export function readApprovalConnectedAccountTarget(
       service: buildQualifiedPluginContributionKey(service),
     },
   };
+}
+
+/** The exact Connected Account an operand carries (`{ service, accountId }`), read by its service and account name. */
+export function readApprovalConnectedAccountReference(value: unknown): ApprovalActionReference | undefined {
+  if (!isRecord(value) || !holdsOnly(value, ['service', 'accountId'])) return undefined;
+  const account = QualifiedConnectedAccountRefSchema.safeParse(value);
+  return account.success ? { kind: 'connectedAccount', id: account.data.accountId,
+    service: buildQualifiedPluginContributionKey(account.data.service) } : undefined;
 }
 
 /**

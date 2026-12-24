@@ -282,7 +282,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
         const threadPaths = new Set(postThreads?.map(thread => thread.path));
         return threadPaths.size ? rows.map(row => row.kind === 'value' && threadPaths.has(row.path) ? { ...row, technical: true as const } : row) : rows;
     }, [postThreads, props.presentation.rows]);
-    const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} /> : null;
+    const threads = postThreads?.length ? <ApprovalPostThreads threads={postThreads} serverId={props.serverId ?? null} /> : null;
     // People read names, choices and values; opaque ids stay present, one disclosure away.
     const rows = React.useMemo(() => allRows.filter((row) => !(row.kind === 'value' && row.technical)), [allRows]);
     const diagnosticsOnly = props.technical === 'diagnostics';

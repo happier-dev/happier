@@ -88,3 +88,17 @@ it('keeps the thread in view on a folded prompt card', async () => {
     screen.findAllByTestId('approvals.post-thread:input.parts-part-1').length,
   ).toBeGreaterThan(0);
 });
+
+it('never shows the raw account and service ids a post is published from', async () => {
+  const account = { service: { pluginId: 'happier.social', localId: 'mastodon' }, accountId: 'raw-account-id' };
+  const screen = await renderScreen(
+    <ActionApprovalFieldsCard
+      presentation={{ ...presentation, postThreads: [{ path: 'input.parts', parts, account }] }}
+      collapsed
+    />,
+  );
+  const text = screen.getTextContent();
+  expect(text).toContain('Fathom 1.42 is out.');
+  expect(text).not.toContain('raw-account-id');
+  expect(text).not.toContain('happier.social/mastodon');
+});
