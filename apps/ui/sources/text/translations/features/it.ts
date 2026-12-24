@@ -16170,6 +16170,7 @@ const it: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copia le istruzioni di correzione',
         newRoundDescription: 'Gli stessi revisori leggono il codice aggiornato in questa revisione.',
         newRoundNote: ({ round }) => `I verdetti del round ${round} restano visibili, contrassegnati come round ${round}, e non contano più. I rilievi vengono confrontati esattamente con il round ${round}: nuovi, ancora presenti o non trovati. Sei tu a decidere cosa è corretto.`,
+        newRoundUnpushed: ({ count }) => count === 1 ? `1 commit non è ancora stato inviato, quindi questo round non lo vedrà.` : `${count} commit non sono ancora stati inviati, quindi questo round non li vedrà.`,
         newRoundFailed: ({ round }) => `Impossibile avviare il round ${round}`,
         startRound: 'Avvia round',
         continuesSession: 'continua la sua sessione',

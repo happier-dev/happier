@@ -26,7 +26,7 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
-import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
+import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPullRequest, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
 type CostConsent = ReviewNewRoundReviewer['costConsent'];
@@ -35,6 +35,7 @@ const NO_PREVIEW_ROWS: readonly PricedWorkflowReviewer[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
 type RoundScopeChoice = Readonly<{
+    pullRequest?: ReviewNewRoundPullRequest;
     scope?: ReviewNewRoundScopeV1;
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;

@@ -9,12 +9,19 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { Modal } from '@/modal';
 import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
-import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
+import type { ReviewNewRoundPullRequest, ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 /** A reviewer being retried, using the same identity the opened Review names. */
 export type ReviewRetriedReviewer = Pick<ReviewRoundReviewer, 'reviewerId' | 'name' | 'agentId'>;
+
+/** A pull request round started from a Session's checkout, whose Git state can say what isn't pushed yet. */
+function readPullRequest(round: Round | undefined, scope: ServerAccountScope | null): ReviewNewRoundPullRequest | undefined {
+    const capture = round?.comparisonCapture?.input;
+    return scope && capture?.sessionId && capture.source.kind === 'pullRequest'
+        ? { serverId: scope.serverId, sessionId: capture.sessionId, number: capture.source.locator.number } : undefined;
+}
 
 type RoundStartResult = Readonly<{ refusal: ReviewNewRoundRefusalV1 | null; failure?: string }>;
 
@@ -80,6 +87,7 @@ export function useReviewNewRound(input: Readonly<{
     const open = React.useCallback(async (scope?: ReviewNewRoundScopeV1) => {
         if (!available || !input.record || !previous || activeStart && 'runId' in activeStart.outcome) return;
         const rangeOption = scope === undefined ? {} : { scope };
+        const pullRequest = readPullRequest(previous, input.scope);
         const attempt = execution.binding
             ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal } : undefined;
         const onRangeRefusal = attempt && scope === 'new_commits'
@@ -87,7 +95,7 @@ export function useReviewNewRound(input: Readonly<{
         if (workflow && execution.binding) {
             const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal,
-                ...rangeOption, onRangeRefusal,
+                ...rangeOption, onRangeRefusal, pullRequest,
                 onWorkflowStarted: attempt ? runId => setStartAttempt({ ...attempt, outcome: { runId } }) : undefined,
                 runId: workflow.runId, lifetime: execution.binding, execute: execution.execute } });
             return;
@@ -95,17 +103,17 @@ export function useReviewNewRound(input: Readonly<{
         if (native && execution.binding) {
             const { NativeReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: NativeReviewNewRoundDialog, props: { previousRound: previous.ordinal,
-                ...rangeOption, onRangeRefusal,
+                ...rangeOption, onRangeRefusal, pullRequest,
                 reference: native, lifetime: execution.binding, execute: execution.execute, people: input.people } });
             return;
         }
         const { projectReviewNewRoundStart, showReviewNewRoundDialog } = await import('./ReviewNewRoundDialog');
-        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people,
+        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people, pullRequest,
             onStart: async () => {
                 const result = await execution.execute('review.new_round', { reviewId: input.record!.reviewId, ...rangeOption });
                 return projectReviewNewRoundStart(result, onRangeRefusal);
             } });
-    }, [activeStart, available, execution.binding, execution.execute, input.people, input.record, native, previous, workflow]);
+    }, [activeStart, available, execution.binding, execution.execute, input.people, input.record, input.scope, native, previous, workflow]);
     // Retrying reviewers that didn't finish starts a new round of the same Workflow with only them (`review.new_round
     // { runId, reviewerIds }`); a round its Workflow did not run has no per-reviewer retry.
     const retryAvailable = available && Boolean(workflow);

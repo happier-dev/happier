@@ -16195,6 +16195,7 @@ const pl: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Kopiuj instrukcje naprawy',
         newRoundDescription: 'Ci sami recenzenci czytają zaktualizowany kod w tym przeglądzie.',
         newRoundNote: ({ round }) => `Werdykty z rundy ${round} pozostają widoczne, oznaczone jako runda ${round}, i już się nie liczą. Ustalenia są dokładnie porównywane z rundą ${round}: nowe, nadal obecne lub nieznalezione. To ty decydujesz, co jest naprawione.`,
+        newRoundUnpushed: ({ count }) => `Commity, które nie zostały jeszcze wypchnięte: ${count}. Ta runda ich nie zobaczy.`,
         newRoundFailed: ({ round }) => `Nie udało się rozpocząć rundy ${round}`,
         startRound: 'Rozpocznij rundę',
         continuesSession: 'kontynuuje swoją sesję',

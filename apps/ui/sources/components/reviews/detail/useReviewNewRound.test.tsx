@@ -11,6 +11,8 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { scmNetworkSnapshot } from '@/hooks/session/sourceControl/scmNetworkTestHarness';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -21,6 +23,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 
+const scmProvider = { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com',
+  urlSafety: { allowedSchemes: ['https:'] as const } };
 const machines = [createMachineFixture({ id: 'selected-machine', activeAt: Date.now() })];
 const account = createProviderSettingsAccountHarness();
 let run: ExecutionRunPublicState | null = null;
@@ -87,6 +91,38 @@ it('opens the person-only New round for a Review with a source Workflow', async 
   } finally { await screen.unmount(); }
 });
 
+
+it.each([
+  { number: 7, ahead: 1, said: "1 commit isn’t pushed yet, so this round won’t see it." },
+  { number: 7, ahead: 0, said: null },
+  // The Session has since moved on to another pull request's branch.
+  { number: 8, ahead: 1, said: null },
+])('says what the pull request does not have yet ($number, $ahead ahead)', async ({ number, ahead, said }) => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round' });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  storage.getState().applySessions([createSessionFixture({ id: 'fixing-session', serverId: scope.serverId, active: true,
+    metadata: { machineId: 'selected-machine', host: 'tester.local', path: '/repo' } })]);
+  storage.getState().updateSessionProjectScmSnapshot('fixing-session', { ...scmNetworkSnapshot,
+    projectKey: 'selected-machine:/repo', branch: { ...scmNetworkSnapshot.branch, ahead },
+    pullRequestStatus: { provider: scmProvider, headBranch: 'main', openPullRequest: { provider: scmProvider, number, title: 'PR',
+      url: `https://github.com/acme/repo/pull/${number}`, state: 'open', baseBranch: 'dev', headBranch: 'main' } } }, scope.serverId);
+  const record: ReviewArtifactV1 = { ...review, rounds: [{
+    ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: [], runs: [{ kind: 'workflow', runId: 'source-workflow' }],
+    comparisonCapture: { target: { kind: 'machine', machineId: 'selected-machine' }, input: { cwd: '/repo', comparisonId: 'comparison',
+      sessionId: 'fixing-session', source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } } } },
+  }] };
+  const screen = await renderScreen(<Harness scope={scope} record={record}
+    reviewers={[{ id: 'human-reviewer', label: 'Human reviewer', continuity: 'asked_again', mark: null }]} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    expect(screen.findByTestId('review-new-round:reviewer:human-reviewer')).not.toBeNull();
+    expect(screen.findHostByTestId('review-new-round:unpushed') !== null).toBe(said !== null);
+    if (said) expect(screen.getTextContent()).toContain(said);
+    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
+  } finally { await screen.unmount(); }
+});
 
 it.each([false, true])('opens the actual native New round with exact inventory and fresh consent (paid=%s)', async paid => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',

@@ -20,6 +20,9 @@ import type {
 import { t } from '@/text';
 import { ReviewCostConsentRows } from '../start/ReviewCostConsentRows';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { scmStatusSync } from '@/scm/scmStatusSync';
+import { useSessionProjectScmSummarySelection } from '@/sync/store/scmHooks';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
 export type ReviewNewRoundReviewer = Readonly<{
@@ -46,6 +49,22 @@ export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; e
   }
   return { ok: false, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
 }
+/** The pull request a round reads from its host, and the Session whose checkout it was started from. */
+export type ReviewNewRoundPullRequest = Readonly<{ sessionId: string; serverId: string; number: number }>;
+
+/** Commits the reviewers won't see: a pull request round reads what was pushed. The checkout is read once, on open. */
+function UnpushedCommitsNote(props: Readonly<{ pullRequest: ReviewNewRoundPullRequest }>) {
+  const { sessionId, serverId, number } = props.pullRequest;
+  React.useEffect(() => {
+    fireAndForget(scmStatusSync.invalidateFromUserAndAwait(sessionId, serverId), { tag: 'ReviewNewRoundDialog.unpushed' });
+  }, [serverId, sessionId]);
+  const count = useSessionProjectScmSummarySelection(sessionId, serverId,
+    snapshot => snapshot?.pullRequestStatus?.openPullRequest?.number === number ? snapshot.branch.ahead : 0);
+  return count > 0 ? <Text variant="body" testID="review-new-round:unpushed" style={styles.unpushed}>
+    {t('reviewWalkthrough.detail.newRoundUnpushed', { count })}
+  </Text> : null;
+}
+
 type ReviewNewRoundDialogProps = CustomModalInjectedProps &
   Readonly<{
     previousRound: number;
@@ -61,6 +80,7 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     retrying?: readonly string[];
     /** The retry runs every reviewer of the round, so no "others" keep their results ("Retry both"). */
     retryingEveryone?: boolean;
+    pullRequest?: ReviewNewRoundPullRequest;
   }>;
 
 function continuityLabel(reviewer: ReviewNewRoundReviewer): string | null {
@@ -185,6 +205,7 @@ export function ReviewNewRoundDialog(
       <ReviewCostConsentRows costs={costs} disabled={busy} />
       {props.onFresh ? <View style={styles.inset}><TextLinkButton testID="review-new-round:fresh" label={t('reviewWalkthrough.detail.startsFresh')}
         onPress={() => { setFailure(null); props.onFresh?.(); }} /></View> : null}
+      {props.pullRequest ? <UnpushedCommitsNote pullRequest={props.pullRequest} /> : null}
       <Text variant="body" style={styles.note}>
         {t('reviewWalkthrough.detail.newRoundNote', {
           round: props.previousRound,
@@ -199,6 +220,7 @@ export function showReviewNewRoundDialog(
     previousRound: number;
     reviewers: readonly ReviewNewRoundReviewer[];
     onStart: ReviewNewRoundStart;
+    pullRequest?: ReviewNewRoundPullRequest;
   }>,
 ): void {
   Modal.show({ component: ReviewNewRoundDialog, props: input });
@@ -209,6 +231,7 @@ const styles = StyleSheet.create((theme) => ({
   continuity: { color: theme.colors.text.secondary },
   // The row's pending spinner sits just before its word.
   checking: { marginLeft: theme.space.s6 },
+  unpushed: { color: theme.colors.text.primary, paddingHorizontal: theme.space.s16 },
   note: {
     color: theme.colors.text.secondary,
     paddingHorizontal: theme.space.s16,

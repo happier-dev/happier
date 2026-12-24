@@ -16198,6 +16198,7 @@ const fr: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copier les instructions de correction',
         newRoundDescription: 'Les mêmes relecteurs lisent le code mis à jour dans cette revue.',
         newRoundNote: ({ round }) => `Les verdicts du tour ${round} restent visibles, marqués tour ${round}, et ne comptent plus. Les constats sont comparés exactement au tour ${round} : nouveaux, toujours là ou introuvables. C’est vous qui décidez de ce qui est corrigé.`,
+        newRoundUnpushed: ({ count }) => count === 1 ? `1 commit n’est pas encore poussé ; ce tour ne le verra pas.` : `${count} commits ne sont pas encore poussés ; ce tour ne les verra pas.`,
         newRoundFailed: ({ round }) => `Le tour ${round} n’a pas pu démarrer`,
         startRound: 'Lancer le tour',
         continuesSession: 'poursuit sa session',

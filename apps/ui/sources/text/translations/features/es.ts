@@ -16061,6 +16061,7 @@ const es: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copiar instrucciones para corregir',
         newRoundDescription: 'Los mismos revisores leen el código actualizado en esta revisión.',
         newRoundNote: ({ round }) => `Los veredictos de la ronda ${round} siguen visibles, marcados como ronda ${round}, y ya no cuentan. Los hallazgos se comparan exactamente con la ronda ${round}: nuevos, aún presentes o no encontrados. Tú decides qué está corregido.`,
+        newRoundUnpushed: ({ count }) => count === 1 ? `1 commit aún no se ha subido, así que esta ronda no lo verá.` : `${count} commits aún no se han subido, así que esta ronda no los verá.`,
         newRoundFailed: ({ round }) => `No se pudo iniciar la ronda ${round}`,
         startRound: 'Iniciar ronda',
         continuesSession: 'continúa su sesión',

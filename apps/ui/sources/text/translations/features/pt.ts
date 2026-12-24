@@ -16156,6 +16156,7 @@ const pt: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copiar instruções de correção',
         newRoundDescription: 'Os mesmos revisores leem o código atualizado nesta revisão.',
         newRoundNote: ({ round }) => `Os vereditos da rodada ${round} continuam visíveis, marcados como rodada ${round}, e não contam mais. As constatações são comparadas exatamente com a rodada ${round}: novas, ainda presentes ou não encontradas. Você decide o que está corrigido.`,
+        newRoundUnpushed: ({ count }) => count === 1 ? `1 commit ainda não foi enviado, então esta rodada não o verá.` : `${count} commits ainda não foram enviados, então esta rodada não os verá.`,
         newRoundFailed: ({ round }) => `Não foi possível iniciar a rodada ${round}`,
         startRound: 'Iniciar rodada',
         continuesSession: 'continua sua sessão',
