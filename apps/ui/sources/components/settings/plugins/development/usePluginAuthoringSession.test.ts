@@ -2,7 +2,7 @@ import * as React from 'react';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
@@ -94,7 +94,7 @@ describe('ordinary authoring adapters', () => {
             // Saved files leave memory until a composer opens the draft and loads them again.
             const flowId = resolveNewSessionDraftAttachmentFlowId(outcome.draftId);
             const release = subscribeNewSessionAttachmentDraftRemoval(flowId, () => {});
-            try { await vi.waitFor(() => expect(readNewSessionAttachmentDrafts(flowId).map(draft => draft.source.name)).toEqual(['capture.png', 'Window text.txt'])); }
+            try { await waitForHomeGovernance(() => expect(readNewSessionAttachmentDrafts(flowId).map(draft => draft.source.name)).toEqual(['capture.png', 'Window text.txt'])); }
             finally { release(); }
             expect(existing.read().document).toEqual(before);
         } finally { await hook.unmount(); }

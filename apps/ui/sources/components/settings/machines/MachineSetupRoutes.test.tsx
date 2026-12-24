@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const expoRouterMock = createExpoRouterMock({
     router: {
@@ -26,6 +27,9 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     isDesktopHost: () => isDesktopHostMock(),
 }));
 
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
 // Prepare both real route modules after platform/navigation boundaries are installed.
 const AddMachineRoute = (await import('@/app/(app)/settings/machines/add')).default;
 const ThisComputerSetupRoute = (await import('@/app/(app)/settings/machines/this-computer')).default;
@@ -42,6 +46,9 @@ describe('Machines settings routes', () => {
         viewport.width = 390;
         viewport.height = 844;
         isDesktopHostMock.mockReturnValue(false);
+        // The form needs a Home the other computer can reach.
+        await homes.reset();
+        await homes.addHome({ name: 'Studio', serverUrl: 'https://machine-routes.example', serverIdentityId: 'srv_machine_routes', accountId: 'owner' });
         const screen = await renderScreen(React.createElement(AddMachineRoute));
         for (const id of ['thisComputer', 'ssh', 'anotherComputer']) {
             const choice = screen.findByTestId(`settings.machines.draft.form.way.${id}`);
@@ -54,7 +61,7 @@ describe('Machines settings routes', () => {
         await act(async () => { expoRouterMock.module.router.setParams({ path: 'ssh' }); });
         const { readMachineAddFlowDraft } = await import('@/components/machines/add/machineAddFlowStore');
         expect(readMachineAddFlowDraft().path).toBe('ssh');
-        expect(screen.findByTestId('settings.machines.draft.form.pane.ssh-sshHostInput')).not.toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.machines.draft.form.pane.ssh-sshHostInput')).not.toBeNull());
     });
 
     it('offers this computer and SSH in the add-machine draft on desktop', async () => {
