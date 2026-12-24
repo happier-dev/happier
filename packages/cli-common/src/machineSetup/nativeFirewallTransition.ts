@@ -15,6 +15,9 @@ type Firewall = Extract<MachineRecipeStepV1, { kind: 'firewall' }>;
 type NativeAvailable = Extract<MachineFirewallTransitionFactsV1, { status: 'available' }>;
 type SshEndpoint = NativeAvailable['retainedSshEndpoints'][number];
 
+/** Facts about the computer itself. Missing one says nothing about its firewall rules. */
+const unreadComputerFacts = new Set(['kernelRoutes', 'kernelInterfaceAddresses', 'privateInterfaces', 'sshListeners', 'sshExecutableIdentity']);
+
 /** The one boundary reader for native CHECK's extensible JSON facts. Presence
  * is already emitted from the SAME Snapshot as the SSH policy observation;
  * missing is never interpreted as a fresh firewall. No OS work happens here. */
@@ -22,6 +25,8 @@ export function readMachineFirewallTransitionFactsV1(observation: MachineSetupSt
   const unavailable = (requiredFact: string): Extract<MachineFirewallTransitionFactsV1, { status: 'unavailable' }> => ({ status: 'unavailable', requiredFact,
     remedy: requiredFact === 'providerConnection'
       ? 'This computer is reached only through its provider. Happier\'s firewall would block the provider\'s own connection, which runs commands in it and wakes it, so it stays off here.'
+      : unreadComputerFacts.has(requiredFact)
+      ? `Happier couldn't read this computer's network and open ports, so it can't review its firewall. Nothing was changed. Missing: ${requiredFact}.`
       : 'Use administrator or provider-console access to inspect /etc/happier/firewall/rules.nft, the effective inet happier table (nft -s list table inet happier), and /etc/systemd/system/happier-firewall.service with its enabled/running state. Make the saved rules and effective table describe the same intended policy, and ensure the owned service loads that saved file with the intended enabled/running state. Use any available prechange recovery evidence and preserve a working management path. Do not blindly delete the table or replay an uncertain change. Then run machines.reachability.inspect again with the intended Network posture; configure only after it returns a fresh reviewed plan.' });
   if (!observation) return unavailable('nativeFirewall');
   const raw = observation.facts.firewallTransition;

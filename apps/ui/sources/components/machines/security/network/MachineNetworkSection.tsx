@@ -929,8 +929,9 @@ function PortsGroup(
   const exposure = props.network.facts.exposure ?? null;
   const machine = props.machineName;
   const audiences = groupPortsByAudience(exposure);
-  // Services or Domains the owner has not read leave ports unaccounted for; say so instead of implying "none".
-  const unread = !exposure || exposure.services === null || exposure.domains === null;
+  // Services, Domains or SSH that nobody has read leave ports unaccounted for; say so instead of implying "none".
+  const unread = !exposure || exposure.services === null || exposure.domains === null
+    || props.network.facts.observation.management.publicSsh === 'unknown';
   return (
     <ItemGroup
       title={t('machineDetailPage.network.portsTitle')}

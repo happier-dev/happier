@@ -307,7 +307,7 @@ describe('native owned firewall', () => {
         expect(readMachineFirewallTransitionFactsV1(await observe())).toMatchObject({ status: 'available' });
     });
     it.each([undefined, { status: 'ready' as const, bindings: { publicBindings: [] } }])(
-        'retains generic firewall recovery when a different protected fact is unavailable (Caddy: %j)', caddy => {
+        'names a fact of the computer that could not be read instead of asking to repair firewall rules (Caddy: %j)', caddy => {
             const firewallTransition: MachineSetupStepObservationV1['facts'] = {
                 status: 'unavailable', requiredFact: 'kernelRoutes',
             };
@@ -315,7 +315,7 @@ describe('native owned firewall', () => {
             const observed = readMachineFirewallTransitionFactsV1({ stepId: 'reachability-native-facts',
                 status: 'unavailable', reason: 'required_fact_unavailable', facts: { firewallTransition } });
             expect(observed).toMatchObject({ status: 'unavailable', requiredFact: 'kernelRoutes',
-                remedy: expect.any(String), ...(caddy ? { caddy } : {}) });
+                remedy: expect.stringMatching(/couldn't read.*kernelRoutes/), ...(caddy ? { caddy } : {}) });
         });
     it('closes wildcard SSH after nft elides address-family selectors implied by source addresses', async () => {
         // Captured from QA-DOMAIN-1104, nft -s, 2026-11-04: nft omits the
