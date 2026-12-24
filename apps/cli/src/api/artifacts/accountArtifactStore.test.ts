@@ -4240,6 +4240,15 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     await expect(store.create({ owner, header: { title: 'Kept personal' }, body: 'text' })).rejects.toMatchObject({ code: 'artifact_owner_mismatch' });
   });
 
+  it('tells a member who may not create for the Team why, instead of a bare failure', async () => {
+    const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/resultProjection');
+    const store = createAccountArtifactStore({ credentials: ownerCredentials('e2ee', randomBytes(32)), getAccountEncryptionMode: async () => 'e2ee' });
+    mockGet.mockResolvedValue({ status: 403, data: { error: 'artifact_access_forbidden' } });
+    const refused = await store.create({ owner: { kind: 'team', teamId: 'team-1' }, header: { title: 'Team page' }, body: 'text' }).catch((error: unknown) => error);
+    expect(normalizeActionExecutorThrownError(refused)).toMatchObject({ errorCode: 'artifact_access_forbidden' });
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
   it.each(['credentialed', 'signed content-only'] as const)('prepares a late Team recipient through the fenced envelope writer (%s)', async custody => {
     const viewerSecret = randomBytes(32);
     const viewerPublic = x25519.getPublicKey(viewerSecret);

@@ -20,7 +20,9 @@ export function requireArtifactAccessResponse(response: Readonly<{ status: numbe
     const known = ArtifactAccessErrorCodeV1Schema.safeParse(value.error);
     const code = known.success ? known.data
         : response.status === 404 || response.status === 405 ? 'artifact_access_unavailable' : 'artifact_access_failed';
-    throw Object.assign(new HttpStatusError(response.status, code), { code, status: response.status });
+    // Home's own reason is the Action's answer, whichever request it refused.
+    throw Object.assign(new HttpStatusError(response.status, code), { code, status: response.status,
+        ...(known.success ? { cause: { ok: false, errorCode: code, error: code } satisfies ActionExecuteFailure } : {}) });
 }
 
 /** Both admitted Actions and resumed requester launches use this one report transport. */
