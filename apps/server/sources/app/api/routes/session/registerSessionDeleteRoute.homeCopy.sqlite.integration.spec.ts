@@ -39,7 +39,7 @@ describe('deleting the Home’s copy of a conversation that stays with the Agent
     }
     const messages = (sessionId: string) => db.sessionMessage.count({ where: { sessionId } });
 
-    it.each(['plain', 'e2ee'])('removes the rows, sharing and link of an owner’s 0.2 Session and keeps the Session (%s)', async encryptionMode => {
+    it.each(['plain', 'e2ee'])('removes the rows, sharing and link of an owner’s 0.2 Session and keeps the Session on their computer (%s)', async encryptionMode => {
         const owner = `owner-${encryptionMode}`;
         const friend = `friend-${encryptionMode}`;
         const [fresh, takenOver, other, theirs] = ['fresh', 'taken-over', 'other', 'theirs'].map(name => `${name}-${encryptionMode}`);
@@ -57,6 +57,12 @@ describe('deleting the Home’s copy of a conversation that stays with the Agent
             sessionId: fresh, createdByUserId: owner, tokenHash: Buffer.from(`link-${encryptionMode}`), keyDerivation: 'fragment_v1',
         } });
 
+        // The owner's computer keeps the conversation; the friend's computer only read the Home's copy.
+        for (const accountId of [owner, friend]) {
+            await db.machine.create({ data: { id: `computer-${accountId}`, accountId, metadata: '{}', metadataVersion: 1 } });
+            await db.accessKey.create({ data: { accountId, machineId: `computer-${accountId}`, sessionId: fresh, data: 'key' } });
+        }
+
         await withAuthenticatedTestApp(app => registerSessionDeleteRoute(app), async app => {
             const remove = (sessionId: string) => app.inject({
                 method: 'DELETE', url: SESSION_RETENTION_COPY_DELETE_PATH_V1.replace(':sessionId', sessionId),
@@ -73,6 +79,8 @@ describe('deleting the Home’s copy of a conversation that stays with the Agent
         expect(await messages(takenOver)).toBe(0);
         expect(await db.sessionGrant.count({ where: { sessionId: fresh } })).toBe(0);
         expect(await db.publicSessionShare.count({ where: { sessionId: fresh } })).toBe(0);
+        // Without it, the next message would find no computer to go on with the conversation.
+        expect(await db.accessKey.findMany({ where: { sessionId: fresh }, select: { machineId: true } })).toEqual([{ machineId: `computer-${owner}` }]);
         for (const id of [fresh, takenOver]) {
             const kept = await db.session.findUniqueOrThrow({ where: { id } });
             expect(kept).toMatchObject({ accountId: owner, currentStorageState: 'machine_only', metadata: released02Metadata(`remote-${id}`) });

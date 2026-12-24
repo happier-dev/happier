@@ -69,7 +69,7 @@ export async function removeSessionCloudCopyInTx(tx: Tx, params: {
 
     await publishNativeCredentialPolicyChangesInTx(tx, { sessionIds: [sessionId] });
     await publishSessionProviderBrokerConsumersChangedInTx(tx, sessionId);
-    await deleteSessionTranscriptChildren(tx, sessionId);
+    await deleteSessionTranscriptChildren(tx, sessionId, undefined, row.accountId);
     const child = { sessionId };
     await tx.sessionTurn.deleteMany({ where: child });
     await tx.sessionTurnMutationReceipt.deleteMany({ where: child });

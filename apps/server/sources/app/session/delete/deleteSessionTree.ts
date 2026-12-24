@@ -169,8 +169,8 @@ async function deleteSessionTranscriptRowsInTx(tx: Tx, sessionIds: string[]) {
     return { deletedMessages: deletedMessages.count, deletedReports: deletedReports.count };
 }
 
-async function deleteSessionTreeAccessKeysInTx(tx: Tx, sessionIds: string[]): Promise<number> {
-    const where = { sessionId: { in: sessionIds } };
+async function deleteSessionTreeAccessKeysInTx(tx: Tx, sessionIds: string[], keptAccountId?: string): Promise<number> {
+    const where = { sessionId: { in: sessionIds }, ...(keptAccountId === undefined ? {} : { accountId: { not: keptAccountId } }) };
     const bindings = await tx.accessKey.findMany({ where, select: { accountId: true, machineId: true, sessionId: true } });
     const deleted = await tx.accessKey.deleteMany({ where });
     // Sockets hold connect-time authority and must close when their exact tuple disappears.
@@ -199,11 +199,15 @@ export async function deleteRetiredAccountSessionTreesInTx(
     }
 }
 
-/** Remove persisted transcripts and the exact Machine sockets that could publish their content. */
+/**
+ * Remove persisted transcripts and the exact Machine sockets that could publish their content.
+ * `keptAccountId`: only the Home's copy goes; that Account's computers go on with the Session.
+ */
 export async function deleteSessionTranscriptChildren(
     tx: Tx,
     sessionId: string,
     preloaded?: Readonly<{ runnerActivation: Readonly<{ id: string; creatorAccountId: string; machineId: string }> | null }>,
+    keptAccountId?: string,
 ): Promise<{
     deletedMessages: number;
     deletedReports: number;
@@ -246,6 +250,6 @@ export async function deleteSessionTranscriptChildren(
         // generic sweep so established exact sockets can be found and evicted.
         // Report the complete Session deletion outcome rather than only the
         // rows left for the final sweep.
-        deletedAccessKeys: revokedRunnerAccessKeys + await deleteSessionTreeAccessKeysInTx(tx, [sessionId]),
+        deletedAccessKeys: revokedRunnerAccessKeys + await deleteSessionTreeAccessKeysInTx(tx, [sessionId], keptAccountId),
     };
 }
