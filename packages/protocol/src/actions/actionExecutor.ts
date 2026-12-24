@@ -1791,7 +1791,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       actionId, contributedActionId, declaration, input, context,
       sameHome: (left, right) => isSameHome(left, right, context),
       admitWithoutTarget: () => credentialScopeFailure(actionId, context, input, false, undefined, hostInternal, true, null),
-      scoped: async sessionId => await resolveActionCurrentSessionScopeFailure(actionId, { sessionId, serverId: context.serverId }, context,
+      scoped: async sessionId => await resolveOtherPersonSessionScopeFailure(actionId, { sessionId }, context, deps)
+        ?? await resolveActionCurrentSessionScopeFailure(actionId, { sessionId, serverId: context.serverId }, context,
         { sessionId: 'current_session' }, deps, undefined, 'read', workflowSessionScope)
         ?? await admitCredentialScope(actionId, context, { ...input, sessionId }, hostInternal, true),
     });

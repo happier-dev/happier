@@ -105,6 +105,28 @@ it('admits each exact Session in a contributed read set once and preserves reada
   }, workflow)).toEqual(result);
 });
 
+it.each(['guest', 'owner'])('reads only this Session and its led ones in a contributed read set when %s asked', async accountId => {
+  const definition: ActionDefinitionV1 = {
+    kindVersion: 1, id: 'com.acme.targets/actions/read', title: 'Read', description: 'Read selected Sessions',
+    safety: 'safe', sideEffectClass: 'read', placements: [], slash: null, bindings: null, examples: null, inputHints: null,
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false, api: true, plugin: true },
+    sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
+    inputSchema: z.toJSONSchema(z.strictObject({ sessionIds: z.array(z.string()).min(1) })),
+  };
+  const reads: unknown[] = [];
+  const executor = createActionExecutor({ ...harness().deps, listContributedActionDefinitions: () => [definition],
+    invokeContributedAction: async ({ input }) => { reads.push(input); return { ok: true, result: {} }; },
+  } as ActionExecutorDeps);
+  const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
+  const result = await executor.execute('action.invoke', {
+    action: { pluginId: 'com.acme.targets', localId: 'read' }, input: { sessionIds: ['parent', 'a', 'private'] },
+  }, { ...context, surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'default', runtimeAccountId: 'owner',
+    actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'parent' }, origin: null } });
+  const isOwner = accountId === 'owner';
+  expect(reads, JSON.stringify(result)).toEqual([{ sessionIds: isOwner ? ['parent', 'a', 'private'] : ['parent', 'a'] }]);
+  expect(result).toMatchObject({ ok: true, result: { failures: isOwner ? [] : [{ sessionId: 'private', result: { errorCode: 'session_target_unavailable' } }] } });
+});
+
 function harness() {
   let workers = ['a', 'b'];
   let inaccessible: string | null = null;
