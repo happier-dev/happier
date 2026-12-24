@@ -29,7 +29,7 @@ import { loadHomeViewState, migrateHomeViewStateFromSettings } from '@/sync/doma
 import { stripServerSelectionSettingsProjection } from '@/sync/domains/server/selection/serverSelectionSettingsAdapter';
 import { migrateNewSessionUiState, migrateNewSessionUiStateScope } from './newSessionTargetUiState';
 import { migrateMachineAdministrationTargetPreferenceScope, migrateMachineAdministrationTargetPreferences } from './machineAdministrationUiState';
-import { migrateFavoriteModelPresentationsFromSettings } from './favoriteModelPresentationUiState';
+import { mayHoldFavoriteModelPresentation, migrateFavoriteModelPresentationsFromSettings } from './favoriteModelPresentationUiState';
 
 import { publishAccountSettingsPersistenceMutation } from './accountSettingsPersistenceSubscriptions';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, pendingAccountSettingsKey, migratePendingThemeProfileInputToScope } from './pendingAccountSettingsPersistence';
@@ -223,10 +223,6 @@ function hasLegacyMachineAdministrationTargetKey(raw: string): boolean {
     return raw.includes('machineAdministrationTargetsLocalV1');
 }
 
-function hasLegacyFavoriteModelPresentationKey(raw: string): boolean {
-    return raw.includes('favoriteModelSelectionsV1');
-}
-
 function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
@@ -241,7 +237,7 @@ function saveAccountSettingsEnvelope(
     let migratedLegacyDevicePreferences = false;
     if (previous && (hasLegacyNewSessionUiStateKey(previous)
         || hasLegacyMachineAdministrationTargetKey(previous)
-        || hasLegacyFavoriteModelPresentationKey(previous))) {
+        || mayHoldFavoriteModelPresentation(previous))) {
         parsedPrevious = true;
         try { previousEnvelope = JSON.parse(previous); } catch {
             // A malformed cache has no admitted history to import.

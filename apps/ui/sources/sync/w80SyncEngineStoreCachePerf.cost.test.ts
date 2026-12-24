@@ -26,6 +26,8 @@ vi.mock('@/text', async () => {
 });
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
+    getActiveServerHomeCarrier: () => null,
+    subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => ({ serverId: 'server_a', serverUrl: 'http://server.local', generation: 0 }),
 }));
 

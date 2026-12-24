@@ -72,6 +72,15 @@ export function rememberFavoriteModelPresentation(
     }
 }
 
+/** `providerAgentId` is the predecessor's name for `catalogAgentId`. */
+const PRESENTATION_JSON_KEYS = [...Object.keys(FavoriteModelPresentationV1Schema.shape), 'providerAgentId'].map(key => `"${key}":`);
+
+/** Whether a serialized Settings record can still hold a predecessor's favorite presentation. Current favorites hold none. */
+export function mayHoldFavoriteModelPresentation(serializedSettings: string): boolean {
+    return serializedSettings.includes('"favoriteModelSelectionsV1":')
+        && PRESENTATION_JSON_KEYS.some(key => serializedSettings.includes(key));
+}
+
 /**
  * A retained Settings predecessor is imported once into exact Home/Account
  * device state, then normalized to the live favorite contract. Unknown rows
