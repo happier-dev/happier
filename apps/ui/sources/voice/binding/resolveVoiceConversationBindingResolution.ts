@@ -26,6 +26,7 @@ import { sync } from '@/sync/sync';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveVoiceConversationSelection } from './resolveVoiceConversationSelection';
 import { resolveRetainedVoiceTarget } from './resolveRetainedVoiceTarget';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 
 /**
  * Read the provider-owned transcript-mode decision for a voice adapter from the
@@ -201,11 +202,12 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
     // The hidden conversation Session belongs to the same Home as its root Session: for the
     // global voice agent that is the resolved target address, and for a Session-attached
     // control session it is that Session in the Home the request was scoped to.
-    const rootSessionAddress = requestedCarrierAddress
-        ? resolveHiddenCarrierLogicalTarget(requestedCarrierAddress, requestedMetadata)
-        : controlSessionId === VOICE_AGENT_GLOBAL_SESSION_ID
-            ? targetSessionAddress
-            : normalizeSessionAddress(targetServerId, controlSessionId);
+    const rootSessionAddress = shouldForceVoiceHomeForLocalConversation(params.settings) ? null
+        : resolveVoiceExecutionRoot(requestedCarrierAddress
+            ? resolveHiddenCarrierLogicalTarget(requestedCarrierAddress, requestedMetadata)
+            : controlSessionId === VOICE_AGENT_GLOBAL_SESSION_ID
+                ? targetSessionAddress
+                : normalizeSessionAddress(targetServerId, controlSessionId));
 
     let carrierPreparation: VoiceCarrierPreparation | undefined;
     const attempt: VoiceCarrierAttempt = {
@@ -216,7 +218,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
         },
     };
     const conversationSessionId =
-        rootSessionAddress && !shouldForceVoiceHomeForLocalConversation(params.settings)
+        rootSessionAddress
             ? await ensureVoiceConversationSessionForSessionRoot({ sessionRootAddress: rootSessionAddress, signal: params.signal,
                 conversationSelection, attempt, onAgentSelection: params.onAgentSelection, onConversationSelection: params.onConversationSelection })
             : await ensureVoiceHomeConversationSessionIdWithRecovery({
@@ -229,7 +231,8 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
                   onAgentSelection: params.onAgentSelection, onConversationSelection: params.onConversationSelection,
               });
     const conversationSessionAddress = normalizeSessionAddress(
-        rootSessionAddress?.serverId ?? targetServerId,
+        // Voice Home creates the conversation in the connected Home.
+        rootSessionAddress?.serverId ?? getActiveServerSnapshot().serverId,
         conversationSessionId,
     );
     if (!conversationSessionAddress) return null;

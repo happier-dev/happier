@@ -16,7 +16,7 @@ import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/met
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { createDeferred, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { PartialOptions as ElevenLabsStartOptions } from '@elevenlabs/client';
 import {
     getStorage, loadLocalVoiceEngineWithCompatState, registerLocalVoiceEngineHarnessHooks,
@@ -360,6 +360,83 @@ describe('local voice engine local conversation binding', () => {
             await lifecycle.dispose();
         }
     });
+
+    async function startOnUnseededSession(input: Readonly<{ access?: Parameters<typeof createSessionFixture>[0];
+        ownerPart?: Parameters<typeof createSessionFixture>[0]['ownerMetadataView']; agent?: Readonly<Record<string, unknown>>;
+        machines?: Record<string, ReturnType<typeof createAnsweredMachineFixture>> }>) {
+        await configureAgentMode();
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({
+            machines: input.machines ?? { ...storage.getState().machines,
+                'machine-colleague': createAnsweredMachineFixture({ id: 'machine-colleague', isShared: true, createdAt: Date.now() }) },
+            settings: { ...storage.getState().settings, voice: { ...voice, executionMachine: { mode: 'auto', machineId: null },
+                providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...config,
+                    agent: { ...config.agent, ...input.agent } } } } } },
+        });
+        const listed = createSessionFixture({ id: 'session-new', serverId: localVoiceHomeId, active: true, presence: 'online',
+            metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null, ...input.access });
+        storage.getState().applySessions([listed]);
+        replaceLocalVoiceSessionHttpSeed('session-new',
+            createPlainSessionByIdResponseFixture({ ...listed, ownerMetadataView: input.ownerPart ?? null }).session);
+        const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+        const lifecycle = createVoiceSessionLifecycleController();
+        lifecycle.setConfiguredProviderId('local_conversation');
+        let failure: unknown;
+        await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 'session-new' }).catch(error => { failure = error; });
+        const spawns = machineRpcWithServerScope.mock.calls.map(([request]) => request)
+            .filter(request => request.method === RPC_METHODS.SESSION_SPAWN_NEW);
+        return { lifecycle, failure, spawns };
+    }
+
+    // The Home gives the owner part, with computer, folder and Agent, to the Session's owner only.
+    const colleaguesSession = { accessLevel: 'edit', canApprovePermissions: false } as const;
+
+    it.each([
+        ['the Agent of the Session', { agentSource: 'session' }],
+        ['a chosen Agent', { agentSource: 'agent', agentId: 'claude' }],
+    ] as const)('talks about a Session a colleague shared, from the person’s own computer, with %s', async (_choice, agent) => {
+        const { lifecycle, failure, spawns } = await startOnUnseededSession({ access: colleaguesSession, agent });
+        try {
+            expect(failure).toBeUndefined();
+            expect(spawns).toEqual([expect.objectContaining({ machineId: 'machine-1',
+                payload: expect.objectContaining({ directory: { kind: 'managed' } }) })]);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+            // Voice still knows which Session the person means.
+            expect(lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: localVoiceHomeId, sessionId: 'session-new' });
+            await localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'What is this about?');
+            expect(localVoiceAgentRpc.readRetainedRun()).toMatchObject({ status: 'running' });
+        } finally {
+            await lifecycle.dispose();
+        }
+    }, 60_000);
+
+    it('asks for a computer when the person has none of their own for a Session a colleague shared', async () => {
+        const { lifecycle, failure, spawns } = await startOnUnseededSession({ access: colleaguesSession, machines: {
+            'machine-colleague': createAnsweredMachineFixture({ id: 'machine-colleague', isShared: true }) } });
+        try {
+            expect(failure).toMatchObject({ code: 'VOICE_CONVERSATION_TARGET_MISSING' });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'error',
+                errorCode: 'execution_machine_unavailable', errorRecoveryAction: 'select_execution_machine' });
+            expect(spawns).toEqual([]);
+        } finally {
+            await lifecycle.dispose();
+        }
+    }, 60_000);
+
+    it('keeps running in the folder of the person’s own Session whose owner part is only not loaded yet', async () => {
+        const { lifecycle, failure, spawns } = await startOnUnseededSession({
+            ownerPart: { machineId: 'machine-1', path: '/workspace/project', host: 'voice.test', flavor: 'claude' },
+            agent: { agentSource: 'agent', agentId: 'claude' } });
+        try {
+            expect(failure).toBeUndefined();
+            expect(spawns).toEqual([expect.objectContaining({ machineId: 'machine-1',
+                payload: expect.objectContaining({ directory: { kind: 'path', path: '/workspace/project' } }) })]);
+        } finally {
+            await lifecycle.dispose();
+        }
+    }, 60_000);
 
     it.each(['stt', 'tts'] as const)('explains an offline daemon %s Machine on Home Start before preparing a carrier on the online root Machine', async (surface) => {
         await configureAgentMode();

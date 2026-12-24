@@ -27,6 +27,8 @@ import {
 
 import type { VoiceAgentHandle, VoiceAgentStartParams } from './types';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -42,6 +44,8 @@ export type VoiceAgentSessionState = Readonly<{
     metadataLayoutVersion?: number;
     metadata?: unknown;
     ownerMetadataView?: unknown;
+    access?: Session['access'];
+    accessLevel?: Session['accessLevel'];
 }>;
 
 /**
@@ -66,6 +70,16 @@ export function resolveVoiceAgentSessionFromState(target: SessionAddress | strin
     return areServerProfileIdentifiersEquivalent(directServerId, address.serverId)
         ? readSessionRuntimeObservation({ ...directSession, id: address.sessionId, serverId: address.serverId })
         : null;
+}
+
+/**
+ * The Session whose computer, folder and Agent Voice takes over. One that somebody else shared
+ * gives this person none of them, so Voice then runs as from Home: on the person's own computer.
+ * Who owns the Session decides, never missing data: an owner part can also be not loaded yet.
+ */
+export function resolveVoiceExecutionRoot(target: SessionAddress | null): SessionAddress | null {
+    const session = target ? resolveVoiceAgentSessionFromState(target) : null;
+    return session && isSessionAccessRecipient(session.access, session.accessLevel) ? null : target;
 }
 
 export async function assertActiveDaemonTargetSession(target: SessionAddress | string, signal?: AbortSignal): Promise<void> {

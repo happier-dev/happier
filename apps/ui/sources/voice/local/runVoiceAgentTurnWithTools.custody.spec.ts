@@ -3,13 +3,14 @@ import {
   getStorage, registerLocalVoiceEngineHarnessHooks, warmLocalVoiceEngineHarnessGraph,
   localVoicePendingEnqueue, sessionRpcWithServerScope,
   localVoiceHomeId, acknowledgeLocalVoicePendingEnqueue, loadLocalVoiceEngineWithCompatState,
-  setLocalVoiceHttpResponder,
+  replaceLocalVoiceSessionHttpSeed, setLocalVoiceHttpResponder,
   machineRpcWithServerScope,
 } from './localVoiceEngine.testHarness';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createSessionFixture } from '@/dev/testkit';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ExecutionRunTurnStreamStartV2RequestSchema, ExecutionRunTurnStreamStartResponseSchema,
   ExecutionRunTurnStreamReadRequestSchema, ExecutionRunTurnStreamReadResponseSchema,
   ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamCancelResponseSchema,
@@ -523,6 +524,22 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     });
     expect(accepted.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: true, status: 'accepted' });
     expect(targetPendingRequests()).toHaveLength(1);
+  });
+
+  it('says in plain words that nothing was sent to a shared Session the person may only read', async () => {
+    await prepareSession();
+    const storage = await getStorage();
+    const listed = createSessionFixture({ id: 's1', serverId: localVoiceHomeId, active: true, presence: 'online',
+      accessLevel: 'view', canApprovePermissions: false, metadataLayoutVersion: 1, metadata: {}, ownerMetadataView: null });
+    storage.getState().applySessions([listed]);
+    replaceLocalVoiceSessionHttpSeed('s1', createPlainSessionByIdResponseFixture(listed).session);
+    // The Home decides from the share; the App only passes its answer on.
+    localVoicePendingEnqueue.mockImplementation(async () => Response.json({ error: 'forbidden' }, { status: 403 }));
+    queueSend('view-only-send', 'Create another file');
+    queueFinal();
+    const outcome = await run('tell it to create another file');
+    expect(outcome.toolResultBatches[0]?.[0]?.result).toMatchObject({ ok: false });
+    expect(outcome.assistantTurns).toEqual([t('session.askRecord.notSent')]);
   });
 
   it.each([

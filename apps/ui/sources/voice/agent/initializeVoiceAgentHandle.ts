@@ -56,6 +56,7 @@ import {
     resolveBoundConversationSessionId,
     persistVoiceAgentRunMetadata,
     resolveBoundTargetSessionAddress,
+    resolveVoiceExecutionRoot,
     resolvePersistedDaemonConversationSessionId,
     resolveVoiceRunMetadataSessionId,
 } from '@/voice/agent/voiceAgentRunState';
@@ -458,10 +459,11 @@ async function initializeVoiceAgentHandleWithAccount(
     // Start admits this fact before capture; text-only entry points admit here.
     // Recovery consumes the admitted Agent rather than reading a different one.
     let admittedBackendTarget: BackendTargetRefV1;
+    const executionRootAddress = resolveVoiceExecutionRoot(boundTargetSessionAddress);
     const homeCarrierMetadata = readVoiceSessionOwnerMetadataFromState(
         storage.getState(), daemonConversationSessionId ?? rpcSessionId,
     );
-    const homeDefaultBackendTarget = !admittedSessionAgentTarget && isGlobalVoiceAgent && agentSource === 'session' && !boundTargetSessionAddress
+    const homeDefaultBackendTarget = !admittedSessionAgentTarget && isGlobalVoiceAgent && agentSource === 'session' && !executionRootAddress
         && isVoiceConversationSystemSessionMetadata(homeCarrierMetadata)
         ? convertBackendTargetRefV2ToV1(await resolveVoiceConversationBackendTarget(
             storage.getState(),
@@ -494,7 +496,7 @@ async function initializeVoiceAgentHandleWithAccount(
         admittedBackendTarget = convertBackendTargetRefV2ToV1(resolved.backendTarget);
     } else {
         admittedBackendTarget = admittedSessionAgentTarget ?? homeDefaultBackendTarget ?? requireVoiceSessionAgentSelection(resolveVoiceSessionAgentSelection(
-            readVoiceSessionOwnerMetadataFromState(storage.getState(), boundTargetSessionAddress ?? rpcSessionId),
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), executionRootAddress ?? rpcSessionId),
         ));
     }
     let chatModelId: string | undefined;
@@ -569,7 +571,7 @@ async function initializeVoiceAgentHandleWithAccount(
         // The carrier owns RPC/transcript custody; a bound coding root owns
         // session-sourced execution choices even when their ids differ.
         const targetAddress = agentSource === 'session' || boundTargetSessionAddress?.sessionId === nextRpcSessionId
-            ? boundTargetSessionAddress
+            ? executionRootAddress
             : null;
         ({ chatModelId, commitModelId } = resolveModelIds(nextBackend, nextRpcSessionId, targetAddress));
         chatModelSelection = undefined;

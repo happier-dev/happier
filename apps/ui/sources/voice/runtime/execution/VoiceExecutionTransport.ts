@@ -11,7 +11,7 @@ import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/ta
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
-import { resolveBoundConversationSessionId, resolveBoundTargetSessionAddress } from '@/voice/agent/voiceAgentRunState';
+import { resolveBoundConversationSessionId, resolveBoundTargetSessionAddress, resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { requireVoiceSessionAgentSelection, resolveVoiceSessionAgentSelection } from '@/voice/agent/resolveVoiceSessionAgentSelection';
@@ -81,7 +81,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         const backendTarget = handle?.agentBackendTarget ?? admittedSessionAgents.get(sessionId)?.backendTarget;
         const account = handle?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
         const target = handle ? { serverId: handle.accountLifetime.scope.serverId, sessionId: handle.rpcSessionId }
-            : resolveBoundTargetSessionAddress(sessionId) ?? (account ? {
+            : resolveVoiceExecutionRoot(resolveBoundTargetSessionAddress(sessionId)) ?? (account ? {
                 serverId: account.scope.serverId, sessionId: resolveBoundConversationSessionId(sessionId) ?? sessionId,
             } : null);
         const metadata = target ? readVoiceSessionOwnerMetadataFromState(storage.getState(), target) : null;
@@ -118,7 +118,7 @@ export function createVoiceExecutionTransport(): VoiceExecutionTransport {
         const agent = readLocalConversationSettingsFromAccountSettings(storage.getState().settings).agent;
         const account = captureActiveServerAccountScopeLifetime();
         if (!account) throw new Error('voice_agent_account_scope_unavailable');
-        const target = resolveBoundTargetSessionAddress(sessionId) ?? {
+        const target = resolveVoiceExecutionRoot(resolveBoundTargetSessionAddress(sessionId)) ?? {
             serverId: account.scope.serverId,
             sessionId: boundConversationSessionId ?? sessionId,
         };
