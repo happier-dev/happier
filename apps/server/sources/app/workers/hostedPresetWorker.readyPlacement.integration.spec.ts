@@ -31,7 +31,7 @@ import { AccountArmedWorkflowGrantV1Schema, AutomationDefinitionDetailSchema, au
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1,
     type HostedRestrictedRunGrantOriginScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -1878,7 +1878,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const arm = await prepareAutomationArmingGrantV1({ kind: 'personal-device', resources,
                 material: { v: 1, scope: { homeId, accountId: account.accountId, automationId: targetAutomationId, templateVersion,
                     armingGrantId: randomUUID(), presetId },
-                    definition: readPlainFixtureWorkflowRecipe(presetId, templateVersion, controller.id).workflow.v,
+                    definition: AutomationStoredWorkflowDefinitionV2ReadSchema.parse(readPlainFixtureWorkflowRecipe(presetId, templateVersion, controller.id).workflow.v),
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: accountCurrentness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),

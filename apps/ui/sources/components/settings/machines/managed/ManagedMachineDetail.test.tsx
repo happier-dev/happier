@@ -129,7 +129,8 @@ const operationRpcBoundary = vi.hoisted(() => ({ answer: null as unknown, regist
 let restoreActionExecutorModuleLoader: (() => void) | undefined;
 // The same physical browser storage must exist before Sync/profile consumers
 // capture their adapter, then be reactivated after the global Node reset.
-const browser = await installBrowserRuntimeForTests({ url: 'https://managed-detail-ui.test/' });
+const browserUrl = 'https://managed-detail-ui.test/';
+const browser = await installBrowserRuntimeForTests({ url: browserUrl });
 await sodium.ready;
 const controllerInstallationPublicKey = encodeBase64(sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(11)).publicKey, 'base64');
 const httpFacts: Array<Readonly<{ path: string; status: number }>> = [];
@@ -153,6 +154,8 @@ beforeEach(async ({ onTestFailed }) => {
     browser.activate();
     browser.storage.clear();
     browser.window.sessionStorage.clear();
+    // Restoring a sign-in on web opens the Home named in the address, so no test inherits the page of the one before.
+    browser.window.history.replaceState(null, '', browserUrl);
     restoreActionExecutorModuleLoader = await installRealActionExecutorModuleLoader();
 });
 
