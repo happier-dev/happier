@@ -74,8 +74,8 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
             return map;
         })();
 
-    return Object.fromEntries(agents.map((agent) => [agent.agentId, agent.connectedAccounts.map((declaration) => {
-        const serviceId = buildQualifiedPluginContributionKey(declaration.service);
+    // Several purposes may use one service: it is listed once, and an account serves it when any purpose accepts it.
+    return Object.fromEntries(agents.map((agent) => [agent.agentId, resolveProjectedConnectedAccountServiceKeys(agent.connectedAccounts).map((serviceId) => {
         const entry = entriesByServiceKey.get(serviceId);
         const projectedTitle = entry?.projectedTitle ?? entry?.projectedDescriptor?.title;
         const title = entry && params.titleForService
@@ -90,7 +90,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
             if (!authentication) return disconnected;
             options = qualifiedOptions[serviceId] ?? [];
             const restricted = applyProjectedCredentialKindRestrictions({
-                optionsByServiceId: { [serviceId]: options }, connectedAccounts: [declaration],
+                optionsByServiceId: { [serviceId]: options }, connectedAccounts: agent.connectedAccounts,
             })[serviceId] ?? [];
             const profiles = restricted.map((option) => {
                 const profile = accountsV4ByKey?.get(`${serviceId}\0${option.profileId}`);
@@ -121,7 +121,7 @@ export function projectMachineAgentConnectedServices(params: Readonly<{
             label: null,
         }));
         const restricted = applyProjectedCredentialKindRestrictions({
-            optionsByServiceId: { [serviceId]: options }, connectedAccounts: [declaration],
+            optionsByServiceId: { [serviceId]: options }, connectedAccounts: agent.connectedAccounts,
         })[serviceId] ?? [];
         const profiles = restricted.map((option) => ({ profileId: option.profileId, profileLabel: option.label ?? option.providerEmail ?? null,
             ...(params.presentIdentity ? { providerEmail: option.providerEmail ?? null } : {}),

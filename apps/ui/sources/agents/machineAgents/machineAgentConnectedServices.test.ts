@@ -296,13 +296,13 @@ describe('projectMachineAgentConnectedServices', () => {
         expect(projected.acme).toEqual([expect.objectContaining({ title: 'Localized account' })]);
     });
 
-    it('evaluates each purpose restriction independently when purposes share a service', () => {
-        const projected = projectMachineAgentConnectedServices({
-            ...defaults, agents: [{ agentId: 'acme', connectedAccounts: [
-                { purpose: 'token-only', service, credentialKinds: ['token'] }, declaration,
-            ] }],
-        });
-        expect(projected.acme.map((row) => row.healthy)).toEqual([false, true]);
+    it('lists a service once however many purposes use it, with an account any of them accepts', () => {
+        const tokenOnly = (purpose: string) => ({ purpose, service, credentialKinds: ['token' as const] });
+        const listed = (connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[]) => projectMachineAgentConnectedServices({
+            ...defaults, agents: [{ agentId: 'acme', connectedAccounts }],
+        }).acme.map(row => [row.serviceId, row.healthy]);
+        expect(listed([tokenOnly('history'), declaration, tokenOnly('cloud')])).toEqual([['acme.agent/account', true]]);
+        expect(listed([tokenOnly('history'), tokenOnly('cloud')])).toEqual([['acme.agent/account', false]]);
     });
 
     it('uses the released legacy selectability owner and exact known service mapping', () => {
