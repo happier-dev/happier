@@ -665,7 +665,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [stopTargetKey]);
   const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
   // The reviewers' overview paragraphs close the Findings tab, below the findings and what the reviewers assumed.
-  const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
+  // A sole reviewer whose overview is the round's summary already said it under the verdict.
+  const saidUnderVerdict = questionRuns.members.length === 1 ? round?.summary?.trim() : undefined;
+  const overviewMembers = questionRuns.members.filter(({ overviewMarkdown }) => {
+    const overview = overviewMarkdown.trim();
+    return overview !== '' && overview !== saidUnderVerdict;
+  });
   // An embedded Review leaves the reviewers' prose to the Review page; its findings lead.
   const reviewOverview = !embedded && overviewMembers.length > 0;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.

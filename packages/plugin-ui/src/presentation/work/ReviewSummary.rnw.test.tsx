@@ -67,6 +67,14 @@ describe('HappierReviewSummary for plugin authors', () => {
   });
 });
 
+it('draws the code words of the round\'s summary as code, on the line under the verdict', () => {
+  const mounted = mountThroughReactNativeWeb(inSurface(<HappierReviewSummary testID="pr-review" heading="Review" rows={[]}
+    glance={{ sentence: '1 finding to decide', tone: 'attention', facts: ['Adds a `may_edit` helper to `access.py`.'] }} />));
+  try {
+    expect(byTestId(mounted.container, 'pr-review')?.textContent).toContain('Adds a may_edit helper to access.py.');
+  } finally { mounted.unmount(); }
+});
+
 it('uses the requested-verdict fact for a finding-free people Review', () => {
   const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
     partialNoFindings: 'Didn’t finish · no findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };

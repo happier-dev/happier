@@ -213,7 +213,7 @@ export type HappierWorkTextProps = Readonly<{
 export type HappierWorkHost = Readonly<{
   Text: ComponentType<HappierWorkTextProps>;
   /** The host's inline code chip, for code words in a title; omitted, the environment's. */
-  InlineCode?: ComponentType<Readonly<{ inTitle?: boolean; children: ReactNode }>>;
+  InlineCode?: ComponentType<Readonly<{ inTitle?: boolean; fontSizePx?: number; children: ReactNode }>>;
   /** The scale the host's `Text` draws roles at (the user's text size); omitted, the environment's. */
   textScale?: number;
 }>;
@@ -248,8 +248,11 @@ export function resolveHappierWorkHost(host: HappierWorkHost | undefined): Happi
   return host ?? ENVIRONMENT_WORK_HOST;
 }
 
-/** A finding's title as its row's Text children: the words between backticks are code, drawn by the host's chip. */
-export function renderHappierWorkTitle(title: string, host: HappierWorkHost | undefined): ReactNode {
+/**
+ * A finding's title, or a sentence like it, as its Text's children: the words between backticks are code, drawn by the
+ * host's chip. In a line set in another role than a title, `role` keeps the code at that line's own size.
+ */
+export function renderHappierWorkTitle(title: string, host: HappierWorkHost | undefined, role?: HappierWorkTextRole): ReactNode {
   const InlineCode = host?.InlineCode ?? HappierInlineCode;
-  return renderHappierInlineCodeText(title, (code) => <InlineCode inTitle>{code}</InlineCode>);
+  return renderHappierInlineCodeText(title, (code) => <InlineCode inTitle fontSizePx={role && HAPPIER_WORK_TEXT[role].fontSize}>{code}</InlineCode>);
 }

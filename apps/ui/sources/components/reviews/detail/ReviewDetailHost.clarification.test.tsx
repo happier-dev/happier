@@ -148,3 +148,56 @@ it('retains partial results and question states through an unavailable refresh, 
     expect(view.findByTestId('review-question-answer:first-current-question')).toBeNull();
   } finally { await view.unmount(); }
 });
+
+it('says the only reviewer\'s overview once when it is the summary under the verdict', async () => {
+  const sessionId = 'summary-session';
+  const reviewId = 'one-summary';
+  const runId = 'only-run';
+  const summary = 'Adds a helper that grants edit rights.';
+  let overviewMarkdown = summary;
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://one-summary.test', sessionId,
+    rpc: request => {
+      if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return {
+        run: ExecutionRunPublicStateSchema.parse({ runId, callId: `${runId}-call`, sidechainId: `${runId}-side`, intent: 'review',
+          backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1 }),
+        reviewFindings: { runRef: { runId, callId: `${runId}-call`, backendId: 'claude', retentionPolicy: 'resumable' },
+          summary, overviewMarkdown, generatedAtMs: 1, questions: [{ id: 'still-open', text: 'Which people may edit?', status: 'open' }],
+          assumptions: [], findings: [] } satisfies ReviewFindingsV2,
+      };
+      return undefined;
+    },
+    request: createSessionReadBatchFetchBoundary(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+      if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(
+        createSessionFixture({ id: sessionId, metadata: { path: '/repo', host: 'test', machineId: 'm1' } })));
+      if (path === `/v1/sessions/${sessionId}/turns`) return Response.json({ v: 1, sessionId, updatedAt: 1, turns: [] });
+      return Response.json({}, { status: 404 });
+    }),
+  });
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const open = async (id: string) => {
+    const artifact = { id, sourceServerId: fixture!.scope.serverId, title: 'One reviewer', isDecrypted: true,
+      header: { kind: 'review.v1', v: 1, reviewId: id, title: 'One reviewer' },
+      body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, summary,
+        reviewerIds: ['first'], runs: [{ kind: 'execution', machineId: 'm1', sessionId, runId }] }] }),
+      ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
+      seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
+    fixture!.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+    const screen = await fixture!.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+    // The question comes from the same read as the overview.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Which people may edit?'));
+    return screen;
+  };
+  const same = await open(reviewId);
+  expect(same.getTextContent().split(summary)).toHaveLength(2);
+  await same.unmount();
+  // An overview with more to say keeps its place at the foot.
+  overviewMarkdown = `${summary} It does not cover shared documents.`;
+  const longer = await open(`${reviewId}-longer`);
+  try {
+    expect(longer.getTextContent()).toContain('It does not cover shared documents.');
+  } finally { await longer.unmount(); }
+});

@@ -169,7 +169,8 @@ function toneColor(
 
 /**
  * A Review's verdict: the one sentence (with the needs-you or failure dot when it speaks), then its facts on
- * one quiet line. The Review page's glance and every embedded summary draw this same line.
+ * one quiet line. The Review page's glance and every embedded summary draw this same line. The round's own summary is
+ * among those words, so its code words draw as code, as in a finding's title.
  */
 export const HappierReviewGlanceLine = memo(function HappierReviewGlanceLine(
   props: Readonly<{
@@ -194,11 +195,11 @@ export const HappierReviewGlanceLine = memo(function HappierReviewGlanceLine(
           role="pageSectionTitle"
           style={{ color: theme.colors.text, flexShrink: 1 }}
         >
-          {props.glance.sentence}
+          {renderHappierWorkTitle(props.glance.sentence, props.host)}
         </Text>
       </View>
       <HappierFactLine
-        facts={props.glance.facts}
+        facts={props.glance.facts.map(fact => renderHappierWorkTitle(fact, props.host, 'rowLine'))}
         testID={props.factsTestID ?? (props.testID ? `${props.testID}:facts` : undefined)}
         theme={props.theme}
         host={props.host}
