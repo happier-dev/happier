@@ -1492,7 +1492,8 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         configurationRevision: null,
       };
     });
-    const onCredentialUpdated = vi.fn();
+    // The first hand-out waits for a busy Session for good; the scheduled check must end without it.
+    const onCredentialUpdated = vi.fn(async () => {}).mockImplementationOnce(() => new Promise<void>(() => {}));
     const onReauthRequired = vi.fn(async () => undefined);
     const onCredentialHealthNotification = vi.fn(async () => undefined);
     const acquireRefreshLease = vi.fn(async (input: Readonly<{

@@ -910,6 +910,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     await coordinator.tickOnce();
+    await vi.waitFor(() => expect(onAuthUpdated).toHaveBeenCalled());
 
     expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
     expect(api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
@@ -996,6 +997,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     await coordinator.tickOnce();
+    await vi.waitFor(() => expect(onAuthUpdated).toHaveBeenCalled());
 
     expect(api.getConnectedServiceCredentialPlain).toHaveBeenCalledWith({
       serviceId: 'openai-codex',
@@ -1911,6 +1913,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     await coordinator.tickOnce();
+    await vi.waitFor(() => expect(onAuthUpdated).toHaveBeenCalled());
 
     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
@@ -2003,6 +2006,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     await expect(coordinator.tickOnce()).resolves.toEqual({ nextAutomaticRunAfterMs: 3_540_000 });
+    await vi.waitFor(() => expect(updateConnectedServiceCredentialHealth).toHaveBeenCalled());
 
     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
       binding: { serviceId: 'claude-subscription', profileId: 'work' },
@@ -2782,9 +2786,8 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     try {
-      await expect(coordinator.tickOnce()).rejects.toThrow(
-        'Connected services refresh tick failed',
-      );
+      await coordinator.tickOnce();
+      await vi.waitFor(() => expect(updateConnectedServiceCredentialHealth).toHaveBeenCalled());
     } finally {
       warn.mockRestore();
     }
@@ -3292,6 +3295,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     await coordinator.tickOnce();
+    await vi.waitFor(() => expect(api.updateConnectedServiceCredentialHealth).toHaveBeenCalled());
 
     expect(api.listConnectedServiceProfiles).not.toHaveBeenCalled();
     expect(api.updateConnectedServiceCredentialHealth).toHaveBeenCalledOnce();
@@ -5337,23 +5341,27 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
   const qualifiedServiceId = 'happier.agent.claude/claude-subscription' as const;
   const memberA = { serviceId, profileId: 'member-a' };
 
-  async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number }> = {}) {
+  async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number;
+    expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void> }> = {}) {
     const now = 1_000_000;
     const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
     let revisionNumber = 1;
     const revision = () => `csr_${String(revisionNumber).padStart(22, '0')}` as ConnectedServiceCredentialRevisionV1;
     let record = buildConnectedServiceCredentialRecord({
-      now, ...memberA, kind: 'oauth', expiresAt: now + 8 * 3_600_000,
+      now, ...memberA, kind: 'oauth', expiresAt: now + (options.expiresInSeconds ?? 8 * 3_600) * 1_000,
       oauth: { accessToken: 'access-1', refreshToken: 'refresh-1', idToken: null,
         scope: 'user:inference user:profile user:sessions:claude_code', tokenType: 'Bearer',
         providerAccountId: 'acct', providerEmail: null },
     });
     const updateHealth = vi.fn(async () => {});
+    const checkedAccounts: string[] = [];
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
-      getConnectedServiceCredentialPlain: vi.fn(async (input: { profileId: string }) => ({
-        content: { t: 'plain' as const, v: { ...record, profileId: input.profileId } },
-        revisionSemantics: 'revisioned' as const, credentialRevision: revision() })),
+      getConnectedServiceCredentialPlain: vi.fn(async (input: { profileId: string }) => {
+        checkedAccounts.push(input.profileId);
+        return { content: { t: 'plain' as const, v: { ...record, profileId: input.profileId } },
+          revisionSemantics: 'revisioned' as const, credentialRevision: revision() };
+      }),
       acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000, credentialRevision: revision() })),
       registerConnectedServiceCredentialPlain: vi.fn(async (input: { content: { v: typeof record } }) => {
         record = input.content.v;
@@ -5390,6 +5398,7 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
         for (const { sessionId } of event.affectedTargets) {
           if (!sessionId) continue;
           updatedSessions.push(sessionId);
+          await options.handOut?.(sessionId);
           if (!acknowledges) continue;
           const target = registry.getBySessionId(sessionId)!;
           registry.adoptExactCredentialRevisionForTarget({ target, serviceId: qualifiedServiceId,
@@ -5451,7 +5460,7 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
           planType: null, rateLimits: null, source: 'structured_provider_error', ...known } } });
       return response.json();
     };
-    return { coordinator, app, renewals, updatedSessions, commitSwitch, recordObservedFailureState, updateHealth, heldRevision,
+    return { coordinator, registry, checkedAccounts, app, renewals, updatedSessions, commitSwitch, recordObservedFailureState, updateHealth, heldRevision,
       reportRefusal, revision, movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
         coordinator.refreshConnectedServiceCredentialForSpawnPreflight({ ...memberA, force: true }) };
   }
@@ -5554,6 +5563,32 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       expect(handedOut).toEqual([['member-a', 4], ['member-b', 5]]);
       expect(h.updatedSessions).toEqual(['session-1', 'session-2']);
     } finally { await h.app.close(); }
+  });
+
+  it.each([
+    { handedOut: 'a renewed credential', expiresInSeconds: 30, renewals: 1 },
+    { handedOut: 'the credential of a stale home', expiresInSeconds: 8 * 3_600, renewals: 0 },
+  ])('checks another account while $handedOut waits for a busy Session', async ({ expiresInSeconds, renewals }) => {
+    let endTurn!: () => void;
+    const busy = new Promise<void>((resolve) => { endTurn = resolve; });
+    const h = await createRefusedSessions({ expiresInSeconds, handOut: async (sessionId) => { if (sessionId === 'session-1') await busy; } });
+    if (renewals === 0) {
+      getConnectedServiceMaterializedHomeFreshnessOverride.mockImplementation(() => ({ isMaterializedHomeStale: async () => true }));
+    }
+    const loop = startConnectedServiceRefreshLoop({ enabled: true, tickMs: 60_000, coordinator: h.coordinator,
+      runImmediately: true, onTickError: () => {} });
+    try {
+      await vi.waitFor(() => expect(h.updatedSessions).toContain('session-1'));
+      h.registry.registerTarget({ pid: 710, sessionId: 'session-3', agentId: 'claude', materializationKey: 'session-3',
+        connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: { [serviceId]: { source: 'connected', profileId: 'member-c' } } } });
+      loop?.wake();
+      await vi.waitFor(() => expect(h.checkedAccounts).toContain('member-c'), { timeout: 3_000 });
+      expect(h.updatedSessions).not.toContain('session-2');
+      expect(h.renewals).toHaveBeenCalledTimes(renewals);
+      endTurn();
+      await vi.waitFor(() => expect(h.updatedSessions).toContain('session-2'));
+      expect(h.renewals).toHaveBeenCalledTimes(renewals);
+    } finally { endTurn(); await loop?.stop(); await h.app.close(); }
   });
 
   it('still asks to sign in again when the vendor ended the account', async () => {
