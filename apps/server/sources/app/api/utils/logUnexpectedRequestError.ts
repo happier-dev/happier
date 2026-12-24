@@ -51,6 +51,10 @@ export function logUnexpectedRequestError(error: unknown, correlation: Readonly<
     sessionId?: string;
     event: 'pending-materialization-failed';
     phase: 'admission' | 'materialization';
+}> | Readonly<{
+    module: 'websocket';
+    socketId: string;
+    event: 'machine-alive';
 }>): void {
     try {
         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);

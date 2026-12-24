@@ -14,6 +14,7 @@ import { registerMachineOperationCapabilitiesHandler } from './machineOperationC
 import { machineAliveEventsCounter, websocketEventsCounter } from "@/app/monitoring/metrics/index";
 import { buildUpdateMachineUpdate, eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { log } from "@/utils/logging/log";
+import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { Socket } from "socket.io";
@@ -882,16 +883,8 @@ export function machineUpdateHandler(
                 ...(data.managedActivityChanged === true ? { managedActivityChanged: true as const } : {}),
                 managedActivity: data.managedActivity, isNewest: () => beat === receivedBeats,
                 isCurrent: options.isMachineSocketCurrent });
-        } catch {
-            log(
-                {
-                    module: 'websocket',
-                    level: 'error',
-                    event: 'machine-alive',
-                    errorCode: 'internal_error',
-                },
-                'Machine alive handling failed.',
-            );
+        } catch (error) {
+            logUnexpectedRequestError(error, { module: 'websocket', socketId: socket.id, event: 'machine-alive' });
         }
     }
 

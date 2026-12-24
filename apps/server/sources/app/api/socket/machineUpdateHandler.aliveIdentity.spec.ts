@@ -373,15 +373,42 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
 
         await getSocketHandler(socket, "machine-alive")({ time: Date.now() });
 
+        expect(log).toHaveBeenCalledOnce();
         expect(log).toHaveBeenCalledWith(
-            {
+            expect.objectContaining({
                 module: "websocket",
                 level: "error",
                 event: "machine-alive",
-                errorCode: "internal_error",
-            },
-            "Machine alive handling failed.",
+                errorClass: "Error",
+            }),
+            expect.any(String),
         );
+        expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+    });
+
+    it("logs where a machine-alive failure came from without its message or its cause's", async () => {
+        const { machineUpdateHandler } = await import("./machineUpdateHandler");
+        const sentinel = "TOKEN_SECRET";
+        const cause = new Error(`driver ${sentinel}`);
+        recordMachineAlive.mockRejectedValueOnce(Object.assign(
+            new Error(`first ${sentinel}\n    at /srv/${sentinel}.ts:1:1`, { cause }),
+            { name: "PrismaClientKnownRequestError", code: "P2010", stack: undefined },
+        ));
+        recordMachineAlive.mockRejectedValueOnce(new TypeError(`second ${sentinel}\n    at /srv/${sentinel}.ts:1:1`, { cause }));
+        const socket = createFakeSocket({ data: { clientType: "machine-scoped", machineId: "m1" } });
+        machineUpdateHandler("u1", socket as unknown as import("socket.io").Socket, defaultMachineUpdateHandlerOptions);
+        const alive = getSocketHandler(socket, "machine-alive");
+
+        await alive({ time: Date.now() });
+        await alive({ time: Date.now() });
+
+        const failures = log.mock.calls.map(([fields]) => fields).filter(fields => fields?.errorClass);
+        expect(failures).toEqual([
+            expect.objectContaining({ event: "machine-alive", errorClass: "PrismaClientKnownRequestError", errorCode: "P2010" }),
+            expect.objectContaining({ event: "machine-alive", errorClass: "TypeError", stackFrames: expect.arrayContaining([
+                expect.objectContaining({ file: expect.stringContaining("machineUpdateHandler.aliveIdentity.spec.ts"), line: expect.any(Number) }),
+            ]) }),
+        ]);
         expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
     });
 
