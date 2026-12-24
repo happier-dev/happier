@@ -715,7 +715,7 @@ export const en = {
         noSession: "No sessions yet",
         howOften: "How often",
         howOftenKind: { thisTurn: "This turn", nextMatches: "Next N", nextTime: "Next time", everyTime: "Every time" },
-        matchCount: "Number of matches",
+        matchCount: "How many",
         deployFinished: "Deploy finished",
         deployOutcome: { custom: "Custom", label: "Only when", any: "Any outcome", succeeded: "Succeeded", failed: "Failed", cancelled: "Canceled", outcome_unknown: "Outcome unknown" },
         source: "Source",
