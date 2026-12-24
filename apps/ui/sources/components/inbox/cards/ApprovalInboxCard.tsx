@@ -25,6 +25,8 @@ import {
 import { readApprovalSessionName, useApprovalSessionReading } from '@/components/approvals/useApprovalSessionReading';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
+import { readApprovalCommandStart } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -200,6 +202,8 @@ export const ApprovalInboxCard = React.memo(
       readApprovalOriginMachineId(parsedApproval, sessionId),
     );
 
+    const workflowRun = useApprovalRequesterWorkflowRun(parsedApproval?.request ?? null, serverId || null);
+
     // The one title rule shared with the approval page and its tab.
     const { title, actionTitle } = useApprovalRequestTitle(
       readApprovalArtifactTitleInput(props.artifact, parsedApproval),
@@ -235,9 +239,10 @@ export const ApprovalInboxCard = React.memo(
           : null;
       return model ? describeResourceProposalInboxFacts(model) : null;
     }, [parsedApproval]);
-    // Where it comes from leads the line under the title: the session that asked, or its Machine, unless
+    // Where it comes from leads the line under the title: the Workflow or session that asked, or its Machine, unless
     // the title already names it as the request's own subject.
-    const requester = askingSession ?? originMachineLabel;
+    const requester = workflowRun?.name ?? askingSession ?? originMachineLabel;
+    const commandStart = parsedApproval?.family === 'built_in' ? readApprovalCommandStart(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
     const projectCommand = parsedApproval?.family === 'built_in' ? readProjectCommandApproval(parsedApproval.request) : null;
@@ -250,6 +255,7 @@ export const ApprovalInboxCard = React.memo(
         ? t('approvals.irreversibleFact')
         : null,
       source,
+      commandStart,
       proposalFacts,
       asksToRemember,
       actionTitle && actionTitle !== title && !proposalFacts

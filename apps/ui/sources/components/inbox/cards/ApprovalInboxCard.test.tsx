@@ -656,6 +656,35 @@ describe('ApprovalInboxCard', () => {
     expect(text).not.toContain(t('detailPages.approval.sessionElsewhere'));
   });
 
+  it('names the Workflow that asks and the start of the command it would run', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+    const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+    const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+    const scope = { serverId: serverIdB, accountId: 'account' };
+    const active = await activateStorageAccountScope(scope);
+    try {
+      const runId = '00000000-0000-4000-8000-000000000001';
+      storage.setState({ machineListByServerId: { [serverIdB]: [createMachineFixture({ id: 'cloud-machine', metadata: {
+        ...createMachineFixture().metadata!, displayName: 'cloud.local', host: 'cloud.local' } })] } });
+      storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: runId }),
+        { kind: 'available', value: { title: 'Nightly release' } })], scope);
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId: 'machines.command.run', summary: getActionSpec('machines.command.run').title,
+        actionArgs: { command: 'npm run release -- --dry-run\necho done' },
+        executionOriginV1: { v: 1, authority: 'account_automation', caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'api', accountId: 'account', principalId: 'account', credentialId: 'workflow-pat' }, admittedPermissionCeiling: 'default' } },
+        requestId: 'step-1', surface: 'cli', serverId: serverIdB, accountId: 'account', machineId: 'cloud-machine', actionId: 'machines.command.run' } });
+      const screen = await renderScreen(<ApprovalInboxCard onPress={() => {}} artifact={{ ...createApprovalArtifact(),
+        header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} />);
+      const label = String(screen.findByTestId('inbox.approval.artifact-1')?.props.accessibilityLabel);
+      expect(label).toContain('Nightly release');
+      expect(label).toContain('npm run release -- --dry-run');
+      expect(label).not.toContain('echo done');
+      expect(label).not.toContain('cloud.local');
+    } finally { await active.dispose(); }
+  });
+
   it('says the asking Session once when the title already names it', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,

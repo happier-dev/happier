@@ -24,6 +24,7 @@ import { describeManagedAcquireApprovalLine } from '@/components/settings/machin
 import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
+import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { t } from '@/text';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
@@ -127,6 +128,13 @@ export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unkn
 function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);
     return typeof summary === 'string' ? summary.trim() || null : null;
+}
+
+/** The start of the shell command a request would run, or of a Workflow code step's code; null for every other request. */
+export function readApprovalCommandStart(request: Readonly<{ actionId: string; actionArgs?: unknown }>): string | null {
+    if (!isWorkflowActionLiteralFieldV1(request.actionId, 'command')) return null;
+    const { command, code } = readRecord(getActionSpec(ActionIdSchema.parse(request.actionId)).approvalPresentation?.projectInput?.(request.actionArgs) ?? request.actionArgs);
+    return readNonEmptyString(readNonEmptyString(command ?? code)?.split('\n')[0]) ?? null;
 }
 
 /** Typed governance can originate a summary. Other families still need the captured preview. */

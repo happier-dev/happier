@@ -1315,6 +1315,28 @@ describe('ApprovalDetailScreen', () => {
     currentArtifact = createApprovalArtifact();
   });
 
+  it('names the Workflow that asked under Requested by and opens its Run', async () => {
+    await prepareApprovalFixture();
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId: 'machines.command.run', summary: getActionSpec('machines.command.run').title,
+      actionArgs: { command: 'npm run release -- --dry-run\necho done' },
+      executionOriginV1: { v: 1, authority: 'account_automation', caller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'api', accountId: 'account-1', principalId: 'account-1', credentialId: 'workflow-pat' }, admittedPermissionCeiling: 'default' } },
+        requestId: 'step-1', surface: 'cli', serverId: 'ui-A', serverIdentityId: 'srv_approval_home_a', accountId: 'account-1', machineId: 'machine-daemon', actionId: 'machines.command.run' } });
+    currentArtifact = { id: 'artifact-1', fixtureHomeKey: 'ui-A',
+      header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null,
+      metadataByRunId: { [runId]: { kind: 'available', value: { title: 'Nightly release' } } },
+      runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-1' })] });
+    pushSpy.mockClear();
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.requester-title')?.props.children).toBe('Nightly release'));
+    expect(screen.findByTestId('approvals.requester-origin')?.props.children).toContain(t('detailPages.approval.origin.workflowRun'));
+    await screen.pressByTestIdAsync('approvals.open-workflow-run');
+    expect(String(pushSpy.mock.lastCall?.[0])).toContain(`/workflows/runs/${runId}`);
+  });
+
   it('says in the review opened in place why a Workflow asks, and closes it before opening that trigger', async () => {
     await prepareApprovalFixture();
     const runId = '00000000-0000-4000-8000-000000000001';

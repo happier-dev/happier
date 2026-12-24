@@ -83,6 +83,8 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     /** The Account the request was admitted for; names the person who asked when no Session or Agent did. */
     requesterAccountId?: string | null;
     requesterSurface: string;
+    /** The Workflow Run that asked: its Workflow's name leads, and the section opens the Run. */
+    workflowRun?: Readonly<{ name: string | null; open: () => void }> | null;
     /** Happier's own host asked (Guard's Asks); a Session it names is the work's owner, not the requester. */
     requestedByGuard?: boolean;
 }>) {
@@ -135,16 +137,17 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     // ("Asked from the command line") names no one: with nobody to name, the section is left out (UI refinements
     // 2026-11-25 14:53Z, item 3).
     const noSession = !sessionTitle && !sessionResolving;
-    const askerLine = noSession && (agentLabel || (originLabel && approvalOriginNamesRequester(surface)))
+    const workflowName = guard ? null : props.workflowRun?.name ?? null;
+    const askerLine = !workflowName && noSession && (agentLabel || (originLabel && approvalOriginNamesRequester(surface)))
         ? joinHappierFacts(agentLabel, originLabel) : null;
     const personLeads = noSession && !askerLine && Boolean(personLabel);
-    if (!guard && !sessionTitle && !sessionResolving && !askerLine && !personLeads) {
+    if (!guard && !workflowName && !sessionTitle && !sessionResolving && !askerLine && !personLeads) {
         return null;
     }
     // Who asked, how, and from which Home: one quiet facts line, not a separate "Home: …" label.
     const requesterFacts = askerLine ? homeLabel
         : agentLabel || originLabel || homeLabel ? joinHappierFacts(agentLabel, originLabel, homeLabel) : null;
-    const mainLine = guard ? t('detailPages.approval.requesterGuard') : sessionTitle ?? askerLine ?? (personLeads ? personLabel : null);
+    const mainLine = guard ? t('detailPages.approval.requesterGuard') : workflowName ?? sessionTitle ?? askerLine ?? (personLeads ? personLabel : null);
 
     return (
         <ItemGroup
@@ -171,7 +174,18 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
                         facts={props.contextFacts} showWorkspace={!pathLabel} /> : null}
                 </View>
 
-                {!guard && props.session?.id ? (
+                {props.workflowRun ? (
+                    <IconButton
+                        testID="approvals.open-workflow-run"
+                        accessibilityLabel={t('workflows.events.openRun')}
+                        iconName="arrow-square-out"
+                        size={32}
+                        iconSize={16}
+                        surfaceRadius={10}
+                        tone="primary"
+                        onPress={props.workflowRun.open}
+                    />
+                ) : !guard && props.session?.id ? (
                     <IconButton
                         testID="approvals.open-session"
                         accessibilityLabel={t('runs.openSession')}

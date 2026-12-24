@@ -1,6 +1,8 @@
 import * as React from 'react';
+import type { ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
 import { useActiveServerAccountScopeLifetime, useWorkflowRun } from '@/sync/store/hooks';
+import { resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { refreshWorkflowRunSummaries } from '@/sync/engine/workflows/refreshWorkflowRun';
 
@@ -25,4 +27,16 @@ export function useApprovalWorkflowRunRow(requestedRunId: string | null, serverI
         return () => { mounted = false; };
     }, [lifetime, missing, runId]);
     return { row, resolving: missing && settledRunId !== runId };
+}
+
+/** The Workflow Run that asks, by its Workflow's name; the name is null until this device can read it. */
+export function useApprovalRequesterWorkflowRun(request: ParsedApprovalArtifactBodyV1['request'] | null, serverId: string | null): Readonly<{
+    runId: string; name: string | null;
+}> | null {
+    const caller = request && 'executionOriginV1' in request ? request.executionOriginV1?.caller : undefined;
+    const runId = caller?.kind === 'workflowRun' ? caller.runId : null;
+    const { row } = useApprovalWorkflowRunRow(runId, serverId);
+    if (runId === null) return null;
+    const name = resolveWorkflowRunDisplayName(row?.metadata);
+    return { runId, name: name.kind === 'name' ? name.value : null };
 }

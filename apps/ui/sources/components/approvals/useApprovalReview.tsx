@@ -94,6 +94,8 @@ import { presentApprovalResultDelivery, readApprovalResultDelivery } from '@/com
 import { useRetargetNavigationFocusReturnIntent } from '@/keyboard/focusReturn';
 import { useApprovalSessionReading } from './useApprovalSessionReading';
 import { WorkflowApprovalReason } from './WorkflowApprovalReason';
+import { useApprovalRequesterWorkflowRun } from './useApprovalWorkflowRunRow';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -313,6 +315,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     if (requestedServerId) return requestedServerId;
     return sessionId ? resolvePreferredServerIdForSessionId(sessionId) ?? null : null;
   }, [artifactServerId, replayRoute?.serverId, parsed, requestedServerId, sessionId]);
+  const askingWorkflowRun = useApprovalRequesterWorkflowRun(parsed?.request ?? null, approvalServerId);
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
     parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,
@@ -952,6 +955,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       requesterAgentId={parsed.request.createdBy.agentId ?? null}
       requesterAccountId={requesterAccountId}
       requesterSurface={requesterSurface}
+      workflowRun={askingWorkflowRun ? { name: askingWorkflowRun.name,
+        open: () => openRoute(createWorkflowRunRoute(askingWorkflowRun.runId, approvalServerId)) } : null}
       requestedByGuard={isHappierGuardApproval(parsed?.request ?? null, parsed?.kind === 'built_in')}
     />
   );
