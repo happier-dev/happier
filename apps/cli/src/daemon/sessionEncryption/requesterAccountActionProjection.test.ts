@@ -612,7 +612,7 @@ describe('admitted requester Action projection', () => {
       if (url.endsWith('/v1/discussions/created-opinion/participants')) return { status: 200, data: {
         discussionId: 'created-opinion', ownerAccountId: 'bob', access: 'owner', grants: [], participants: [{
           participant: { kind: 'model', participantSlotId: 'reviewed-slot' }, sessionId: null, createdAt: 1,
-          answerPolicy: 'when_addressed', launch: { ...launch, directory: { kind: 'path', path: slotPath } } }] } };
+          answerPolicy: 'when_addressed', launch: { ...launch, permissionMode: 'read-only', directory: { kind: 'path', path: slotPath } } }] } };
       throw new Error(`Unexpected opinion custody HTTP ${url}`);
     });
     const admit = () => requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
@@ -620,7 +620,8 @@ describe('admitted requester Action projection', () => {
       serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => current });
     const admitted = await admit();
     if (!admitted) throw new Error('Missing opinion requester custody');
-    const spawn = { ...launch, creationKey: 'reviewed-slot', initialTriggers: [],
+    // A reviewer whose asker names no permission starts read-only.
+    const spawn = { ...launch, permissionMode: 'read-only', creationKey: 'reviewed-slot', initialTriggers: [],
       discussionParticipant: { discussionId: 'created-opinion', participantSlotId: 'reviewed-slot' } };
     const verify = (params: unknown = spawn, method: string = RPC_METHODS.SESSION_SPAWN_NEW, original: unknown = envelope) =>
       isReviewedSessionActionCreationChild({ authorization: admitted.authorization, envelope: original,
@@ -630,6 +631,7 @@ describe('admitted requester Action projection', () => {
       expect(await verify({ directory: launch.directory }, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toBe(true);
       expect(await verify({ ...spawn, initialInput: { text: 'unreviewed work' } })).toBe(false);
       expect(await verify({ ...spawn, creationKey: 'another-slot' })).toBe(false);
+      expect(await verify({ ...spawn, permissionMode: 'yolo' })).toBe(false);
       expect(await verify({ directory: { kind: 'path', path: '/unreviewed' } }, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toBe(false);
       expect(await verify(spawn, RPC_METHODS.SPAWN_HAPPY_SESSION)).toBe(false);
       expect(await verify(spawn, RPC_METHODS.SESSION_SPAWN_NEW, { ...envelope, requestId: 'another-root' })).toBe(false);
@@ -679,7 +681,7 @@ describe('admitted requester Action projection', () => {
         }, publicInput: SessionSpawnNewInputV2Schema.parse(_value), installationId: installation.installationId, privateKey: keys.secretKey });
         expect(creation?.token).toBe(root.token);
         const body = { originKind: 'discussion', discussionParticipant: spawn.discussionParticipant,
-          discussionParticipantLaunch: launch, tag: deriveSessionCreationTagV1({
+          discussionParticipantLaunch: { ...launch, permissionMode: 'read-only' }, tag: deriveSessionCreationTagV1({
             callerCreationNamespace: JSON.stringify(['discussion-participant', spawn.discussionParticipant.discussionId]),
             creationKey: spawn.discussionParticipant.participantSlotId }) };
         const proof = await creation?.prepareRequestProof?.(body);
@@ -689,7 +691,7 @@ describe('admitted requester Action projection', () => {
         expect(verifyMachineInstallationProof({ publicKey: keys.publicKey, proof: proof.proof, payload })).toBe(true);
         expect(verifyMachineInstallationProof({ publicKey: keys.publicKey, proof: proof.proof,
           payload: buildDiscussionModelSessionCreationProofPayloadV1({ ...proof, body: { ...body, tag: 'another-session' } }) })).toBe(false);
-        await expect(creation?.prepareRequestProof?.({ ...body, discussionParticipantLaunch: { ...launch,
+        await expect(creation?.prepareRequestProof?.({ ...body, discussionParticipantLaunch: { ...body.discussionParticipantLaunch,
           directory: { kind: 'path', path: '/unreviewed' } } })).rejects.toThrow();
         effects += 1;
         return { accepted: true, rootAction: context?.callerInputAuthorization?.binding.actionId };
@@ -1791,7 +1793,8 @@ describe('admitted requester Action projection', () => {
   it('uses observed custody for signed HTTP and spends one Home verification per admitted operation', async () => {
     const envelope = { v: 1 as const, requestId: authorization.binding.requestId,
       target: authorization.binding.target, input: {} };
-    const root = { ...authorization, binding: { ...authorization.binding, accountEncryptionMode: 'plain' as const,
+    // Bob's own computer: its installed sign-in and the root name the same person.
+    const root = { ...authorization, binding: { ...authorization.binding, custodianAccountId: 'bob', accountEncryptionMode: 'plain' as const,
       serverIdentityId: 'srv_current_machine_fixture', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } };
     const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey;
     const actionsSettingsV1 = { v: 1, actions: { 'machines.setup.plan': { enabled: false } } };
@@ -1869,7 +1872,7 @@ describe('admitted requester Action projection', () => {
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
       registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
         machineId: 'machine', currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://requester-home.test',
-        resolveAccountId: async () => 'alice', resolveInstallationId: () => 'installation',
+        resolveAccountId: async () => 'bob', resolveInstallationId: () => 'installation',
         externalActionMachineRequestPrivateKey: privateKey, executor,
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'unused-custodian', encryption: null } }),
         verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
