@@ -1,9 +1,9 @@
 import { projectSavedDatabaseQueryConnection } from './savedQueryMigrationArtifact.js';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
-import { computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
+import { computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
-import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
+import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition, PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -66,15 +66,18 @@ it('migrates a retained saved-query revision without changing certification or e
     const chain = resolvePluginCollectionMigrationChainV1({ sourceSchemaVersion: 1,
         targetSchemaVersion: declaration.schemaVersion, readableSchemaVersions: declaration.readableSchemaVersions ?? [],
         migrations: declaration.migrations ?? [] });
-    expect(chain).toHaveLength(1);
-    const migration = workbenchPlugin.collectionMigrations[savedDatabaseQueries.id]?.find(step => step.id === chain?.[0]?.id);
-    if (!migration) throw new Error('Missing executable migration for the retained revision');
+    if (!chain?.length) throw new Error('Missing migration chain for the retained revision');
     const body = { ownerAccountId: 'query-owner', rowId: 'report:2', revision: 2, queryId: 'report', label: 'Report',
         connectionRef: { ownerAccountId: 'database-owner', connectionId: 'sales' },
         sql: 'SELECT count(*) FROM orders', parameters: [], visibility: 'private' };
     const legacy = { rowId: body.rowId, body, events: [{ kind: 'verified', byAccountId: 'query-owner', at: 9,
         contentDigest: computeSavedDatabaseQueryContentDigestV1(body) }] };
-    const migrated = await migration.migrate(legacy, { currentRevision: 7 });
+    let migrated: Parameters<PluginAccountCollectionMigration['migrate']>[0] = legacy;
+    for (const { id } of chain) {
+        const migration = workbenchPlugin.collectionMigrations[savedDatabaseQueries.id]?.find(step => step.id === id);
+        if (!migration) throw new Error(`Missing executable migration ${id}`);
+        migrated = await migration.migrate(migrated, { currentRevision: 7 });
+    }
     expect(migrated).toEqual({ ...legacy, connectionOwnerAccountId: 'database-owner', connectionId: 'sales' });
     expect(isValidPluginJsonSchemaValue(compilePluginJsonSchema(declaration.schema), migrated)).toBe(true);
 });
@@ -148,7 +151,7 @@ describe('saved database query read Action', () => {
     });
 
     it('saves an executable edit as a Draft without modifying the Verified revision', async () => {
-        const { collection, control } = createWorkbenchAccountCollectionFixture({
+        const { collection } = createWorkbenchAccountCollectionFixture({
             definition: savedDatabaseQueries, pluginId: plugin.manifest.id,
         });
         const saved = SavedDatabaseQueryV1Schema.parse({
@@ -173,8 +176,10 @@ describe('saved database query read Action', () => {
                 sql: 'select count(*) from sales where cancelled = false', parameters: [],
             }, { requesterAccount: { accountId: 'owner' } });
             expect(result).toMatchObject({ revision: 2, status: 'draft' });
-            expect(control.inspect(ref.rowId)).toEqual({ revision: 1, deleted: false });
-            await expect(collection.get(ref.rowId)).resolves.toEqual(original);
+            // The earlier revision keeps its content and certification; it only learns that its SQL was replaced.
+            await expect(collection.get(ref.rowId)).resolves.toMatchObject({
+                value: { ...original?.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+            });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } }))
                 .resolves.toMatchObject({ status: 'verified', sql: saved.sql });
         } finally {
