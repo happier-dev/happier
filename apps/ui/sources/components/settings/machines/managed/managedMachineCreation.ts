@@ -169,7 +169,7 @@ export async function readManagedMachineCreation(
 export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
     acquisition: ManagedMachineAcquisitionDraft,
-    context: Parameters<FrontDoorActionExecute>[2],
+    context: NonNullable<Parameters<FrontDoorActionExecute>[2]>,
 ): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'installation' | 'continues'; managedId: string }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedMachineReadSnapshotV1 | null;

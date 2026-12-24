@@ -413,6 +413,8 @@ describe('useNewSessionMachinePathState', () => {
             expect(hook.getCurrent()).toMatchObject({ projectFilesSource });
             await act(async () => hook.getCurrent().adoptManagedMachineTarget('enrolled'));
             expect(hook.getCurrent()).toMatchObject({ projectFilesSource });
+            await act(async () => hook.getCurrent().cancelManagedMachineTarget());
+            expect(hook.getCurrent()).toMatchObject({ managedMachineSelection: draft, executionTarget: null, projectFilesSource });
         } finally { await hook.unmount(); }
     });
     it('brings no folder to a cloud machine when the person chose none', async () => {
@@ -898,7 +900,7 @@ describe('useNewSessionMachinePathState', () => {
         expect(hook.getCurrent().selectedPath).toBe('/authored');
         await hook.rerender({ ...initial, requestedManagedMachineSelection: draft, executionTargetRequestKey: 'managed-picker-use', persistedExecutionTarget: null });
         expect(hook.getCurrent()).toMatchObject({ managedMachineSelection: draft, executionTarget: null, selectedMachineId: null, selectedPath: '/authored' });
-        await act(async () => hook.getCurrent().cancelManagedMachineTarget());
+        await act(async () => hook.getCurrent().setSelectedMachineId('previous-paid'));
         await hook.rerender({ ...initial, requestedManagedMachineSelection: draft, executionTargetRequestKey: 'managed-picker-use', persistedExecutionTarget: null });
         expect(hook.getCurrent().managedMachineSelection).toBeNull();
         await hook.unmount();
@@ -940,7 +942,8 @@ describe('useNewSessionMachinePathState', () => {
         expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
         expect(hook.getCurrent().selectedPath).toBe('/authored');
         await act(async () => hook.getCurrent().cancelManagedMachineTarget());
-        expect(hook.getCurrent().managedMachineSelection).toBeNull();
+        // Letting go of the computer keeps the chosen recipe, so the next Send brings the same folder.
+        expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
         expect(hook.getCurrent().selectedMachineId).toBeNull();
         expect(hook.getCurrent().selectedPath).toBe('/authored');
         await act(async () => hook.getCurrent().setManagedMachineTarget(draft));

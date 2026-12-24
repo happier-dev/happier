@@ -999,6 +999,42 @@ describe('managed Machine detail', () => {
             expect(screen.findByTestId('managed-machine.controller.pending')).toBeNull();
         } finally { await screen.unmount(); }
     });
+    it('cancels a request no provider got at Home while its controller is offline', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-offline-cancel.test', scope: 'tab' });
+        const homeId = 'srv_managed_offline_cancel';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, {
+            token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        let machine: ManagedMachineFullV1 = { id: 'offline-unsubmitted', homeId, custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            controller: { machineId: 'offline-controller', installationId: 'installation' },
+            allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const cancels: unknown[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (path === '/v1/machines/managed/actions/cancel') {
+                cancels.push(JSON.parse(String(init?.body)));
+                machine = { ...machine, creationState: 'canceled', allocation: 'confirmed-absent', desired: 'delete', intentRevision: 1 };
+                return Response.json({ machine });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        storage.setState({ machineListByServerId: { [resolveServerProfileScopeIdForIdentifier(target.id) || target.id]:
+            [createMachineFixture({ id: 'offline-controller', installationId: 'installation', active: false, activeAt: 1, updatedAt: Date.now() })] } });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            const cancel = () => screen.tree.findAllByType(RoundButton).find(button => button.props.title === t('managedMachines.actions.cancelCreation'));
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(cancel()).toBeDefined(); });
+            expect(cancel()!.props.disabled).not.toBe(true);
+            await act(async () => { cancel()!.props.onPress(); });
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(cancels).toEqual([{ homeId, managedId: machine.id, expectedIntentRevision: 0 }]); });
+        } finally { await screen.unmount(); }
+    });
     it('holds the managing computer as a pending value, never "Loading…" in its sentences, until its name is read', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-controller-pending.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_controller_pending');

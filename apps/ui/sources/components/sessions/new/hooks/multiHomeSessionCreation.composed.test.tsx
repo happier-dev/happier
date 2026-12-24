@@ -1143,7 +1143,7 @@ describe('multi-Home Session creation composition', () => {
                 expect(acquisitions).toEqual([]);
                 expect(spawned).toEqual([]);
                 expect(model.simpleProps.promptStore.getPrompt()).toBe('FIX30 drafted work');
-                expect(hook.getCurrent().managedMachineDraft?.selection ?? null).toEqual(intent === 'use' ? selection : null);
+                expect(hook.getCurrent().managedMachineDraft?.selection).toEqual(selection);
                 const selectedComposer = hook.getCurrent();
                 if (selectedComposer.variant !== 'simple') throw new Error('Expected the real simple composer');
                 if (intent === 'use') expect(selectedComposer.simpleProps.machineName).toBe('FIX30 guest');

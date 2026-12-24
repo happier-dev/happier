@@ -431,7 +431,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateTitle: "Die Session war schon gestartet",
             startedTooLateBody: "Sie ließ sich nicht mehr abbrechen und ist jetzt geöffnet. Du kannst sie dort stoppen. Ihr Computer bleibt.",
             unreadTitle: ({ name }: { name: string }) => `${name} lässt sich gerade nicht prüfen`,
-            unreadCause: "Der Zustand ist gerade nicht lesbar. Der Computer existiert vielleicht noch und kann Kosten verursachen, solange er läuft.",
+            unreadCause: "Der Zustand ist gerade nicht lesbar. Der Computer existiert vielleicht noch und kann Kosten verursachen, solange er läuft. Wenn das so bleibt, öffne seine Seite unter Rechner, um ihn abzubrechen oder von einem anderen Computer aus zu verwalten.",
             homePreparesFiles: "Home bereitet die Installationsdateien noch vor. Versuch es in ein paar Minuten erneut.",
             absentUnderCurrentKey: "Der Anbieter findet diesen Rechner nicht, aber der Schlüssel kann sich geändert haben, seit der Rechner erstellt wurde. Setze den früheren Schlüssel wieder ein oder lösche den Rechner.",
             earlierNotEnded: "Der vorige Versuch ließ sich nicht beenden, deshalb wurde nichts Neues gesendet. Versuch es erneut.",

@@ -2101,7 +2101,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { t } = await import('@/text');
             const billed = { ...selection, receipt: { ...selection.receipt, billing: { location: 'cloud' as const, stoppedBilling: 'unknown' as const } } };
             expect(presentNewSessionManagedRun({ selection: billed, acquisition, select: () => {}, progress: hook.getCurrent().managedMachineCreationProgress,
-                retainedMachine: hook.getCurrent().retainedManagedMachine })).toMatchObject({
+                retainedMachine: hook.getCurrent().retainedManagedMachine ?? undefined })).toMatchObject({
                 failure: { cause: expect.stringContaining(t('managedMachines.creation.interruptedMayBill')) } });
             hook.params.promptStore.setPrompt('Edited after the failure');
             await act(async () => { started = startCreation(hook, {}); });
@@ -2443,6 +2443,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         await act(async () => { await Promise.resolve(hook.getCurrent().handleCreateSession()); });
         expect(spawnRequests).toEqual([]);
         expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'native_intent_unsupported' });
+        // Cancel keeps the chosen Preset, so the card of a start that made nothing goes by itself.
+        await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
+        expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
         await hook.unmount();
     });
     it('uses a fresh request after explicit replacement, including archive Stop on a suspend-only provider', async () => {

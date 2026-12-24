@@ -654,7 +654,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const cancelManagedMachineTarget = React.useCallback(() => {
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = true;
-        setManagedMachineSelection(null);
+        // Only the computer goes: the chosen Preset stays with its folder for the next Send.
         setExecutionTarget(null);
     }, []);
     React.useEffect(() => {

@@ -1056,7 +1056,6 @@ export function useCreateNewSession(params: Readonly<{
             cancellation.signal.addEventListener('abort', releaseAccount, { once: true });
             const cancelled = new AbortController();
             if (deletesManagedMachine) cancelled.abort();
-            managedCancelRef.current = cancelled;
             releaseManagedAccountOnRejection = releaseAccount;
             const isCurrent = () => mountedRef.current && !cancellation.signal.aborted
                 // What is left belongs to the computer, so unrelated Session authoring may continue.
@@ -1082,6 +1081,7 @@ export function useCreateNewSession(params: Readonly<{
             opts = { ...opts, inputTextOverride: opts?.inputTextOverride ?? current.promptStore.getPrompt() };
             lastCreateOptionsRef.current = opts;
             createInFlightRef.current = true;
+            managedCancelRef.current = cancelled;
             current.setIsCreating(true);
             // A new try takes the last one's failure off the card before it prepares anything.
             const askedAgain = sentAgentStartRef.current;
@@ -3521,6 +3521,7 @@ export function useCreateNewSession(params: Readonly<{
         const prewarm = prewarmRef.current;
         prewarmRef.current = null;
         void prewarm?.abandon();
+        setManagedProgress({ signature: '', value: { kind: 'idle' } });
         latestParamsRef.current.setIsCreating(false);
         latestParamsRef.current.onManagedMachineDeleteRequested?.();
     }, [handleCreateSession]);

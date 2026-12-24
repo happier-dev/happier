@@ -431,7 +431,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             startedTooLateTitle: "La session avait déjà démarré",
             startedTooLateBody: "Elle ne pouvait plus être annulée, elle est donc ouverte. Tu peux l’arrêter ici. Son ordinateur reste.",
             unreadTitle: ({ name }: { name: string }) => `Impossible de vérifier ${name} pour l’instant`,
-            unreadCause: "Son état est illisible pour l’instant. L’ordinateur existe peut-être encore et peut être facturé tant qu’il tourne.",
+            unreadCause: "Son état est illisible pour l’instant. L’ordinateur existe peut-être encore et peut être facturé tant qu’il tourne. Si cela dure, ouvrez sa page dans Machines pour l’annuler ou le gérer depuis un autre ordinateur.",
             homePreparesFiles: "Home prépare encore ses fichiers d’installation. Réessaie dans quelques minutes.",
             absentUnderCurrentKey: "Le fournisseur ne trouve pas cette machine, mais la clé a peut-être changé depuis sa création. Remets l’ancienne clé ou supprime la machine.",
             earlierNotEnded: "L’essai précédent n’a pas pu être arrêté, donc rien de nouveau n’a été envoyé. Réessaie.",
