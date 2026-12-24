@@ -595,8 +595,11 @@ it.each(['mouse', 'touch', 'keyboard', 'background'] as const)('uses the opening
         const frames: Keyframe[] = animate.mock.results.find(({ value }) => value.element === door)?.value.frames ?? [];
         const reveal = frames.findIndex(frame => Number(frame.opacity) > 0);
         expect(reveal).toBeGreaterThan(0);
+        // An unbuilt control takes no pointer, but the keyboard and a screen reader reach it from the first frame.
+        expect(frames.slice(0, reveal).every(frame => frame.clipPath === 'inset(50%)')).toBe(true);
+        expect(frames[reveal].clipPath).not.toBe('inset(50%)');
+        expect(frames.some(frame => 'visibility' in frame)).toBe(false);
         if (input === 'background') {
-            expect(frames.slice(0, reveal).every(frame => frame.visibility === 'hidden')).toBe(true);
             const background = container.querySelector<HTMLElement>('[data-testid="opening-background"]')!;
             await act(async () => {
                 pointerDown(background, 1);
@@ -606,8 +609,6 @@ it.each(['mouse', 'touch', 'keyboard', 'background'] as const)('uses the opening
             expect(startSignup).not.toHaveBeenCalled();
             expect(settled).toHaveBeenCalledExactlyOnceWith('skipped');
         } else if (input === 'keyboard') {
-            expect(frames[reveal - 1].visibility).toBe('hidden');
-            expect(frames[reveal].visibility).toBe('visible');
             await act(async () => {
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
                 door.focus();
@@ -630,7 +631,6 @@ it.each(['mouse', 'touch', 'keyboard', 'background'] as const)('uses the opening
             });
             expect(startSignup).toHaveBeenCalledOnce();
             expect(settled).not.toHaveBeenCalled();
-            expect(frames[reveal].visibility).toBe('visible');
         }
     } finally {
         await act(async () => root.unmount());

@@ -293,14 +293,13 @@ function createStepMotionStage(
                 : undefined;
             const radius = origin ? revealRadius(region, origin) : region.height;
             const painted = new Set<Element>();
-            const interactive = live && input.interactiveOpening;
             const paintFocal = (node: HTMLElement | undefined) => {
                 if (building || !node || !element.contains(node) || painted.has(node)) return;
                 painted.add(node);
                 animate(node, frames.map(frame => ({ opacity: frame.focal })));
             };
             const paintLeaves = (leaves: readonly StepWebLeaf[]) => {
-                const homeClips = live && animation.grammar === 'home'
+                const builtClips = live && (animation.grammar === 'home' || input.interactiveOpening)
                     ? leaves.map(({ element: leaf }) => getComputedStyle(leaf).clipPath) : [];
                 for (const [index, { element: leaf, rect }] of leaves.entries()) {
                     painted.add(leaf);
@@ -308,12 +307,11 @@ function createStepMotionStage(
                     const midpoint = rect.y + rect.height / 2;
                     const distance = origin ? radialDistance(rect.x + rect.width / 2, midpoint, origin) : region.y + region.height - midpoint;
                     const at = Math.min(1, Math.max(0, distance / radius));
-                    const homeClip = homeClips[index];
+                    const builtClip = builtClips[index];
                     animate(leaf, frames.map(frame => {
                         const opacity = frame.arriveFront === 1 ? 1 : Math.max(0, Math.min(1, (frame.arriveFront - at) * 8));
-                        if (interactive) return { opacity, visibility: opacity === 0 ? 'hidden' : 'visible' };
-                        // Clip covered Home content out of hit testing while retaining the composer's keyboard focus.
-                        if (homeClip !== undefined) return { opacity, clipPath: opacity === 0 ? 'inset(50%)' : homeClip };
+                        // Clip unbuilt content out of hit testing while the keyboard and a screen reader still reach it.
+                        if (builtClip !== undefined) return { opacity, clipPath: opacity === 0 ? 'inset(50%)' : builtClip };
                         return { opacity };
                     }));
                 }
