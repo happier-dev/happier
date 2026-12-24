@@ -651,6 +651,20 @@ describe("isolated public viewer browser boundary", () => {
             nextBeforeSeq: null, messagesAccessToken: 'grant' });
         expect(elements.some(element => element.attributes['data-message-id'] === 'message')).toBe(true);
     });
+    it('shows a reader no row for an Agent event it has no words for', () => {
+        const { root, elements } = createBrowserBoundary();
+        const message = (id: string, seq: number, content: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
+            reference: null, raw: { role: 'agent', content } });
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '', encrypted: true,
+            messages: [message('switched', 1, { type: 'event', id: 'switched', data: { type: 'switch', mode: 'remote' } }),
+                message('reply', 2, { type: 'output', data: { type: 'assistant', uuid: 'reply',
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'The answer' }] } } })],
+            nextBeforeSeq: null, messagesAccessToken: null });
+        const rows = attachedElements(elements).filter(element => element.attributes['data-message-kind'] !== undefined);
+        expect(Object.fromEntries(rows.map(element => [element.attributes['data-message-kind'], element.hidden])))
+            .toEqual({ 'agent-event': true, 'agent-text': false });
+    });
+
     it('names the product, offers the app and folds thinking away from the reply of a shared Session', () => {
         const { root, elements } = createBrowserBoundary();
         const block = (id: string, seq: number, content: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,

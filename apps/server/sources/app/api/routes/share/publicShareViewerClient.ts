@@ -303,9 +303,8 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
         element.append(heading, status);
         return element;
     }
-    const event = document.createElement('p');
-    event.textContent = 'Agent event';
-    element.append(event);
+    // A lifecycle event has no words for a reader; the row only keeps its place in the transcript.
+    element.hidden = true;
     return element;
 }
 
