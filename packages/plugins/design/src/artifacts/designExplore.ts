@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema } from '@happier-dev/plugin-sdk/resources';
 
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { DesignExplorationModeSchema, DesignPanelPreviousSchema, designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { designId } from './designMarkup.js';
 
@@ -41,8 +42,13 @@ function pinnedFrameKey({ ref, revision, frameId, frameRevision }: PinnedFrame) 
     return JSON.stringify([designPanelVariantRevisionKey({ ...ref, revision }), frameId, frameRevision]);
 }
 
+/** Tells the Agent which Action the badge asks for: the message beside it often reads like a request to change files. */
+const EXPLORE_REQUEST = `The person wants new designs side by side. Start a Design panel with the Action ${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}. `
+    + 'Pass this mode, previous and, if present, keep, this sessionId, their exact message as note, and a new runId. Leave project files as they are.';
+
 export function designExploreDispatchContext(value: DesignExploreAttachmentValue) {
-    if (value.parts.length === 0) return value;
+    const context = { request: EXPLORE_REQUEST, ...value };
+    if (value.parts.length === 0) return context;
     const keepByFrame = new Map<string, z.infer<typeof DesignPanelKeepSchema>>();
     for (const part of value.parts) {
         const { ref, revision, frameId, frameRevision, nodeId } = part;
@@ -51,7 +57,7 @@ export function designExploreDispatchContext(value: DesignExploreAttachmentValue
         if (frame) frame.nodeIds.push(nodeId);
         else keepByFrame.set(key, { ref, revision, frameId, frameRevision, nodeIds: [nodeId] });
     }
-    return { ...value, keep: [...keepByFrame.values()] };
+    return { ...context, keep: [...keepByFrame.values()] };
 }
 
 export function designExplorePartKey(part: DesignExplorePart) {
