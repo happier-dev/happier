@@ -120,6 +120,12 @@ type AdmittedSessionRunOptions = Readonly<{
   resume?: boolean;
   /** The Agent takes a message into its working turn. */
   steer?: true;
+  /** The Agent receives this Session's tools over MCP. */
+  tools?: Readonly<{
+    /** An Account Action a Run's Agent hands to the daemon, after the daemon matched it to that Run. */
+    executeAccountAction(operation: Extract<import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol')
+      .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
+  }>;
   fork?: boolean;
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   profile?: boolean;
@@ -223,6 +229,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
+          ...(options?.tools ? { tools: { delivery: 'native_mcp' as const } } : {}),
           ...(options?.nativeSandboxAvailable ? { nativeSandbox: { off: true } } : {}), skills: {
             delivery: skills ? 'session_dir' : 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
           } } },
@@ -674,7 +681,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   daemon = createDaemonControlApp({
     ...(skillStore ? { skillStore } : {}),
     getChildren: () => tracked, machineId: 'admitted-machine', controlToken,
-    agentRuntimeDaemonServices: { dispatch: async (request, context) => {
+    agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
+      if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
+        requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
       if (request.operation.kind === 'session.open.attest') {
         const tracked = context.trackedSession;
         const attestation = tracked && await recordTrackedRunnerAgentSessionOpenAttestation({ tracked,

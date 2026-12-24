@@ -133,6 +133,7 @@ it.each([
   { origin: 'has a receipt without an owner', receipt: 'writer', expected: { ...filtered, agentHome: null } },
   { origin: 'has the owner receipt', receipt: 'owner', expected: inherited },
   { origin: 'has the owner receipt and Machine admission', receipt: 'admitted owner', expected: inherited },
+  { origin: 'names another person', receipt: 'admitted guest', expected: filtered },
 ] as const)('records the Account when a Session start $origin', async ({ receipt, expected }) => {
   stubEnvironment();
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
@@ -152,15 +153,18 @@ it.each([
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', defaultSessionId: sessionId, serverId,
       callerAuthority: 'present_user', runtimeAccountId: accountId,
       ...(receipt ? { rpcSessionAuthorization: { kind: 'session.write', sessionId,
-        ...(receipt === 'writer' ? {} : { authority: 'sessionOwner' as const }) } } : {}),
-      ...(receipt === 'admitted owner' ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
+        ...(receipt === 'writer' || receipt === 'admitted guest' ? {} : { authority: 'sessionOwner' as const }) } } : {}),
+      ...(receipt === 'admitted owner' || receipt === 'admitted guest' ? { machineAdmission: {
+        actorAccountId: receipt === 'admitted guest' ? 'account-b' : accountId, custodianAccountId: accountId,
         machineId, installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } : {}) }));
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
       await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
       expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
-      expect(bridge.get(runId)?.admittedAccountId).toBe(expected === inherited ? accountId : null);
+      expect(bridge.get(runId)?.admittedAccountId).toBe(receipt === 'admitted guest' ? 'account-b' : expected === inherited ? accountId : null);
+      expect(bridge.get(runId)?.launch?.actionRequestAttributionV1?.requester?.accountId)
+        .toBe(receipt === 'admitted guest' ? 'account-b' : undefined);
     } finally {
       await bridge.stop(runId);
       await bridge.waitForTerminal(runId);

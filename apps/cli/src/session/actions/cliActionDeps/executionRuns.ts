@@ -138,6 +138,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?.workDepth !== undefined || opts?.startedCrewRow !== undefined
       || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
+      || opts?.runtimeAccountContext?.actionRequestAttributionV1 !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
 
@@ -174,6 +175,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.authority ? { authority: opts.authority } : {}),
       ...(opts?.actionCaller ? { actionCaller: opts.actionCaller } : {}),
       ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
+      // The person who asked for this work: the Run and everything it starts keep them.
+      ...(opts?.runtimeAccountContext?.actionRequestAttributionV1
+        ? { actionRequestAttributionV1: opts.runtimeAccountContext.actionRequestAttributionV1 } : {}),
       ...(opts?.workDepth === undefined ? {} : {
         surface: 'agent' as const,
         authority: 'account_automation' as const,

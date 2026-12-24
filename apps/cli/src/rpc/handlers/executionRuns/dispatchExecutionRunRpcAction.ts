@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -9,7 +10,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
-import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readActionWorkflowOriginRunIdV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
@@ -300,6 +301,20 @@ function readRunAdmission(
   // A Home that names the owner never sends a start with only this receipt.
   return { admittedAccountId, admittedWithoutAccount: admittedAccountId === null && sessionReceipt && !ownsSession
     && !carriesNonLocalRequesterAuthority(withoutReceipt) ? 'session_receipt' : undefined };
+}
+
+/** Who a Session's Run works for. A person's own request, such as a start in the App, names them only through its admission. */
+function readRunRequestAttribution(
+  host: ExecutionRunRpcActionContext,
+  sessionId: string | null,
+  caller: RpcActionExecutorContext | undefined,
+  accountId: string | null | undefined,
+): ActionRequestAttributionV1 | undefined {
+  if (caller?.actionRequestAttributionV1) return caller.actionRequestAttributionV1;
+  const { serverId } = host;
+  if (!sessionId || !serverId || !accountId || accountId === host.runtimeAccountId) return undefined;
+  return { requestRef: caller?.actionRequestId ?? randomUUID(), requester: { serverId, accountId },
+    persona: { serverId, sessionId }, origin: null };
 }
 
 /** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
@@ -760,9 +775,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined);
+      const actionRequestAttributionV1 = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const started = await params.manager.start({
         ...runStartRequest,
-        ...(actionOptions?.runtimeAccountContext?.actionRequestAttributionV1 ? { actionRequestAttributionV1: actionOptions.runtimeAccountContext.actionRequestAttributionV1 } : {}),
+        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
@@ -1031,12 +1047,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Workflow observation requires an exact local input id' };
       }
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
+      const actionRequestAttributionV1 = readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
+        readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId);
       const sent = await params.manager.send(parsed.runId, {
         admittedRun: run,
         message: parsed.message,
         resume: parsed.resume,
         delivery: parsed.delivery,
-        ...(actionOptions?.runtimeAccountContext?.actionRequestAttributionV1 ? { actionRequestAttributionV1: actionOptions.runtimeAccountContext.actionRequestAttributionV1 } : {}),
+        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(parsed.localInputId ? { localInputId: parsed.localInputId } : {}),
         ...(actionOptions?.actionRequestId ? { actionRequestId: actionOptions.actionRequestId } : {}),

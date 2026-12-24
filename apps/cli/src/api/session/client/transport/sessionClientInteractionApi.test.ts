@@ -424,14 +424,18 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     }
   });
 
-  it('retains Pending custody before claim until the authenticated Home is available, then derives portable requester attribution', async () => {
+  it.each([
+    { sender: 'the owner', accountId: 'person', sessionRelationship: 'owner' },
+    // Their message woke a closed Session: its first turn is still theirs.
+    { sender: 'a guest', accountId: 'guest', sessionRelationship: 'sharedEditor' },
+  ])('retains Pending custody before claim until the authenticated Home is available, then derives portable requester attribution ($sender)', async ({ accountId, sessionRelationship }) => {
     let serverIdentityId: string | null | undefined;
     const deliver = vi.fn<(message: UserMessage) => boolean>(() => true);
     const markCustody = vi.fn();
     socketAckMock.mockResolvedValue({ ok: true, didMaterialize: true, didWrite: true, localId: 'home-original',
       pendingCount: 0, pendingVersion: 2, message: {
         id: 'home-message', seq: 7, localId: 'home-original', messageRole: 'user',
-        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'owner' },
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship },
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Preserve this original' } } },
         createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true },
       } });
@@ -449,7 +453,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId: 'home-original' });
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(deliver.mock.calls[0]?.[0]).toMatchObject({ actionRequestAttributionV1: {
-      requestRef: 'home-original', requester: { serverId: serverIdentityId, accountId: 'person' },
+      requestRef: 'home-original', requester: { serverId: serverIdentityId, accountId },
       persona: { serverId: serverIdentityId, sessionId: 's1' },
       origin: { kind: 'session', session: { serverId: serverIdentityId, sessionId: 's1' }, messageId: 'home-message' },
     } });

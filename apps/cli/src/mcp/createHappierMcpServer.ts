@@ -503,16 +503,19 @@ function createHappierMcpToolRuntime(
       actionOptions
       && Object.prototype.hasOwnProperty.call(actionOptions, 'causalPermissionAuthority'),
     );
+    const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
     return await runForBoundSession(
       sessionId,
       async () => await executionRuns.start(
         request,
         hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
           || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
+          || actionRequestAttributionV1 !== undefined
           ? {
               surface: toolSurface,
               callerPermissionMode: resolveAgentCallerPermissionMode(),
               causalPermissionAuthority: actionOptions?.causalPermissionAuthority ?? null,
+              ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
               ...(actionOptions?.workDepth !== undefined ? { agentStartWorkDepth: actionOptions.workDepth } : {}),
               ...(actionOptions?.workspaceWrites !== undefined ? { agentStartWorkspaceWrites: actionOptions.workspaceWrites } : {}),

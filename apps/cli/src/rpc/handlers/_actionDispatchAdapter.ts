@@ -252,6 +252,9 @@ export function buildActionExecutorContextForRpc(
         ...(params.settleHandoffWorkspaceEndpoints
             ? { settleHandoffWorkspaceEndpoints: params.settleHandoffWorkspaceEndpoints }
             : {}),
+        ...(localActionContext?.actionRequestAttributionV1
+            ? { actionRequestAttributionV1: localActionContext.actionRequestAttributionV1 }
+            : {}),
         ...(localActionContext?.requesterWorkAttributionV1
             ? { requesterWorkAttributionV1: localActionContext.requesterWorkAttributionV1 }
             : {}),
