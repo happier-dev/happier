@@ -707,10 +707,14 @@ export async function executeContributedAction(params: Readonly<{
     ? isHostAdmittedReviewedChildPolicyV1(admittedReviewOperation, contributedActionSettingsId, reviewedInput)
     : hasAdmittedReview;
   const declarationCaller = params.approvalContext?.actionCaller;
-  const mountedOwnUiAction = invocationSurface === 'ui'
-    && params.approvalContext?.mountedHostedUiAction
-    && declarationCaller?.kind === 'plugin' && declarationCaller.pluginId === pluginId;
-  const declarationAuthority = accountTarget && mountedOwnUiAction
+  const mountedPluginUiAction = invocationSurface === 'ui'
+    && params.approvalContext?.mountedHostedUiAction && declarationCaller?.kind === 'plugin';
+  const mountedOwnUiAction = mountedPluginUiAction && declarationCaller.pluginId === pluginId;
+  // As in the App, an Action that takes the present person's press takes it from any plugin's page. The press
+  // answers for this Action alone: its nested effects follow the plugin whose page it is.
+  const pressedOnPluginPage = mountedOwnUiAction || mountedPluginUiAction && action.definition.dangerLevel !== 'destructive'
+    && action.definition.confirmationWhen !== undefined && 'presentUserUi' in action.definition.confirmationWhen;
+  const declarationAuthority = accountTarget && pressedOnPluginPage
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
   const guestAgentChild = isGuestAgentPluginChild(actionSurface, params.approvalContext);

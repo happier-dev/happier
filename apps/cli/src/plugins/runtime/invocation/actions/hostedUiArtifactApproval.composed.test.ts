@@ -30,6 +30,10 @@ describe('hosted own-Account UI Artifact effects', () => {
         { caller: 'Machine-placed mounted UI on a shared Machine', writes: false, machine: true, shared: true },
         { caller: 'mounted UI with explicit Ask', writes: false, ask: true },
         { caller: 'mounted UI on a shared Machine', writes: false, shared: true },
+        // The press answers for the Action it names. What that Action changes in the other plugin's name is asked for.
+        { caller: 'mounted UI from another plugin', writes: false, foreign: true },
+        { caller: 'mounted UI from another plugin with a declared root Ask', writes: false, foreign: true, declaredAsk: true, rejectRoot: true },
+        { caller: 'mounted UI from another plugin with a saved root Ask', writes: false, foreign: true, savedAsk: true, rejectRoot: true },
         { caller: 'unattended agent', writes: false, unattended: true },
     ])('preserves the approval policy for $caller', async ({
         writes, ask, shared, unattended, machine, foreign, declaredAsk, savedAsk, rejectRoot, personOnly, foreignPerson,
@@ -166,7 +170,7 @@ describe('hosted own-Account UI Artifact effects', () => {
         }
         expect(result, JSON.stringify({ result, approvals, effects })).toMatchObject({ matched: true, result: { ok: true } });
         const reviewedRoot = machine && (shared || foreign);
-        if (machine) expect(requestCurrentIntent).toHaveBeenCalledTimes(reviewedRoot ? 1 : 0);
+        if (machine || foreign) expect(requestCurrentIntent).toHaveBeenCalledTimes(reviewedRoot ? 1 : 0);
         if (reviewedRoot) {
             // A person who approves the root has admitted its own host effects.
             expect(effects).toEqual(['artifact.create', 'artifact.update', 'artifact.delete']);
