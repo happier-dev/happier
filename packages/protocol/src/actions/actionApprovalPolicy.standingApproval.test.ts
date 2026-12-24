@@ -71,7 +71,7 @@ describe('Workflow steps under the default question', () => {
   const triggered = { ...run, automation: { automationId: 'automation', cause } };
   const started = { ...run, authenticatedStarterPolicySurface: 'ui' } as const;
   const none = { v: 1, actions: {} } as const;
-  const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'deployments.deploy',
+  const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'deployments.deploy' | 'billing.plan.change' | 'billing.plan.cancel' | 'billing.restore',
     actionCaller: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>['actionCaller'],
     settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none, extra: object = {}) =>
     resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: {}, settings: normalizeActionsSettingsV1(settings),
@@ -92,6 +92,13 @@ describe('Workflow steps under the default question', () => {
     expect(asks('webhooks.call', inside({ ...triggered, stepSavedByOwner: undefined }))).toBe(true);
     expect(asks('webhooks.call', inside({ kind: 'host' }))).toBe(true);
     expect(asks('deployments.deploy', inside(triggered))).toBe(true);
+  });
+
+  it.each(['billing.plan.change', 'billing.plan.cancel', 'billing.restore'] as const)('asks before %s, in the step itself and in what a plugin does inside it', actionId => {
+    for (const caller of [started, triggered]) {
+      expect(asks(actionId, caller)).toBe(true);
+      expect(asks(actionId, { kind: 'plugin', pluginId: 'acme.posts', initiatingCaller: caller }, none, { surface: 'plugin' })).toBe(true);
+    }
   });
 
   it('asks for a step in a version another person saved', () => {
