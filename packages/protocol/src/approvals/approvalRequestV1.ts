@@ -441,6 +441,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
     && value.sessionListAccess !== 'current_session'
     && value.sessionListAccess !== 'led_subtree'
     && value.sessionListAccess !== 'mounted_ui'
+    // Without a narrower host scope, an Agent's own Session lists what its requester may see, as an unasked call does.
+    && !(value.surface === 'agent' && value.caller.kind === 'session' && value.sessionListAccess === undefined)
   ) {
     ctx.addIssue({
       code: "custom",

@@ -287,17 +287,18 @@ it.each(['default', 'read-only'] as const)(
       },
     });
     expect(run.effects).toHaveLength(0);
-    // The signed origin records the Agent's admitted corpus, so replay lists the same Sessions.
-    expect(await run.readRequest()).toMatchObject({
+    // The Agent lists what its requester may see, and replay starts from the same Session.
+    const request = await run.readRequest();
+    expect(request).toMatchObject({
       status: 'open',
       actionId: 'session.list',
       executionOriginV1: {
         surface: 'agent',
-        sessionListAccess: 'led_subtree',
-        caller: { kind: 'session' },
+        caller: { kind: 'session', sessionId: run.sessionId },
         externalActionInputSignature: expect.any(String),
       },
     });
+    expect(request?.executionOriginV1).not.toHaveProperty('sessionListAccess');
   },
 );
 

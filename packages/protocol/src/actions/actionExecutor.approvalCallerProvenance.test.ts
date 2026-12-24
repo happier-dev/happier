@@ -677,6 +677,12 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, sessionListAccess: 'account' }).success).toBe(false);
     expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, sessionId: undefined, sessionListAccess: 'current_session' }).success).toBe(false);
     expect(ApprovalExecutionOriginV1Schema.safeParse(origin).success).toBe(false);
+    // An Agent's own Session lists what its requester may see, so only that caller may leave the scope out.
+    expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, surface: 'agent' }).success).toBe(false);
+    expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, surface: 'agent', sessionId: undefined,
+      caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 } }).success).toBe(true);
+    expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, surface: 'agent', sessionListAccess: 'unavailable',
+      caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 } }).success).toBe(false);
     expect(ApprovalExecutionOriginV1Schema.safeParse({
       ...origin,
       surface: 'ui',
@@ -731,7 +737,8 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     }).success).toBe(true);
   });
 
-  it.each(['mcp', 'agent'] as const)('retains the admitted Session list scope through %s approval replay', async (surface) => {
+  it.each([['mcp', 'current_session'], ['agent', 'current_session'], ['agent', undefined]] as const)(
+    'retains the admitted Session list scope through %s approval replay (%s)', async (surface, sessionListAccess) => {
     let storedRequest: ApprovalRequest | null = null;
     const sessionList = vi.fn(async () => ({ sessions: [], nextCursor: null, hasNext: false }));
     const executor = createActionExecutor({
@@ -751,7 +758,8 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     const admitted = await executor.execute('session.list', {}, {
       surface, authority: 'account_automation', serverId: 'home-original',
       serverIdentityId: 'stable-home-identity',
-      defaultSessionId: 'session-original', sessionListAccess: 'current_session',
+      defaultSessionId: 'session-original', sessionListAccess,
+      ...(sessionListAccess ? {} : { actionCaller: { kind: 'session' as const, sessionId: 'session-original', starterDepth: 0, turnDepth: 0 } }),
       defaultSessionMachineId: 'machine-1',
       actionRequestId: 'list-request',
     });
@@ -763,16 +771,20 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     expect(sessionList).not.toHaveBeenCalled();
     expect(storedRequest).toMatchObject({ executionOriginV1: {
       serverId: 'home-original', serverIdentityId: 'stable-home-identity',
-      sessionId: 'session-original', sessionListAccess: 'current_session',
+      ...(sessionListAccess ? { sessionId: 'session-original', sessionListAccess } : { caller: { kind: 'session', sessionId: 'session-original' } }),
     } });
     const result = await executor.execute('approval.request.decide', {
       artifactId: 'list-approval', decision: 'approve',
     }, { surface: 'ui', authority: 'present_user', serverId: 'home-original',
       serverIdentityId: 'stable-home-identity', defaultSessionId: 'different-session' });
-    expect(result).toMatchObject({ ok: true, result: { status: 'executed' } });
+    // Returning the result to the asking Session is another owner; this host has none.
+    if (sessionListAccess) expect(result).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(storedRequest).toMatchObject({ status: 'executed', execution: { ok: true } });
     expect(sessionList).toHaveBeenCalledWith(expect.objectContaining({ context: expect.objectContaining({
-      defaultSessionId: 'session-original', sessionListAccess: 'current_session',
-      serverIdentityId: 'stable-home-identity', surface,
+      defaultSessionId: 'session-original', ...(sessionListAccess ? { sessionListAccess } : {}),
+      serverIdentityId: 'stable-home-identity',
+      // A list without a narrower scope is the deciding person's own read in their app.
+      surface: sessionListAccess ? surface : 'ui',
     }) }));
   });
 
