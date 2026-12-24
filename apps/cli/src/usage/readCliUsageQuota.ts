@@ -7,6 +7,9 @@ import { projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, projectUsag
 import type { readQualifiedProviderAccountUsageHeadsV4, QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import type { createPendingResetStartsBatchReader } from '@/api/session/pendingQueueV2Transport';
 
+/** `false` when no query in the read wants the work waiting on a reset. */
+export type CliUsagePendingResetStartsReader = ReturnType<typeof createPendingResetStartsBatchReader> | false;
+
 type ReadQuota = NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>;
 
 /** Use the request's admitted registry; standalone Actions may serve a different Account than local login. */
@@ -35,7 +38,7 @@ export async function readCliUsageQuota(input: Readonly<{
   context: ActionExecutorContext;
   readQuota: (request: Parameters<ReadQuota>[0], context: ActionExecutorContext,
     head?: PromiseSettledResult<QualifiedProviderAccountUsageHeadV4>,
-    readPendingResetStarts?: ReturnType<typeof createPendingResetStartsBatchReader>) => ReturnType<ReadQuota>;
+    readPendingResetStarts?: CliUsagePendingResetStartsReader) => ReturnType<ReadQuota>;
   createPendingResetStartsBatchReader?: (sources: Parameters<typeof createPendingResetStartsBatchReader>[0]) =>
     ReturnType<typeof createPendingResetStartsBatchReader>;
   readQuotaHeads?: (refs: Parameters<typeof readQualifiedProviderAccountUsageHeadsV4>[0]['refs'],
@@ -56,7 +59,8 @@ export async function readCliUsageQuota(input: Readonly<{
   }
   if (groups.size === 0) return new Map();
   const { accounts, unavailable } = projectUsageQuotaAccountSources(input.accounts, await readCliUsageServiceCapabilities(input.accounts));
-  const readPendingResetStarts = input.createPendingResetStartsBatchReader?.(accounts.map(({ ref }) => ({ bindingKind: 'account', ref })));
+  const wantsPendingWork = (group: Readonly<{ queries: readonly UsageQuery[] }>) => group.queries.some(query => query.includeQuotaPendingWork !== false);
+  const readPendingResetStarts = [...groups.values()].some(wantsPendingWork) && input.createPendingResetStartsBatchReader?.(accounts.map(({ ref }) => ({ bindingKind: 'account', ref })));
   const refs = accounts.map(({ ref }) => ref);
   const historyGroup = [...groups.values()].find(group => group.history);
   const headReads = new Map<string, ReturnType<typeof readQualifiedProviderAccountUsageHeadsV4>>();
@@ -81,7 +85,8 @@ export async function readCliUsageQuota(input: Readonly<{
       : rangedHeads;
     const rows = await Promise.all(accounts.map(async ({ ref }, index): Promise<UsageQuotaCoverageRead> => {
       const source = { bindingKind: 'account' as const, ref };
-      const result = await input.readQuota({ source, ...(group.history ? { history: group.history } : {}) }, input.context, heads?.[index], readPendingResetStarts);
+      const result = await input.readQuota({ source, ...(group.history ? { history: group.history } : {}) }, input.context, heads?.[index],
+        wantsPendingWork(group) ? readPendingResetStarts : false);
       const settledAtMs = Date.now();
       const sourceKey = `quota:${createCanonicalJsonSigningInput(source)}`;
       if ('ok' in result) return { value: null, state: { source: sourceKey,

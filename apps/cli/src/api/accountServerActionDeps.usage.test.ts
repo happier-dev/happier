@@ -215,6 +215,40 @@ describe('CLI and MCP personal usage Account transport', () => {
     } finally { release(); held.dispose(); cleanup?.(); cleanup = undefined; await app.close(); }
   });
 
+  it('does not read private Account settings for public personal accounting', async () => {
+    const app = fastify();
+    const counts = { currentness: 0, settings: 0, accounting: 0 };
+    app.get('/v1/account/encryption/currentness', async () => {
+      counts.currentness++;
+      return createAccountEncryptionCurrentnessFixture();
+    });
+    app.get('/v2/account/settings', async () => {
+      counts.settings++;
+      return { version: 1, content: { t: 'plain', v: {} } };
+    });
+    registerAccountingRoutes(app, async () => {
+      counts.accounting++;
+      return response;
+    });
+    const origin = 'http://usage-public-accounting.test';
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: 'fixture', serverId: 'home', serverHttpBaseUrl: origin,
+        resolveServerFeaturesSnapshot: () => undefined }),
+    });
+    try {
+      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+        population: 'public_eligible_personal', includeAccounting: true,
+        includeComparison: false, includeQuota: false, includeWorkEvidence: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeCoach: false,
+      }] }, { surface: 'cli', serverId: 'home' });
+      expect(result).toMatchObject({ ok: true, result: { results: [{ accounting: { totals: response.totals } }] } });
+      expect(counts).toEqual({ currentness: 0, settings: 0, accounting: 1 });
+    } finally { cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
+
   it('does not acquire Account storage or Settings for a query with all sources disabled', async () => {
     const app = fastify();
     const requests: string[] = [];
@@ -2313,6 +2347,9 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect.soft(quotaAccountReads.acknowledgements - beforeMixed.acknowledgements).toBe(1);
     expect((await read(normalizeUsageQuery({ ...query, includeQuotaHistory: false }))).quota?.[0]?.waitingWork?.status).toBe('available');
     expect.soft(pendingWitnessReads - beforeMixedWitness).toBe(2);
+    const beforeWithoutWaiting = { witness: pendingWitnessReads, scalar: pendingScalarReads, batch: pendingBatchReads };
+    expect((await read(normalizeUsageQuery({ ...query, includeQuotaPendingWork: false }))).quota?.[0]?.current).toBeDefined();
+    expect.soft({ witness: pendingWitnessReads, scalar: pendingScalarReads, batch: pendingBatchReads }).toEqual(beforeWithoutWaiting);
     includePendingWitness = false;
     // Named All has an open accounting start; quota history still spans all
     // retained observations through its existing numeric range contract.
@@ -2478,6 +2515,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(text).toContain('DTSTART:20261010T043000Z\r\n');
     expect(text).toContain('DTSTART:20261011T043000Z\r\n');
     expect(paths.filter(path => path.endsWith('/sources/resolve'))).toHaveLength(1);
+    expect(paths).not.toContain('/v2/pending/reset-starts/read');
     const beforeUnadmitted = paths.length;
     expect(await executor.execute('usage.calendar.export', input, { surface: 'mcp', serverId: 'home',
       externalActionCredential: { accountId: 'account', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 } }))

@@ -88,7 +88,8 @@ export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
 type ConnectedServiceAction = NonNullable<ActionExecutorDeps['connectedServiceAction']>;
 type ConnectedServiceActionInvocation = Parameters<ConnectedServiceAction>[0] & Readonly<{
   quotaHead?: import('@/api/client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4;
-  readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'];
+  /** `false` when the caller has no use for the work waiting on a reset. */
+  readPendingResetStarts?: import('@/daemon/connectedServices/accountUsage/readQuota').ProviderAccountUsageReadOptions['readPendingResetStarts'] | false;
 }>;
 
 export type ConsumeConnectedServiceActionRecoveryCredit = (input: Readonly<{
@@ -497,7 +498,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
             readPredecessorHistory: admitted.readPredecessorHistory,
             ...(quotaHead ? { head: quotaHead } : {}),
             readHistoryWitness: admitted.readHistoryWitness,
-            ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
+            ...(readPendingResetStarts === false ? { includePendingWork: false } : readPendingResetStarts ? { readPendingResetStarts } : {}),
             ...(params.requirePublishedQuotaSource ? { requirePublishedQuotaSource: true } : {}),
             targets: admitted.targets,
             readEnteredMonthlyPrice: () => admitted.readEnteredMonthlyPrice(input.source.ref, { assertCurrent: assertReadCurrent, authorizeRequest }),

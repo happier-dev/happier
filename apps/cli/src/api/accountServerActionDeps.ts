@@ -708,7 +708,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     return async (
       request: Parameters<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>>[0], context: ActionExecutorContext,
       head?: PromiseSettledResult<import('./client/qualifiedConnectedAccountApi').QualifiedProviderAccountUsageHeadV4>,
-      readPendingResetStarts?: ReturnType<typeof import('./session/pendingQueueV2Transport').createPendingResetStartsBatchReader>,
+      readPendingResetStarts?: import('@/usage/readCliUsageQuota').CliUsagePendingResetStartsReader,
     ): ReturnType<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>> => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
         try {
@@ -727,7 +727,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             callMachineAction: async () => { throw new Error('usage_quota_read_has_no_machine_effect'); },
           })));
           const result = await runQuota({ actionId: CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1, input: request, context,
-            ...(head ? { quotaHead: head.value } : {}), ...(readPendingResetStarts ? { readPendingResetStarts } : {}),
+            ...(head ? { quotaHead: head.value } : {}), ...(readPendingResetStarts === undefined ? {} : { readPendingResetStarts }),
             ...(context.signal ? { signal: context.signal } : {}) });
           context.signal?.throwIfAborted();
           if (typeof result === 'object' && result !== null && 'ok' in result) {
@@ -903,14 +903,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           })),
         });
       },
+      // Calendar export reads recorded limits only; waiting work has no place in it.
       readQuota: async (request, context) => {
         const admissionFailure = await admitUsageAccountRead(context);
         if (admissionFailure) return admissionFailure;
         const authorization = context.externalActionExecutionAuthorization;
-        if (!authorization) return await standaloneQuotaRead(request, context);
+        if (!authorization) return await standaloneQuotaRead(request, context, undefined, false);
         const requester = requireSignedRequesterAccountContentCredentials(authorization);
         if (!requester.ok) return requester;
-        return await createQuotaReader(undefined, undefined, requester.credentials)(request, context);
+        return await createQuotaReader(undefined, undefined, requester.credentials)(request, context, undefined, false);
       },
       readPublicProfile: async (context) => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
@@ -995,7 +996,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const userQueries = request.queries.filter(query => !appEnvironments(query));
           const poolQueries = userQueries.filter(query => query.includeQuota !== false);
           const needsSettings = poolQueries.length > 0
-            || reads.some(({ query }) => query.population !== 'public_eligible_personal' || !appEnvironments(query));
+            || reads.some(({ query }) => query.population !== 'public_eligible_personal');
           const profileRead = poolQueries.length > 0
             ? settleRead(read(bindHomeDomainActionHttpRequestV1('account.profile.get', {}).path).then(AccountProfileResponseSchema.parse))
             : undefined;
