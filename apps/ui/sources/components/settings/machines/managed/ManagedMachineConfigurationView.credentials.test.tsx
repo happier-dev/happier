@@ -1086,7 +1086,7 @@ describe('managed provisioner credential purposes', () => {
         // Preset-only authoring does not request native purposes or receipt facts.
         const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
             presetId={saved.id} initialController={controller} />);
-        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt?.name === saved.name).length, screen.getTextContent()).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt?.name === saved.opened.name).length, screen.getTextContent()).toBeGreaterThan(0));
         await flushHookEffects();
         const receipt = screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt)[0]?.props.receipt;
         expect(receipt.facts.filter((fact: { id: string }) => fact.id.startsWith('credential:'))).toHaveLength(2);

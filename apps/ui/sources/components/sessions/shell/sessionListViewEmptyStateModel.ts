@@ -94,6 +94,7 @@ export type SessionListViewEmptyStateModel =
             | 'sessionsList.queryMoreAvailableDescription'
             | 'sessionsList.queryNoMatchesLoadedDescription'
             | 'sessionsList.queryNoMatchesDescription'
+            | 'sessionsList.runsQuery.startersLeftOut'
             | 'sessionsList.queryScopeEmptyDescription'
             | 'sessionsList.queryTeamEmptyDescription'
             | 'sessionsList.queryReachableEmptyDescription'

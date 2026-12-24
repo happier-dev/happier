@@ -144,7 +144,7 @@ describe('useMachineExecutionRuns', () => {
         const serverId = served.homes.main!.id;
         rpc.mockResolvedValue({ runs: [] });
         const runs = [createWorkflowRunSummaryFixture({ id: 'nightly', state: 'running', machineId: 'machine-one', ownerAccountId: 'alice' })];
-        vi.spyOn(workflowRunListActions, 'listWorkflowRuns').mockResolvedValue({ runs,
+        vi.spyOn(workflowRunListActions, 'listWorkflowRuns').mockResolvedValue({ runs, nextCursor: undefined,
             metadataByRunId: { nightly: { kind: 'available', value: { title: 'Nightly e2e' } } } });
         const screen = await renderScreen(<MachineWorkingCountsProvider>
             <MachineWorkHereSection machineId="machine-one" serverId={serverId}

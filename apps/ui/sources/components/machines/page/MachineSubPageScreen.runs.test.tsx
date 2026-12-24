@@ -85,7 +85,7 @@ beforeEach(() => {
     vi.spyOn(workflowRunListActions, 'listWorkflowRuns').mockImplementation(async (params) => {
         probe.ownReads(params?.filter);
         const runs = probe.ownRuns.map(id => createWorkflowRunSummaryFixture({ id, state: 'running', machineId: 'runs-machine' }));
-        return { runs, metadataByRunId: Object.fromEntries(runs.map(run => [run.id, { kind: 'available' as const, value: { title: `Title ${run.id}` } }])) };
+        return { runs, nextCursor: undefined, metadataByRunId: Object.fromEntries(runs.map(run => [run.id, { kind: 'available' as const, value: { title: `Title ${run.id}` } }])) };
     });
     vi.spyOn(workflowRunListActions, 'listMachineControlWorkflowRuns').mockImplementation(async (params) => {
         probe.machineControlReads(params);

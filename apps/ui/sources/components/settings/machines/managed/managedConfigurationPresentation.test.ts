@@ -8,7 +8,7 @@ import { formatPriceSource, presentManagedCost } from '@/components/ui/presentat
 import { describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { InputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { InputHintsSchema, LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { PLUGIN as E2B_PLUGIN } from '../../../../../../../packages/plugins/machine-e2b/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
 
@@ -19,7 +19,7 @@ describe('saved image roles', () => {
         const action = DEVCONTAINER_PLUGIN.manifest.contributes?.actions?.find(action => action.id === 'options');
         const provisioner = DEVCONTAINER_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'devcontainer');
         if (!action?.inputHints || !provisioner) throw new Error('Missing Devcontainer declaration');
-        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(action.inputHints, fallbackText) };
+        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(LocalizedInputHintsSchema.parse(action.inputHints), fallbackText) };
         const saved = { provider: { pluginId: DEVCONTAINER_PLUGIN.manifest.id, localId: provisioner.id }, schemaVersion: 1,
             name: 'Docker container', choices: { configuration: { kind: 'image', image: 'node:22' } } };
         expect(describeManagedPresetOffer({ launch: saved, savedLaunchPresentation })).toBe('node:22');
@@ -94,7 +94,7 @@ describe('a saved size beside the other saved choices (SWEEP-S0VD-164)', () => {
         const action = E2B_PLUGIN.manifest.contributes?.actions?.find(action => action.id === 'options');
         const provisioner = E2B_PLUGIN.manifest.contributes?.machineProvisioners?.[0];
         if (!action?.inputHints || !provisioner) throw new Error('Missing E2B declaration');
-        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(action.inputHints, fallbackText) };
+        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(LocalizedInputHintsSchema.parse(action.inputHints), fallbackText) };
         const saved = { provider: { pluginId: E2B_PLUGIN.manifest.id, localId: provisioner.id }, schemaVersion: 1, name: 'B cloud',
             choices: { templateId: 'base', size: 'small' } };
         expect(describeManagedPresetSize({ launch: saved, savedLaunchPresentation })).toEqual({ cpuCores: 2, memoryBytes: 4 * 1024 ** 3 });

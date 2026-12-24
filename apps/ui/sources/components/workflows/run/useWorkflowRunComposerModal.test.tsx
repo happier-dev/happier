@@ -105,7 +105,7 @@ describe('useWorkflowRunComposerModal', () => {
 
     it('uses one canonical phone sheet rather than a button-sized anchored popup', async () => {
         viewport.width = 390;
-        const anchorRef = React.createRef<React.ElementRef<typeof View>>();
+        const anchorRef = React.createRef<View>();
         const mounted = await present({ open: true, props: sheetProps(), anchorRef }, true);
         expect(anchorRef.current).not.toBeNull();
         expect(mounted.visible()).toHaveLength(1);
@@ -120,7 +120,7 @@ describe('useWorkflowRunComposerModal', () => {
     });
 
     it('hosts a wide anchored start in the shared returning sheet chrome', async () => {
-        const anchorRef = React.createRef<React.ElementRef<typeof View>>();
+        const anchorRef = React.createRef<View>();
         const mounted = await present({
             open: true, props: sheetProps(), anchorRef,
         }, true);
@@ -133,17 +133,17 @@ describe('useWorkflowRunComposerModal', () => {
     });
 
     it('opens at the control that was pressed, and at the save line only where that control is not drawn', async () => {
-        const anchorRef = React.createRef<React.ElementRef<typeof View>>();
-        const placementRef = { current: {} as React.ElementRef<typeof View> };
+        const anchorRef = React.createRef<View>();
+        const placementRef = { current: {} as View };
         const pressed = await present({ open: true, props: sheetProps(), anchorRef, placementRef }, true);
         expect(pressed.visible()[0]).toMatchObject({ chrome: { anchor: { kind: 'view', ref: anchorRef } } });
         await pressed.unmountPresenter();
-        const undrawn = await present({ open: true, props: sheetProps(), anchorRef: React.createRef(), placementRef });
+        const undrawn = await present({ open: true, props: sheetProps(), anchorRef: React.createRef<View>(), placementRef });
         expect(undrawn.visible()[0]).toMatchObject({ chrome: { anchor: { kind: 'view', ref: placementRef } } });
     });
 
     it('uses the canonical modal when the anchoring trigger is not on screen', async () => {
-        const anchorRef = React.createRef<React.ElementRef<typeof View>>();
+        const anchorRef = React.createRef<View>();
         const mounted = await present({
             open: true, props: sheetProps(), anchorRef,
         });

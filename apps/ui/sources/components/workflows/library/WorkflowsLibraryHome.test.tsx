@@ -735,7 +735,7 @@ describe('workflow library page anatomy', () => {
             await act(async () => {
                 storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: false, activeAt: 1,
                     managedInputRuntime: { nativeReady: false, wakeState: 'starting', state: 'starting' } })]);
-                storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'append', nextCursor: null, lastSuccessfulRefreshAt: 1,
+                storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'append', nextCursor: null, lastSuccessfulReadAt: 1,
                     runs: [createWorkflowRunSummaryFixture({ id: 'run-waiting', sourceArtifactId: waitingId, state: 'queued', machineId: 'guest' })] });
             });
             await vi.waitFor(() => expect(findAllHostTestInstances(screen.findAllByTestId(`workflows-home:row:${waitingId}:chrome`)[0]!,

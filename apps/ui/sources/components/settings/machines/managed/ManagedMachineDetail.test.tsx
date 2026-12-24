@@ -312,15 +312,14 @@ describe('managed Machine detail', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([
+    it.each<{ enrolled: boolean; availability: 'present' | 'unavailable'; checkAvailable: boolean; guestActivityRole: 'use' | 'manage'; homeMade?: boolean }>([
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'use' },
         { enrolled: false, availability: 'present', checkAvailable: true, guestActivityRole: 'use' },
         { enrolled: true, availability: 'unavailable', checkAvailable: true, guestActivityRole: 'use' },
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage' },
         // The Home made it: no computer manages it, so nothing could carry the command. Its page keeps the terminal.
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage', homeMade: true },
-    ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade }: {
-        enrolled: boolean; availability: 'present' | 'unavailable'; checkAvailable: boolean; guestActivityRole: 'use' | 'manage'; homeMade?: boolean }) => {
+    ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-shared-use.test', scope: 'tab' });
         const homeId = 'srv_managed_shared_use';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);

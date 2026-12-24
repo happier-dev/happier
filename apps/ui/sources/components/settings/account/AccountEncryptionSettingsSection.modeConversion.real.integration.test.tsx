@@ -1172,7 +1172,8 @@ it('turns encryption on when the Account keeps a Workflow occurrence that was sk
             const context = await captureLazyActionAccountContext(serverId, undefined, undefined, fixture.scope);
             try {
                 const { encryption } = await context.resolveAccountEncryption();
-                const admitted = await resolveAccountScopedStorageContext(credentials, { request: fixture.request, encryption, serverId });
+                const admitted = await resolveAccountScopedStorageContext(credentials, { request: fixture.request, encryption, serverId,
+                    usage: 'fresh-authority' });
                 if (admitted.mode !== 'e2ee') throw new Error('Expected an end-to-end encrypted Account');
                 expect(openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence', ciphertext: stored.c,
                     material: admitted.material })?.value).toEqual(evidence);
