@@ -934,7 +934,7 @@ describe('private installed Environment secret launch transport', () => {
                     results: [{ columns: [{ name: 'value' }], rows: [{ cells: [{ type: 'text', value: 'original' }] }],
                         completeness: { complete: true } }] });
                 await expect(invoke("INSERT INTO query_fixture VALUES ('changed')")).resolves.toMatchObject({
-                    ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine', code: '42501' } });
+                    ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine', code: '25006' } });
                 expect((await postgres.execute('SELECT value FROM query_fixture', 'neondb')).stdout).toMatch(/original\s+\(1 row\)/u);
                 expect(requests.length).toBeGreaterThan(0);
             } finally {
