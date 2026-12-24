@@ -1,3 +1,4 @@
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
@@ -2189,6 +2190,9 @@ export async function sendSessionMessage(
         if (cancelled) return cancelled;
         if (resume === 'pending-activation') {
           resumeThroughPendingActivation = true;
+        } else if (resume && !('deliver' in resume) && 'errorCode' in resume && isActionRefusedWithoutRequesterSignInV1(resume)) {
+          // That Machine starts their Session for the message itself, without this sign-in.
+          resumeThroughPendingActivation = true;
         } else if (resume) {
           if (!('deliver' in resume)) return { ok: false, code: 'admission_rejected',
             // Nothing was accepted: the sender hears why the Session can't start.
@@ -2210,6 +2214,7 @@ export async function sendSessionMessage(
               ...(targetMachineId ? { targetMachineId } : {}),
               messageRole: 'user',
               requestedAction,
+              ...(resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
@@ -2227,6 +2232,7 @@ export async function sendSessionMessage(
               ...(targetMachineId ? { targetMachineId } : {}),
               messageRole: 'user',
               requestedAction,
+              ...(resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,

@@ -71,7 +71,7 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
   }
 }
 
-/** With `waitingMessageId` an encrypted Session attaches only when that message opens with its key. */
+/** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
 export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string }>) {
   const opened = await openRestrictedDaemonSession(input);
   if (!opened) return null;
@@ -82,9 +82,9 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
     if (input.waitingMessageId !== undefined && crypto.mode === 'e2ee') {
       const { authority, sessionId, token, signal, waitingMessageId: localId } = input;
       const proof = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
-      const opens = proof !== null && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
+      const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
         crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) }));
-      if (!opens) return { ok: false as const, unopenedMessage: true as const };
+      if (!waiting) return { ok: false as const, unopenedMessage: true as const };
     }
     return await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });

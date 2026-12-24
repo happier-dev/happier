@@ -9,6 +9,8 @@ import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
@@ -50,6 +52,7 @@ it.each(['plain', 'e2ee'] as const)(
       const progress = () => ({ v: 1, mode: 'wait', disposition, acceptedTurnId: turnId,
         outcome: { kind: 'answer', result: { sessionId, messageId: answerId } } });
       const unexpected: string[] = [];
+      const waiting: unknown[] = [];
       const signedActions: string[] = [];
       const notFound = (message: string) => Object.assign(new AxiosError(message), { response: { status: 404, data: { error: message } } });
       vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -57,6 +60,7 @@ it.each(['plain', 'e2ee'] as const)(
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
           signingKeyFingerprint: null, contentKeyFingerprint } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
         if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
           storageMode: mode, dataEncryptionKey: machineKey?.mode === 'e2ee' ? machineKey.dataEncryptionKey : null, revokedAt: null,
@@ -90,6 +94,7 @@ it.each(['plain', 'e2ee'] as const)(
         if (pathname.endsWith('/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
         if (pathname === `/v2/sessions/${sessionId}/pending`) {
           accepted = true;
+          waiting.push(body);
           return { status: 200, data: { didWrite: true, terminal: false } };
         }
         if (pathname === `${inputPath}/reply`) {
@@ -115,6 +120,24 @@ it.each(['plain', 'e2ee'] as const)(
       expect.soft(read, seen).toMatchObject({ ok: true, result: { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'The answer' } } });
       // Work on that Machine itself stays refused.
       expect.soft(goal, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+      // The Session stopped. A message starts it again, and so does Resume, which waits at the Home without one.
+      session.active = false;
+      waiting.length = 0;
+      const next = await executor.execute('session.message.send', { sessionId, message: 'Go on', reply: 'none', localId: 'next-input' }, { surface: 'cli', authority: 'present_user' });
+      const resumed = await executor.execute('session.open', { sessionId, serverId: configuration.activeServerId, intent: 'resume' },
+        { surface: 'cli', authority: 'present_user', actionRequestId: 'resume-request' });
+      const restarted = JSON.stringify({ next, resumed, signedActions, unexpected, waiting });
+      expect.soft(next, restarted).toMatchObject({ ok: true });
+      expect.soft(resumed, restarted).toMatchObject({ ok: true, result: { status: 'opened', sessionId } });
+      const readEntry = (entry: unknown) => {
+        const { content, ciphertext, ...rest } = Object(entry);
+        return { ...rest, opened: openSessionStoredContent({ ...(mode === 'plain' ? { mode, ctx: null }
+          : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }), content: content ?? { t: 'encrypted', c: ciphertext } }) };
+      };
+      expect.soft(waiting.map(readEntry), restarted).toEqual([
+        expect.objectContaining({ localId: 'next-input', opened: expect.objectContaining({ role: 'user' }) }),
+        expect.objectContaining({ localId: 'resume-request', resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 }),
+      ]);
       expect.soft(signedActions, seen).toEqual([]);
     });
   }, 30_000);

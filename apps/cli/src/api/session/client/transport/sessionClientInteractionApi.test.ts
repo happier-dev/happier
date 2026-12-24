@@ -19,7 +19,8 @@ import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permi
 import type { UserMessage } from '@/api/types';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionEncryption from '@/session/transport/encryption/sessionEncryptionContext';
-import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { encryptSessionPayload, encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { resolveAutonomousExchangeAfterTurnsV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import type { SessionMessageContent } from '@/api/types';
@@ -681,6 +682,34 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: new Uint8Array(32).fill(1), encryptionVariant: 'legacy' as const } };
     await api.materializeNextPendingMessageSafely();
     expect(undecryptableWarnings()).toHaveLength(2);
+  });
+
+  it.each(['e2ee', 'plain'] as const)('ends a Resume without a message where it started: nothing reaches the transcript or the Agent (%s)', async mode => {
+    const crypto = mode === 'plain' ? { mode, ctx: null }
+      : { mode, ctx: { encryptionKey: new Uint8Array(32).fill(3), encryptionVariant: 'dataKey' as const } };
+    const content = crypto.mode === 'plain' ? { t: 'plain', v: SESSION_OPEN_REQUEST_V1 }
+      : { t: 'encrypted', c: encryptStoredSessionPayload({ mode: 'e2ee', ctx: crypto.ctx, payload: SESSION_OPEN_REQUEST_V1 }) };
+    socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, didWrite: false, localId: 'resume', pendingCount: 1, pendingVersion: 2,
+      message: { id: null, seq: null, localId: 'resume', messageRole: 'user', content,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'person', sessionRelationship: 'owner' },
+        createdAt: 1_000, updatedAt: 1_000, providerAction: 'send', deliveryState: { mode: 'provider', unresolved: true } } });
+    socketAckMock.mockResolvedValueOnce({ v: 1, result: { status: 'rejected', code: 'session_input_cancelled' } });
+    const deliver = vi.fn(() => true);
+    const handleUpdate = vi.fn();
+    const api = createApi({
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getStoredContentCryptoContext: () => crypto,
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+      handleSessionScopedUpdate: handleUpdate,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'no_pending' });
+    expect(socketAckMock.mock.calls.slice(1).map(([, request]) => request)).toEqual([expect.objectContaining({ localId: 'resume',
+      decision: { kind: 'reject', code: 'session_input_cancelled' } })]);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(handleUpdate).not.toHaveBeenCalled();
+    expect(axiosPostMock).not.toHaveBeenCalled();
   });
 
   it('identifies the server-claim subphase before awaiting an unsettled materialization transport', async () => {

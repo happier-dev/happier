@@ -7,6 +7,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createUiClientActionReverseHandler } from './clientActionReverseDispatch';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -171,6 +173,45 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
         expect(homes.requestsFor('/v1/actions/session.open')).toEqual([]);
         expect(homes.requests.filter(request => request.method === 'DELETE')).toEqual([]);
+    });
+    it.each(['starts the Session', 'only waits'] as const)('lets the Home release a held message to a Machine that runs the Session without the person\'s sign-in (%s)', async release => {
+        const { serverId, context } = await targetFixture('session.pending.action.set');
+        const session = createSessionFixture({ id: 'session', serverId, encryptionMode: 'plain', active: false,
+            metadata: { path: '/repo', host: 'machine', machineId: 'shared-machine', flavor: 'claude', version: '999.0.0',
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestedAtMs: 10, requestId: 'stop' } } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ sessions: { session } });
+        homes.answer(serverId, 'GET /v2/sessions/session', { body: createPlainSessionByIdResponseFixture(session) });
+        await publishMachineInventoryForTest({ serverId, accountId: 'pending-owner' }, [createHydratedPlainMachineFixture({ id: 'shared-machine',
+            accountId: 'machine-owner', machine: { activeAt: Date.now(), access: { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } } })]);
+        storage.getState().upsertPendingMessage('session', { id: 'input', localId: 'input', text: 'Retain this input',
+            source: 'server_pending', deliveryStatus: 'accepted', pendingOutboxScope: { serverId, accountId: 'pending-owner' },
+            createdAt: 20, updatedAt: 25, rawRecord: { role: 'user', content: { type: 'text', text: 'Retain this input' }, meta: {} } });
+
+        const released: unknown[] = [];
+        homes.answer(serverId, 'PATCH /v2/sessions/session/pending/input/action', { select: body => {
+            released.push(body);
+            return { body: { didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } };
+        } });
+
+        const starts = release === 'starts the Session';
+        const requestedAction = { v: 1, kind: 'enqueue' } as const;
+        const result = starts ? await createDefaultActionExecutor().execute('session.pending.sendNow',
+            { sessionId: 'session', localId: 'input', serverId, deliveryIntent: 'deliver_and_resume' }, context)
+            : await createDefaultActionExecutor().execute('session.pending.action.set', { sessionId: 'session', localId: 'input', serverId, requestedAction }, context);
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: starts ? { type: 'retry_scheduled' } : { didUpdate: true } });
+        expect(released).toEqual([{ requestedAction, ...(starts ? { resumeWhenAvailable: true } : {}) }]);
+        expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/'))).toEqual([]);
+        // Only a release that also asks for the start ends the person's own Stop.
+        const stopEnded = () => homes.requests.some(request => request.method === 'PATCH' && request.path === '/v2/sessions/session'
+            && !JSON.stringify((request.input as { ownerMetadata?: unknown }).ownerMetadata).includes('sessionExplicitStopV1'));
+        if (starts) await vi.waitFor(() => expect(stopEnded()).toBe(true));
+        else {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            expect(stopEnded()).toBe(false);
+        }
     });
     it.each([
         { stopAt: 10, shared: false, expected: { ok: true, result: { type: 'retry_scheduled' } } },

@@ -20,7 +20,7 @@ type SourceTranscriptContext = Readonly<{
     authority: ServerAccountRequestAuthority; guard: ServerAccountScopeRequestGuard;
     mode: 'plain' | 'e2ee'; encryption: ReturnType<Encryption['getSessionEncryption']>;
 }>;
-async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>): Promise<TResult> {
+export async function withSourceTranscript<TResult>(input: SourceTranscriptScope, operation: (context: SourceTranscriptContext) => Promise<TResult>): Promise<TResult> {
     return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
         runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
             activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },

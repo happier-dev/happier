@@ -1,3 +1,4 @@
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -21,7 +22,12 @@ import { configuration } from '@/configuration';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDaemonControlApp } from '../controlServer';
+import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from '../machine/bootstrapMachineSyncRuntime';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
+import { removeSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
@@ -215,6 +221,55 @@ const admittedReviewAutomation = () => [SessionInitialTriggerAdmissionV1Schema.p
     triggers: [{ triggerId: 'trigger-initial', trigger: { kind: 'sessionLifecycle', enabled: true,
       events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
   })];
+
+type LaunchResult = Awaited<ReturnType<typeof commitDaemonLaunchSession>>;
+
+/** The daemon as it runs on this Machine: the Home's notice of a waiting entry goes in, the start it leads to comes out. */
+async function withDaemonReopening(input: Readonly<{
+  token: string;
+  target: Readonly<{ homeId: string; accountId: string; sessionId: string; machineId: string; installationId: string }>;
+}>, run: (notice: (requestId: string) => Promise<LaunchResult | undefined>) => Promise<void>): Promise<void> {
+  const { token, target } = input;
+  const { machineId } = target;
+  type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+  let hint: Parameters<MachineClient['onPendingSessionActivationHint']>[0] | undefined;
+  let launched: LaunchResult | undefined;
+  const transport = { ...createApiMachineTransportFixture(), connect: () => {}, setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
+    onPendingSessionActivationHint: (listener: NonNullable<typeof hint>) => { hint = listener; return () => {}; },
+    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+    getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }) };
+  const runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId, credentials: { token, encryption: null },
+    requesterServerId: configuration.activeServerId,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
+    machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+    preferredHost: 'host', happyHomeDir: configuration.happyHomeDir, happyLibDir: configuration.happyHomeDir,
+    filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+    createConnectedApiMachine: () => transport as unknown as MachineClient,
+    attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+    startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+    // Starting the runner process is the boundary; what decides about the start runs for real.
+    spawnSessionForInternalResume: async options => {
+      launched = await commitDaemonLaunchSession({
+        api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
+        credentials: { token, encryption: null }, directory: options.directory, options });
+      return launched.ok ? { type: 'success', sessionId: launched.session.sessionId } : launched.result;
+    },
+    spawnSession: async () => { throw new Error('A waiting entry must use the internal resume'); },
+    stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+    loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+    directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+    connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+    daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
+  });
+  try {
+    await run(async requestId => {
+      if (!hint) throw new Error('Expected the daemon to listen for waiting entries');
+      launched = undefined;
+      await hint({ sessionId: target.sessionId, requestId, pendingVersion: 1, source: 'live', target, requestedAt: 5 });
+      return launched;
+    });
+  } finally { await retireMachineSyncRuntimeAttempt(runtime); }
+}
 
 describe('commitDaemonLaunchSession', () => {
   it.each(['Restricted bearer', 'Full Team installation'] as const)(
@@ -419,6 +474,14 @@ describe('commitDaemonLaunchSession', () => {
         const homeKey = new Uint8Array(randomBytes(32));
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
+        // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
+        let reopening = false;
+        const failedStarts: unknown[] = [];
+        const signedBy = (config: Parameters<typeof axios.get>[1], signature: string) => {
+          const headers = config?.headers;
+          return reopening ? headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'home-signed-spawn' && Boolean(headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER])
+            : headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] === signature;
+        };
         let encryptedBirth: { ownerMetadata: ReturnType<typeof sealSessionOwnerMetadataEnvelopeV1>; dataEncryptionKey: string } | undefined;
         let machineEnvelope: string | null = null;
         if (mode === 'e2ee') {
@@ -472,6 +535,10 @@ describe('commitDaemonLaunchSession', () => {
             if (fixture === 'key of the Home') await serveHomeKey?.();
             return { status: 200, data: { created: true, session: { id: sessionId, encryptionMode: mode } } };
           }
+          if (reopening && path === `/v2/sessions/${sessionId}/pending/activation/fail`) {
+            failedStarts.push(body);
+            return { status: 200, data: { ok: true, didFail: true } };
+          }
           if (path !== `/v1/sessions/${sessionId}/machine-secret-grants`) throw new Error(`Unexpected POST ${path}`);
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
@@ -481,12 +548,12 @@ describe('commitDaemonLaunchSession', () => {
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
           if (request.pathname === `/v2/sessions/${sessionId}/pending`
-            && config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] === 'installed-session-signature') {
+            && signedBy(config, 'installed-session-signature')) {
             return { status: 200, data: { pending: waitingMessage === undefined ? [] : [{ localId: 'waiting-message', content: waitingMessage }] } };
           }
           // Home signs for one exact request, and answers the installed bearer alone as if the Session didn't exist.
           if (`${request.pathname}${request.search}` !== `/v2/sessions/${sessionId}`
-            || config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] !== 'session-read-signature') return { status: 404, data: { error: 'Session not found' } };
+            || !signedBy(config, 'session-read-signature')) return { status: 404, data: { error: 'Session not found' } };
           order.push('placed attach');
           return { status: 200, data: { session: bornSession, accessKey: { machineEnvelope }, restrictedRuntimeAdmission: { v: 1 } } };
         });
@@ -571,28 +638,36 @@ describe('commitDaemonLaunchSession', () => {
             // A picked account materializes under the new Session's own identity, as an ordinary birth's does.
             expect(result.ok && Boolean(result.session.options.connectedServiceMaterializationIdentityV1)).toBe(connected);
             if (sessionDataKey && !connected && !unsignedFull) {
+              const ownKey = sessionDataKey;
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
               const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
                 secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } } });
               if (!requester) throw new Error('Expected the kept start');
-              const reopen = async (content: unknown) => {
-                waitingMessage = content;
-                return await commitDaemonLaunchSession({
-                  api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
-                  credentials: { token, encryption: null }, directory: '/repo',
-                  options: { directory: '/repo', scopedSessionReopen: { sessionId, waitingMessageId: 'waiting-message', requester }, ...requester.picks,
-                    spawnActionContext: { externalActionExecutionAuthorization: authorization } },
-                });
-              };
-              const seal = (key: Uint8Array) => ({ t: 'encrypted', c: encryptStoredSessionPayload({ mode: 'e2ee',
-                ctx: { encryptionKey: key, encryptionVariant: 'dataKey' }, payload: { role: 'user', content: { type: 'text', text: 'go on' } } }) });
-              for (const unopened of [undefined, seal(new Uint8Array(randomBytes(32))), { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'go on' } } }]) {
-                expect(await reopen(unopened)).toMatchObject({ ok: false, result: { runtimeFailureReason: 'encryption_material_unavailable' } });
-              }
-              expect(await reopen(seal(sessionDataKey))).toMatchObject({ ok: true, session: { sessionId, created: false,
-                restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
-              await serveHomeKey?.();
-              expect(await reopen(seal(homeKey))).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+              const trackingKey = legacyPidSessionTrackingKey(12_351);
+              await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+                respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });
+              await removeSessionMarker(trackingKey);
+              reopening = true;
+              await withDaemonReopening({ token, target: { homeId, accountId, sessionId, machineId, installationId } }, async notice => {
+                const reopen = async (content: unknown) => {
+                  waitingMessage = content;
+                  return await notice('waiting-message');
+                };
+                const seal = (key: Uint8Array, payload: unknown = { role: 'user', content: { type: 'text', text: 'go on' } }) => ({ t: 'encrypted',
+                  c: encryptStoredSessionPayload({ mode: 'e2ee', ctx: { encryptionKey: key, encryptionVariant: 'dataKey' }, payload }) });
+                for (const unopened of [undefined, seal(new Uint8Array(randomBytes(32))),
+                  seal(new Uint8Array(randomBytes(32)), SESSION_OPEN_REQUEST_V1), { t: 'plain', v: SESSION_OPEN_REQUEST_V1 }, { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'go on' } } }]) {
+                  expect(await reopen(unopened)).toMatchObject({ ok: false, result: { runtimeFailureReason: 'encryption_material_unavailable' } });
+                }
+                expect(failedStarts).toHaveLength(5);
+                expect(await reopen(seal(ownKey))).toMatchObject({ ok: true, session: { sessionId, created: false,
+                  restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
+                // Their Resume without a message starts it the same way.
+                expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
+                expect(failedStarts).toHaveLength(5);
+                await serveHomeKey?.();
+                expect(await reopen(seal(homeKey))).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+              });
             }
             if (expiring) {
               await expectScopedCredentialExpiry({

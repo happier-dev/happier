@@ -53,7 +53,7 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false } = {}) {
+  async function stopGuestSession({ exiting = false, place = {} }: { exiting?: boolean; place?: Pick<SpawnSessionOptions, 'managedTargetPlacement'> } = {}) {
     const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = readOrCreateInstallationIdentitySync();
@@ -62,7 +62,7 @@ describe('reopening a stopped Session of another person', () => {
     const present = exiting ? [(await readCurrentProcessIdentity())!] : [];
     for (const { pid, processStartTimeMs } of [...[12_351, 12_352].map(pid => ({ pid, processStartTimeMs: 1 })), ...present]) {
       await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs, happySessionId: sessionId,
-        respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only', vendorResumeId: 'stored-conversation' },
+        respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only', vendorResumeId: 'stored-conversation', ...place },
         scopedSessionRequester: { homeServerIdentityId: 'home', attribution,
           sessionKeyDigest: 'c'.repeat(64),
           startValues: { launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
@@ -99,13 +99,15 @@ describe('reopening a stopped Session of another person', () => {
     accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } });
 
   it('starts it from what this Machine stored, whatever else the Home answers', async () => {
-    const { installationId } = await stopGuestSession();
+    // The start owner decides about a sandbox, so a Session that names one is never handed over as one of the Machine itself.
+    const place = { managedTargetPlacement: { managedId: 'stored-sandbox', workspaceRoot: '/workspace' } };
+    const { installationId } = await stopGuestSession({ place });
     answer = () => detail({ metadata: JSON.stringify({ v: 1, path: '/home/says', claudeSessionId: 'home-conversation', permissionMode: 'yolo' }),
       pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
         admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
     await (await machine()).reconnect();
     expect(started).toHaveLength(1);
-    expect(started[0]).toMatchObject({ directory: '/stored/folder', permissionMode: 'read-only', resume: 'stored-conversation',
+    expect(started[0]).toMatchObject({ directory: '/stored/folder', ...place, permissionMode: 'read-only', resume: 'stored-conversation',
       secretReferenceOverlay: { bindings: { PROJECT_KEY: { revision: 2 } } },
       scopedSessionReopen: { sessionId, waitingMessageId: 'waiting-message', requester: { sessionKeyDigest: 'c'.repeat(64) } } });
     expect(JSON.stringify(started[0])).not.toMatch(/home\/says|home-conversation|yolo/u);

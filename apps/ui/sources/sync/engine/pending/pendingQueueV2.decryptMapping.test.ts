@@ -9,7 +9,9 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { RawRecordSchema, type RawRecord } from "@happier-dev/session-core/raw";
 import { HappierStructuredInputV1Schema, RawIngressStructuredInputV1Schema, readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
-import { resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
+import { canUseDirectPendingDeliveryActions, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
+import { t } from '@/text';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -695,6 +697,26 @@ describe('pendingQueueV2 decrypt mapping', () => {
         expect(discardedFailure?.displayText).toBeTruthy();
         expect(discardedFailure?.text).toBe('');
         expect(discardedFailure?.pendingDecryptFailure).toEqual({ kind: 'decrypt_failed' });
+    });
+
+    it('shows a Resume without a message only when its start failed, and never as something the person wrote', async () => {
+        const sessionId = 's_open_request';
+        const encryption = await createPendingQueueEncryption({ sessionId });
+        const sealed = await getSessionEncryptionOrThrow({ encryption, sessionId }).encryptRaw(SESSION_OPEN_REQUEST_V1, 1);
+        const row = (localId: string, state: Readonly<Record<string, unknown>>) => ({ localId, messageRole: 'user',
+            content: { t: 'encrypted', c: sealed }, position: 0, createdAt: 1, updatedAt: 1, ...state });
+        await fetchAndApplyPendingMessagesV2({ sessionId, encryption, request: async () => Response.json({ pending: [
+            row('waiting', { status: 'queued' }),
+            row('failed', { status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'runtime_config_blocked' }),
+            row('done', { status: 'discarded', discardedAt: 2, discardedReason: 'session_input_cancelled' }),
+        ] }) });
+
+        const pending = storage.getState().sessionPending[sessionId]!;
+        expect(pending.discarded).toEqual([]);
+        expect(pending.messages.map(({ localId, text, displayText, pendingDeliveryStatus }) => ({ localId, text, displayText, pendingDeliveryStatus })))
+            .toEqual([{ localId: 'failed', text: '', displayText: t('session.pendingActivation.actions.resume'), pendingDeliveryStatus: 'blocked' }]);
+        // The person can take it away. There is nothing in it to edit or send again.
+        expect(canUseDirectPendingDeliveryActions(pending.messages[0]!)).toBe(false);
     });
 
     it('hides a send-as-new idempotency tombstone returned by an older server', async () => {

@@ -169,12 +169,13 @@ export function recordSessionStopHoldV1<M extends Record<string, unknown>>(metad
 }
 
 /** A completed older resume cannot clear a newer Stop. */
-export function clearSessionExplicitStopV1FromMetadata(
-  metadata: Record<string, unknown>, expectedRequestId: string,
-): Record<string, unknown> {
+export function clearSessionExplicitStopV1FromMetadata<M extends Record<string, unknown>>(
+  metadata: M, expectedRequestId: string,
+): M {
   const current = readSessionExplicitStopV1FromMetadata(metadata);
   if (!current || 'status' in current || current.requestId !== expectedRequestId) return metadata;
-  const next = { ...metadata };
-  delete next[SESSION_EXPLICIT_STOP_METADATA_KEY];
+  const next: M = { ...metadata };
+  const fields: Record<string, unknown> = next;
+  delete fields[SESSION_EXPLICIT_STOP_METADATA_KEY];
   return next;
 }

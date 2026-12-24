@@ -1,3 +1,4 @@
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { logger } from '@/ui/logger';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -292,6 +293,13 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         || originalAddress.messageId !== expectedAddress.messageId || originalAddress.throughSeq !== expectedAddress.throughSeq
         || originalAddress.participantSessionId !== expectedAddress.participantSessionId
         || expectedAddress.participantSessionId !== params.sessionId)) return { status: 'rejected' };
+    // The person's Resume without a message has done its work once this runner is up. It isn't part of the conversation,
+    // so it ends here, before anything is written to the transcript.
+    if (isSessionOpenRequestV1(payload)) {
+        const result = await settlePendingQueueV2Admission({ signal: params.signal, socket: params.socket,
+            sessionId: params.sessionId, localId, decision: { kind: 'reject', code: 'session_input_cancelled' } });
+        return result.status === 'rejected' ? { status: 'rejected', code: result.code } : { status: 'outcomeUnknown' };
+    }
     const settledAuthority = admission?.settledAuthority;
     const requestEqualityEvidenceV1 = params.executionRun && params.crypto.mode === 'e2ee'
         ? {

@@ -2605,17 +2605,22 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await screen.unmount(); });
   });
 
-  it('binds empty-queue person Resume to the existing present-user Session open action', async () => {
+  it.each([
+    ['their own computer', false],
+    ['a shared computer whose folder they were not told', true],
+  ] as const)('binds empty-queue person Resume to the existing present-user Session open action (%s)', async (_computer, shared) => {
     // This shell harness inherits presentation/reachability stubs. The companion real-owner
     // selection test proves those policies; this case only proves the actual composer binding.
     storageState.sessions.s1 = createSessionFixture({
       ...storageState.sessions.s1,
       active: false, accessLevel: undefined, access: createSessionAccessFixture('owner'),
       metadata: writeSessionExplicitStopV1ToMetadata({
-        machineId: 'machine-1', host: 'happy-host', path: '/tmp',
+        machineId: 'machine-1', host: 'happy-host', ...(shared ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }),
         flavor: 'codex', codexSessionId: 'native-session-1',
       }, { v: 1, cause: 'explicit_stop', requestId: 'person-stop-1', requestedAtMs: 1000 }),
     });
+    if (shared) storageState.machines['machine-1'] = createMachineFixture({ activeAt: Date.now(), access: {
+      custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } });
     const screen = await renderSessionViewAndSettle();
     const action = findAgentInput(screen).props.connectionStatus?.action;
     expect(action?.label).toBe((await import('@/text')).t('session.pendingActivation.actions.resume'));

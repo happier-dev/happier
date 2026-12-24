@@ -18,6 +18,7 @@ import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1S
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -27,8 +28,9 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { asRecord } from '../../src/testkit/connectedServicesRecovery';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
-import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, createIsolatedFakeClaudeControlShim, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -189,6 +191,7 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
   if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
   const { sessionId } = started;
   const { baseUrl } = fixture.server;
+  printSessionOnFailure({ machine, sessionId, readSession: () => fetchSessionV2(baseUrl, member.auth.token, sessionId) });
   const assertAssistantText = async (requiredText: string) => {
     if (mode === 'encrypted') return fixture.assertSessionAgentOutput(member, sessionId, requiredText);
     const path = buildSessionMessagesPath({ sessionId, scope: 'main', afterSeq: 0 });
@@ -289,7 +292,9 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     const runnerPid = await readRunnerPid(machine.homeDir, sessionId);
     await machine.restart(async () => {
       if (isRunning(runnerPid)) process.kill(runnerPid, 'SIGKILL');
-      await ended('guest Session ends at Home while its computer is off');
+      // Nobody is left on that computer to report the end, so the Home concludes it from the silence.
+      await waitFor(async () => !(await readSession()).active, { timeoutMs: SERVER_CONFIG.HAPPIER_PRESENCE_SESSION_TIMEOUT_MS.default
+        + FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Session ends at Home while its computer is off' });
       await compose(whileOff);
     });
     await expectSameConversation(whileOff);
@@ -298,12 +303,60 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     await resumeAfterSending('manual');
     await accept(execute('session.stop', { sessionId }), 'Guest Stop before a message that waits');
     await ended('Guest Session stops again at Home');
-    await compose('Sixth message: wait until I resume');
+    const waiting = 'Sixth message: wait until I resume';
+    await compose(waiting);
     const { data } = await listPendingQueueV2({ baseUrl, token: member.auth.token, sessionId });
     expect(data.pending).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'enqueue' }, status: 'queued' })]);
     expect((await readSession()).pendingActivationAuthorization ?? null).toBeNull();
+
+    const stopAgain = async () => {
+      await accept(execute('session.stop', { sessionId }), 'Guest Stop before Resume');
+      await ended('Guest Session stops before Resume');
+    };
+    const resume = async () => accept(execute('session.open', { sessionId, intent: 'resume' }), 'Guest Resume without a message');
+    const expectRunningWithNothingWaiting = async () => waitFor(async () => {
+      const { active, pendingCount } = await readSession();
+      return active && pendingCount === 0;
+    }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Resume starts the guest Session and ends' });
+    // Resume starts the Session and delivers what they left waiting.
+    await resume();
+    await expectSameConversation(waiting);
+    await expectAnswerableWork();
+    await expectRunningWithNothingWaiting();
+
+    // Without a message it starts the Session too, and leaves nothing waiting.
+    await stopAgain();
+    await resume();
+    await expectRunningWithNothingWaiting();
+    const afterResume = 'Seventh message: sent after Resume';
+    await send(execute, afterResume);
+    await expectSameConversation(afterResume);
+    await expectAnswerableWork();
+
+    // Two presses and a message at once start it once, and only the message reaches the Agent.
+    await stopAgain();
+    await Promise.all([resume(), resume()]);
+    const withResume = 'Eighth message: sent together with two presses on Resume';
+    await send(execute, withResume);
+    await expectSameConversation(withResume);
+    await expectAnswerableWork();
+    await expectRunningWithNothingWaiting();
+    const agentLog = await readFakeClaudeLogEvents(vendor.logPath);
+    expect(new Set(agentLog.filter(({ type, mode: kind }) => type === 'invocation' && kind === 'sdk').map(({ invocationId }) => invocationId))).toEqual(seen);
+    expect(JSON.stringify(agentLog)).not.toContain('open_request');
   });
 });
+
+/** Prints what the Home and that computer's daemon knew about a Session when its case fails, before the fixture stops them. */
+function printSessionOnFailure({ machine, readSession, sessionId }: Readonly<{ sessionId: string;
+  machine: Readonly<{ daemon: Parameters<typeof readDaemonDiagnostics>[0] }>; readSession: () => ReturnType<typeof fetchSessionV2> }>) {
+  onTestFinished(async ({ task }) => {
+    if (task.result?.state !== 'fail') return;
+    const { active, latestTurnStatus, pendingCount, pendingActivationAuthorization } = await readSession();
+    console.error(`Session ${sessionId}`, JSON.stringify({ active, latestTurnStatus, pendingCount, pendingActivationAuthorization }));
+    console.error(await readDaemonDiagnostics(machine.daemon));
+  });
+}
 
 /** The Ask a person's Agent waits on before it writes. */
 async function waitForWriteAsk(person: Pick<Awaited<ReturnType<typeof shareMachineWithMember>>['member'], 'readSessionCrypto'>, sessionId: string) {

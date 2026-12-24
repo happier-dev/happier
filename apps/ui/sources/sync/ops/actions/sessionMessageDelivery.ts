@@ -29,6 +29,8 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { executeAccountHomeCloudAction, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
 import { randomUUID } from '@/platform/randomUUID';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { endSessionStopHold } from './endSessionStopHold';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
 
@@ -46,6 +48,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
   return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false,
+    stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
       typeof processFingerprint === 'string' ? processFingerprint : null] as const };
@@ -172,7 +175,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const takesFiles = pendingWithoutSignIn && !target.stopped;
       // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
       // why, so a message that may wait goes to the Home's own input admission, which can.
-      const hiddenByHome = params.authoredInApp === true && args.context.surface === 'ui' && target.stopped && !isRecipient
+      const authoredByPerson = params.authoredInApp === true && args.context.surface === 'ui';
+      const hiddenByHome = authoredByPerson && target.stopped && !isRecipient
         && machineId !== null && (await readActionMachineAtHome(account, machineId, signal)).notFound;
       const pendingForHiddenMachine = hiddenByHome && args.requestedAction?.kind === 'enqueue';
       // A message to a Session that isn't running asks for its start; one that is only queued follows its sender's setting.
@@ -205,9 +209,15 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...(takesFiles && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });
-      const waitAtHome = (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => withActionAccountRequestSignal(account, signal, pendingSignal =>
-        deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
-          ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
+      const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
+        const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
+          deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
+            ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
+        if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
+          endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
+        }
+        return waiting;
+      };
       // The Session takes the person's files; the message then names each by the handle it got for it.
       const uploadFiles = async (executionMachineId: string, structuredInput: AuthoredStructuredInput) => {
         const files = composerSubmission?.legacyAttachments;

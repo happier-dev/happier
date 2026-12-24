@@ -1,3 +1,4 @@
+import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -595,19 +596,21 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
-  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const isText = kind.startsWith('text') || composer;
+    const isResume = kind.startsWith('resume');
     const hasFiles = kind.startsWith('files');
     const filesWait = kind === 'files' || kind === 'files in the composer';
-    const afterStop = kind.startsWith('text after Stop') || kind === 'files after Stop' || kind === 'text queued after Stop' || composer;
+    const afterStop = kind.startsWith('text after Stop') || kind === 'files after Stop' || kind === 'text queued after Stop' || composer || isResume;
     const ended = afterStop || kind === 'text after a crash';
     const queued = kind === 'text queued after Stop';
     const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
     if (ended || kind === 'text while starting') {
       installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
-        active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(metadata,
+        active: false, metadata: afterStop ? writeSessionExplicitStopV1ToMetadata(kind === 'resume, managed folder'
+          ? { host: 'tester.local', machineId: 'machine-a', flavor: 'claude', sessionDirectoryV1: { v: 1, kind: 'managed' } } : metadata,
           { v: 1, cause: 'explicit_stop', requestId: 'stop-before-send', requestedAtMs: 1 }) : metadata }));
     } else {
       installSession(sessionId, { ...metadata,
@@ -682,10 +685,12 @@ describe('default Action executor mode and catalog contracts', () => {
           vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 } });
     }
     const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
+      : isResume ? await execute('session.open', { sessionId, serverId, intent: 'resume' },
+        kind === 'resume by an automation' ? { ...context(), authority: 'account_automation' } : context())
       : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
         ...(hasFiles ? { structuredInput: { v: 1, sessionAttachments: kind === 'files in the composer' ? [handle] : [] } } : {}) }, context());
     daemonAnswer = previousAnswer;
-    expect(result, JSON.stringify(result)).toMatchObject(isText || filesWait || kind === 'delete' ? { ok: true }
+    expect(result, JSON.stringify(result)).toMatchObject(isText || isResume || filesWait || kind === 'delete' ? { ok: true }
       : kind === 'files gone' ? { ok: false, errorCode: 'session_attachment_upload_checkpoint_stale' }
       : { ok: false, effectAttempted: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
     if (kind === 'files after Stop' || kind === 'files gone' || kind === 'reply') {
@@ -705,7 +710,15 @@ describe('default Action executor mode and catalog contracts', () => {
     // The file stays attached, and sending again uploads it once more instead of naming the lost one.
     if (kind === 'files gone') expect(draftFiles().map(draft => draft.targetUploadedCheckpoints)).toEqual([[]]);
     if (filesWait) expect(waitingInputs[0]).toMatchObject({ content: { t: 'plain', v: { meta: { happier: { payload: { attachments: [{ name: 'note.txt' }] } } } } } });
-    expect(waitingInputs).toHaveLength(isText || filesWait ? 1 : 0);
+    expect(waitingInputs).toHaveLength(isText || isResume || filesWait ? 1 : 0);
+    // Their Resume waits at the Home as a message would, and only its sealed content says that it's none.
+    if (isResume) expect(waitingInputs[0]).toMatchObject({ messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+      content: { t: 'plain', v: SESSION_OPEN_REQUEST_V1 } });
+    // Only the person themselves ends the Stop they made.
+    const stopEnded = () => homes.requests.some(request => request.method === 'PATCH' && request.path === `/v2/sessions/${sessionId}`
+      && !JSON.stringify((request.input as { ownerMetadata?: unknown }).ownerMetadata).includes('stop-before-send'));
+    if (isResume && kind !== 'resume by an automation') await vi.waitFor(() => expect(stopEnded()).toBe(true));
+    else if (afterStop) expect(stopEnded()).toBe(false);
     // The person's message starts a Session that no longer runs; one they only queued doesn't.
     if (ended && !queued && !hasFiles) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
     if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');

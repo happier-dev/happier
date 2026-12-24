@@ -4954,7 +4954,8 @@ export function useSessionComposerController({
 
         // A cloud Session on the Home has no computer or folder to check; the Home answers for it.
         const needsMachine = resumeEligibility !== 'unknown' && session.runtimePlacement?.kind !== 'home';
-        if (needsMachine && (!resumeMachineId || !resumeDirectory || !agentId)) {
+        if (needsMachine && (!resumeMachineId || !agentId
+            || !resumeDirectory && !isMachineStartedByWaitingInput(sessionMachineRecord))) {
             maybeAlert(t('session.resumeFailed'));
             return false;
         }

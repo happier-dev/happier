@@ -80,6 +80,7 @@ import {
     readAdmittedHappierStructuredInputV1FromMeta,
 } from '@happier-dev/protocol/runtime';
 import { t } from '@/text';
+import { isSessionOpenRequestV1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { HappyError } from '@/utils/errors/errors';
 import {
     isTransientConnectivityError,
@@ -2349,6 +2350,16 @@ async function fetchAndApplyPendingMessagesV2Owned(
             continue;
         }
 
+        if (isSessionOpenRequestV1(decrypted.value)) {
+            // A Resume isn't something the person wrote. It shows only while it can't start the Session, so that it can be taken away.
+            if (r.deliveryStatus.status !== 'blocked' && !r.activationHoldReason) continue;
+            pendingMessages.push(withPendingDeliveryState(r, {
+                ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
+                displayText: t('session.pendingActivation.actions.resume'),
+                pendingOutboxScope: params.outboxScope,
+            }));
+            continue;
+        }
         const coerced = coercePendingUserTextRecord(decrypted.value);
         if (!coerced) {
             pendingMessages.push(withPendingDeliveryState(r, {
@@ -2389,6 +2400,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             continue;
         }
 
+        if (isSessionOpenRequestV1(decrypted.value)) continue;
         const coerced = coercePendingUserTextRecord(decrypted.value);
         if (!coerced) {
             discardedMessages.push({

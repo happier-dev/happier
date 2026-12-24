@@ -17,7 +17,10 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen, findTestInstanceByTypeWithProps } from '@/dev/testkit/render/renderScreen';
-import { createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -26,7 +29,7 @@ import type { ResumeSessionResult } from '@/sync/ops/sessions';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/persistentUiState';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
+import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
@@ -1928,6 +1931,69 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(homeSends).toHaveLength(0);
             expect(resumeCalls()).toHaveLength(0);
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['Send', 'Resume', 'Send, stopped again meanwhile', 'Send, the Stop can\'t be ended'] as const)(
+        'ends the Stop its person sees once a shared Machine is asked to start the Session (%s)', async kind => {
+        await stoppedSession();
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'when_available' } });
+        const { writeSessionExplicitStopV1ToMetadata } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const atHome = (session: Session) => SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session);
+        const home = createSessionMetadataHttpBoundary(() => ({}));
+        home.replaceSession('s1', atHome(currentSession()));
+        const stopAtHome = async () => (await home.handle('https://home.test/v2/sessions/s1')!.json()).session.ownerMetadata.v.runtime?.sessionExplicitStopV1?.requestId;
+        let refusedWrites = 0;
+        const machine = createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
+            access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
+                accessState: 'ready', sessionStart: 'scoped' } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
+        observeMachinePresenceForTest(scope(), ['m-target']);
+        guestResumeHttp = { machine: ownerMachineRow(machine.id),
+            request: async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v2/sessions/s1') return null;
+                if (init?.method === 'PATCH' && kind === 'Send, the Stop can\'t be ended') {
+                    refusedWrites += 1;
+                    return Response.json({ error: 'Failed to update session' }, { status: 500 });
+                }
+                return home.handle(input, init);
+            } };
+        expect(await stopAtHome()).toBe('person-stop');
+        if (kind === 'Send, stopped again meanwhile') enqueueResponse = async write => {
+            home.replaceSession('s1', atHome({ ...currentSession(), metadataVersion: currentSession().metadataVersion + 1,
+                ownerMetadataView: writeSessionExplicitStopV1ToMetadata(readSessionOwnerMetadataView(currentSession())!,
+                    { v: 1, cause: 'explicit_stop', requestId: 'stop-on-the-phone', requestedAtMs: 200 }) }));
+            return acceptedEnqueue(write);
+        };
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            if (kind === 'Resume') {
+                await act(async () => { await queueLine(screen)!.action!.onPress(); });
+            } else {
+                await changeText(screen, 'Go on');
+                await send(screen);
+                await waitForSubmittedDraft(screen);
+            }
+            await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(true);
+            await vi.waitFor(() => expect(home.writes.length + refusedWrites).toBeGreaterThan(0));
+            const ended = kind === 'Send' || kind === 'Resume';
+            await vi.waitFor(async () => expect(await stopAtHome())
+                .toBe(ended ? undefined : kind === 'Send, stopped again meanwhile' ? 'stop-on-the-phone' : 'person-stop'));
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+            if (ended) await vi.waitFor(() => expect(readSessionOwnerMetadataView(currentSession())).not.toHaveProperty('sessionExplicitStopV1'));
+
+            // Their next Send would see the newer Stop and end that one too.
+            if (kind === 'Send, stopped again meanwhile') return;
+
+            // A later message for that Machine while it is off asks for the start only once the Stop has ended.
+            await act(async () => { publishMachineActivityForTest([storage.getState().machines['m-target']!], { active: false, activeAt: 0 }); });
+            expect(resolveMachineReachability(scope(), storage.getState().machines['m-target']!)).toBe('unreachable');
+            await changeText(screen, 'And this while it is off');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(2);
+            expect(pendingWrites()[1]?.body.resumeWhenAvailable).toBe(ended ? true : undefined);
         } finally { await screen.unmount(); }
     });
 

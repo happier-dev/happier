@@ -144,6 +144,8 @@ import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/ac
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import { enqueueSessionOpenRequest } from '@/sync/api/session/sessionOpenRequestApi';
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, type CurrentSessionPresentationActionResultV1 } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { projectActionFailureCauseV1, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -229,7 +231,8 @@ import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { readSessionExchangeStatus } from '@/sync/api/session/sessionExchangeApi';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
+import { endSessionStopHold } from './endSessionStopHold';
+import { createSessionMessageDelivery, deliverSessionMessageToAccountPending, projectSessionMessageTarget, type SessionMessageDelivery, type SessionMessageComposerSubmission } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/actionRequiredServerFeature';
@@ -414,7 +417,7 @@ import {
 } from '@/sync/ops/sessions';
 import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
-import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionAutoResumeRefusalV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
 import { resolveConfiguredAcpBackendId } from '@/agents/runtime/resumeCapabilities';
 import { buildResumeCapabilityOptionsFromUiState, buildResumeSessionExtrasFromUiState } from '@/agents/registry/registryUiBehavior';
@@ -3683,14 +3686,25 @@ function deferActionPort<T>(create: () => T): () => T {
           if (!restored.success) return { ok: false, errorCode: restored.code ?? 'action_failed',
             error: t('sessionInfo.failedToUnarchiveSession'), details: restored };
         }
-        if (intent === 'resume' && !tabId && !destination && machineTarget) {
+        // The person can't know a folder that another person's Machine made for their Session; Resume needs only the Machine.
+        const { machineId, stopHold } = projectSessionMessageTarget({ session, target: machineTarget });
+        if (intent === 'resume' && !tabId && !destination && machineId) {
+          // That Machine runs the Session without the person's sign-in, so the request waits for it at the Home.
+          const openAtHome = async () => {
+            const waiting = await enqueueSessionOpenRequest({ accountLifetime: accountContext.accountLifetime, sessionId });
+            if (waiting.ok && resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
+              metadata: readSessionOwnerMetadataView(session) }) === 'person') endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
+            return waiting.ok ? { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const : waiting;
+          };
+          if (isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) return await openAtHome();
           const execution = await executeOriginalAccountMachineAction({ account: accountContext, actionId: 'session.open',
-            requestId: actionRequestId ?? randomUUID(), machineId: machineTarget.machineId, foreignTargetOnly: true,
+            requestId: actionRequestId ?? randomUUID(), machineId, foreignTargetOnly: true,
             authority: context.authority,
             input: { sessionId, serverId: accountContext.serverId, intent: 'resume',
               ...(resumeRequest ? { resumeRequest } : {}),
               ...(approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}) },
             ...(signal ? { signal } : {}) });
+          if (execution && isActionRefusedWithoutRequesterSignInV1(execution)) return await openAtHome();
           if (execution) return execution.ok ? execution.result : execution;
         }
         if (!machineTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable:session.open' };
@@ -3983,6 +3997,14 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       if (!canDeliverHeldInputByResume(session) || !canUseDirectPendingDeliveryActions(pending, undefined, session)) {
         return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
+      }
+      const { machineId, stopHold } = projectSessionMessageTarget({ session, target });
+      if (machineId && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
+        // Such a Machine starts the Session for the held message itself, which the Home releases.
+        await sync.updatePendingRequestedAction(sessionId, localId, pending.pendingRequestedAction ?? { v: 1, kind: 'enqueue' }, {
+          serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: true, signal: context.signal });
+        if (!isOwnerAgent) endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
+        return { type: 'retry_scheduled' };
       }
       if (!target) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
