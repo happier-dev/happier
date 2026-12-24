@@ -3477,7 +3477,7 @@ describe('GitHub pull-request mark ready for review', () => {
     const result = GithubPullRequestMarkReadyActionResultV1Schema.parse(await markGithubPullRequestReadyAction(stateInput({ headRevision: OBSERVED_HEAD }), stub.context));
     expect(result).toMatchObject({ kind: 'failed', failure: { class: 'permission' },
       outcome: { kind: 'failed', failure: { class: 'permission' }, presentation: { tone: 'danger' } } });
-    expect(result.outcome.presentation.description).toContain('Grant it access');
+    expect(result.outcome.presentation.description).toContain('Give it access');
     expect(result.outcome.presentation.descriptionKey).toBeUndefined();
   });
 
@@ -3485,7 +3485,7 @@ describe('GitHub pull-request mark ready for review', () => {
     const stub = transportFor({ reads: [pullRequestBody({ draft: true })], readStatus: 403, write: new Error('response lost') });
     const result = GithubPullRequestMarkReadyActionResultV1Schema.parse(await markGithubPullRequestReadyAction(stateInput({ headRevision: OBSERVED_HEAD }), stub.context));
     expect(result).toMatchObject({ kind: 'uncertain', outcome: { kind: 'uncertain', failure: { class: 'permission' } } });
-    expect(result.outcome.presentation.description).toContain('Grant it access');
+    expect(result.outcome.presentation.description).toContain('Give it access');
     expect(result.outcome.presentation.description).toContain('rather than pressing again');
     expect(result.outcome.presentation.descriptionKey).toBeUndefined();
     expect(writes(stub)).toHaveLength(1);

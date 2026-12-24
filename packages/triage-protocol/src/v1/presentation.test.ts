@@ -146,7 +146,7 @@ describe('triage detail presentation', () => {
         const contextual = 'The source may have applied this change. Reload before trying again.';
         const permission = { class: 'permission', code: 'source/forbidden' } as const;
         const authentication = { class: 'authentication', code: 'source/unauthorized' } as const;
-        expect(describeTriageSourceFailureV1(permission, contextual, undefined, 'en')).toContain('Grant it access');
+        expect(describeTriageSourceFailureV1(permission, contextual, undefined, 'en')).toContain('Give it access');
         expect(describeTriageSourceFailureV1(authentication, contextual, undefined, 'en')).toContain('Reconnect');
         expect(describeTriageSourceFailureV1(permission, 'Lecture indisponible.')).toBe('Lecture indisponible.');
         for (const failureClass of ['transient', 'rateLimit', 'unknown'] as const) {
