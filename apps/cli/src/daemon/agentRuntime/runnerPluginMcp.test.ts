@@ -79,8 +79,7 @@ it.each([
     dispatch: async operation => ({ ok: true, result: await owner.dispatch(operation, context) }) });
   try {
     const { uncheckedPluginNames } = await runner.port.prepare({ catalog: { v: 1, servers: [], bindings: [] }, directory: tmpdir() });
-    if (expected === 'all') expect(uncheckedPluginNames).toHaveLength(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.length);
-    else expect(uncheckedPluginNames).toEqual(expected);
+    expect(uncheckedPluginNames).toEqual(expected);
   } finally { await runner.dispose(); await owner.dispose(); controller.abort(); }
 });
 

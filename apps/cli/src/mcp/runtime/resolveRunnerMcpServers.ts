@@ -1531,10 +1531,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     .filter(warning => !Object.hasOwn(merged, warning.serverName))
     .map(warning => [warning.serverName, warning]));
   try {
-    const uncheckedPlugins = (daemonPluginPreparation?.uncheckedPluginNames ?? []).map(name => ({
-      kind: 'mcp_server' as const, name, code: 'plugin_account_census_failed',
-      detail: "it couldn't be checked and is tried again at the next start",
-    }));
+    const unchecked = daemonPluginPreparation?.uncheckedPluginNames ?? [];
+    const uncheckedPlugins = unchecked === 'all'
+      ? [{ kind: 'mcp_server' as const, name: 'Plugins', code: 'plugin_account_list_failed',
+        detail: "they couldn't be checked, so their tools are missing; tried again at the next start" }]
+      : unchecked.map(name => ({ kind: 'mcp_server' as const, name, code: 'plugin_account_census_failed',
+        detail: "it couldn't be checked and is tried again at the next start" }));
     await publishCapabilityNotice([...uncheckedPlugins, ...[...warningsByName.values()].map(warning => ({
       kind: 'mcp_server' as const, name: warning.serverName,
       itemId: resolvedSelection.itemsByName[warning.serverName]?.serverId,

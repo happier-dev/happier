@@ -34,7 +34,7 @@ export const RUNNER_PLUGIN_MCP_RESULTS = lazyActionSpecArray(() => [
   z.strictObject({ kind: z.literal('mcp.plugin.prepared'), items: z.array(z.strictObject({
     itemId: McpPluginItemMetadataV1Schema.shape.id, name: z.string(), title: z.optional(z.string()),
     config: McpServerCatalogEntryV1Schema, rules: z.array(McpServerRuleV1Schema),
-  })), uncheckedPluginNames: z.optional(z.array(z.string())) }),
+  })), uncheckedPluginNames: z.optional(z.union([z.literal('all'), z.array(z.string())])) }),
   z.strictObject({ kind: z.literal('mcp.plugin.discovered'), detectedServers: z.array(DetectedMcpServerV1Schema),
     unavailableReason: z.optional(z.literal('requester_native_discovery_unavailable')) }),
   z.strictObject({ kind: z.literal('mcp.plugin.materialized'), servers: z.array(Server) }),

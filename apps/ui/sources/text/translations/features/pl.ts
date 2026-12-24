@@ -2080,7 +2080,8 @@ const capabilityNoticeTranslations = {
   "pl": Shared_capabilityNoticeTranslations.copy(['{name} nie uruchomił się', '{name} nie został załadowany', 'brak {key}', 'wymaga logowania', 'logowanie dotyczy innego adresu',
     'zdalny most niedostępny', 'ten agent nie może przyjąć umiejętności w ten sposób', 'Serwery MCP', 'Umiejętności', 'nie udało się odczytać jego plików', 'nie udało się przekazać jego logowania do tej sesji',
     'nie udało się uruchomić procesu serwera', 'inicjalizacja serwera nie powiodła się', 'nie udało się pobrać listy narzędzi serwera',
-    'nie udało się go sprawdzić; ponowna próba przy następnym uruchomieniu']),
+    'nie udało się jej sprawdzić; ponowna próba przy następnym uruchomieniu',
+    'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.']),
 } as const;
 
 return { capabilityNoticeTranslations };

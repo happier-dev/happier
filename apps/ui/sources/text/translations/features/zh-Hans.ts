@@ -2057,7 +2057,8 @@ const capabilityNoticeTranslations = {
   "zhHans": Shared_capabilityNoticeTranslations.copy(['{name} 无法启动', '{name} 无法加载', '缺少 {key}', '需要登录', '登录对应的是另一个地址',
     '远程桥接不可用', '此智能体无法以这种方式接收技能', 'MCP 服务器', '技能', '无法读取其文件', '无法将其登录信息传给此会话',
     '无法启动服务器进程', '服务器初始化失败', '无法列出服务器工具',
-    '无法检查，将在下次启动时重试']),
+    '无法检查，将在下次启动时重试',
+    '缺少插件“{name}”及其工具', '无法检查插件，因此此会话缺少其工具。Happier 会在下次启动时重试。']),
 } as const;
 
 return { capabilityNoticeTranslations };

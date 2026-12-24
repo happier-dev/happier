@@ -361,13 +361,16 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     } finally { await profile.happierMcpServer.stop(); }
   });
 
-  it('opens with its servers and says which plugins could not be checked', async () => {
+  it.each([
+    ['single plugins', ['Acme Tools', 'Codex'], 'plugin_account_census_failed', 2],
+    ['the whole list', 'all', 'plugin_account_list_failed', 1],
+  ] as const)('opens with its servers and says that %s could not be checked', async (_case, uncheckedPluginNames, code, lines) => {
     const notices: unknown[] = [];
     const captured = snapshot([server('selected')]);
     const profile = await resolveRunnerMcpServers({ session: { ...session(),
       enqueueSessionEventCommitted: async event => { notices.push(event); return { persisted: true, delivered: true }; },
       getPluginMcpPort: () => ({ prepare: async () => ({ preparationId: '8888511a-7215-4f28-a706-ce09732d4194', items: [],
-        uncheckedPluginNames: ['Acme Tools'], discoverNativeServers: async () => [],
+        uncheckedPluginNames, discoverNativeServers: async () => [],
         materialize: async servers => servers, dispose: async () => {},
       }) }),
     }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
@@ -375,9 +378,10 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       includeHappierMcpServer: false });
     try {
       expect(Object.keys(profile.mcpServers)).toEqual(['selected']);
-      expect(notices.map(readSessionCapabilityNoticeV1)).toEqual([expect.objectContaining({ items: [
-        expect.objectContaining({ name: 'Acme Tools', code: 'plugin_account_census_failed' }),
-      ] })]);
+      expect(notices).toHaveLength(1);
+      const items = readSessionCapabilityNoticeV1(notices[0])?.items ?? [];
+      expect(items.map(item => item.code)).toEqual(Array(lines).fill(code));
+      if (uncheckedPluginNames !== 'all') expect(items.map(item => item.name)).toEqual(uncheckedPluginNames);
     } finally { await profile.happierMcpServer.stop(); }
   });
 

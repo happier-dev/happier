@@ -2098,7 +2098,8 @@ const capabilityNoticeTranslations = {
   "de": Shared_capabilityNoticeTranslations.copy(['{name} konnte nicht starten', '{name} konnte nicht geladen werden', '{key} fehlt', 'Anmeldung erforderlich', 'die Anmeldung gilt für eine andere Adresse',
     'Remote-Bridge nicht verfügbar', 'dieser Agent kann Skills so nicht übernehmen', 'MCP-Server', 'Skills', 'seine Dateien konnten nicht gelesen werden', 'seine Anmeldung konnte nicht an diese Session übergeben werden',
     'der Serverprozess konnte nicht gestartet werden', 'die Initialisierung des Servers ist fehlgeschlagen', 'die Tools des Servers konnten nicht aufgelistet werden',
-    'es konnte nicht geprüft werden und wird beim nächsten Start erneut versucht']),
+    'es konnte nicht geprüft werden und wird beim nächsten Start erneut versucht',
+    'Das Plugin {name} und seine Tools fehlen', 'Die Plugins konnten nicht geprüft werden, deshalb fehlen ihre Tools in dieser Session. Happier versucht es beim nächsten Start erneut.']),
 } as const;
 
 return { capabilityNoticeTranslations };

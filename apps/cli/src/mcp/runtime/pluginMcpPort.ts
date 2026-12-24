@@ -9,7 +9,7 @@ export type PluginMcpPreparation = Readonly<{
   preparationId: string;
   items: readonly McpPluginItemV1[];
   /** Plugins left out of this Session because Home could not say whether they are on. */
-  uncheckedPluginNames?: readonly string[];
+  uncheckedPluginNames?: 'all' | readonly string[];
   discoverNativeServers(): Promise<readonly DetectedMcpServerV1[]>;
   materialize(servers: readonly ResolvedSessionMcpServer[]): Promise<readonly ResolvedSessionMcpServer[]>;
   dispose(): Promise<void>;

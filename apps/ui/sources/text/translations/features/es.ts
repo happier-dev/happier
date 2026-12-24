@@ -2002,7 +2002,8 @@ const capabilityNoticeTranslations = {
   "es": Shared_capabilityNoticeTranslations.copy(['{name} no pudo iniciarse', '{name} no pudo cargarse', 'falta {key}', 'requiere iniciar sesión', 'el inicio de sesión es de otra dirección',
     'el puente remoto no está disponible', 'este agente no puede recibir habilidades así', 'Servidores MCP', 'Habilidades', 'no se pudieron leer sus archivos', 'su inicio de sesión no se pudo pasar a esta sesión',
     'no se pudo iniciar el proceso del servidor', 'falló la inicialización del servidor', 'no se pudieron listar las herramientas del servidor',
-    'no se pudo comprobar y se volverá a intentar en el próximo inicio']),
+    'no se pudo comprobar y se volverá a intentar en el próximo inicio',
+    'Faltan el plugin {name} y sus herramientas', 'No se pudieron comprobar los plugins, así que faltan sus herramientas en esta sesión. Happier lo volverá a intentar en el próximo inicio.']),
 } as const;
 
 return { capabilityNoticeTranslations };

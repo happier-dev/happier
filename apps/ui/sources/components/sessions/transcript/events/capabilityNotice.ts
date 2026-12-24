@@ -29,7 +29,10 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   const notice = readSessionCapabilityNoticeV1(event);
   if (!notice || notice.items.length === 0) return null;
   const lines = notice.items.map((item) => {
-    const title = item.kind === 'mcp_server'
+    if (item.code === 'plugin_account_list_failed') return t('capabilities.notice.pluginListUnchecked');
+    const title = item.code === 'plugin_account_census_failed'
+      ? t('capabilities.notice.pluginMissing', { name: item.name })
+      : item.kind === 'mcp_server'
       ? t('capabilities.notice.couldntStart', { name: item.name })
       : t('capabilities.notice.couldntLoad', { name: item.kind === 'skill' && item.itemId ? skillDisplayName(item.name, item.itemId) : item.name });
     const reason = describeReason(item);
@@ -44,7 +47,7 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
   if (first.kind === 'prompt_library') {
     return { lines, href: '/settings/prompts', linkLabel: t('promptLibrary.library'), technicalDetails };
   }
-  if (notice.items.every(item => item.code === 'plugin_account_census_failed')) {
+  if (notice.items.every(item => item.code === 'plugin_account_census_failed' || item.code === 'plugin_account_list_failed')) {
     return { lines, href: SETTINGS_ROUTES.plugins, linkLabel: t('settingsPlugins.surfaces.navigationTitle'), technicalDetails };
   }
   return first.kind === 'mcp_server'

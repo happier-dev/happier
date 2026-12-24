@@ -2103,7 +2103,8 @@ const capabilityNoticeTranslations = {
   "ca": Shared_capabilityNoticeTranslations.copy(['{name} no s’ha pogut iniciar', '{name} no s’ha pogut carregar', 'falta {key}', 'cal iniciar la sessió', 'l’inici de sessió és per a una altra adreça',
     'el pont remot no està disponible', 'aquest agent no pot rebre habilitats d’aquesta manera', 'Servidors MCP', 'Habilitats', 'no s’han pogut llegir els seus fitxers', 'el seu inici de sessió no s’ha pogut passar a aquesta sessió',
     'no s’ha pogut iniciar el procés del servidor', 'no s’ha pogut inicialitzar el servidor', 'no s’han pogut llistar les eines del servidor',
-    'no s’ha pogut comprovar i es tornarà a provar en el pròxim inici']),
+    'no s’ha pogut comprovar i es tornarà a provar en el pròxim inici',
+    'Falten el plugin {name} i les seves eines', 'No s’han pogut comprovar els plugins, i per això falten les seves eines en aquesta sessió. Happier ho tornarà a provar en el pròxim inici.']),
 } as const;
 
 return { capabilityNoticeTranslations };

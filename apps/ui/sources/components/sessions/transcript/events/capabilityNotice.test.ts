@@ -77,6 +77,17 @@ describe('describeCapabilityNotice reasons', () => {
       expect(line).not.toContain(detail);
     }
     expect(presentation?.href).toBe('/settings/plugins');
+    // The plugin is what is missing; nothing of that name failed to start.
+    const server = describeCapabilityNotice(notice([{ kind: 'mcp_server', name: 'Codex', code: 'mcp_unavailable' }]));
+    expect(presentation?.lines[1]?.split(' · ')[0]).not.toBe(server?.lines[0]);
+  });
+
+  it('says one sentence without a name when no plugin could be checked, and leads to Plugins', () => {
+    const presentation = describeCapabilityNotice(notice([
+      { kind: 'mcp_server', name: 'stored name', code: 'plugin_account_list_failed', detail: 'stored English of the runner' }]));
+    expect(presentation?.lines).toHaveLength(1);
+    expect(presentation?.lines[0]).not.toMatch(/stored/);
+    expect(presentation?.href).toBe('/settings/plugins');
   });
 
   it('says why in words and never prints a stored code', () => {

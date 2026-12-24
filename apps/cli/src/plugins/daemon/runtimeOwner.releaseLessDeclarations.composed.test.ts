@@ -172,6 +172,12 @@ describe('daemon release-less declaration publication', () => {
                 // stand in for the read the new connection makes possible.
                 accountReadable = false;
                 await owner.initialize();
+                // The caller learns which plugin it was, not only that one could not be checked.
+                await expect(executeAppliedDaemonPluginActionWithController({
+                    actionId: 'happier.machine.lima/check', input: {}, surface: 'cli',
+                }, controller)).resolves.toMatchObject({ result: {
+                    ok: false, errorCode: 'plugin_account_census_failed', error: expect.stringMatching(/lima/i),
+                } });
                 accountReadable = true;
                 const startRetryStarted = Promise.withResolvers<void>();
                 const releaseStartRetry = Promise.withResolvers<void>();

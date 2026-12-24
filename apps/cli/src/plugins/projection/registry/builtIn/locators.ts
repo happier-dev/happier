@@ -422,14 +422,22 @@ export function loadCurrentBundledPluginLocatorResult(params?: Readonly<{
     return result;
 }
 
-/** Names of the plugins whose Account state could not be read for this admission; a plugin switched off here is never one. */
-export function listUncheckedPluginNames(contributes: Pick<ResolvedContributionRegistry, 'pluginEnablementById' | 'pluginDeclarations'>): readonly string[] {
-    return Object.entries(contributes.pluginEnablementById ?? {}).flatMap(([pluginId, fact]) => {
-        if (fact.unavailableCode !== 'plugin_account_census_failed') return [];
-        const plugin = contributes.pluginDeclarations?.find(entry => entry.pluginId === pluginId)
-            ?? loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] }).loadedPlugins[0];
-        return [plugin ? resolvePluginLocalizedStringV2Text(plugin.manifest.displayName) : pluginId];
-    }).sort();
+/** The name a person knows a plugin by, also when it was left out of this admission. */
+export function readPluginName(contributes: Pick<ResolvedContributionRegistry, 'pluginDeclarations'>, pluginId: string): string {
+    const plugin = contributes.pluginDeclarations?.find(entry => entry.pluginId === pluginId)
+        ?? loadCurrentBundledPluginLocatorResult({ pluginIds: [pluginId] }).loadedPlugins[0];
+    return plugin ? resolvePluginLocalizedStringV2Text(plugin.manifest.displayName) : pluginId;
+}
+
+/**
+ * The plugins whose Account state could not be read for this admission: their names, or `all` when Home answered
+ * for none. A plugin switched off here is never one.
+ */
+export function listUncheckedPluginNames(contributes: Pick<ResolvedContributionRegistry, 'pluginEnablementById' | 'pluginDeclarations'>): 'all' | readonly string[] {
+    const facts = Object.entries(contributes.pluginEnablementById ?? {});
+    const unchecked = facts.filter(([, fact]) => fact.unavailableCode === 'plugin_account_census_failed');
+    if (unchecked.length > 0 && facts.every(([, fact]) => fact.accountEnabled === undefined)) return 'all';
+    return unchecked.map(([pluginId]) => readPluginName(contributes, pluginId)).sort();
 }
 
 export type BundledPluginAdmissionFailure = Readonly<{

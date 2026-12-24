@@ -2096,7 +2096,8 @@ const capabilityNoticeTranslations = {
   "it": Shared_capabilityNoticeTranslations.copy(['{name} non è riuscito ad avviarsi', '{name} non è stato caricato', 'manca {key}', 'serve l’accesso', 'l’accesso è per un altro indirizzo',
     'bridge remoto non disponibile', 'questo agente non può ricevere abilità così', 'Server MCP', 'Abilità', 'non è stato possibile leggere i suoi file', 'il suo accesso non è stato passato a questa sessione',
     'non è stato possibile avviare il processo del server', 'l’inizializzazione del server non è riuscita', 'non è stato possibile elencare gli strumenti del server',
-    'non è stato possibile verificarlo; si riprova al prossimo avvio']),
+    'non è stato possibile verificarlo; si riprova al prossimo avvio',
+    'Mancano il plugin {name} e i suoi strumenti', 'Non è stato possibile verificare i plugin, quindi in questa sessione mancano i loro strumenti. Happier riprova al prossimo avvio.']),
 } as const;
 
 return { capabilityNoticeTranslations };
