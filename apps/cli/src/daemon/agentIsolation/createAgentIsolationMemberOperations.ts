@@ -2,13 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isSocketRpcMachineAccessLossServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
-import { MachineSudoPasswordPromptV1Schema, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import { assertMachineSystemTaskResponseCurrent } from '@/capabilities/service';
+import { startAttendedMachineTask, waitForAttendedMachineTask } from '@/machines/adminAccess/attendedMachineTask';
 import type { AgentIsolationMemberRequester } from './provisioning';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { HostActionOperationRuntime } from '../actionOperations/createHostActionOperationRuntime';
 import type { ManagedActivityInventory } from '../lifecycle/managedActivity';
@@ -26,8 +24,6 @@ type MemberOperationTarget = Readonly<{
   homeServerIdentityId: string; machineId: string; installationId: string; custodianAccountId: string;
   encryptionMode: NonNullable<RpcHandlerContext['machineAdmission']>['encryptionMode'];
 }>;
-
-const isArray: (value: unknown) => value is readonly unknown[] = Array.isArray;
 
 /** Consumes already admitted server-origin access loss. All subsequent guards
  * are local cancellation/installation custody, never per-step Home admission. */
@@ -56,39 +52,23 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
       && current.installationId === target.installationId && current.custodianAccountId === target.custodianAccountId
       && current.encryptionMode === target.encryptionMode;
   };
-  type AdmittedTask = Parameters<ReturnType<typeof getLiveSystemTasksRunnerAdapter>['startAdmitted']>[0];
-  type TaskContext = Parameters<AdmittedTask['run']>[0];
+  type AttendedRun = Parameters<typeof startAttendedMachineTask>[0]['run'];
   const startOwnerSetupTask = (input: Readonly<{
     target: MemberOperationTarget;
     operationId: string;
     ownerUpdate: NonNullable<NonNullable<RpcHandlerContext['localActionContext']>['operationOwnerUpdate']>;
     verifyCurrent(): boolean | Promise<boolean>;
-    run(context: TaskContext, elevation: AgentIsolationEffectDependencies['elevation']): ReturnType<AdmittedTask['run']>;
+    run(context: Parameters<AttendedRun>[0], elevation: AgentIsolationEffectDependencies['elevation']): ReturnType<AttendedRun>;
   }>) => {
     const { target, operationId, ownerUpdate } = input;
-    const publishTask = (task: Readonly<{ taskId: string }>, prompt?: MachineSudoPasswordPromptV1) =>
-      ownerUpdate.update({ domainRef: { kind: 'machineSetup', serverId: target.homeServerIdentityId,
-        machineId: target.machineId, setupTask: { id: task.taskId, taskKind: 'machine.setup.apply.v1', ...(prompt ? { prompt } : {}) } } });
-    return getLiveSystemTasksRunnerAdapter().startAdmitted({ run: context => input.run(context, {
-      ...options.effects.elevation,
-      prompt: question => context.prompt({ ...question, validateResponse: async authorization => {
-        // Expected custody is not an admission. The response supplies its own
-        // independently current present-owner Manage proof and OS password.
-        await assertMachineSystemTaskResponseCurrent(authorization, {
-          admission: { actorAccountId: target.custodianAccountId, custodianAccountId: target.custodianAccountId,
-            machineId: target.machineId, installationId: target.installationId,
-            role: 'manage', encryptionMode: target.encryptionMode }, verifyCurrent: async () => input.verifyCurrent(),
-        });
-        await question.validateResponse?.(authorization);
-      } }),
-      emit: event => { context.emit(event); options.effects.elevation.emit?.(event); },
-    }) }, 'machine.setup.apply.v1', { started: task => publishTask(task), prompt: (task, question) => {
-      const data = question?.data;
-      const prompt = question?.kind === 'sudo.password' && data && typeof data === 'object' && !isArray(data)
-        && data.machineId === target.machineId && data.installationId === target.installationId && data.operationId === operationId
-        ? MachineSudoPasswordPromptV1Schema.safeParse({ kind: question.kind, adminUsername: data.administratorUsername }) : null;
-      publishTask(task, prompt?.success ? prompt.data : undefined);
-    } });
+    return startAttendedMachineTask({ taskKind: 'machine.setup.apply.v1', homeId: target.homeServerIdentityId, operationId, ownerUpdate,
+      // Expected custody is not an admission. The response supplies its own
+      // independently current present-owner Manage proof and OS password.
+      admission: { actorAccountId: target.custodianAccountId, custodianAccountId: target.custodianAccountId,
+        machineId: target.machineId, installationId: target.installationId,
+        role: 'manage', encryptionMode: target.encryptionMode }, verifyCurrent: async () => input.verifyCurrent(),
+      run: (context, attendance) => input.run(context, { ...options.effects.elevation, ...attendance,
+        emit: event => { context.emit(event); options.effects.elevation.emit?.(event); } }) });
   };
   return Object.freeze({
     /** The member who owns a member folder, for work an admitted Manage requester runs there as that member. */
@@ -174,7 +154,6 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
               ownerUpdate.update({ cancellation: 'supported' });
               return machineNativeEffectAdmission.run({ operation: { operationId, kind: 'agentIsolation', signal },
                 keys: [{ kind: 'machineSetup' }] }, async nativeEffectContext => {
-                const owner = getLiveSystemTasksRunnerAdapter();
                 const task = await startOwnerSetupTask({ target, operationId, ownerUpdate, verifyCurrent: current,
                   run: async (context, elevation) => {
                     const taskSignal = context.signal ? AbortSignal.any([signal!, context.signal]) : signal;
@@ -185,14 +164,9 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
                     return { operationId };
                   } });
                 progress.update({ phase: 'member_setup', label: 'Preparing private member execution' });
-                const cancel = () => { void owner.cancel(task); };
-                signal!.addEventListener('abort', cancel, { once: true });
-                if (signal!.aborted) cancel();
-                try {
-                  const settled = await owner.wait(task);
-                  return settled.ok && result.kind === 'ready' ? { ok: true as const, result: { kind: 'ready' } }
-                    : { ok: false as const, errorCode: signal!.aborted ? 'cancelled' : 'member_setup_required', error: 'Member execution requires owner setup' };
-                } finally { signal!.removeEventListener('abort', cancel); }
+                const settled = await waitForAttendedMachineTask(task, signal!);
+                return settled.ok && result.kind === 'ready' ? { ok: true as const, result: { kind: 'ready' } }
+                  : { ok: false as const, errorCode: signal!.aborted ? 'cancelled' : 'member_setup_required', error: 'Member execution requires owner setup' };
               });
             };
             const outcome = await options.observeExecution({ actionId: 'machines.agentIsolation.set',
@@ -275,7 +249,6 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
               return { ok: false, errorCode: 'member_retirement_incomplete', error: 'Member execution cleanup needs owner setup recovery' };
             return machineNativeEffectAdmission.run({ operation: { operationId, kind: 'agentIsolationRetirement', signal },
               keys: [{ kind: 'machineSetup' }] }, async nativeEffectContext => {
-              const owner = getLiveSystemTasksRunnerAdapter();
               let result: RetirementResult = { kind: 'incomplete' };
               const task = await startOwnerSetupTask({ target, operationId, ownerUpdate: operation.operationOwnerUpdate,
                 verifyCurrent: current, run: async (context, elevation) => {
@@ -291,15 +264,10 @@ export function createAgentIsolationMemberOperations(options: Readonly<{
                 return { operationId };
               } });
               operation.operationProgress.update({ phase: 'member_retirement', label: 'Retiring member execution' });
-              const cancel = () => { void owner.cancel(task); };
-              signal.addEventListener('abort', cancel, { once: true });
-              if (signal.aborted) cancel();
-              try {
-                const settled = await owner.wait(task);
-                return settled.ok && result.kind === 'settled' && current()
-                  ? { ok: true, result: { kind: 'settled' } }
-                  : { ok: false, errorCode: signal.aborted ? 'cancelled' : 'member_retirement_incomplete', error: 'Member execution cleanup needs owner setup recovery' };
-              } finally { signal.removeEventListener('abort', cancel); }
+              const settled = await waitForAttendedMachineTask(task, signal);
+              return settled.ok && result.kind === 'settled' && current()
+                ? { ok: true, result: { kind: 'settled' } }
+                : { ok: false, errorCode: signal.aborted ? 'cancelled' : 'member_retirement_incomplete', error: 'Member execution cleanup needs owner setup recovery' };
             });
           },
         });

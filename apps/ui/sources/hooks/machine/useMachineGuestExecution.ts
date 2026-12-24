@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { MachineAgentIsolationPreviewResultV1, MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 import { useMachineFields } from '@/sync/store/hooks';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 type ReadyPreview = Extract<MachineAgentIsolationPreviewResultV1, { kind: 'ready' }>;
@@ -26,6 +26,8 @@ const GUEST_EXECUTION_FIELDS = [
 export function useMachineGuestExecution(input: Readonly<{
     machineId: string;
     scope: ServerAccountScope | null;
+    /** The bound Account's credential lifetime, when the surface also follows the change's operation. */
+    lifetime?: ServerAccountScopeLifetime | null;
     canManage: boolean;
     execute: FrontDoorActionExecute;
     /** Optional pre-read authority facts from a parent `useMachineAuthority` to avoid duplicate subscriptions. */
@@ -51,12 +53,13 @@ export function useMachineGuestExecution(input: Readonly<{
     [execute, serverId, accountId, machineId]);
     // The UI must show the preview's effects before calling this on person intent; the direction is the reviewed one.
     // Return the typed Action result intact, including approval, conflict and refusal.
-    const applySeparateUsers = React.useCallback((review: ReadyPreview, signal?: AbortSignal, target: MachineAgentRunAs = 'member') => serverId && accountId
+    const applySeparateUsers = React.useCallback((review: ReadyPreview, signal?: AbortSignal, target: MachineAgentRunAs = 'member', actionRequestId?: string) => serverId && accountId
         ? execute('machines.agentIsolation.set', {
             serverId, machineId, ...policyInput(target),
             expectedPolicy: review.policy, expectedMetadataVersion: review.metadataVersion, expectedPlanDigest: review.plan.planDigest,
         } satisfies MachineAgentIsolationSetInputV1,
-        { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId, signal })
+        { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId, signal,
+            ...(actionRequestId ? { actionRequestId } : {}) })
         : Promise.resolve(UNBOUND),
     [execute, serverId, accountId, machineId]);
     // Recovery retires only the named reference through the existing confirmed Action.
@@ -66,7 +69,7 @@ export function useMachineGuestExecution(input: Readonly<{
         : Promise.resolve(UNBOUND),
     [execute, serverId, accountId]);
     const bound = scope !== null && input.canManage;
-    return { machineId, serverId, placement, availability: separateUsers.availability, isolation: readiness,
+    return { machineId, serverId, lifetime: input.lifetime ?? null, placement, availability: separateUsers.availability, isolation: readiness,
         canEnableSeparateUsers: bound && separateUsers.availability.kind === 'can_turn_on',
         /** The Machine's current policy, readable on a supported Machine; the owner changes it through the review. */
         runAs: separateUsers.availability.kind === 'unavailable' ? null : placement,

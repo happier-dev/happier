@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
 import { AgentIsolationEffectsGroup } from '@/components/inbox/actionOperations/agentIsolationEffects';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
@@ -25,10 +26,12 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { MachineAgentRunAs, useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
+import { randomUUID } from '@/platform/randomUUID';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readActionOperationTaskQuestion } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 
@@ -54,7 +57,7 @@ type Phase = Readonly<
   | { kind: 'offer' }
   | { kind: 'previewing' }
   | { kind: 'review'; preview: ReadyPreview }
-  | { kind: 'applying'; preview: ReadyPreview }
+  | { kind: 'applying'; preview: ReadyPreview; requestId: string }
   | {
       kind: 'settled';
       tone: 'loading';
@@ -111,6 +114,10 @@ export function useSeparateUsersChange(
       : { kind: 'offer' });
   }, [member, operationError, operationId, operationState]);
 
+  // While the confirmed change runs, its operation carries the administrator-password question.
+  const running = useActionOperation(null, phase.kind === 'applying' ? { machineId: guestExecution.machineId,
+    actionId: 'machines.agentIsolation.set', lifetime: guestExecution.lifetime, requestId: phase.requestId } : undefined);
+
   const review = React.useCallback(async () => {
     lifetime.current?.abort();
     const controller = new AbortController();
@@ -144,14 +151,15 @@ export function useSeparateUsersChange(
 
   const apply = React.useCallback(
     async (preview: ReadyPreview) => {
-      setPhase({ kind: 'applying', preview });
+      const requestId = randomUUID();
+      setPhase({ kind: 'applying', preview, requestId });
       // Confirmation admits finite setup. Its own policy publication can
       // retire this offer while the Machine still owns the operation.
       const failed = member
         ? t('machines.sharing.fallback.failed')
         : t('machineDetailPage.security.admin.agentsRunAsFailed');
       const result = await guestExecution
-        .applySeparateUsers(preview, undefined, target)
+        .applySeparateUsers(preview, undefined, target, requestId)
         .catch(() => null);
       if (!result?.ok) {
         setPhase({ kind: 'settled', tone: 'error', message: resolveActionExecutionErrorMessage(result, failed) });
@@ -247,7 +255,7 @@ export function useSeparateUsersChange(
     else setPhase({ ...previous, forgettingWorkspace: false,
       recoveryError: resolveActionExecutionErrorMessage(result?.ok ? result.result : result, t('errors.operationFailed')) });
   }, [guestExecution, phase, reset]);
-  return { phase, target, enabled: target !== 'daemon', review, apply, reset, forgetWorkspace };
+  return { phase, target, asking: phase.kind === 'applying' ? running : null, enabled: target !== 'daemon', review, apply, reset, forgetWorkspace };
 }
 
 export type SeparateUsersChange = ReturnType<typeof useSeparateUsersChange>;
@@ -296,6 +304,7 @@ export function SeparateUsersChangeStep(
   if (phase.kind === 'review' || phase.kind === 'applying') {
     const preview = phase.preview;
     const applying = phase.kind === 'applying';
+    const question = change.asking ? readActionOperationTaskQuestion(change.asking.snapshot) : null;
     return (
       <View testID={`${testID}-review`}>
         <AgentIsolationEffectsGroup
@@ -304,6 +313,9 @@ export function SeparateUsersChangeStep(
           metadataVersion={preview.metadataVersion}
           {...(props.titled === false ? {} : { title: t(REVIEW_TITLE_KEYS[change.target], { machine }) })}
         />
+        {change.asking && question ? (
+          <ActionOperationSudoQuestion key={question.id} operation={change.asking} />
+        ) : null}
         <ItemGroup surface="none">
           <RoundButtonSizeScope size="small">
             <View style={styles.sectionActions}>

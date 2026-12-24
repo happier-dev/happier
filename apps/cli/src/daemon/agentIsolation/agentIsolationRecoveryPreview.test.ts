@@ -40,10 +40,7 @@ it.each(['ask', 'preauthorized'] as const)('settles a production %s preview with
   expect(prompt).not.toHaveBeenCalled();
   expect(native.launches).toHaveLength(mode === 'ask' ? 0 : 1);
   expect(native.mutations).toEqual([]);
-  expect(result).toMatchObject(mode === 'ask' ? { kind: 'unavailable', setup: {
-    outcome: 'not_applied', reasonCode: 'not_preauthorized',
-    recovery: { kind: 'configure_admin_access', mode: 'preauthorized' },
-  } } : { kind: 'ready' });
+  expect(result).toMatchObject({ kind: 'ready', plan: { requiresAdmin: true } });
 });
 
 it.each(['qualificationPending', 'effective'] as const)('produces the %s recovery fixture through the registered preview, without effects', async name => {

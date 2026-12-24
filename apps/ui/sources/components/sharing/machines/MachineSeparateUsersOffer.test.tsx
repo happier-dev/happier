@@ -214,6 +214,45 @@ describe('separate users reviewed setup', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(message()));
         } finally { await screen.unmount(); }
     });
+    it('asks for the administrator password in the review while the confirmed change waits for it', async () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
+            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
+        const scope = { serverId, accountId: 'owner' };
+        const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        let release!: () => void;
+        const answered = new Promise<void>(resolve => { release = resolve; });
+        // The Machine transport is the boundary: it retains the operation that asks, under the App's own request.
+        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+            machineAgentIsolationAction: async ({ actionId, context }) => {
+                if (actionId === 'machines.agentIsolation.preview') return preview;
+                actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'attended-isolation', revision: 1,
+                    actionId, state: 'running', scope: { accountId: 'owner', machineId: 'machine' }, title: 'Change Agent isolation',
+                    createdAt: 100, startedAt: 100, cancellation: 'unsupported',
+                    ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
+                    domainRef: { kind: 'machineSetup', serverId, machineId: 'machine', setupTask: { id: 'task',
+                        taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername: 'operator' } } } }] });
+                await answered;
+                return { kind: 'accepted', operationId: 'attended-isolation', metadataVersion: 2,
+                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } };
+            } }));
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope, lifetime, canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'sharedAgent' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            expect(screen.findAllByTestId('action-operation-sudo-password')).toHaveLength(0);
+            await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
+            await vi.waitFor(() => expect(screen.findAllByTestId('action-operation-sudo-password').length).toBeGreaterThan(0));
+            expect(screen.getTextContent()).toContain(t('inbox.actionOperations.sudo.passwordFor', { username: 'operator' }));
+            await act(async () => { release(); });
+            await vi.waitFor(() => expect(screen.findAllByTestId('action-operation-sudo-password')).toHaveLength(0));
+        } finally { release(); await screen.unmount(); }
+    });
     it('finishes confirmed setup when its policy publication retires the offer', async () => {
         let release!: () => void;
         const ready = new Promise<void>(resolve => { release = resolve; });

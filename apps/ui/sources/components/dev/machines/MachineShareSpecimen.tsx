@@ -97,6 +97,7 @@ function readGuestExecution(id: StateId): GuestExecution {
   return {
     machineId: 'studio-linux',
     serverId: null,
+    lifetime: null,
     placement: separateUsers.placement,
     availability: separateUsers.availability,
     isolation,

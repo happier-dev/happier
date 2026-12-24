@@ -80,6 +80,7 @@ function useRunAsGuestExecution(input: RunAsInput) {
   return useMachineGuestExecution({
     machineId: input.machineId,
     scope: binding?.isCurrent() ? binding.scope : null,
+    lifetime: binding,
     execute,
     canManage: input.canManage,
     authority: input.authority,

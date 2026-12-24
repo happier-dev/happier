@@ -1,6 +1,6 @@
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
-import { MachineAdminAccessInspectResultV1Schema, MachineAdminAccessMutationResultV1Schema, mutateMachineAdminAccessV1, readMachineAdminAccessV1, getMachineAdminAccessV1, MachineAdminAccessFieldV1, MachineSudoPasswordPromptV1Schema, type MachineAdminAccessV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MachineAdminAccessInspectResultV1Schema, MachineAdminAccessMutationResultV1Schema, mutateMachineAdminAccessV1, readMachineAdminAccessV1, getMachineAdminAccessV1, MachineAdminAccessFieldV1, type MachineAdminAccessV1, type MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -10,8 +10,7 @@ import type { createMachineAdminAccessObserver } from '@/machines/adminAccess/ob
 import type { MachineAdminAccessReconcileInput } from '@/machines/adminAccess/machineAdminAccessHost';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveNativePreauthorization } from '@/machines/adminAccess/nativePreauthorization';
-import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
-import { assertMachineSystemTaskResponseCurrent } from '@/capabilities/service';
+import { startAttendedMachineTask, waitForAttendedMachineTask, type MachineAttendance } from '@/machines/adminAccess/attendedMachineTask';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from './_actionDispatchAdapter';
 import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 
@@ -88,18 +87,11 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
             native.observation = inspected.observation;
             return inspected;
           };
-          const reconcile = async (taskContext: InteractiveSystemTaskContext) => await options.reconcile({ machineId: target.machineId, installationId: target.installationId,
+          const reconcile = async (taskContext: InteractiveSystemTaskContext, attendance: MachineAttendance) => await options.reconcile({ machineId: target.machineId, installationId: target.installationId,
             operationId, previousPolicy: previous, policy: result.policy, port, inspect,
             signal: taskContext.signal ? AbortSignal.any([context!.signal, taskContext.signal]) : context!.signal,
             verifyCurrent: verifyTransition,
-            prompt: async question => await taskContext.prompt({ ...question, validateResponse: async authorization => {
-              await assertMachineSystemTaskResponseCurrent(authorization, {
-                admission: context!.machineAdmission!,
-                verifyCurrent: async () => doesMachineRpcTargetMatchAdmission(request, context.machineAdmission, options.target())
-                  && await verifyTransition(),
-              });
-              await question.validateResponse?.(authorization);
-            } }),
+            ...attendance,
             emit: event => {
               taskContext.emit(event);
               const phase = event.data && typeof event.data === 'object' && 'phase' in event.data
@@ -107,37 +99,20 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
               if (phase) context?.localActionContext?.operationProgress?.update({ phase });
             },
           });
-          const tasks = getLiveSystemTasksRunnerAdapter();
           let effect: MachineElevatedResultV1 | undefined;
           const domainServerId = options.homeIdentity?.()?.trim()
             || operation?.externalActionExecutionAuthorization?.binding.serverIdentityId?.trim()
             || target.serverId;
-          const publishTask = (task: Readonly<{ taskId: string }>, prompt?: import('@happier-dev/protocol').MachineSudoPasswordPromptV1) => {
-            operation?.operationOwnerUpdate?.update({ domainRef: { kind: 'machineSetup', serverId: domainServerId,
-              machineId: target.machineId, setupTask: { id: task.taskId, taskKind: 'machine.setup.apply.v1', ...(prompt ? { prompt } : {}) } } });
-          };
           try {
-          const task = await tasks.startAdmitted({ run: async taskContext => {
-            effect = await reconcile(taskContext);
-            return { operationId };
-          } }, 'machine.setup.apply.v1', {
-            started: task => publishTask(task),
-            prompt: (task, question) => {
-              const data = question?.data;
-              const prompt = question?.kind === 'sudo.password' && data && typeof data === 'object' && !Array.isArray(data)
-                && 'machineId' in data && data.machineId === target.machineId
-                && 'installationId' in data && data.installationId === target.installationId
-                && 'operationId' in data && data.operationId === operationId
-                ? MachineSudoPasswordPromptV1Schema.safeParse({ kind: question.kind,
-                    adminUsername: 'administratorUsername' in data ? data.administratorUsername : undefined }) : null;
-              publishTask(task, prompt?.success ? prompt.data : undefined);
-            },
-          });
-          const cancel = () => { void tasks.cancel(task); };
-          context!.signal.addEventListener('abort', cancel, { once: true });
-          if (context!.signal.aborted) cancel();
-          try { await tasks.wait(task); }
-          finally { context!.signal.removeEventListener('abort', cancel); }
+            const task = await startAttendedMachineTask({ taskKind: 'machine.setup.apply.v1', homeId: domainServerId,
+              admission: context.machineAdmission!, operationId, ownerUpdate: operation?.operationOwnerUpdate,
+              verifyCurrent: async () => doesMachineRpcTargetMatchAdmission(request, context.machineAdmission, options.target())
+                && await verifyTransition(),
+              run: async (taskContext, attendance) => {
+                effect = await reconcile(taskContext, attendance);
+                return { operationId };
+              } });
+            await waitForAttendedMachineTask(task, context.signal);
           } catch {
             // The desired CAS is already acknowledged. Task/host uncertainty
             // cannot erase it or claim a successful native reconciliation.

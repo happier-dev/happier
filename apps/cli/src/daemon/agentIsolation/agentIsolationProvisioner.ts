@@ -48,6 +48,8 @@ export type AgentIsolationEffectDependencies = Readonly<{
 export type PreparedAgentIsolationEffects = Readonly<{
   preview: Extract<MachineAgentIsolationPreviewResultV1, { kind: 'ready' }>;
   setupPlan: MachineSetupEffectPlanV1;
+  /** Ask reads and applies the reviewed effects in one attended dialogue, so this review holds no root facts yet. */
+  attended?: true;
   pendingStatus?: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>;
   daemonObservation?: AgentIsolationDaemonObservation;
 }>;
@@ -86,6 +88,8 @@ export async function prepareAgentIsolationEffectsResult(input: Readonly<{
   status: MachineAgentIsolationStatusV1; expectedPolicy?: MachineAgentIsolationPolicyV1;
   operationId?: string; signal?: AbortSignal; verifyCurrent?: () => Promise<boolean>;
   allowPrompt?: false;
+  /** The root facts an attended apply already read; its settlement does not ask for the password again. */
+  checkedPlan?: MachineSetupEffectPlanV1;
   memberProvisioning?: 'linuxUsersV1';
   requesterIdentity?: AgentIsolationMemberRequester;
 }>, effects: AgentIsolationEffectDependencies): Promise<PreparedAgentIsolationEffects
@@ -110,11 +114,17 @@ export async function prepareAgentIsolationEffectsResult(input: Readonly<{
   const observationSteps = ('retirementObservations' in intent ? intent.retirementObservations : undefined) ?? steps;
   // An uninspected Off inventory is advisory: no native effect may be admitted.
   let setupPlan = createMachineSetupEffectPlan({ basis, steps: [], nativeFacts: [] });
+  let attended = false;
   if (observationSteps.length && !effects.backend && input.operationId && input.verifyCurrent) {
     const checked = await checkElevatedMachineSetupPlanResult({ machineId: input.machineId, operationId: input.operationId,
-      basis, steps: observationSteps, signal: input.signal, allowPrompt: input.allowPrompt }, { ...effects.elevation, verifyCurrent: input.verifyCurrent });
+      basis, steps: observationSteps, signal: input.signal }, { ...effects.elevation,
+      ...(input.allowPrompt === false ? { prompt: undefined } : {}), verifyCurrent: input.verifyCurrent });
     if (checked.outcome === 'checked') setupPlan = checked.plan;
-    else if (input.enabled) return { ...unavailable(),
+    else if (input.enabled && checked.outcome === 'needs_attendance') {
+      attended = true;
+      setupPlan = createMachineSetupEffectPlan({ basis, steps: observationSteps, nativeFacts: observationSteps.map(step => ({
+        stepId: step.id, status: 'unavailable' as const, facts: {} })) });
+    } else if (input.enabled) return { ...unavailable(),
       ...(checked.outcome === 'not_applied' ? { setup: checked } : {}) };
   } else if (observationSteps.length) setupPlan = await checkMachineSetupEffectPlan({ basis, steps: observationSteps, backend: effects.backend ?? createMachineSetupNativeBackend() });
   const retirement = !input.enabled ? ('retirement' in intent ? intent.retirement : undefined)
@@ -125,7 +135,7 @@ export async function prepareAgentIsolationEffectsResult(input: Readonly<{
     setupPlan = createMachineSetupEffectPlan({ basis, steps: setupPlan.steps.filter(step => removals.has(step.id)),
       nativeFacts: setupPlan.nativeFacts.filter(fact => removals.has(fact.stepId)) });
   }
-  const nativeFailure = findMachineSetupBlockingObservationV1(setupPlan);
+  const nativeFailure = attended ? undefined : findMachineSetupBlockingObservationV1(setupPlan);
   if (nativeFailure) {
     const reasonCode = nativeFailure.status === 'unsupported' ? 'native_check_unsupported' : 'native_check_unavailable';
     return { ...unavailable(), setup: { outcome: 'not_applied', reasonCode,
@@ -138,10 +148,10 @@ export async function prepareAgentIsolationEffectsResult(input: Readonly<{
     ...(retirement ? { retirement } : {}) };
   let pendingStatus: PreparedAgentIsolationEffects['pendingStatus'];
   if (input.enabled && policy.policy.enabled) {
-    pendingStatus = projectAgentIsolationPendingNativeStatus(setupPlan) ?? undefined;
+    pendingStatus = attended ? undefined : projectAgentIsolationPendingNativeStatus(setupPlan) ?? undefined;
     if (!pendingStatus) {
       // Refreshing the user manager inline can terminate the daemon before Apply settles.
-      const refresh = await readMachineSetupSessionRefreshRequirement([setupPlan]);
+      const refresh = await readMachineSetupSessionRefreshRequirement([input.checkedPlan ?? setupPlan]);
       if (refresh) pendingStatus = { kind: 'unavailable', code: 'provisioning_unavailable', prerequisite: {
         reason: 'native_effect_pending', requiredFact: 'daemon_group_refresh',
         detail: describeMachineSetupSessionRefresh(refresh, 'Review Agent isolation again after reconnecting.'),
@@ -149,7 +159,7 @@ export async function prepareAgentIsolationEffectsResult(input: Readonly<{
       } };
     }
   }
-  return { setupPlan, ...(pendingStatus ? { pendingStatus } : {}),
+  return { setupPlan, ...(attended ? { attended: true as const } : {}), ...(pendingStatus ? { pendingStatus } : {}),
     ...('daemonObservation' in intent ? { daemonObservation: intent.daemonObservation } : {}),
     preview: { kind: 'ready', plan, policy: policy.policy,
       metadataVersion: snapshot.metadataVersion, status: pendingStatus ?? input.status } };

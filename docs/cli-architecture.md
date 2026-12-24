@@ -3505,6 +3505,12 @@ isolation while replacement or native observation remains incomplete.
 Apply finishes before a daemon group refresh. If the running daemon still has
 stale groups, Agent isolation reports the host refresh prerequisite and the
 operator can review it again after reconnecting.
+With administrator access Ask, Preview never waits for a password: it returns
+the requested effects with `requiresAdmin` and no native facts. Set then asks for
+the administrator password once, on its own operation, and one root dialogue
+checks and applies the reviewed effects. `machines/adminAccess/attendedMachineTask.ts`
+owns that password question for this change, administrator access changes, member
+setup and the administrator security check.
 For member provisioning, preview and Repair consume the requester's retained
 binding qualification used by launch. A missing native user returns the typed
 `agent_user_missing` status, even when shared-user setup is already satisfied;

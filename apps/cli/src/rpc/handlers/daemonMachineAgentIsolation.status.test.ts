@@ -117,7 +117,6 @@ it.skipIf(process.platform !== 'linux')('projects the owners member directories 
 
 it.each([
   [{ version: 1, mode: 'none' }, 'mode_none', 'allowed'],
-  [{ version: 1, mode: 'ask', administratorUsername: 'admin' }, 'not_preauthorized', 'allowed'],
   [{ version: 1, mode: 'preauthorized' }, 'not_preauthorized', 'denied'],
   [{ version: 1, mode: 'preauthorized' }, 'managed_cli_unavailable', 'allowed'],
 ] satisfies readonly (readonly [MachineAdminAccessV1, string, 'allowed' | 'denied'])[])(
