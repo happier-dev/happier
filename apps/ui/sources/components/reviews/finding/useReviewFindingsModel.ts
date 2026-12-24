@@ -316,7 +316,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (result.ok) return true;
             if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;
             const code = ReviewFollowUpFailureCodeSchema.safeParse('errorCode' in result ? result.errorCode : undefined);
-            recordFailure(result, describeReviewFollowUpFailure(code.success ? code.data : undefined));
+            // The runtime words its refusal in English; a known one is told in the person's language.
+            recordFailure(code.success ? { ...result, error: describeReviewFollowUpFailure(code.data) } : result,
+                describeReviewFollowUpFailure(undefined));
             return false;
         } catch (error) {
             if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;

@@ -10,9 +10,8 @@ import { changeTextTestInstance, createRootLayoutFeaturesResponse, createSession
     renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
-import type { Message } from '@happier-dev/session-core/messages';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
@@ -84,6 +83,9 @@ const siblingRun = ExecutionRunPublicStateSchema.parse({
 beforeAll(async () => {
     await loadSyncSingletonForTests();
     ({ ReviewFindingsMessageCard } = await import('./ReviewFindingsMessageCard'));
+    // The opened finding's body and its composer load on first use.
+    await import('@/components/reviews/finding/ReviewFindingBody');
+    await import('@/components/sessions/reviews/findings/ReviewFollowUpComposer');
 }, 600_000);
 beforeEach(async () => {
     storage.setState(initialState, true);
@@ -119,11 +121,9 @@ async function mount(options: Readonly<{ disabled?: boolean; payload?: ReviewFin
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
-            if (request.path === '/v2/sessions/review-session') return Response.json({ session: {
-                id: 'review-session', encryptionMode: 'plain', metadata: JSON.stringify({ path: '/repo', host: 'test' }),
-                metadataVersion: 1, agentState: null, agentStateVersion: 1, dataEncryptionKey: null,
-                active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1,
-            } });
+            if (request.path === '/v2/sessions/review-session') return Response.json({
+                session: createPlainSessionCurrentProjectionRecordFixture({ id: 'review-session', metadata: { path: '/repo', host: 'test' } }),
+            });
             if (request.path === '/v1/artifacts') return Response.json([]);
             if (request.path.includes('/messages')) return Response.json({ messages: [], hasMore: false, nextCursor: null });
             if (request.path.includes('/pending')) return Response.json({ pending: [], discarded: [], pendingVersion: 1, pendingCount: 0 });
@@ -163,22 +163,26 @@ describe('review follow-up Action ingress', () => {
         await send(screen, 'review-findings-follow-up', 'Explain the scope');
         expect(actionRequests()).toEqual([]);
         expect(composerText(screen)).toBe('Explain the scope');
-        expect(screen.getTextContent()).toContain('runPage.review.followUpUnavailable.failed');
+        // The policy's own typed refusal reaches the person, never a generic follow-up failure.
+        expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage');
     });
 
     it('asks a finding on the captured nonfocused Home with its existing thread', async () => {
         const screen = await mount();
-        const message: Message = { id: 'follow-up', kind: 'agent-text', localId: null, createdAt: 2, text: '', meta: { happier: {
-            kind: 'review_follow_up.v1', payload: { parentRunRef: payload.runRef, threadId: 'finding-thread', findingIds: ['finding-1'],
-                requestMarkdown: 'Earlier question', answerMarkdown: 'Earlier answer', generatedAtMs: 2 },
-        } } };
-        await act(async () => storage.setState({ sessionMessages: { 'review-session': createSessionMessagesFixture({
-            isLoaded: true, messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message },
-        }) } }));
+        await act(async () => { storage.getState().applyMessages('review-session', [{
+            id: 'follow-up', seq: 1, createdAt: 2, role: 'agent', localId: null, isSidechain: false,
+            content: [{ type: 'text', text: 'Earlier answer', uuid: 'follow-up', parentUUID: null }],
+            meta: { happier: { kind: 'review_follow_up.v1', payload: { parentRunRef: payload.runRef, threadId: 'finding-thread',
+                findingIds: ['finding-1'], requestMarkdown: 'Earlier question', answerMarkdown: 'Earlier answer', generatedAtMs: 2 } } },
+        }]); });
         await flushHookEffects();
         await screen.pressByTestIdAsync('review-finding-toggle:finding-1');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('review-finding-ask-field:finding-1')).not.toBeNull();
+        });
         await send(screen, 'review-finding-ask-field:finding-1', 'Explain this finding');
-        expect(actionRequests()).toEqual([{ serverUrl: homes.homes.review!.serverUrl, targetId: 'review-session',
+        expect(actionRequests()).toEqual([{ serverUrl: expect.stringMatching(/^https:\/\/follow-up-review\.test\/?$/), targetId: 'review-session',
             method: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, payload: { runId: 'review-run', actionId: 'review.follow_up',
                 input: { findingIds: ['finding-1'], threadId: 'finding-thread', messageMarkdown: 'Explain this finding' } } }]);
         expect(composerText(screen, 'review-finding-ask-field:finding-1')).toBe('');
