@@ -21610,8 +21610,6 @@ const voiceDiagnosticsTranslations = { pt: defineVoiceDiagnostics(voiceDiagnosti
     exportSttArtifact: 'Exportar a entrada de reconhecimento de voz',
     exportTtsArtifact: 'Exportar a voz sintetizada',
     exportArtifactAccessibility: 'Exportar esta gravação de diagnóstico de voz local',
-    exportConfirmTitle: 'Exportar esta gravação privada?',
-    exportConfirmBody: 'Isto copia a gravação selecionada da máquina selecionada para este dispositivo através de uma transferência encriptada de uso único. Nunca é carregada automaticamente.',
     exportAction: 'Exportar gravação',
     exportFailed: 'Não foi possível exportar a gravação privada. Nada foi carregado.',
     backupPolicy: 'Exclusão de cópias de segurança',
@@ -21625,8 +21623,6 @@ const voiceDiagnosticsTranslations = { pt: defineVoiceDiagnostics(voiceDiagnosti
     shutdownFailedIndicator: 'Não foi possível confirmar que os diagnósticos de voz estão desativados',
     retryShutdown: 'Repetir a paragem dos diagnósticos',
     sessionOptOut: 'Não gravar esta sessão',
-    sessionOptOutConfirmTitle: 'Parar a gravação desta sessão?',
-    sessionOptOutConfirmBody: 'Os diagnósticos de voz continuam ativados para outras sessões, mas não será gravado novo áudio desta sessão até a app reiniciar.',
     sessionOptOutFailed: 'Não foi possível parar a gravação na máquina ativa. Esta sessão pode continuar a ser gravada; tente novamente depois de a máquina voltar a ligar-se.',
     sessionOptOutRetry: 'Repetir a paragem da gravação',
   }) } as const;
@@ -21769,6 +21765,7 @@ const voiceMomentsTranslations = { pt: {
         continueDetail: ({ device }) => `Você estava falando no ${device}`,
         continueAction: 'Continuar',
         continuedOn: ({ device }) => `Continuou no ${device}`,
+        startedFreshOn: ({ device }) => `Começou de novo no ${device}. A conversa anterior continua no histórico.`,
         continuedElsewhere: 'Continuou em outro dispositivo',
         continuedHere: 'Continuou neste dispositivo',
         nowTalkingTo: ({ title }) => `Agora falando com ${title}`,
@@ -22071,12 +22068,9 @@ const voiceRealtimeProviderSetupTranslations = { pt: defineVoiceRealtimeProvider
         },
         idleTimeoutMs: {
           title: 'Tempo limite de resposta em inatividade',
-          subtitle: 'Se quiser, peça à xAI para iniciar uma resposta após este silêncio.',
+          subtitle: 'Após o silêncio configurado, a xAI pode criar uma resposta por iniciativa própria e consumir utilização da API.',
           promptTitle: 'Tempo limite de resposta em inatividade',
           promptBody: 'Introduza de 1 a 600000 milissegundos ou deixe em branco para desativar as respostas automáticas em inatividade.',
-          confirmTitle: 'Ativar as respostas automáticas em inatividade?',
-          confirmBody: 'Após o silêncio configurado, a xAI pode criar uma resposta por iniciativa própria e consumir utilização da API.',
-          confirmAction: 'Ativar',
         },
       },
       transcriptionModel: {
@@ -22122,11 +22116,6 @@ const voiceRealtimeProviderSetupTranslations = { pt: defineVoiceRealtimeProvider
       retry: 'Não foi possível carregar as vozes — tentar de novo',
       empty: 'Não há vozes disponíveis para esta conta',
       preview: ({ voice }) => `Ouvir ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: 'Acompanhar o modelo mais recente?',
-      confirmBody: 'Um alias de modelo móvel pode mudar de comportamento quando o fornecedor o atualiza. Pode voltar a uma versão fixada quando quiser.',
-      confirmAction: 'Usar o mais recente',
     },
     links: {
       title: 'Recursos do fornecedor',

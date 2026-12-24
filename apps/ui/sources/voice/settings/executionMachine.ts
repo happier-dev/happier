@@ -6,6 +6,7 @@ import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActive
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { isOwnComputerDefaultCandidate } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { readVoiceAutoTargetMachineId } from '@/voice/persistence/voiceAutoTargetMachineSettings';
 import { readVoiceExecutionMachineSettings } from '@/sync/domains/settings/voiceSettings';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -45,6 +46,12 @@ export function projectVoiceExecutionMachineReadiness(
   return machineId ? 'ready' : 'missing';
 }
 
+/** The computers Automatic may start on or move to: the person's own, by the same rule as a new Session. */
+export function listVoiceAutomaticMachinesFromState(state: any): readonly Machine[] {
+  return resolveVisibleMachinesForActiveServerFromState(state, { serverId: getAppliedActiveServerSnapshot().serverId })
+    .filter(machine => !isMachineReplaced(machine) && isOwnComputerDefaultCandidate(machine));
+}
+
 /**
  * Sole host-global voice daemon target resolver. It owns initial deterministic
  * auto selection, sticky/fixed behavior, replacement following, and fail-closed
@@ -69,11 +76,10 @@ export function resolveVoiceExecutionMachineSelectionFromState(
   if (persistedMachineId) return resolveReplacementAwareSelection(state, persistedMachineId, serverId);
   if (mode === 'fixed') return { kind: 'none' };
 
-  const visibleMachines = resolveVisibleMachinesForActiveServerFromState(state, { serverId });
   const scope = selectActiveServerAccountScopeForServer(state.profileScope, serverId);
   // Presence and authoring recency may change across surfaces without changing the
   // initial Voice target. Fixed and remembered targets were resolved above.
-  const candidates = visibleMachines.filter(machine => !isMachineReplaced(machine))
+  const candidates = [...listVoiceAutomaticMachinesFromState(state)]
     .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
 
   for (const machine of candidates) {

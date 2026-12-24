@@ -187,7 +187,7 @@ export type VoiceAdapterController = Readonly<{
     controlSessionId: string;
     conversationSessionId: string;
     text: string;
-    /** Ephemeral, approved parts. Only the original text goes into Pending. */
+    /** Ephemeral parts. Only the original text goes into Pending. */
     media?: Readonly<{ input: VoiceMediaInput; isCurrent(): boolean }>;
   }>): (dispatch: Readonly<{
     localId: string;

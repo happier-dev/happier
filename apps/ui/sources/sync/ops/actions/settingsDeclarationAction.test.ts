@@ -3026,23 +3026,24 @@ describe('declared settings owner', () => {
             .toMatchObject({ errorCode: 'setting_sensitive' });
         expect(owner.account()).toBe(before);
     });
-    it('requests real human opt-in for the exact contributed moving-alias mutation', async () => {
+    it('asks before the contributed resumption mutation and lets a moving alias through without a question', async () => {
         storage.setState({ settingsScope: { serverId: 'fixture-home', accountId: 'fixture-account' } });
         const owner = createOwner(undefined, true);
-        const anchor = 'voiceConversations.provider.happier.voice.xai/realtime-grok.model';
+        const providerAnchor = 'voiceConversations.provider.happier.voice.xai/realtime-grok';
         const before = owner.account().voice;
         humanConfirmation.confirm.mockResolvedValueOnce(false);
         // Cancel is the person's own answer: the write says it was declined, not that it failed (702f75020e6).
         await expect(owner.action({ actionId: 'settings.set', input: {
-            anchor, value: JSON.stringify({ kind: 'moving_alias', id: 'grok-voice-latest' }),
+            anchor: `${providerAnchor}.resumptionEnabled`, value: true,
         } })).rejects.toMatchObject({ message: 'approval_canceled' });
-        expect(humanConfirmation.confirm).toHaveBeenCalled();
+        expect(humanConfirmation.confirm).toHaveBeenCalledOnce();
         expect(owner.account().voice).toEqual(before);
-        humanConfirmation.confirm.mockResolvedValueOnce(true);
+        const anchor = `${providerAnchor}.model`;
         expect(await owner.action({ actionId: 'settings.set', input: {
             anchor, value: JSON.stringify({ kind: 'moving_alias', id: 'grok-voice-latest' }),
         } })).toMatchObject({ anchor });
         expect(owner.account().voice.providers['happier.voice.xai/realtime-grok']?.config).toMatchObject({ model: { kind: 'moving_alias', id: 'grok-voice-latest' } });
+        expect(humanConfirmation.confirm).toHaveBeenCalledOnce();
     });
     it('edits the rendered neural speech speed without switching the conversation service', async () => {
         const owner = createOwner(undefined, true);
@@ -3365,8 +3366,8 @@ describe('declared settings owner', () => {
         const before = owner.account();
         const controller = new AbortController();
         const pending = owner.action({ actionId: 'settings.set', input: {
-            anchor: 'voiceConversations.provider.happier.voice.xai/realtime-grok.model',
-            value: JSON.stringify({ kind: 'moving_alias', id: 'grok-voice-latest' }),
+            anchor: 'voiceConversations.provider.happier.voice.xai/realtime-grok.resumptionEnabled',
+            value: true,
         }, context: { signal: controller.signal } });
         void pending.catch(() => undefined);
         await entering;

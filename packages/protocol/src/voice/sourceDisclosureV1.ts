@@ -42,14 +42,6 @@ function normalizeUpdateLevel(value: unknown, fallback: VoiceUpdateLevelV1): Voi
   return fallback;
 }
 
-function clampInt(value: unknown, input: Readonly<{ min: number; max: number; fallback: number }>): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return input.fallback;
-  const rounded = Math.floor(value);
-  if (rounded < input.min) return input.min;
-  if (rounded > input.max) return input.max;
-  return rounded;
-}
-
 /**
  * The Voice update level for one source Session, from the Account's Voice UI
  * update settings plus that Session's explicit opt-in.
@@ -75,7 +67,8 @@ export function resolveVoiceSessionUpdatePolicyV1(params: Readonly<{
       : baseLevel,
     isIncludedInVoice,
     includeUserMessagesInSnippets: updates.includeUserMessagesInSnippets === true,
-    snippetsMaxMessages: clampInt(updates.snippetsMaxMessages, { min: 1, max: 10, fallback: 3 }),
+    snippetsMaxMessages: typeof updates.snippetsMaxMessages === 'number' && Number.isFinite(updates.snippetsMaxMessages)
+      ? Math.max(1, Math.floor(updates.snippetsMaxMessages)) : 3,
   };
 }
 

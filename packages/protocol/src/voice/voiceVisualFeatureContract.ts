@@ -194,36 +194,27 @@ export type VoiceMediaInput = Readonly<{
     /** Ephemeral parts. The transport encodes these separately from retained text. */
     parts: readonly (ImagePart | AudioPart | DescriptionPart)[];
 }>;
-export type VoiceVisualMediaRoute = Readonly<{ audio: boolean }> & (
-    | Readonly<{ kind: 'text' }>
-    | Readonly<{ kind: 'native'; destination: string }>
-    | Readonly<{
-        kind: 'helper';
-        destination: string;
-        describeImage(image: ImagePart, signal: AbortSignal): Promise<string>;
-    }>
-);
 export type VoiceVisualMediaSource = Readonly<{
     label: string;
     signal: AbortSignal;
     readImage(signal: AbortSignal): Promise<ImagePart | null>;
     isCurrent?(): boolean;
 }>;
-/** A consent token is valid only on the client and turn that issued it. */
-export type VoiceVisualObservation = Readonly<{ turnId: string }>;
-export type VoiceVisualMediaTurn = Readonly<{ turnId: string; text: string; audio?: AudioPart; observation?: VoiceVisualObservation }>;
-type MediaRefusal = 'observation_not_approved' | 'observation_unavailable' | 'audio_unavailable' | 'tool_cancelled';
+type MediaRefusal = 'observation_unavailable' | 'audio_unavailable' | 'tool_cancelled';
 export type VoiceVisualMediaResult<Result> = Readonly<{ status: 'sent'; result: Result }> | Readonly<{ status: 'refused'; code: MediaRefusal }>;
 
-type HelperRoute = Extract<VoiceVisualMediaRoute, { kind: 'helper' }>;
-type Disclosure = Readonly<{ source: string; destination: string }>;
-
-export type MountedVoiceVisualTurn = Pick<VoiceVisualMediaTurn, 'turnId' | 'text' | 'audio'> & Readonly<{
+export type MountedVoiceVisualTurn = Readonly<{
+    turnId: string;
+    text: string;
+    audio?: AudioPart;
     accountScope: AccountScope;
     source: VoiceVisualMediaSource;
     /** Resolved from the person's explicit selection for this Home. */
-    helper?: Pick<HelperRoute, 'destination' | 'describeImage'> & Readonly<{ accountScope: AccountScope }>;
-    confirm(disclosure: Disclosure, signal: AbortSignal): Promise<boolean>;
+    helper?: Readonly<{
+        destination: string;
+        accountScope: AccountScope;
+        describeImage(image: ImagePart, signal: AbortSignal): Promise<string>;
+    }>;
 }>;
 
 export type MountedVoiceVisualTurnPorts<Result> = Readonly<{

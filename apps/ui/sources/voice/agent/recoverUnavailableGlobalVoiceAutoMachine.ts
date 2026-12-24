@@ -1,8 +1,6 @@
-import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { resolveMachineForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { t } from '@/text';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { listPreferredMachineIds } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -10,14 +8,14 @@ import { promptDaemonUnavailableRetry } from '@/utils/errors/daemonUnavailableAl
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { resolvePersistedDaemonConversationSessionId } from '@/voice/binding/voiceConversationBindingPersistence';
 import { persistVoiceAutoTargetMachineId, readVoiceAutoTargetMachineId } from '@/voice/persistence/voiceAutoTargetMachineSettings';
+import { listVoiceAutomaticMachinesFromState } from '@/voice/settings/executionMachine';
 import { readLocalConversationVoiceSettings, voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 
 type RecoveryDecision =
     | Readonly<{ kind: 'not_applicable' | 'cancel' | 'retry' }>
     | Readonly<{
           kind: 'switch';
-          nextMachineId: string;
-          replayConversation: boolean;
+          nextMachineName: string;
           replaySourceConversationSessionId: string | null;
       }>;
 
@@ -25,20 +23,10 @@ function readVoiceAgentSettings(state: any): any | null {
     return readLocalConversationVoiceSettings(voiceSettingsParse(state?.settings?.voice)).agent;
 }
 
-function resolveReplaySourceConversationSessionId(_state: any): string | null {
-    return resolvePersistedDaemonConversationSessionId();
-}
-
-function resolveMachineName(machineId: string | null): string {
-    if (!machineId) return t('status.unknown');
-    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId);
-    return getMachineDisplayName(machine) ?? machineId;
-}
-
 function resolveAlternateOnlineMachineId(state: any, stickyMachineId: string | null): string | null {
     const ordered = listPreferredMachineIds({
         scope: selectActiveServerAccountScopeForServer(state.profileScope, getAppliedActiveServerSnapshot().serverId),
-        machines: resolveVisibleMachinesForActiveServerFromState(state),
+        machines: listVoiceAutomaticMachinesFromState(state),
         recentMachinePaths: Array.isArray(state?.authoringMemory?.recentMachinePaths) ? state.authoringMemory.recentMachinePaths : [],
         preferredMachineId: stickyMachineId,
         onlineOnly: true,
@@ -84,42 +72,13 @@ export async function recoverUnavailableGlobalVoiceAutoMachine(): Promise<Recove
         return resolution === 'retry' ? { kind: 'retry' } : { kind: 'cancel' };
     }
 
-    const switchConfirmed = await Modal.confirm(
-        t('settingsVoice.local.conversation.machineRecovery.switchTitle'),
-        t('settingsVoice.local.conversation.machineRecovery.switchBody', {
-            currentMachine: resolveMachineName(stickyMachineId),
-            nextMachine: resolveMachineName(alternateMachineId),
-        }),
-        {
-            confirmText: t('settingsVoice.local.conversation.machineRecovery.switchAction'),
-            cancelText: t('common.cancel'),
-        },
-    );
-    if (!switchConfirmed) {
-        return { kind: 'cancel' };
-    }
-
-    const replaySourceConversationSessionId = resolveReplaySourceConversationSessionId(state);
-    let replayConversation = false;
-    if (replaySourceConversationSessionId) {
-        replayConversation = await Modal.confirm(
-            t('settingsVoice.local.conversation.machineRecovery.replayTitle'),
-            t('settingsVoice.local.conversation.machineRecovery.replayBody', {
-                nextMachine: resolveMachineName(alternateMachineId),
-            }),
-            {
-                confirmText: t('settingsVoice.local.conversation.machineRecovery.replayAction'),
-                cancelText: t('settingsVoice.local.conversation.machineRecovery.startFreshAction'),
-            },
-        );
-    }
-
     persistVoiceAutoTargetMachineId(alternateMachineId, expectedSettingsScope);
 
+    // Automatic leaves the choice of computer to Voice. The start that follows names it in the conversation.
     return {
         kind: 'switch',
-        nextMachineId: alternateMachineId,
-        replayConversation,
-        replaySourceConversationSessionId: replayConversation ? replaySourceConversationSessionId : null,
+        nextMachineName: getMachineDisplayName(
+            resolveMachineForActiveServerFromState(storage.getState(), alternateMachineId)) ?? alternateMachineId,
+        replaySourceConversationSessionId: resolvePersistedDaemonConversationSessionId(),
     };
 }

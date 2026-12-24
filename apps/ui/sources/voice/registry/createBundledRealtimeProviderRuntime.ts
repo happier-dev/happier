@@ -1780,7 +1780,7 @@ export function createBundledRealtimeProviderRuntime(
       const observation = await binding.feature.then(feature => {
         if (!feature?.available || turn.signal.aborted) return null;
         if (destination) return feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal);
-        return feature.readSharedObservation('Shared visual source', 'spoken')
+        return feature.readSharedObservation('Shared visual source')
           ? { status: 'refused', code: 'observation_unavailable' } as const : null;
       }).catch(error => {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.spokenObservation', logError: false });

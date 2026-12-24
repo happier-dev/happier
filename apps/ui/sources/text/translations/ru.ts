@@ -16219,9 +16219,6 @@ settingsSession: {
             "Сначала скачайте пакет модели, чтобы включить проверку обновлений.",
           upToDateTitle: "Актуально",
           upToDateBody: "Для этого пакета модели нет доступных обновлений.",
-          updateAvailableTitle: "Доступно обновление",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Скачать последнюю версию этого пакета модели сейчас?${remoteBuild ? `\n\nУдалённая сборка: ${remoteBuild}` : ""}`,
           updatedTitle: "Обновлено",
           updatedBody: "Пакет модели успешно обновлён.",
           updateFailedTitle: "Ошибка обновления",
@@ -16315,8 +16312,6 @@ settingsSession: {
             "Сначала скачайте пакет модели, чтобы включить проверку обновлений.",
           upToDateBody:
             "Для этого пакета модели нет доступных обновлений.",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Скачать последнюю версию этого пакета модели сейчас?${remoteBuild ? `\n\nУдалённая сборка: ${remoteBuild}` : ""}`,
           updatedTitle: "Обновлено",
           updatedBody: "Пакет модели успешно обновлён.",
           updateFailedTitle: "Ошибка обновления",
@@ -16404,17 +16399,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "Разрешить переход агента в папку проекта рабочей сессии.",
           teleportDisabledSubtitle: "Телепорт отключён.",
-        },
-        machineRecovery: {
-          switchTitle: "Голосовая машина недоступна",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `Текущая голосовая машина (${currentMachine}) недоступна.\n\nПереключить голос на ${nextMachine}?`,
-          switchAction: "Переключить машину",
-          replayTitle: "Перенести разговор?",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `Можно начать заново на ${nextMachine} или переключиться и воспроизвести недавний голосовой контекст с предыдущей машины.`,
-          replayAction: "Переключить и воспроизвести недавний голосовой контекст",
-          startFreshAction: "Начать заново",
         },
         agentSource: {
           followSessionTitle: "Следовать за сессией",

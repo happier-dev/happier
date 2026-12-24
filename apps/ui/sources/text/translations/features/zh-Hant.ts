@@ -21521,8 +21521,6 @@ const voiceDiagnosticsTranslations = { 'zh-Hant': defineVoiceDiagnostics(voiceDi
     exportSttArtifact: '匯出語音辨識輸入',
     exportTtsArtifact: '匯出合成語音輸出',
     exportArtifactAccessibility: '匯出這段本機語音診斷錄音',
-    exportConfirmTitle: '要匯出這段私密錄音嗎？',
-    exportConfirmBody: '這會透過一次性加密傳輸，將所選錄音從所選機器複製到本裝置。它絕不會被自動上傳。',
     exportAction: '匯出錄音',
     exportFailed: '無法匯出這段私密錄音。沒有上傳任何內容。',
     backupPolicy: '備份排除',
@@ -21536,8 +21534,6 @@ const voiceDiagnosticsTranslations = { 'zh-Hant': defineVoiceDiagnostics(voiceDi
     shutdownFailedIndicator: '無法確認語音診斷已關閉',
     retryShutdown: '重試停止診斷',
     sessionOptOut: '不要錄製此工作階段',
-    sessionOptOutConfirmTitle: '要停止錄製此工作階段嗎？',
-    sessionOptOutConfirmBody: '語音診斷對其他工作階段仍保持啟用，但在應用程式重新啟動前，不會再錄製此工作階段的新音訊。',
     sessionOptOutFailed: '無法在使用中的機器上停止錄製。此工作階段可能仍在錄製中；等機器重新連線後請重試。',
     sessionOptOutRetry: '重試停止錄製',
   }) } as const;
@@ -21680,6 +21676,7 @@ const voiceMomentsTranslations = { 'zh-Hant': {
         continueDetail: ({ device }) => `你之前在 ${device} 上交談`,
         continueAction: '繼續',
         continuedOn: ({ device }) => `已在 ${device} 上繼續`,
+        startedFreshOn: ({ device }) => `已在 ${device} 上重新開始。先前的對話仍保留在歷史記錄中。`,
         continuedElsewhere: '已在另一台裝置上繼續',
         continuedHere: '已在此裝置上繼續',
         nowTalkingTo: ({ title }) => `正在與 ${title} 對話`,
@@ -21982,12 +21979,9 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hant': defineVoiceRealtimeP
         },
         idleTimeoutMs: {
           title: '閒置回覆逾時',
-          subtitle: '選填：靜音達到此長度後，請 xAI 主動開始回覆。',
+          subtitle: '在設定的靜音之後，xAI 可能會主動產生回覆並消耗 API 用量。',
           promptTitle: '閒置回覆逾時',
           promptBody: '請輸入 1–600000 毫秒，或留空以關閉自動閒置回覆。',
-          confirmTitle: '要啟用自動閒置回覆嗎？',
-          confirmBody: '在設定的靜音之後，xAI 可能會主動產生回覆並消耗 API 用量。',
-          confirmAction: '啟用',
         },
       },
       transcriptionModel: {
@@ -22033,11 +22027,6 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hant': defineVoiceRealtimeP
       retry: '無法載入語音 — 重試',
       empty: '此帳戶沒有可用的語音',
       preview: ({ voice }) => `試聽 ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: '要跟隨最新模型嗎？',
-      confirmBody: '浮動模型別名會在供應商更新時改變行為。你隨時可以切回固定版本。',
-      confirmAction: '使用最新版',
     },
     links: {
       title: '供應商資源',

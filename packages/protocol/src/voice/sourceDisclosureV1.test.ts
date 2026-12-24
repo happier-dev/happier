@@ -67,6 +67,6 @@ describe('Voice source disclosure', () => {
       accountSettings: {
         voice: { ui: { updates: { otherSessions: 'snippets', otherSessionsSnippetsMode: 'auto', snippetsMaxMessages: 99 } } },
       },
-    })).toMatchObject({ level: 'snippets', snippetsMaxMessages: 10 });
+    })).toMatchObject({ level: 'snippets', snippetsMaxMessages: 99 });
   });
 });

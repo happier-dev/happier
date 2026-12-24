@@ -15948,9 +15948,6 @@ settingsSession: {
           notInstalledBody: "请先下载模型包以启用更新检查。",
           upToDateTitle: "已是最新",
           upToDateBody: "此模型包没有可用更新。",
-          updateAvailableTitle: "有可用更新",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `现在下载此模型包的最新版本吗？${remoteBuild ? `\n\n远程构建：${remoteBuild}` : ""}`,
           updatedTitle: "已更新",
           updatedBody: "模型包已成功更新。",
           updateFailedTitle: "更新失败",
@@ -16040,8 +16037,6 @@ settingsSession: {
           notInstalledTitle: "未安装",
           notInstalledBody: "请先下载模型包以启用更新检查。",
           upToDateBody: "此模型包没有可用更新。",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `现在下载此模型包的最新版本吗？${remoteBuild ? `\n\n远程构建：${remoteBuild}` : ""}`,
           updatedTitle: "已更新",
           updatedBody: "模型包已成功更新。",
           updateFailedTitle: "更新失败",
@@ -16119,17 +16114,6 @@ settingsSession: {
           allowTeleportTitle: "允许传送",
           teleportEnabledSubtitle: "允许代理切换到工作会话的项目文件夹。",
           teleportDisabledSubtitle: "已禁用传送。",
-        },
-        machineRecovery: {
-          switchTitle: "语音机器不可用",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `当前语音机器（${currentMachine}）不可用。\n\n要将语音切换到 ${nextMachine} 吗？`,
-          switchAction: "切换机器",
-          replayTitle: "带上这段对话吗？",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `你可以在 ${nextMachine} 上重新开始，或者切换并重放上一台机器中的最近语音上下文。`,
-          replayAction: "切换并重放最近的语音上下文",
-          startFreshAction: "重新开始",
         },
         agentSource: {
           followSessionTitle: "跟随会话",

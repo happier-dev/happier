@@ -16202,13 +16202,6 @@ settingsSession: {
             "Najpierw pobierz pakiet modelu, aby włączyć sprawdzanie aktualizacji.",
           upToDateTitle: "Aktualne",
           upToDateBody: "Brak dostępnych aktualizacji dla tego pakietu modelu.",
-          updateAvailableTitle: "Dostępna aktualizacja",
-          updateAvailableBody: ({
-            remoteBuild,
-          }: {
-            remoteBuild: string | null;
-          }) =>
-            `Pobrać najnowszą wersję tego pakietu modelu teraz?${remoteBuild ? `\n\nZdalna kompilacja: ${remoteBuild}` : ""}`,
           updatedTitle: "Zaktualizowano",
           updatedBody: "Pakiet modelu został pomyślnie zaktualizowany.",
           updateFailedTitle: "Aktualizacja nie powiodła się",
@@ -16301,8 +16294,6 @@ settingsSession: {
           notInstalledBody:
             "Najpierw pobierz pakiet modelu, aby włączyć sprawdzanie aktualizacji.",
           upToDateBody: "Brak dostępnych aktualizacji dla tego pakietu modelu.",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Pobrać teraz najnowszą wersję tego pakietu modelu?${remoteBuild ? `\n\nZdalny build: ${remoteBuild}` : ""}`,
           updatedTitle: "Zaktualizowano",
           updatedBody: "Pakiet modelu został zaktualizowany pomyślnie.",
           updateFailedTitle: "Aktualizacja nie powiodła się",
@@ -16391,17 +16382,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "Pozwól przenieść agenta do folderu projektu sesji roboczej.",
           teleportDisabledSubtitle: "Teleport wyłączony.",
-        },
-        machineRecovery: {
-          switchTitle: "Maszyna głosowa jest niedostępna",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `Bieżąca maszyna głosowa (${currentMachine}) jest niedostępna.\n\nPrzełączyć głos na ${nextMachine}?`,
-          switchAction: "Przełącz maszynę",
-          replayTitle: "Przenieść rozmowę?",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `Możesz zacząć od nowa na ${nextMachine} albo przełączyć maszynę i odtworzyć ostatni kontekst głosowy z poprzedniej maszyny.`,
-          replayAction: "Przełącz i odtwórz ostatni kontekst głosowy",
-          startFreshAction: "Zacznij od nowa",
         },
         agentSource: {
           followSessionTitle: "Podążaj za sesją",

@@ -16245,9 +16245,6 @@ settingsSession: {
             "Télécharge d’abord le pack de modèles pour activer la recherche de mises à jour.",
           upToDateTitle: "À jour",
           upToDateBody: "Aucune mise à jour disponible pour ce pack de modèles.",
-          updateAvailableTitle: "Mise à jour disponible",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Télécharger maintenant la dernière version de ce pack de modèles ?${remoteBuild ? `\n\nBuild distant : ${remoteBuild}` : ""}`,
           updatedTitle: "Mis à jour",
           updatedBody: "Pack de modèles mis à jour.",
           updateFailedTitle: "Échec de la mise à jour",
@@ -16343,8 +16340,6 @@ settingsSession: {
             "Télécharge d’abord le pack de modèles pour activer la recherche de mises à jour.",
           upToDateBody:
             "Aucune mise à jour disponible pour ce pack de modèles.",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Télécharger maintenant la dernière version de ce pack de modèles ?${remoteBuild ? `\n\nBuild distant : ${remoteBuild}` : ""}`,
           updatedTitle: "Mis à jour",
           updatedBody: "Pack de modèles mis à jour.",
           updateFailedTitle: "Échec de la mise à jour",
@@ -16432,17 +16427,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "Permets à l’agent de rejoindre le dossier du projet de la session de travail.",
           teleportDisabledSubtitle: "Téléport désactivé.",
-        },
-        machineRecovery: {
-          switchTitle: "Machine vocale indisponible",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `La machine vocale actuelle (${currentMachine}) est indisponible.\n\nBasculer la voix vers ${nextMachine}?`,
-          switchAction: "Changer de machine",
-          replayTitle: "Reprendre la conversation ?",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `Tu peux repartir de zéro sur ${nextMachine}, ou basculer et rejouer le contexte vocal récent de la machine précédente.`,
-          replayAction: "Basculer et rejouer le contexte vocal récent",
-          startFreshAction: "Repartir de zéro",
         },
         agentSource: {
           followSessionTitle: "Suivre la session",

@@ -5,6 +5,8 @@ import {
     storage,
 } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
+import { t } from '@/text';
+import { appendVoiceConversationNoteText } from '@/voice/transcript/voiceConversationTranscript';
 import { registerVoiceRunActionReverseHandler } from './voiceRunActionReverseHandler';
 import {
     ConnectedServiceBindingsV2Schema} from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -42,8 +44,8 @@ import { assertDaemonVoiceAgentRuntimeSupported } from '@/voice/agent/assertDaem
 import { recoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/recoverUnavailableGlobalVoiceAutoMachine';
 import { applyRecoveredGlobalVoiceMachineDecision } from '@/voice/agent/applyRecoveredGlobalVoiceMachineDecision';
 import {
-    clearVoiceAgentRecoveryReplaySource,
-    readVoiceAgentRecoveryReplaySource,
+    clearVoiceAgentMachineSwitch,
+    readVoiceAgentMachineSwitch,
 } from '@/voice/agent/voiceAgentRecoveryReplayState';
 import { shouldRecoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/shouldRecoverUnavailableGlobalVoiceAutoMachine';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
@@ -425,10 +427,8 @@ async function initializeVoiceAgentHandleWithAccount(
     const replaySummaryRunner =
         replayStrategy === 'summary_plus_recent' ? ((settings as any)?.sessionReplaySummaryRunnerV1 ?? null) : null;
     const resolveReplaySeedRequest = (): VoiceAgentStartParams['replay'] => {
-        const recoveryReplaySourceConversationSessionId = normalizeNonEmptyString(
-            readVoiceAgentRecoveryReplaySource(sessionId),
-        );
-        const replaySeedConversationSessionId = recoveryReplaySourceConversationSessionId ?? daemonConversationSessionId;
+        const replaySeedConversationSessionId = readVoiceAgentMachineSwitch(sessionId)?.replaySourceConversationSessionId
+            ?? daemonConversationSessionId;
         if (
             !shouldIncludeReplaySeed
             || !isGlobalVoiceAgent
@@ -1006,7 +1006,15 @@ async function initializeVoiceAgentHandleWithAccount(
         setDeferredTargetSessionContext(sessionId, deferredTargetSessionContext);
     }
 
-    clearVoiceAgentRecoveryReplaySource(sessionId);
+    const machineSwitch = readVoiceAgentMachineSwitch(sessionId);
+    if (machineSwitch && daemonConversationSessionId) {
+        const leftBehind = machineSwitch.replaySourceConversationSessionId !== null && resolveReplaySeedRequest() === null;
+        appendVoiceConversationNoteText({
+            conversationSessionId: daemonConversationSessionId,
+            text: t(leftBehind ? 'voiceMoments.startedFreshOn' : 'voiceMoments.continuedOn', { device: machineSwitch.machineName }),
+        });
+    }
+    clearVoiceAgentMachineSwitch(sessionId);
 
     if (started.preparedInstructionsFor) onPreparedInstructionsFor?.(started.preparedInstructionsFor);
 

@@ -21561,8 +21561,6 @@ const voiceDiagnosticsTranslations = { ja: defineVoiceDiagnostics(voiceDiagnosti
     exportSttArtifact: '音声認識の入力をエクスポート',
     exportTtsArtifact: '合成音声の出力をエクスポート',
     exportArtifactAccessibility: 'このローカル音声診断の録音をエクスポート',
-    exportConfirmTitle: 'この非公開の録音をエクスポートしますか？',
-    exportConfirmBody: '選択した録音を、暗号化された 1 回限りの転送で、選択したマシンからこのデバイスにコピーします。自動的にアップロードされることはありません。',
     exportAction: '録音をエクスポート',
     exportFailed: '非公開の録音をエクスポートできませんでした。アップロードは行われていません。',
     backupPolicy: 'バックアップからの除外',
@@ -21576,8 +21574,6 @@ const voiceDiagnosticsTranslations = { ja: defineVoiceDiagnostics(voiceDiagnosti
     shutdownFailedIndicator: '音声診断がオフになったことを確認できませんでした',
     retryShutdown: '診断の停止を再試行',
     sessionOptOut: 'このセッションを録音しない',
-    sessionOptOutConfirmTitle: 'このセッションの録音を停止しますか？',
-    sessionOptOutConfirmBody: '他のセッションでは音声診断は有効なままですが、アプリを再起動するまで、このセッションの新しい音声は録音されません。',
     sessionOptOutFailed: '実行中のマシンで録音を停止できませんでした。このセッションはまだ録音されている可能性があります。マシンの再接続後に再試行してください。',
     sessionOptOutRetry: '録音の停止を再試行',
   }) } as const;
@@ -21720,6 +21716,7 @@ const voiceMomentsTranslations = { ja: {
         continueDetail: ({ device }) => `${device}で話していました`,
         continueAction: '続ける',
         continuedOn: ({ device }) => `${device}で続行`,
+        startedFreshOn: ({ device }) => `${device}で新しく開始しました。以前の会話は履歴に残っています。`,
         continuedElsewhere: '別のデバイスで続行',
         continuedHere: 'このデバイスで続行',
         nowTalkingTo: ({ title }) => `${title} と会話中`,
@@ -22022,12 +22019,9 @@ const voiceRealtimeProviderSetupTranslations = { ja: defineVoiceRealtimeProvider
         },
         idleTimeoutMs: {
           title: 'アイドル応答のタイムアウト',
-          subtitle: '任意: この長さの無音のあとに xAI から応答を開始させます。',
+          subtitle: '設定した無音のあと、xAI が自発的に応答を作成し、API の利用量を消費する場合があります。',
           promptTitle: 'アイドル応答のタイムアウト',
           promptBody: '1〜600000 ミリ秒を入力するか、空欄にすると自動アイドル応答が無効になります。',
-          confirmTitle: '自動アイドル応答を有効にしますか？',
-          confirmBody: '設定した無音のあと、xAI が自発的に応答を作成し、API の利用量を消費する場合があります。',
-          confirmAction: '有効にする',
         },
       },
       transcriptionModel: {
@@ -22073,11 +22067,6 @@ const voiceRealtimeProviderSetupTranslations = { ja: defineVoiceRealtimeProvider
       retry: '音声を読み込めませんでした — 再試行',
       empty: 'このアカウントで利用できる音声はありません',
       preview: ({ voice }) => `${voice} を試聴`,
-    },
-    movingAlias: {
-      confirmTitle: '最新モデルに追従しますか？',
-      confirmBody: '可動のモデルエイリアスは、プロバイダーが更新すると挙動が変わることがあります。いつでも固定バージョンに戻せます。',
-      confirmAction: '最新を使う',
     },
     links: {
       title: 'プロバイダーのリソース',

@@ -212,9 +212,6 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
         mounted = { root, container };
         await act(async () => root.render(<Editor />));
         await chooseOpenCodeThroughEngine(container);
-        await waitForTestEvent(subscribeDom, () => document.querySelector<HTMLElement>('[data-testid="web-modal-confirm"]'), node => node !== null);
-        expect(readLocalConversationVoiceSettings(storage.getState().settings.voice).agent.providerChat?.status).toBe('needs_selection');
-        await act(async () => press(document.querySelector<HTMLElement>('[data-testid="web-modal-confirm"]')!));
         await waitForTestEvent(daemon.subscribe, () => transport.projectionReads,
             reads => reads.some(read => !!read && typeof read === 'object'
                 && 'agentTargetKey' in read && read.agentTargetKey === agentTargetKey && 'mode' in read && read.mode === 'picker'));
@@ -224,5 +221,6 @@ describe('imported Voice Chat Agent selection through the real settings gesture'
             status => status === (authorized ? 'configured' : 'needs_selection'));
         expect(readLocalConversationVoiceSettings(storage.getState().settings.voice).agent.providerChat?.status)
             .toBe(authorized ? 'configured' : 'needs_selection');
+        expect(document.querySelector('[data-testid="web-modal-confirm"]')).toBeNull();
     }, 180_000);
 });

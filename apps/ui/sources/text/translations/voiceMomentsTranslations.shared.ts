@@ -69,6 +69,7 @@ export type VoiceMomentsTranslation = Readonly<{
     continueDetail: (params: Readonly<{ device: string }>) => string;
     continueAction: string;
     continuedOn: (params: Readonly<{ device: string }>) => string;
+    startedFreshOn: (params: Readonly<{ device: string }>) => string;
     continuedElsewhere: string;
     continuedHere: string;
     /** The transcript row when Voice moves to another Session: only where it is now. */
@@ -150,6 +151,7 @@ export const voiceMomentsTranslationsEnglish = { en: {
         continueDetail: ({ device }) => `You were talking on ${device}`,
         continueAction: 'Continue',
         continuedOn: ({ device }) => `Continued on ${device}`,
+        startedFreshOn: ({ device }) => `Started fresh on ${device}. Your earlier conversation stays in the history.`,
         continuedElsewhere: 'Continued on another device',
         continuedHere: 'Continued on this device',
         nowTalkingTo: ({ title }) => `Now talking to ${title}`,

@@ -23,7 +23,7 @@ export const OPENAI_REALTIME_SETTINGS_SECTION = Object.freeze({
       subtitleKey: 'settingsVoice.mode.openaiRealtimeConnectionHint',
     },
     {
-      kind: 'model', path: 'model', movingAliasRequiresOptIn: true, customIdAllowed: true,
+      kind: 'model', path: 'model', customIdAllowed: true,
       titleKey: 'settingsVoice.realtimeProviders.fields.model.title',
       subtitleKey: 'settingsVoice.realtimeProviders.fields.model.subtitle',
       options: [OPENAI_REALTIME_DEFAULT_SETTINGS.model, { kind: 'moving_alias', id: 'gpt-realtime' }],

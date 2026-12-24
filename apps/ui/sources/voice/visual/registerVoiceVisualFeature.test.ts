@@ -57,7 +57,6 @@ it('registers the optional visual feature during Voice preparation', async () =>
             await expect(prepareMountedVoiceVisualTurn(registration, {
                 turnId: 'turn', text: 'Keep talking', accountScope: scope,
                 source: { label: 'Picture', signal: new AbortController().signal, readImage },
-                confirm: async () => true,
             }, { native: null, prepare: () => 'ordinary turn' })).resolves.toEqual({ status: 'sent', result: 'ordinary turn' });
             expect(readImage).not.toHaveBeenCalled();
             return;
@@ -142,7 +141,6 @@ it.runIf(packagePresent)('returns an inert fallback when the optional import rej
         await expect(prepareMountedVoiceVisualTurn(registration, {
             turnId: 'turn', text: 'Keep talking', accountScope: { serverId: 'home', accountId: 'requester' },
             source: { label: 'Picture', signal: new AbortController().signal, readImage },
-            confirm: async () => true,
         }, { native: null, prepare })).resolves.toEqual({ status: 'sent', result: 'ordinary turn' });
         expect(prepare.mock.calls).toEqual([[]]);
         expect(readImage).not.toHaveBeenCalled();
@@ -212,7 +210,6 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     const prepareHiddenTurn = vi.fn();
     await expect(prepareMountedVoiceVisualTurn(feature, {
         turnId: 'hidden-question', text: 'What is visible?', accountScope: scope, source: hiddenSource,
-        confirm: async () => true,
     }, { native: 'Voice', prepare: prepareHiddenTurn })).resolves.toMatchObject({
         status: 'refused', code: 'observation_unavailable',
     });
@@ -334,7 +331,7 @@ it.runIf(packagePresent)('discards a pending Computer capture after Stop sharing
     } finally { attempt.abort(); }
 });
 
-it.runIf(packagePresent)('captures the picture for a visual turn only after the person confirms the destination', async () => {
+it.runIf(packagePresent)('captures the shared picture for a visual turn once, without asking again', async () => {
     const scope = { serverId: 'home', accountId: 'requester' };
     const attempt = new AbortController();
     try {
@@ -366,17 +363,9 @@ it.runIf(packagePresent)('captures the picture for a visual turn only after the 
         const turn = { turnId: 'turn', text: 'What is this?', accountScope: scope, source };
         const prepare = vi.fn(() => 'accepted');
         const ports = { native: 'Local conversation', prepare };
-        await expect(prepareMountedVoiceVisualTurn(feature, {
-            ...turn, confirm: async () => false,
-        }, ports)).resolves.toMatchObject({ status: 'refused', code: 'observation_not_approved' });
         expect(dispatch).not.toHaveBeenCalled();
-        await expect(prepareMountedVoiceVisualTurn(feature, {
-            ...turn, confirm: async disclosure => {
-                expect(disclosure.destination).toBe('Local conversation');
-                expect(dispatch).not.toHaveBeenCalled();
-                return true;
-            },
-        }, ports)).resolves.toEqual({ status: 'sent', result: 'accepted' });
+        await expect(prepareMountedVoiceVisualTurn(feature, turn, ports)).resolves.toEqual({ status: 'sent', result: 'accepted' });
+        expect(dispatch).toHaveBeenCalledOnce();
         expect(prepare.mock.calls).toHaveLength(1);
         expect(prepare).toHaveBeenCalledWith(
             expect.objectContaining({ parts: [{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([10]), captureId: 'new-picture' }] }),
@@ -552,7 +541,7 @@ it.runIf(packagePresent)('ends visual participation when Voice retires, without 
 });
 
 
-it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carries reviewed media separately from text', async () => {
+it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carries media separately from text', async () => {
     const scope = { serverId: 'background-home', accountId: 'requester' };
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
     try {
@@ -584,10 +573,6 @@ it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carri
         const input = {
             turnId: 'turn', text: 'What is this?', audio, accountScope: scope,
             source: selected,
-            confirm: vi.fn(async () => {
-                expect(describeImage).not.toHaveBeenCalled();
-                return true;
-            }),
         };
         const foregroundHelper = {
             accountScope: { ...scope, serverId: 'foreground-home' }, destination: 'Foreground Helper',
@@ -604,15 +589,11 @@ it.runIf(packagePresent)('keeps the visual helper on the admitted Home and carri
         };
         await expect(prepareMountedVoiceVisualTurn(feature, mounted, { native: null, audio: true, prepare }))
             .resolves.toEqual({ status: 'sent', result: 'accepted' });
-        expect(input.confirm).toHaveBeenCalledWith(
-            { source: 'Selected picture', destination: 'Background Home Helper' }, expect.any(AbortSignal),
-        );
         expect(describeImage).toHaveBeenCalledWith(image, expect.any(AbortSignal));
         expect(prepare).toHaveBeenCalledWith({ turnId: 'turn', text: 'What is this?', parts: [
             audio, { kind: 'image_description', text: 'A selected field' },
         ] }, expect.any(AbortSignal));
 
-        input.confirm.mockResolvedValue(true);
         shared.marks.present(null);
         expect(feature.readHeldComputerObservation('Selected picture')).toBeNull();
         await expect(prepareMountedVoiceVisualTurn(feature, mounted, { native: null, audio: true, prepare }))
@@ -644,18 +625,14 @@ it.runIf(packagePresent)('carries a marked frame as a typed part on the existing
     } satisfies import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart;
     const readImage = vi.fn(async () => frame);
     const prepare = vi.fn(() => 'prepared');
-    const confirm = vi.fn(async () => true);
     const describeImage = vi.fn();
     try {
         expect(prepareMountedVoiceVisualTurn).toBeTypeOf('function');
         await expect(prepareMountedVoiceVisualTurn(feature, {
-            accountScope, turnId: 'turn', text: 'Explain what I marked', confirm,
+            accountScope, turnId: 'turn', text: 'Explain what I marked',
             source: { label: 'Current frame', signal: attempt.signal, readImage },
             helper: { accountScope, destination: 'Unused helper', describeImage },
         }, { native: 'Mounted multimodal provider', prepare })).resolves.toEqual({ status: 'sent', result: 'prepared' });
-        expect(confirm).toHaveBeenCalledWith(
-            { source: 'Current frame', destination: 'Mounted multimodal provider' }, expect.any(AbortSignal),
-        );
         expect(prepare).toHaveBeenCalledWith({ turnId: 'turn', text: 'Explain what I marked', parts: [frame] }, expect.any(AbortSignal));
         expect(describeImage).not.toHaveBeenCalled();
     } finally {
@@ -783,6 +760,8 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         expect(release).toHaveBeenCalledTimes(2);
 
         binding.marks.present(picture);
+        // Live Watch sends only what the person marked, for a typed turn as for a spoken one.
+        expect(feature.readSharedObservation('Held picture')).toBeNull();
         watch.start(binding, frames);
         binding.release();
         expect(watch.read(binding)).toMatchObject({ kind: 'region', status: 'unavailable' });

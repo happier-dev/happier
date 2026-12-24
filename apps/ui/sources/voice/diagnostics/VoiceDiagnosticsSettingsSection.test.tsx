@@ -79,6 +79,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
   await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 const statusSignals: AbortSignal[] = [];
+const exportRequests: unknown[] = [];
 const diagnosticsEvents = createDiagnosticsTestEvents();
 installSessionActionRpcBoundary(async (request, context) => {
   const separator = request.method.indexOf(':');
@@ -106,6 +107,10 @@ installSessionActionRpcBoundary(async (request, context) => {
   if (method === RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_REVOKE_CAPTURE) {
     VoiceSpeechDiagnosticsRevokeCaptureRequestV1Schema.parse(request.params);
     return { ok: true };
+  }
+  if (method === RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_ARTIFACT_DOWNLOAD_INIT) {
+    exportRequests.push(request.params);
+    return { success: false, error: 'transfer_not_found', errorCode: 'transfer_not_found' };
   }
   throw new Error(`Unexpected daemon RPC: ${method}`);
 });
@@ -205,6 +210,7 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     configure.mockClear();
     status.mockClear();
     statusSignals.length = 0;
+    exportRequests.length = 0;
     testState.artifacts = [];
     testState.deleteError = null;
     testState.configureError = null;
@@ -259,6 +265,15 @@ describe('VoiceDiagnosticsSettingsSection selected-machine status', () => {
     expect(controls().every(control => control?.props.disabled === true)).toBe(true);
     await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: settings }); });
     expect(controls().every(control => control?.props.disabled !== true)).toBe(true);
+  });
+
+  it('exports the pressed recording without a second question', async () => {
+    testState.artifacts = [{ id: 'abcdef12-dead-beef', createdAtMs: 1, direction: 'stt_input', format: 'webm', durationMs: null, byteLength: 1236 }];
+    const screen = await renderScreen(createSettingsSection({ voice: voiceSettingsParse({ diagnostics }), setVoice: commitVoiceSettings }));
+    const artifact = () => screen.tree.root.findAllByProps({ testID: 'settings-voice-diagnostics-artifact-abcdef12-dead-beef' })[0];
+    await waitForHomeGovernance(() => expect(artifact()).toBeDefined());
+    await act(async () => { artifact()!.props.onPress(); });
+    await waitForHomeGovernance(() => expect(exportRequests).toEqual([expect.objectContaining({ artifactId: 'abcdef12-dead-beef' })]));
   });
 
   it('gives every diagnostics switch a programmatic accessible name', async () => {

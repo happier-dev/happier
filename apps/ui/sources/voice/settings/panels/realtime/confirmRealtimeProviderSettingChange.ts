@@ -20,11 +20,7 @@ export async function confirmRealtimeProviderSettingChange(input: Readonly<{
     const { field, value } = input;
     if (input.signal?.aborted || !input.isCurrent()) return false;
     let confirmation: Readonly<{ title: string; body: string; action: string }> | null = null;
-    if (field.kind === 'model' && field.movingAliasRequiresOptIn === true
-        && value && typeof value === 'object' && 'kind' in value && value.kind === 'moving_alias') {
-        confirmation = { title: tLoose('settingsVoice.realtimeProviders.movingAlias.confirmTitle'),
-            body: tLoose('settingsVoice.realtimeProviders.movingAlias.confirmBody'), action: tLoose('settingsVoice.realtimeProviders.movingAlias.confirmAction') };
-    } else if (field.kind === 'privacy_opt_in' && value === true) {
+    if (field.kind === 'privacy_opt_in' && value === true) {
         confirmation = { title: tLoose('settingsVoice.realtimeProviders.resumption.confirmTitle'),
             body: tLoose('settingsVoice.realtimeProviders.resumption.confirmBody').replace('{minutes}', String(field.retentionMinutes ?? 0)),
             action: tLoose('settingsVoice.realtimeProviders.resumption.confirmAction') };

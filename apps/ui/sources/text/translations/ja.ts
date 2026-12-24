@@ -16662,9 +16662,6 @@ settingsSession: {
             "更新確認を有効にするには、まずモデルパックをダウンロードしてください。",
           upToDateTitle: "最新",
           upToDateBody: "このモデルパックの更新はありません。",
-          updateAvailableTitle: "更新あり",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `このモデルパックの最新バージョンを今すぐダウンロードしますか？${remoteBuild ? `\n\nリモートビルド: ${remoteBuild}` : ""}`,
           updatedTitle: "更新しました",
           updatedBody: "モデルパックを更新しました。",
           updateFailedTitle: "更新に失敗しました",
@@ -16759,8 +16756,6 @@ settingsSession: {
           notInstalledBody:
             "更新チェックを有効にするには、先にモデルパックをダウンロードしてください。",
           upToDateBody: "このモデルパックに利用可能な更新はありません。",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `このモデルパックの最新バージョンを今すぐダウンロードしますか？${remoteBuild ? `\n\nリモートビルド: ${remoteBuild}` : ""}`,
           updatedTitle: "更新完了",
           updatedBody: "モデルパックを更新しました。",
           updateFailedTitle: "更新に失敗しました",
@@ -16850,17 +16845,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "エージェントを作業セッションのプロジェクトフォルダーへ移動できるようにします。",
           teleportDisabledSubtitle: "テレポート無効。",
-        },
-        machineRecovery: {
-          switchTitle: "音声マシンを利用できません",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `現在の音声マシン（${currentMachine}）は利用できません。\n\n音声を ${nextMachine} に切り替えますか？`,
-          switchAction: "マシンを切り替える",
-          replayTitle: "会話を引き継ぎますか？",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `${nextMachine} で新しく始めることも、前のマシンから最近の音声コンテキストを再生して切り替えることもできます。`,
-          replayAction: "切り替えて最近の音声コンテキストを再生する",
-          startFreshAction: "新しく始める",
         },
         agentSource: {
           followSessionTitle: "セッションに追従",

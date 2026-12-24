@@ -9,13 +9,15 @@ describe('OpenAI bundled Voice presentation', () => {
     expect(settings?.presentation).toMatchObject({
       kind: 'voice.provider-settings.v1',
       fields: expect.arrayContaining([
-        expect.objectContaining({ kind: 'model', path: 'model', movingAliasRequiresOptIn: true }),
+        expect.objectContaining({ kind: 'model', path: 'model' }),
         expect.objectContaining({ kind: 'voice_catalog', path: 'voice', valueShape: 'string' }),
         expect.objectContaining({ kind: 'instructions', path: 'instructions' }),
         expect.objectContaining({ kind: 'select', path: 'turnDetection' }),
         expect.objectContaining({ kind: 'select', path: 'inputTranscriptionModel' }),
       ]),
     });
+    // The option itself says that it follows the provider's updates.
+    expect(JSON.stringify(settings?.presentation)).not.toContain('movingAliasRequiresOptIn');
   });
   it('keeps qualified presentation separate from manifest-owned semantics', () => {
     const entry = VOICE_PROVIDER_PRESENTATIONS[0];

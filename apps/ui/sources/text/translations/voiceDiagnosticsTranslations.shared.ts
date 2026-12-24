@@ -31,8 +31,6 @@ export type VoiceDiagnosticsCopy = Readonly<{
   exportSttArtifact: string;
   exportTtsArtifact: string;
   exportArtifactAccessibility: string;
-  exportConfirmTitle: string;
-  exportConfirmBody: string;
   exportAction: string;
   exportFailed: string;
   backupPolicy: string;
@@ -46,8 +44,6 @@ export type VoiceDiagnosticsCopy = Readonly<{
   shutdownFailedIndicator: string;
   retryShutdown: string;
   sessionOptOut: string;
-  sessionOptOutConfirmTitle: string;
-  sessionOptOutConfirmBody: string;
   sessionOptOutFailed: string;
   sessionOptOutRetry: string;
 }>;

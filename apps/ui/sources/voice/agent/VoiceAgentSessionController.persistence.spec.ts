@@ -38,6 +38,7 @@ import { AccessibleMachineAccessV1Schema, MachineAccessGrantsListResponseV1Schem
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { storage } from '@/sync/domains/state/storage';
+import { voiceMomentsTranslationsEnglish } from '@/text/translations/voiceMomentsTranslations.shared';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -47,7 +48,7 @@ import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/acc
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createExistingSessionDirectoryPreflightResult, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
@@ -79,8 +80,12 @@ const spawnSession = vi.fn<(opts: unknown) => Promise<{ type: 'success'; session
   type: 'success' as const,
   sessionId: 'sys_voice_new',
 }));
-const nativeConfirmationChoices: boolean[] = [];
 let nativeConfirmationCount = 0;
+const applyMessages = vi.fn<(sessionId: string, messages: ReadonlyArray<{ content: unknown }>) => void>();
+/** The one-line notices in a conversation's own timeline. */
+const readNotes = (sessionId: string) => applyMessages.mock.calls.filter(([id]) => id === sessionId)
+  .flatMap(([, messages]) => messages).filter(message => JSON.stringify(message).includes('"voice_note.v1"'))
+  .map(message => /"text":"([^"]*)"/.exec(JSON.stringify(message.content))?.[1]);
 // OS presentation is the boundary. The actual Modal owner builds the buttons
 // and settles its Promise after the simulated user presses a native control.
 const nativeAlert = vi.fn<(title: string, message?: string,
@@ -90,7 +95,7 @@ const nativeAlert = vi.fn<(title: string, message?: string,
     const isConfirmation = options?.cancelable === false && buttons.length === 2;
     if (isConfirmation) nativeConfirmationCount += 1;
     const button = isConfirmation
-      ? buttons[nativeConfirmationChoices.shift() === true ? 1 : 0]
+      ? buttons[0]
       : buttons.find(candidate => candidate.style === 'cancel') ?? buttons.at(-1);
     queueMicrotask(() => button?.onPress?.());
   },
@@ -288,7 +293,9 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
       const machine = createMachineFixture(value);
       const installation = runActionBoundaries.find(boundary => boundary.machine.id === machine.id)?.machine;
       return {
-        ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
+        ...(machine.isShared ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'account-b' })
+          : createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' })),
+        managedMachineRef: machine.managedMachineRef ?? null,
         ...(installation ? { installationId: installation.installationId, installationPublicKey: installation.installationPublicKey } : {}),
         seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
         active: machine.active, activeAt: machine.activeAt, metadataVersion: machine.metadataVersion,
@@ -297,7 +304,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
         metadata: machine.metadata ? encodePlainMachineStoredContent({
           ...createMachineFixture().metadata, ...machine.metadata,
         }) : null,
-        daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        daemonState: null, dataEncryptionKey: machine.isShared ? null : MACHINE_PLAIN_DATA_KEY_MARKER,
       };
     });
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
@@ -578,7 +585,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     spawnSession.mockReset();
     spawnSession.mockImplementation(async () => ({ type: 'success', sessionId: 'sys_voice_new' }));
     nativeAlert.mockClear();
-    nativeConfirmationChoices.length = 0;
+    applyMessages.mockClear();
     nativeConfirmationCount = 0;
 
     homeId = (await upsertAndActivateServer({ serverUrl: 'https://voice-persistence.example.test', name: 'Test Home' })).id;
@@ -1608,7 +1615,10 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(daemonStart).toHaveBeenCalled();
   });
 
-  it('switches away from a sticky global voice machine before starting when its daemon is unavailable', async () => {
+  it.each([
+    { online: 'their own computer beside somebody else\'s', ownOnline: true },
+    { online: 'only somebody else\'s and a managed computer', ownOnline: false },
+  ])('moves to another computer without asking only when it is the person\'s own: $online', async ({ ownOnline }) => {
     const nextSysVoice = {
       id: 'sys_voice',
       serverId: homeId,
@@ -1655,7 +1665,21 @@ describe('VoiceExecutionTransport (persistence)', () => {
         },
       ],
     };
+    const otherMachine = {
+      seq: 3,
+      createdAt: 0,
+      updatedAt: 0,
+      active: true,
+      activeAt: Date.now(),
+      revokedAt: null,
+      metadata: { host: 'other-box', happyHomeDir: '/other/.happier', homeDir: '/Users/other' },
+      metadataVersion: 0,
+      daemonState: null,
+      daemonStateVersion: 0,
+    };
     state.machines = {
+      m_shared: { ...otherMachine, id: 'm_shared', isShared: true },
+      m_managed: { ...otherMachine, id: 'm_managed', managedMachineRef: { homeId, managedId: 'managed-1' } },
       m_old: {
         id: 'm_old',
         seq: 1,
@@ -1683,6 +1707,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
         daemonStateVersion: 0,
       },
     };
+    if (!ownOnline) delete state.machines.m_new;
     state.machineListByServerId = {
       [homeId]: Object.values(state.machines),
     };
@@ -1694,7 +1719,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
       throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
         details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
     });
-    nativeConfirmationChoices.push(true, true);
+    state.applyMessages = applyMessages;
     readSessions.mockImplementation(async () => {
       const sysVoiceNew = {
         id: 'sys_voice_new',
@@ -1741,9 +1766,20 @@ describe('VoiceExecutionTransport (persistence)', () => {
     const { VOICE_AGENT_GLOBAL_SESSION_ID, createVoiceExecutionTransport } = await loadVoiceAgentPersistenceHarness();
     const controller = createVoiceExecutionTransport();
 
-    await controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello after switch');
+    const turn = controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello after switch');
+    if (!ownOnline) {
+      await expect(turn).rejects.toThrow('target_unavailable');
+      expect(nativeAlert).toHaveBeenCalled();
+      expect(nativeConfirmationCount).toBe(0);
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(['sys_voice']);
+      expect(useVoiceTargetStore.getState().autoTargetMachineByScope[accountSettingsScopeKeySuffix(state.settingsScope)]).toBe('m_old');
+      return;
+    }
+    await turn;
 
-    expect(nativeConfirmationCount).toBe(2);
+    expect(nativeConfirmationCount).toBe(0);
+    expect(readNotes('sys_voice_new')).toEqual([voiceMomentsTranslationsEnglish.en.continuedOn({ device: 'new-box' })]);
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'm_new',
       directory: { kind: 'managed' },
@@ -1759,7 +1795,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
     expect(useVoiceTargetStore.getState().autoTargetMachineByScope[accountSettingsScopeKeySuffix(state.settingsScope)]).toBe('m_new');
   });
 
-  it('refreshes machines before prompting to switch away from a stale sticky global voice machine', async () => {
+  it('refreshes machines before switching, and says when the conversation cannot come along', async () => {
     const nextSysVoice = {
       id: 'sys_voice',
       serverId: homeId,
@@ -1839,7 +1875,8 @@ describe('VoiceExecutionTransport (persistence)', () => {
       throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
         details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
     });
-    nativeConfirmationChoices.push(true, true);
+    state.settings.voice.providers.local_conversation.config.agent.transcript = { persistenceMode: 'ephemeral', epoch: 1 };
+    state.applyMessages = applyMessages;
     readMachines.mockImplementation(async () => {
       const nextMachines = {
         ...(state.machines ?? {}),
@@ -1916,7 +1953,10 @@ describe('VoiceExecutionTransport (persistence)', () => {
     await controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello after refresh');
 
     expect(readMachines).toHaveBeenCalled();
-    expect(nativeConfirmationCount).toBe(2);
+    expect(nativeConfirmationCount).toBe(0);
+    expect(daemonStart).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'sys_voice_new' }));
+    expect(daemonStart).not.toHaveBeenCalledWith(expect.objectContaining({ replay: expect.anything() }));
+    expect(readNotes('sys_voice_new')).toEqual([voiceMomentsTranslationsEnglish.en.startedFreshOn({ device: 'new-box' })]);
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       machineId: 'm_new',
       directory: { kind: 'managed' },

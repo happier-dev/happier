@@ -13719,10 +13719,6 @@ settingsSession: {
                     notInstalledTitle: '未安裝',
                     notInstalledBody: '請先下載模型包以啟用更新檢查。',
                     upToDateBody: '此模型包沒有可用更新。',
-                    updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) => (
-                        '現在下載此模型包的最新版本嗎？'
-                        + (remoteBuild ? `\n\n遠端構建：${remoteBuild}` : '')
-                    ),
                     updatedTitle: '已更新',
                     updatedBody: '模型包已成功更新。',
                     updateFailedTitle: '更新失敗',

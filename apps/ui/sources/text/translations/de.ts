@@ -16083,12 +16083,9 @@ settingsSession: {
                     prefixPaddingMs: { title: 'Vorlauf vor der Sprache', subtitle: 'Millisekunden, die vor erkannter Sprache erhalten bleiben.', promptTitle: 'Vorlauf vor der Sprache', promptBody: 'Gib 0–10000 Millisekunden ein oder lass das Feld leer.' },
                     idleTimeoutMs: {
                         title: 'Timeout für Antworten im Leerlauf',
-                        subtitle: 'xAI optional bitten, nach so viel Stille eine Antwort zu beginnen.',
+                        subtitle: 'Nach der eingestellten Stille kann xAI von sich aus eine Antwort erzeugen und API-Nutzung verbrauchen.',
                         promptTitle: 'Timeout für Antworten im Leerlauf',
                         promptBody: 'Gib 1–600000 Millisekunden ein oder lass das Feld leer, um automatische Leerlauf-Antworten abzuschalten.',
-                        confirmTitle: 'Automatische Leerlauf-Antworten aktivieren?',
-                        confirmBody: 'Nach der eingestellten Stille kann xAI von sich aus eine Antwort erzeugen und API-Nutzung verbrauchen.',
-                        confirmAction: 'Aktivieren',
                     },
                 },
                 transcriptionModel: { title: 'Transkriptionsmodell', subtitle: 'Optionales Modell für die Transkription der Eingabe.', promptTitle: 'Transkriptionsmodell', promptBody: 'Gib eine Modell-ID ein oder lass das Feld leer für den Provider-Standard.' },
@@ -16112,11 +16109,6 @@ settingsSession: {
                 retry: 'Die Stimmen ließen sich nicht laden – erneut versuchen',
                 empty: 'Für dieses Konto sind keine Stimmen verfügbar',
                 preview: ({ voice }: { voice: string }) => `Vorhören: ${voice}`,
-            },
-            movingAlias: {
-                confirmTitle: 'Dem neuesten Modell folgen?',
-                confirmBody: 'Ein bewegliches Modell-Alias kann sein Verhalten ändern, wenn der Provider es aktualisiert. Du kannst jederzeit auf eine feste Version zurückwechseln.',
-                confirmAction: 'Neuestes nutzen',
             },
             resumption: {
                 ...voiceProviderPrivacyTranslations.de.resumption,
@@ -16505,9 +16497,6 @@ settingsSession: {
                     notInstalledBody: 'Lade zuerst das Modellpaket herunter, um Update-Prüfungen zu aktivieren.',
                     upToDateTitle: 'Aktuell',
                     upToDateBody: 'Für dieses Modellpaket gibt es keine Updates.',
-                    updateAvailableTitle: 'Update verfügbar',
-                    updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-                        `Die neueste Version dieses Modellpakets jetzt herunterladen?${remoteBuild ? `\n\nRemote-Build: ${remoteBuild}` : ''}`,
                     updatedTitle: 'Aktualisiert',
                     updatedBody: 'Modellpaket erfolgreich aktualisiert.',
                     updateFailedTitle: 'Update fehlgeschlagen',
@@ -16594,8 +16583,6 @@ settingsSession: {
                     notInstalledTitle: 'Nicht installiert',
                     notInstalledBody: 'Lade zuerst das Modellpaket herunter, um Update-Prüfungen zu aktivieren.',
                     upToDateBody: 'Für dieses Modellpaket gibt es keine Updates.',
-                    updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-                        `Die neueste Version dieses Modellpakets jetzt herunterladen?${remoteBuild ? `\n\nRemote-Build: ${remoteBuild}` : ''}`,
                     updatedTitle: 'Aktualisiert',
                     updatedBody: 'Modellpaket erfolgreich aktualisiert.',
                     updateFailedTitle: 'Update fehlgeschlagen',
@@ -16672,17 +16659,6 @@ settingsSession: {
                     allowTeleportTitle: 'Teleportieren erlauben',
                     teleportEnabledSubtitle: "Den Agent in den Projektordner der Arbeitssession wechseln lassen.",
                     teleportDisabledSubtitle: 'Teleportieren deaktiviert.',
-                },
-                machineRecovery: {
-                    switchTitle: 'Voice-Rechner nicht verfügbar',
-                    switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-                        `Der aktuelle Voice-Rechner (${currentMachine}) ist nicht verfügbar.\n\nVoice wechseln zu ${nextMachine}?`,
-                    switchAction: 'Rechner wechseln',
-                    replayTitle: 'Gespräch mitnehmen?',
-                    replayBody: ({ nextMachine }: { nextMachine: string }) =>
-                        `Du kannst neu starten auf ${nextMachine}, oder wechseln und den aktuellen Voice-Kontext vom vorherigen Rechner abspielen.`,
-                    replayAction: 'Wechseln und aktuellen Voice-Kontext abspielen',
-                    startFreshAction: 'Neu starten',
                 },
                 agentSource: {
                     followSessionTitle: 'Session folgen',
@@ -17078,8 +17054,6 @@ settingsSession: {
             exportSttArtifact: 'Eingabe der Spracherkennung exportieren',
             exportTtsArtifact: 'Erzeugte Sprachausgabe exportieren',
             exportArtifactAccessibility: 'Diese lokale Sprachdiagnose-Aufnahme exportieren',
-            exportConfirmTitle: 'Diese private Aufnahme exportieren?',
-            exportConfirmBody: 'Damit wird die gewählte Aufnahme über eine verschlüsselte einmalige Übertragung vom gewählten Rechner auf dieses Gerät kopiert. Sie wird nie automatisch hochgeladen.',
             exportAction: 'Aufnahme exportieren',
             exportFailed: 'Die private Aufnahme ließ sich nicht exportieren. Es wurde nichts hochgeladen.',
             backupPolicy: 'Vom Backup ausgenommen',
@@ -17093,8 +17067,6 @@ settingsSession: {
             shutdownFailedIndicator: 'Es ließ sich nicht bestätigen, dass die Sprachdiagnose aus ist',
             retryShutdown: 'Stoppen der Diagnose wiederholen',
             sessionOptOut: 'Diese Session nicht aufzeichnen',
-            sessionOptOutConfirmTitle: 'Aufzeichnung dieser Session stoppen?',
-            sessionOptOutConfirmBody: 'Die Sprachdiagnose bleibt für andere Sessions aktiv, aber aus dieser Session wird bis zum Neustart der App kein neues Audio mehr aufgezeichnet.',
             sessionOptOutFailed: 'Die Aufzeichnung ließ sich auf dem aktiven Rechner nicht stoppen. Diese Session wird womöglich weiter aufgezeichnet; wiederhole es, sobald der Rechner wieder verbunden ist.',
             sessionOptOutRetry: 'Stoppen der Aufzeichnung wiederholen',
         },

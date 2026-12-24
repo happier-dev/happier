@@ -17797,14 +17797,10 @@ const enSettingsVoice = {
         idleTimeoutMs: {
           title: 'Idle response timeout',
           subtitle:
-            'Optionally ask xAI to start a response after this much silence.',
+            'After the configured silence, xAI may proactively create a response and consume API usage.',
           promptTitle: 'Idle response timeout',
           promptBody:
             'Enter 1–600000 milliseconds, or leave blank to disable automatic idle responses.',
-          confirmTitle: 'Enable automatic idle responses?',
-          confirmBody:
-            'After the configured silence, xAI may proactively create a response and consume API usage.',
-          confirmAction: 'Enable',
         },
       },
       transcriptionModel: {
@@ -17859,12 +17855,6 @@ const enSettingsVoice = {
       retry: 'Could not load voices — retry',
       empty: 'No voices are available for this account',
       preview: ({ voice }: { voice: string }) => `Preview ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: 'Follow the latest model?',
-      confirmBody:
-        'A moving model alias can change behavior when the provider updates it. You can switch back to a pinned version at any time.',
-      confirmAction: 'Use latest',
     },
     resumption: {
       ...voiceProviderPrivacyTranslations.en.resumption,
@@ -18351,13 +18341,6 @@ const enSettingsVoice = {
           'Download the model pack first to enable update checks.',
         upToDateTitle: 'Up to date',
         upToDateBody: 'No updates are available for this model pack.',
-        updateAvailableTitle: 'Update available',
-        updateAvailableBody: ({
-          remoteBuild,
-        }: {
-          remoteBuild: string | null;
-        }) =>
-          `Download the latest version of this model pack now?${remoteBuild ? `\n\nRemote build: ${remoteBuild}` : ''}`,
         updatedTitle: 'Updated',
         updatedBody: 'Model pack updated successfully.',
         updateFailedTitle: 'Update failed',
@@ -18449,12 +18432,6 @@ const enSettingsVoice = {
         notInstalledBody:
           'Download the model pack first to enable update checks.',
         upToDateBody: 'No updates are available for this model pack.',
-        updateAvailableBody: ({
-          remoteBuild,
-        }: {
-          remoteBuild: string | null;
-        }) =>
-          `Download the latest version of this model pack now?${remoteBuild ? `\n\nRemote build: ${remoteBuild}` : ''}`,
         updatedTitle: 'Updated',
         updatedBody: 'Model pack updated successfully.',
         updateFailedTitle: 'Update failed',
@@ -18543,23 +18520,6 @@ const enSettingsVoice = {
         teleportEnabledSubtitle:
           'Allow moving the agent into the working session’s project folder.',
         teleportDisabledSubtitle: 'Teleport disabled.',
-      },
-      machineRecovery: {
-        switchTitle: 'Voice machine unavailable',
-        switchBody: ({
-          currentMachine,
-          nextMachine,
-        }: {
-          currentMachine: string;
-          nextMachine: string;
-        }) =>
-          `The current voice machine (${currentMachine}) is unavailable.\n\nSwitch voice to ${nextMachine}?`,
-        switchAction: 'Switch machine',
-        replayTitle: 'Bring conversation over?',
-        replayBody: ({ nextMachine }: { nextMachine: string }) =>
-          `You can start fresh on ${nextMachine}, or switch and replay recent voice context from the previous machine.`,
-        replayAction: 'Switch and replay recent voice context',
-        startFreshAction: 'Start fresh',
       },
       agentSource: {
         followSessionTitle: 'Follow session',
@@ -19026,9 +18986,6 @@ const enSettingsVoice = {
     exportTtsArtifact: 'Export synthesized speech output',
     exportArtifactAccessibility:
       'Export this local speech diagnostic recording',
-    exportConfirmTitle: 'Export this private recording?',
-    exportConfirmBody:
-      'This copies the selected recording from the selected machine to this device over an encrypted one-time transfer. It is never uploaded automatically.',
     exportAction: 'Export recording',
     exportFailed:
       'The private recording could not be exported. Nothing was uploaded.',
@@ -19043,9 +19000,6 @@ const enSettingsVoice = {
     shutdownFailedIndicator: 'Speech diagnostics could not be confirmed off',
     retryShutdown: 'Retry stopping diagnostics',
     sessionOptOut: 'Do not record this session',
-    sessionOptOutConfirmTitle: 'Stop recording this session?',
-    sessionOptOutConfirmBody:
-      'Speech diagnostics remain enabled for other sessions, but no new audio from this session will be recorded until the app restarts.',
     sessionOptOutFailed:
       'Recording could not be stopped on the active machine. This session may still be recorded; retry after the machine reconnects.',
     sessionOptOutRetry: 'Retry stopping recording',

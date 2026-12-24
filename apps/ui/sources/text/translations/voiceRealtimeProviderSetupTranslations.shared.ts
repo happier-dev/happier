@@ -43,15 +43,7 @@ export type VoiceRealtimeProviderSetupCopy = Readonly<{
       threshold: PromptField;
       silenceDurationMs: PromptField;
       prefixPaddingMs: PromptField;
-      idleTimeoutMs: Readonly<{
-        title: string;
-        subtitle: string;
-        promptTitle: string;
-        promptBody: string;
-        confirmTitle: string;
-        confirmBody: string;
-        confirmAction: string;
-      }>;
+      idleTimeoutMs: PromptField;
     }>;
     transcriptionModel: PromptField;
     reasoning: TitleSubtitle;
@@ -77,7 +69,6 @@ export type VoiceRealtimeProviderSetupCopy = Readonly<{
     empty: string;
     preview: (args: { voice: string }) => string;
   }>;
-  movingAlias: Readonly<{ confirmTitle: string; confirmBody: string; confirmAction: string }>;
   links: Readonly<{ title: string; account: TitleSubtitle; apiKeys: TitleSubtitle; privacy: TitleSubtitle }>;
   disconnect: Readonly<{ title: string; subtitle: string; confirmTitle: string; confirmBody: string }>;
   unavailable: Readonly<{

@@ -16371,9 +16371,6 @@ settingsSession: {
             "Descarga primero el paquete de modelos para habilitar la comprobación de actualizaciones.",
           upToDateTitle: "Actualizado",
           upToDateBody: "No hay actualizaciones disponibles para este paquete de modelos.",
-          updateAvailableTitle: "Actualización disponible",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `¿Descargar ahora la versión más reciente de este paquete de modelos?${remoteBuild ? `\n\nBuild remoto: ${remoteBuild}` : ""}`,
           updatedTitle: "Actualizado",
           updatedBody: "Paquete de modelos actualizado correctamente.",
           updateFailedTitle: "La actualización falló",
@@ -16469,8 +16466,6 @@ settingsSession: {
             "Descarga primero el paquete de modelos para habilitar la comprobación de actualizaciones.",
           upToDateBody:
             "No hay actualizaciones disponibles para este paquete de modelos.",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `¿Descargar ahora la última versión de este paquete de modelos?${remoteBuild ? `\n\nCompilación remota: ${remoteBuild}` : ""}`,
           updatedTitle: "Actualizado",
           updatedBody: "El paquete de modelos se actualizó correctamente.",
           updateFailedTitle: "La actualización falló",
@@ -16558,17 +16553,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "Permite mover el agente a la carpeta del proyecto de la sesión de trabajo.",
           teleportDisabledSubtitle: "Teletransporte desactivado.",
-        },
-        machineRecovery: {
-          switchTitle: "Máquina de voz no disponible",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `La máquina de voz actual (${currentMachine}) no está disponible.\n\n¿Cambiar la voz a ${nextMachine}?`,
-          switchAction: "Cambiar máquina",
-          replayTitle: "¿Traer la conversación?",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `Puedes empezar de cero en ${nextMachine} o cambiar y reproducir el contexto de voz reciente desde la máquina anterior.`,
-          replayAction: "Cambiar y reproducir el contexto de voz reciente",
-          startFreshAction: "Empezar de cero",
         },
         agentSource: {
           followSessionTitle: "Seguir sesión",

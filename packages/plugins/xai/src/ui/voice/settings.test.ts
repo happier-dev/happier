@@ -10,12 +10,12 @@ describe('xAI Realtime settings section', () => {
     expect(model).toMatchObject({
       kind: 'model',
       path: 'model',
-      movingAliasRequiresOptIn: true,
       options: [
         { kind: 'pinned', id: 'grok-voice-think-fast-2.0' },
         { kind: 'moving_alias', id: 'grok-voice-latest' },
       ],
     });
+    expect(model).not.toHaveProperty('movingAliasRequiresOptIn');
   });
 
   it('provides presentation keys for every shipping field and credential action', () => {
@@ -72,13 +72,13 @@ describe('xAI Realtime settings section', () => {
         expect.objectContaining({ suffix: 'prefixPaddingMs', path: 'turnDetection.prefixPaddingMs', min: 0, max: 10_000, integer: true, nullable: true, titleKey: 'settingsVoice.realtimeProviders.fields.turnDetection.prefixPaddingMs.title' }),
         expect.objectContaining({
           suffix: 'idleTimeoutMs', path: 'turnDetection.idleTimeoutMs', min: 1, max: 600_000,
-          integer: true, nullable: true, requiresOptIn: true,
+          integer: true, nullable: true,
           titleKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.title',
-          confirmTitleKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmTitle',
-          confirmBodyKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmBody',
-          confirmActionKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmAction',
+          subtitleKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.subtitle',
         }),
       ],
     });
+    // What the silence limit may cost stands beside the field, so choosing one asks nothing.
+    expect(JSON.stringify(vad)).not.toContain('requiresOptIn');
   });
 });

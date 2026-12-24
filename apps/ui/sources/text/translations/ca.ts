@@ -15546,9 +15546,6 @@ settingsSession: {
                     notInstalledBody: 'Descarrega primer el paquet de model per habilitar les comprovacions d\'actualització.',
                     upToDateTitle: 'Actualitzat',
                     upToDateBody: 'No hi ha actualitzacions disponibles per a aquest paquet de model.',
-                    updateAvailableTitle: 'Actualització disponible',
-                    updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-                        `Vols descarregar ara la darrera versió d\'aquest paquet de model?${remoteBuild ? `\n\nCompilació remota: ${remoteBuild}` : ''}`,
                     updatedTitle: 'Actualitzat',
                     updatedBody: 'El paquet de model s\'ha actualitzat correctament.',
                     updateFailedTitle: 'L\'actualització ha fallat',
@@ -15635,8 +15632,6 @@ settingsSession: {
                     notInstalledTitle: 'No instal·lat',
                     notInstalledBody: 'Baixa primer el paquet de model per habilitar la comprovació d’actualitzacions.',
                     upToDateBody: 'No hi ha actualitzacions disponibles per a aquest paquet de model.',
-                    updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-                        `Vols descarregar ara l’última versió d’aquest paquet de model?${remoteBuild ? `\n\nCompilació remota: ${remoteBuild}` : ''}`,
                     updatedTitle: 'Actualitzat',
                     updatedBody: 'El paquet de model s’ha actualitzat correctament.',
                     updateFailedTitle: 'L’actualització ha fallat',
@@ -15713,17 +15708,6 @@ settingsSession: {
                     allowTeleportTitle: 'Permet teletransport',
                     teleportEnabledSubtitle: "Permet moure l’agent a la carpeta del projecte de la sessió de treball.",
                     teleportDisabledSubtitle: 'Teletransport desactivat.',
-                },
-                machineRecovery: {
-                    switchTitle: 'Màquina de veu no disponible',
-                    switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-                        `La màquina de veu actual (${currentMachine}) no està disponible.\n\nVols canviar la veu a ${nextMachine}?`,
-                    switchAction: 'Canvia de màquina',
-                    replayTitle: 'Vols portar la conversa?',
-                    replayBody: ({ nextMachine }: { nextMachine: string }) =>
-                        `Pots començar de zero a ${nextMachine}, o bé canviar i reproduir el context de veu recent des de la màquina anterior.`,
-                    replayAction: 'Canvia i reprodueix el context de veu recent',
-                    startFreshAction: 'Comença de zero',
                 },
                 agentSource: {
                     followSessionTitle: 'Segueix la sessió',

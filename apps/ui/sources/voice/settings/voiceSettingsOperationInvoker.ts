@@ -135,13 +135,10 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (operation === 'diagnostics_session_opt_out' && input?.kind === 'diagnostics_session') {
             const runtime = readVoiceDiagnosticsRuntimeStatus();
             if (runtime.machineId !== input.machineId || runtime.phase === 'inactive_confirmed') return unavailable('diagnostics_session_unavailable');
-            const { getVoiceSessionSnapshot, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+            const { getVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
             const attempt = getVoiceSessionSnapshot();
-            const attemptId = getVoiceSessionAttemptId();
             if (attempt.sessionId !== input.sessionId || !attempt.canStop) return unavailable('diagnostics_session_unavailable');
-            const confirmed = await Modal.confirm(tLoose('settingsVoice.diagnostics.sessionOptOutConfirmTitle'),
-                tLoose('settingsVoice.diagnostics.sessionOptOutConfirmBody'), { confirmText: tLoose('settingsVoice.diagnostics.sessionOptOut') });
-            if (!confirmed || !current() || getVoiceSessionAttemptId() !== attemptId || getVoiceSessionSnapshot().sessionId !== attempt.sessionId) return { status: 'cancelled' };
+            if (!current()) return { status: 'cancelled' };
             const result = await revokeVoiceDiagnosticsSessionAuthorization({ machineId: input.machineId, sessionId: input.sessionId,
                 authorizationId: resolveVoiceDiagnosticsCaptureAuthorizationId(input.sessionId), signal: context.signal });
             if (!current()) return { status: 'cancelled' };

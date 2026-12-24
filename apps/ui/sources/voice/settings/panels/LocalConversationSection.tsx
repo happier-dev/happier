@@ -72,13 +72,11 @@ import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations
 import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { Modal } from '@/modal';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { VoiceAgentModelPicker } from '@/voice/settings/panels/VoiceAgentModelPicker';
 import { isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 const SETTINGS = VOICE_CONVERSATIONS_SETTINGS.settings;
@@ -364,16 +362,13 @@ function VoiceAgentRows(props: Readonly<{
   const resolveCatalogEntry = (agentTargetKey: string) => catalog.agentEntries.find((entry) => entry.backendTargetKey !== null
     && backendTargetKeysMatch(entry.backendTargetKey, agentTargetKey)) ?? null;
 
-  /** An imported Chat Agent selection is acknowledged through its declared Action, with its approval. */
+  /** An imported Chat Agent selection is acknowledged through its declared Action. */
   const chooseImportedChatAgent = (agentTargetKey: string) => {
     const entry = resolveCatalogEntry(agentTargetKey);
     if (!entry || legacyChatActions.approval.approvalPending) return;
     fireAndForget((async () => {
       const input = { anchor: SETTINGS.agent.anchor, value: voiceAgentCatalogSelectionValueV1(entry) };
-      const presentation = presentActionApproval({ actionId: 'settings.set', actionArgs: input, kind: 'confirmation' });
-      if (!await Modal.confirm(presentation.title ?? t('approvals.untitled'), presentation.summary ?? undefined,
-        { confirmText: presentation.confirmLabel ?? t('approvals.approve') })) return;
-      requireActionSuccess(await legacyChatActions.execute('settings.set', input, { confirmed: true }));
+      requireActionSuccess(await legacyChatActions.execute('settings.set', input));
     })(), { tag: 'Voice imported Chat Agent selection', logError: false,
       onError: error => { if (legacyChatActions.isCurrent()) presentSettingWriteFailure(error); } });
   };

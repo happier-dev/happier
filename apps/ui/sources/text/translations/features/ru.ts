@@ -21664,8 +21664,6 @@ const voiceDiagnosticsTranslations = { ru: defineVoiceDiagnostics(voiceDiagnosti
     exportSttArtifact: 'Экспортировать входные данные распознавания речи',
     exportTtsArtifact: 'Экспортировать синтезированную речь',
     exportArtifactAccessibility: 'Экспортировать эту локальную диагностическую запись речи',
-    exportConfirmTitle: 'Экспортировать эту приватную запись?',
-    exportConfirmBody: 'Выбранная запись будет скопирована с выбранной машины на это устройство по зашифрованной одноразовой передаче. Она никогда не выгружается автоматически.',
     exportAction: 'Экспортировать запись',
     exportFailed: 'Не удалось экспортировать приватную запись. Ничего не было выгружено.',
     backupPolicy: 'Исключение из резервных копий',
@@ -21679,8 +21677,6 @@ const voiceDiagnosticsTranslations = { ru: defineVoiceDiagnostics(voiceDiagnosti
     shutdownFailedIndicator: 'Не удалось подтвердить отключение диагностики речи',
     retryShutdown: 'Повторить остановку диагностики',
     sessionOptOut: 'Не записывать эту сессию',
-    sessionOptOutConfirmTitle: 'Прекратить запись этой сессии?',
-    sessionOptOutConfirmBody: 'Диагностика речи останется включённой для других сессий, но новое аудио из этой сессии не будет записываться до перезапуска приложения.',
     sessionOptOutFailed: 'Не удалось остановить запись на активной машине. Эта сессия всё ещё может записываться; повторите попытку после её переподключения.',
     sessionOptOutRetry: 'Повторить остановку записи',
   }) } as const;
@@ -21823,6 +21819,7 @@ const voiceMomentsTranslations = { ru: {
         continueDetail: ({ device }) => `Вы говорили на ${device}`,
         continueAction: 'Продолжить',
         continuedOn: ({ device }) => `Продолжено на ${device}`,
+        startedFreshOn: ({ device }) => `Начато заново на ${device}. Предыдущий разговор остаётся в истории.`,
         continuedElsewhere: 'Продолжено на другом устройстве',
         continuedHere: 'Продолжено на этом устройстве',
         nowTalkingTo: ({ title }) => `Теперь разговор с ${title}`,
@@ -22125,12 +22122,9 @@ const voiceRealtimeProviderSetupTranslations = { ru: defineVoiceRealtimeProvider
         },
         idleTimeoutMs: {
           title: 'Тайм-аут ответа при простое',
-          subtitle: 'При желании попросить xAI начать ответ после такой паузы.',
+          subtitle: 'После заданной паузы xAI может по своей инициативе создать ответ и израсходовать лимиты API.',
           promptTitle: 'Тайм-аут ответа при простое',
           promptBody: 'Введите от 1 до 600000 миллисекунд или оставьте пустым, чтобы отключить автоматические ответы при простое.',
-          confirmTitle: 'Включить автоматические ответы при простое?',
-          confirmBody: 'После заданной паузы xAI может по своей инициативе создать ответ и израсходовать лимиты API.',
-          confirmAction: 'Включить',
         },
       },
       transcriptionModel: {
@@ -22176,11 +22170,6 @@ const voiceRealtimeProviderSetupTranslations = { ru: defineVoiceRealtimeProvider
       retry: 'Не удалось загрузить голоса — повторить',
       empty: 'Для этого аккаунта нет доступных голосов',
       preview: ({ voice }) => `Прослушать ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: 'Следовать за последней моделью?',
-      confirmBody: 'Подвижный псевдоним модели может изменить поведение, когда провайдер её обновит. Вы в любой момент можете вернуться к закреплённой версии.',
-      confirmAction: 'Использовать последнюю',
     },
     links: {
       title: 'Ресурсы провайдера',

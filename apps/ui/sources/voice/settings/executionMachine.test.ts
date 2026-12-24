@@ -304,6 +304,21 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
     }
   });
 
+  it('starts Automatic on the person\'s own computer, never on a shared or managed one', () => {
+    const others = {
+      shared: machine('shared', true, { activeAt: Date.now(), createdAt: 30, isShared: true }),
+      managed: machine('managed', true, { activeAt: Date.now(), createdAt: 20, managedMachineRef: {} as Machine['managedMachineRef'] }),
+    };
+    const state = { profileScope: fixtureScope, machines: others,
+      settings: { voice: { executionMachine: { mode: 'auto', machineId: null } } } };
+    expect(resolveVoiceExecutionMachineSelectionFromState(state)).toEqual({ kind: 'none' });
+    expect(resolveVoiceExecutionMachineIdFromState({ ...state,
+      machines: { ...others, own: machine('own', true, { activeAt: Date.now(), createdAt: 10 }) } })).toBe('own');
+    // Somebody else's computer the person chose themselves stays their choice.
+    expect(resolveVoiceExecutionMachineIdFromState({ ...state,
+      settings: { voice: { executionMachine: { mode: 'fixed', machineId: 'shared' } } } })).toBe('shared');
+  });
+
   it('uses stable Machine facts only before a sticky auto target exists', () => {
     const original = getAppliedActiveServerSnapshot();
     const originalAvailable = isAppliedActiveServerRuntimeAvailable();

@@ -21625,8 +21625,6 @@ const voiceDiagnosticsTranslations = { it: defineVoiceDiagnostics(voiceDiagnosti
     exportSttArtifact: 'Esporta l’input del riconoscimento vocale',
     exportTtsArtifact: 'Esporta la voce sintetizzata',
     exportArtifactAccessibility: 'Esporta questa registrazione diagnostica vocale locale',
-    exportConfirmTitle: 'Esportare questa registrazione privata?',
-    exportConfirmBody: 'La registrazione selezionata viene copiata dalla macchina selezionata a questo dispositivo tramite un trasferimento cifrato una tantum. Non viene mai caricata automaticamente.',
     exportAction: 'Esporta registrazione',
     exportFailed: 'Non è stato possibile esportare la registrazione privata. Non è stato caricato nulla.',
     backupPolicy: 'Esclusione dai backup',
@@ -21640,8 +21638,6 @@ const voiceDiagnosticsTranslations = { it: defineVoiceDiagnostics(voiceDiagnosti
     shutdownFailedIndicator: 'Non è stato possibile confermare la disattivazione della diagnostica vocale',
     retryShutdown: 'Riprova ad arrestare la diagnostica',
     sessionOptOut: 'Non registrare questa sessione',
-    sessionOptOutConfirmTitle: 'Interrompere la registrazione di questa sessione?',
-    sessionOptOutConfirmBody: 'La diagnostica vocale resta attiva per le altre sessioni, ma non verrà registrato nuovo audio di questa sessione fino al riavvio dell’app.',
     sessionOptOutFailed: 'Non è stato possibile interrompere la registrazione sulla macchina attiva. Questa sessione potrebbe essere ancora registrata; riprova dopo la riconnessione della macchina.',
     sessionOptOutRetry: 'Riprova a interrompere la registrazione',
   }) } as const;
@@ -21784,6 +21780,7 @@ const voiceMomentsTranslations = { it: {
         continueDetail: ({ device }) => `Stavi parlando su ${device}`,
         continueAction: 'Continua',
         continuedOn: ({ device }) => `Continuato su ${device}`,
+        startedFreshOn: ({ device }) => `Ricominciato su ${device}. La conversazione precedente resta nella cronologia.`,
         continuedElsewhere: 'Continuato su un altro dispositivo',
         continuedHere: 'Continuato su questo dispositivo',
         nowTalkingTo: ({ title }) => `Ora parli con ${title}`,
@@ -22086,12 +22083,9 @@ const voiceRealtimeProviderSetupTranslations = { it: defineVoiceRealtimeProvider
         },
         idleTimeoutMs: {
           title: 'Timeout di risposta in inattività',
-          subtitle: 'Puoi chiedere a xAI di avviare una risposta dopo questo silenzio.',
+          subtitle: 'Dopo il silenzio configurato, xAI può creare una risposta di propria iniziativa e consumare utilizzo API.',
           promptTitle: 'Timeout di risposta in inattività',
           promptBody: 'Inserisci da 1 a 600000 millisecondi oppure lascia vuoto per disattivare le risposte automatiche in inattività.',
-          confirmTitle: 'Attivare le risposte automatiche in inattività?',
-          confirmBody: 'Dopo il silenzio configurato, xAI può creare una risposta di propria iniziativa e consumare utilizzo API.',
-          confirmAction: 'Attiva',
         },
       },
       transcriptionModel: {
@@ -22137,11 +22131,6 @@ const voiceRealtimeProviderSetupTranslations = { it: defineVoiceRealtimeProvider
       retry: 'Impossibile caricare le voci — riprova',
       empty: 'Per questo account non è disponibile alcuna voce',
       preview: ({ voice }) => `Ascolta ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: 'Seguire il modello più recente?',
-      confirmBody: 'Un alias di modello mobile può cambiare comportamento quando il provider lo aggiorna. Puoi tornare a una versione bloccata in qualsiasi momento.',
-      confirmAction: 'Usa il più recente',
     },
     links: {
       title: 'Risorse del provider',

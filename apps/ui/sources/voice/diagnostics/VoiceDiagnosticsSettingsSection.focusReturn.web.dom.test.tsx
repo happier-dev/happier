@@ -119,16 +119,6 @@ async function waitForControlRemoval(selector: string): Promise<void> {
   expect(container?.querySelector(selector)).toBeNull();
 }
 
-async function waitForConfirmation(): Promise<HTMLElement> {
-  const confirm = await waitForTestEvent((notify) => {
-    const observer = new MutationObserver(notify);
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, () => document.querySelector('[data-testid="web-modal-confirm"]'), value => value instanceof HTMLElement);
-  if (!(confirm instanceof HTMLElement)) throw new Error('Missing real diagnostics confirmation control');
-  return confirm;
-}
-
 async function waitForFocus(target: HTMLElement | null): Promise<void> {
   await waitForTestEvent((notify) => {
     document.addEventListener('focusin', notify);
@@ -224,10 +214,7 @@ describe('VoiceDiagnosticsSettingsSection web focus return', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await flush();
-    const confirm = await waitForConfirmation();
-    await act(async () => { pressWithPointer(confirm); });
-    await flush();
+    await waitForControlRemoval(`[aria-label="${tLoose('settingsVoice.diagnostics.sessionOptOut')}"]`);
 
     expect(boundary.revokeCaptureAuthorization).toHaveBeenCalledTimes(1);
     expect(container?.querySelector(`[aria-label="${tLoose('settingsVoice.diagnostics.sessionOptOut')}"]`)).toBeNull();
@@ -235,7 +222,7 @@ describe('VoiceDiagnosticsSettingsSection web focus return', () => {
     expect(document.activeElement).toBe(diagnosticsEnabledSwitch);
   });
 
-  it('returns focus to the stable indicator fallback after the real opt-out confirmation is pressed', async () => {
+  it('returns focus to the stable indicator fallback after the opt-out is pressed', async () => {
     const fallback = React.createRef<HTMLButtonElement>();
     await renderSettings(<>
       <button ref={fallback}>Diagnostics status</button>
@@ -244,9 +231,6 @@ describe('VoiceDiagnosticsSettingsSection web focus return', () => {
     const optOut = requireElement(`[aria-label="${tLoose('settingsVoice.diagnostics.sessionOptOut')}"]`);
     optOut.focus();
     await act(async () => { pressWithPointer(optOut); });
-    await flush();
-    const confirm = await waitForConfirmation();
-    await act(async () => { pressWithPointer(confirm); });
     await waitForControlRemoval(`[aria-label="${tLoose('settingsVoice.diagnostics.sessionOptOut')}"]`);
     await waitForFocus(fallback.current);
     expect(document.activeElement).toBe(fallback.current);
@@ -265,9 +249,6 @@ describe('VoiceDiagnosticsSettingsSection web focus return', () => {
     const optOut = requireElement(`[aria-label="${tLoose('settingsVoice.diagnostics.sessionOptOut')}"]`);
     optOut.focus();
     await act(async () => { pressWithPointer(optOut); });
-    await flush();
-    const confirm = await waitForConfirmation();
-    await act(async () => { pressWithPointer(confirm); });
     await revokeStarted.promise;
     expect(boundary.revokeCaptureAuthorization).toHaveBeenCalledOnce();
     elsewhere.current!.focus();

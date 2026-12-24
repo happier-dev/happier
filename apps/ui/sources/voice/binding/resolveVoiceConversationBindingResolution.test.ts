@@ -57,7 +57,7 @@ const { writeVoiceConversationScopeMetadata, readVoiceConversationScopeMetadata 
 const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@/voice/persistence/voiceConversationSession');
 const { readVoiceSessionOwnerMetadataFromState } = await import('@/voice/shared/readVoiceSessionOwnerMetadata');
 const { persistVoiceAutoTargetMachineId, readVoiceAutoTargetMachineId } = await import('@/voice/persistence/voiceAutoTargetMachineSettings');
-const { clearVoiceAgentRecoveryReplaySource, readVoiceAgentRecoveryReplaySource } = await import('@/voice/agent/voiceAgentRecoveryReplayState');
+const { clearVoiceAgentMachineSwitch, readVoiceAgentMachineSwitch } = await import('@/voice/agent/voiceAgentRecoveryReplayState');
 const { useVoiceTargetStore } = await import('@/voice/runtime/voiceTargetStore');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { voiceSessionBindingStore } = await import('./voiceConversationBindingStore');
@@ -97,7 +97,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     nativeAlertCalls.length = 0;
     network.resetRequests();
     clearDaemonMergedProjectionCacheForTests();
-    clearVoiceAgentRecoveryReplaySource('__voice_agent__');
+    clearVoiceAgentMachineSwitch('__voice_agent__');
     voiceSessionBindingStore.setState({ bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {} });
     useVoiceTargetStore.setState({ autoTargetMachineByScope: {}, primaryActionSessionAddress: null, lastFocusedSessionAddress: null });
     const home = await network.addHome('https://voice-binding.example.test', 'account-binding');
@@ -157,7 +157,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     resetVoiceAdapterRegistryForTests();
     await assembly?.dispose();
     await connection?.dispose();
-    clearVoiceAgentRecoveryReplaySource('__voice_agent__');
+    clearVoiceAgentMachineSwitch('__voice_agent__');
   });
   afterAll(() => network.dispose());
 
@@ -484,7 +484,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     await expect(ensureVoiceConversationBindingResolution({ providerId: 'local_conversation', controlSessionId: '__voice_agent__',
       requestedTargetSessionId: null, settings: localSettings() })).rejects.toMatchObject({ code: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE });
     expect(readVoiceAutoTargetMachineId(storage.getState())).toBe('m_old');
-    expect(readVoiceAgentRecoveryReplaySource('__voice_agent__')).toBeNull();
+    expect(readVoiceAgentMachineSwitch('__voice_agent__')).toBeNull();
     expect(voiceSessionBindingStore.getState().getByControlSessionId('__voice_agent__')?.conversationSessionAddress)
       .toEqual(address('sys_voice_old'));
     expect(nativeAlertCalls).toEqual([]);

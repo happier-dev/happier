@@ -290,7 +290,7 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
     localId?: string;
     pendingPort?: VoiceTextTurnPendingPort;
     visual?: Omit<MountedVoiceVisualTurn, 'turnId' | 'text' | 'audio'> & Readonly<{ attemptId: string }>;
-    visualObservation?: Pick<MountedVoiceVisualTurn, 'accountScope' | 'confirm'> & Readonly<{ label: string }>;
+    visualObservation?: Pick<MountedVoiceVisualTurn, 'accountScope'> & Readonly<{ label: string }>;
 }>): Promise<
     | DurableVoiceTextTurnResult
     | { ok: false; reason: 'not_voice_session' | 'adapter_unavailable'; message?: string }
@@ -326,14 +326,14 @@ export async function sendVoiceSessionComposerText(params: Readonly<{
             && areSessionAddressesEqual(binding.conversationSessionAddress, routing.binding.conversationSessionAddress);
     };
     if (!visual && observation && transport && (transport.nativeDestination || transport.helper)) {
-        const { accountScope, confirm, label } = observation;
+        const { accountScope, label } = observation;
         const attemptId = getGlobalVoiceVisualAttemptId(accountScope);
         if (attemptId && ownsMountedTurn(accountScope, attemptId)) {
             feature = await getRegisteredVoiceVisualFeature(attemptId);
             if (!ownsMountedTurn(accountScope, attemptId)) return cancelled;
             const installed = feature?.available ? feature : null;
             const source = installed?.readSharedObservation(label);
-            if (source) visual = { attemptId, accountScope, source, confirm,
+            if (source) visual = { attemptId, accountScope, source,
                 ...(transport.helper ? { helper: transport.helper } : {}) };
         }
     }

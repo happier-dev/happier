@@ -582,8 +582,8 @@ describe('LocalConversationSection', () => {
     expect(setVoice).not.toHaveBeenCalled();
   });
 
-  it.each([{ agentId: 'opencode', confirmed: true, askPolicy: false }, { agentId: 'muse', confirmed: true, askPolicy: true },
-    { agentId: 'opencode', confirmed: false, askPolicy: false }])('asks once for $agentId before changing both Provider tuples (confirmed: $confirmed, Ask: $askPolicy)', async ({ agentId, confirmed, askPolicy }) => {
+  it.each([{ agentId: 'opencode', askPolicy: false }, { agentId: 'muse', askPolicy: true }])(
+    'changes both Provider tuples for $agentId and asks only under the person\'s own Ask choice (Ask: $askPolicy)', async ({ agentId, askPolicy }) => {
     const LocalConversationSection = await loadLocalConversationSection();
     const { Alert } = await import('react-native');
     const alert = vi.spyOn(Alert, 'alert');
@@ -652,31 +652,20 @@ describe('LocalConversationSection', () => {
     await act(async () => {
       findEngine(screen)!.props.onChange({ agentTarget: { kind: 'agent', identity: declaration.identity } });
     });
-    await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(1));
-    expect(alert.mock.calls[0]?.[2]).toHaveLength(2);
-    expect(settingsWrites).toHaveLength(0);
-    await act(async () => {
-      const button = alert.mock.calls[0]?.[2]?.find(button => confirmed ? button.style !== 'cancel' : button.style === 'cancel');
-      expect(button?.onPress).toEqual(expect.any(Function));
-      button!.onPress!();
-    });
-    if (!confirmed) {
-      await flushHookEffects();
+    if (askPolicy) {
+      await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
       expect(settingsWrites).toHaveLength(0);
-      expect(readLocalConversationVoiceSettings(persistedSettings.voice).agent.providerChat?.status).toBe('needs_selection');
-      expect(setVoice).not.toHaveBeenCalled();
-      return;
+      await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
     }
     const settled = await waitForTestEvent(notify => {
       const stopScreen = screen.subscribe(notify);
       const stopStorage = storage.subscribe(notify);
       return () => { stopScreen(); stopStorage(); };
-    }, () => ({ status: readLocalConversationVoiceSettings(persistedSettings.voice).agent.providerChat?.status,
-      secondReview: screen.findAllHostsByTestId('actions.confirmation-review.decision-approve').length }),
-    result => result.status === 'configured' || result.secondReview > 0);
-    expect(settled).toEqual({ status: 'configured', secondReview: 0 });
+    }, () => readLocalConversationVoiceSettings(persistedSettings.voice).agent.providerChat?.status,
+    status => status === 'configured');
+    expect(settled).toBe('configured');
     expect(settingsWrites).toHaveLength(1);
-    expect(alert).toHaveBeenCalledTimes(1);
+    expect(alert).not.toHaveBeenCalled();
     expect(setVoice).not.toHaveBeenCalled();
     const nextVoice = persistedSettings.voice;
     expect(readLocalConversationVoiceSettings(nextVoice).agent).toMatchObject({

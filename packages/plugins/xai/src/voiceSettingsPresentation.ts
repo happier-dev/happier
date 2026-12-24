@@ -38,7 +38,6 @@ export const XAI_REALTIME_SETTINGS_SECTION = Object.freeze({
       path: 'model',
       titleKey: 'settingsVoice.realtimeProviders.fields.model.title',
       subtitleKey: 'settingsVoice.realtimeProviders.fields.model.subtitle',
-      movingAliasRequiresOptIn: true,
       options: Object.freeze([
         Object.freeze({ kind: 'pinned' as const, id: 'grok-voice-think-fast-2.0' }),
         Object.freeze({ kind: 'moving_alias' as const, id: 'grok-voice-latest' }),
@@ -109,10 +108,6 @@ export const XAI_REALTIME_SETTINGS_SECTION = Object.freeze({
         Object.freeze({
           ...vadField('idleTimeoutMs', { min: 1, max: 600_000, integer: true }),
           numberDisplay: Object.freeze({ divisor: 1000 as const, unit: 's' as const }),
-          requiresOptIn: true,
-          confirmTitleKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmTitle',
-          confirmBodyKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmBody',
-          confirmActionKey: 'settingsVoice.realtimeProviders.fields.turnDetection.idleTimeoutMs.confirmAction',
         }),
       ]),
     }),

@@ -21638,8 +21638,6 @@ const voiceDiagnosticsTranslations = { ca: defineVoiceDiagnostics(voiceDiagnosti
     exportSttArtifact: 'Exporta l’entrada de reconeixement de veu',
     exportTtsArtifact: 'Exporta la veu sintetitzada',
     exportArtifactAccessibility: 'Exporta aquest enregistrament de diagnòstic de veu local',
-    exportConfirmTitle: 'Vols exportar aquest enregistrament privat?',
-    exportConfirmBody: 'Això copia l’enregistrament seleccionat de la màquina seleccionada a aquest dispositiu mitjançant una transferència xifrada d’un sol ús. Mai no es puja automàticament.',
     exportAction: 'Exporta l’enregistrament',
     exportFailed: 'No s’ha pogut exportar l’enregistrament privat. No s’ha pujat res.',
     backupPolicy: 'Exclusió de les còpies de seguretat',
@@ -21653,8 +21651,6 @@ const voiceDiagnosticsTranslations = { ca: defineVoiceDiagnostics(voiceDiagnosti
     shutdownFailedIndicator: 'No s’ha pogut confirmar que els diagnòstics de veu estiguin desactivats',
     retryShutdown: 'Torna a provar d’aturar els diagnòstics',
     sessionOptOut: 'No enregistris aquesta sessió',
-    sessionOptOutConfirmTitle: 'Vols deixar d’enregistrar aquesta sessió?',
-    sessionOptOutConfirmBody: 'Els diagnòstics de veu continuen activats per a altres sessions, però no s’enregistrarà cap àudio nou d’aquesta sessió fins que es reiniciï l’app.',
     sessionOptOutFailed: 'No s’ha pogut aturar l’enregistrament a la màquina activa. És possible que aquesta sessió encara s’estigui enregistrant; torna-ho a provar quan la màquina es torni a connectar.',
     sessionOptOutRetry: 'Torna a provar d’aturar l’enregistrament',
   }) } as const;
@@ -21797,6 +21793,7 @@ const voiceMomentsTranslations = { ca: {
         continueDetail: ({ device }) => `Parlaves des de ${device}`,
         continueAction: 'Continua',
         continuedOn: ({ device }) => `Ha continuat a ${device}`,
+        startedFreshOn: ({ device }) => `Ha començat de nou a ${device}. La conversa anterior continua a l’historial.`,
         continuedElsewhere: 'Ha continuat en un altre dispositiu',
         continuedHere: 'Ha continuat en aquest dispositiu',
         nowTalkingTo: ({ title }) => `Ara parles amb ${title}`,
@@ -22099,12 +22096,9 @@ const voiceRealtimeProviderSetupTranslations = { ca: defineVoiceRealtimeProvider
         },
         idleTimeoutMs: {
           title: 'Temps d’espera de resposta per inactivitat',
-          subtitle: 'Si vols, demana a xAI que iniciï una resposta després d’aquest silenci.',
+          subtitle: 'Després del silenci configurat, xAI pot crear una resposta per iniciativa pròpia i consumir ús de l’API.',
           promptTitle: 'Temps d’espera de resposta per inactivitat',
           promptBody: 'Introdueix de 1 a 600000 mil·lisegons, o deixa-ho en blanc per desactivar les respostes automàtiques per inactivitat.',
-          confirmTitle: 'Vols activar les respostes automàtiques per inactivitat?',
-          confirmBody: 'Després del silenci configurat, xAI pot crear una resposta per iniciativa pròpia i consumir ús de l’API.',
-          confirmAction: 'Activa',
         },
       },
       transcriptionModel: {
@@ -22150,11 +22144,6 @@ const voiceRealtimeProviderSetupTranslations = { ca: defineVoiceRealtimeProvider
       retry: 'No s’han pogut carregar les veus: torna-ho a provar',
       empty: 'No hi ha cap veu disponible per a aquest compte',
       preview: ({ voice }) => `Escolta ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: 'Vols seguir el model més recent?',
-      confirmBody: 'Un àlies de model mòbil pot canviar de comportament quan el proveïdor l’actualitzi. Pots tornar a una versió fixada en qualsevol moment.',
-      confirmAction: 'Usa el més recent',
     },
     links: {
       title: 'Recursos del proveïdor',

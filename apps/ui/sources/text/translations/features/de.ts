@@ -21448,6 +21448,7 @@ const voiceMomentsTranslations = { de: {
         continueDetail: ({ device }) => `Du hast auf ${device} gesprochen`,
         continueAction: 'Weiter',
         continuedOn: ({ device }) => `Auf ${device} fortgesetzt`,
+        startedFreshOn: ({ device }) => `Auf ${device} neu begonnen. Dein bisheriges Gespräch bleibt im Verlauf.`,
         continuedElsewhere: 'Auf einem anderen Gerät fortgesetzt',
         continuedHere: 'Auf diesem Gerät fortgesetzt',
         nowTalkingTo: ({ title }) => `Du sprichst jetzt mit ${title}`,

@@ -16599,9 +16599,6 @@ settingsSession: {
           upToDateTitle: "Aggiornato",
           upToDateBody:
             "Nessun aggiornamento disponibile per questo model pack.",
-          updateAvailableTitle: "Aggiornamento disponibile",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Scaricare ora l’ultima versione di questo model pack?${remoteBuild ? `\n\nBuild remota: ${remoteBuild}` : ""}`,
           updatedTitle: "Aggiornato",
           updatedBody: "Model pack aggiornato correttamente.",
           updateFailedTitle: "Aggiornamento non riuscito",
@@ -16695,8 +16692,6 @@ settingsSession: {
             "Scarica prima il pacchetto modello per abilitare il controllo aggiornamenti.",
           upToDateBody:
             "Nessun aggiornamento disponibile per questo pacchetto modello.",
-          updateAvailableBody: ({ remoteBuild }: { remoteBuild: string | null }) =>
-            `Scaricare ora l’ultima versione di questo pacchetto modello?${remoteBuild ? `\n\nBuild remota: ${remoteBuild}` : ""}`,
           updatedTitle: "Aggiornato",
           updatedBody: "Pacchetto modello aggiornato con successo.",
           updateFailedTitle: "Aggiornamento non riuscito",
@@ -16785,17 +16780,6 @@ settingsSession: {
           teleportEnabledSubtitle:
             "Consenti di spostare l’agente nella cartella del progetto della sessione di lavoro.",
           teleportDisabledSubtitle: "Teletrasporto disabilitato.",
-        },
-        machineRecovery: {
-          switchTitle: "Macchina vocale non disponibile",
-          switchBody: ({ currentMachine, nextMachine }: { currentMachine: string; nextMachine: string }) =>
-            `La macchina vocale corrente (${currentMachine}) non è disponibile.\n\nSpostare la voce su ${nextMachine}?`,
-          switchAction: "Cambia macchina",
-          replayTitle: "Portare la conversazione?",
-          replayBody: ({ nextMachine }: { nextMachine: string }) =>
-            `Puoi ripartire da zero su ${nextMachine}, oppure cambiare macchina e riprodurre il contesto vocale recente dalla macchina precedente.`,
-          replayAction: "Cambia e riproduci il contesto vocale recente",
-          startFreshAction: "Inizia da zero",
         },
         agentSource: {
           followSessionTitle: "Segui sessione",

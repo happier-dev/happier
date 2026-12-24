@@ -32,21 +32,12 @@ export async function submitVoiceComposerText(input: Readonly<{
         visualObservation: {
             accountScope: input.accountScope,
             label: t('computerUse.approval.cropA11y', { target: t('computerUse.presentation.tabFallback') }),
-            confirm: ({ source, destination }, signal) => Modal.confirm(
-                t('common.share'),
-                t('computerUse.picker.description', { agent: destination }),
-                {
-                    signal,
-                    confirmText: t('common.share'),
-                    facts: [{ label: t('computerUse.presentation.sourceA11y'), value: source }],
-                },
-            ),
         },
     });
     if (!input.isCurrent()) return { status: 'rejected' };
     if (!sent.ok) {
         if (sent.reason === 'visual_turn_refused') {
-            if (sent.errorCode !== 'observation_not_approved' && sent.errorCode !== 'tool_cancelled') {
+            if (sent.errorCode !== 'tool_cancelled') {
                 Modal.alert(t('voicePresence.title'), t('common.unavailable'));
             }
             return { status: 'rejected', errorCode: sent.errorCode };

@@ -21501,8 +21501,6 @@ const voiceDiagnosticsTranslations = { 'zh-Hans': defineVoiceDiagnostics(voiceDi
     exportSttArtifact: '导出语音识别输入',
     exportTtsArtifact: '导出合成语音输出',
     exportArtifactAccessibility: '导出这段本地语音诊断录音',
-    exportConfirmTitle: '要导出这段私密录音吗？',
-    exportConfirmBody: '这会通过一次性加密传输，将所选录音从所选机器复制到本设备。它绝不会被自动上传。',
     exportAction: '导出录音',
     exportFailed: '无法导出这段私密录音。没有上传任何内容。',
     backupPolicy: '备份排除',
@@ -21516,8 +21514,6 @@ const voiceDiagnosticsTranslations = { 'zh-Hans': defineVoiceDiagnostics(voiceDi
     shutdownFailedIndicator: '无法确认语音诊断已关闭',
     retryShutdown: '重试停止诊断',
     sessionOptOut: '不要录制此会话',
-    sessionOptOutConfirmTitle: '要停止录制此会话吗？',
-    sessionOptOutConfirmBody: '语音诊断对其他会话仍保持启用，但在应用重启前，不会再录制此会话的新音频。',
     sessionOptOutFailed: '无法在活动机器上停止录制。此会话可能仍在录制中；等机器重新连接后请重试。',
     sessionOptOutRetry: '重试停止录制',
   }) } as const;
@@ -21660,6 +21656,7 @@ const voiceMomentsTranslations = { 'zh-Hans': {
         continueDetail: ({ device }) => `你之前在 ${device} 上交谈`,
         continueAction: '继续',
         continuedOn: ({ device }) => `已在 ${device} 上继续`,
+        startedFreshOn: ({ device }) => `已在 ${device} 上重新开始。之前的对话仍保留在历史记录中。`,
         continuedElsewhere: '已在另一台设备上继续',
         continuedHere: '已在此设备上继续',
         nowTalkingTo: ({ title }) => `正在与 ${title} 对话`,
@@ -21962,12 +21959,9 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hans': defineVoiceRealtimeP
         },
         idleTimeoutMs: {
           title: '空闲回复超时',
-          subtitle: '可选：静音达到此时长后，请 xAI 主动开始回复。',
+          subtitle: '在设定的静音之后，xAI 可能会主动生成回复并消耗 API 用量。',
           promptTitle: '空闲回复超时',
           promptBody: '请输入 1–600000 毫秒，或留空以关闭自动空闲回复。',
-          confirmTitle: '要启用自动空闲回复吗？',
-          confirmBody: '在设定的静音之后，xAI 可能会主动生成回复并消耗 API 用量。',
-          confirmAction: '启用',
         },
       },
       transcriptionModel: {
@@ -22013,11 +22007,6 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hans': defineVoiceRealtimeP
       retry: '无法加载语音 — 重试',
       empty: '此账户没有可用的语音',
       preview: ({ voice }) => `试听 ${voice}`,
-    },
-    movingAlias: {
-      confirmTitle: '要跟随最新模型吗？',
-      confirmBody: '浮动模型别名会在提供商更新时改变行为。你随时可以切回固定版本。',
-      confirmAction: '使用最新版',
     },
     links: {
       title: '提供商资源',

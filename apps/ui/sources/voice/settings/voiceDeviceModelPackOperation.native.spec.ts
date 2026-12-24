@@ -431,21 +431,19 @@ describe('native device model operations through the real installer', () => {
         expect(filesystem.files.get(modelUri())).toEqual(new Uint8Array([9]));
     });
 
-    it('publishes checked update facts but does not replace files when consent is declined', async () => {
+    it('installs an available update without asking again', async () => {
         filesystem.files.set(modelUri(), new Uint8Array([9]));
         filesystem.files.set(`${filesystem.root}/${packId}/pack.json`, new TextEncoder().encode(JSON.stringify({
             manifest: { ...manifest, version: 'v1', files: [{ ...manifest.files[0], sha256: 'a'.repeat(64) }] },
         })));
-        nativeDialogs.alert.mockImplementationOnce((_title, _message, buttons) => {
-            buttons?.find(button => button.style === 'cancel')?.onPress?.();
-        });
         const checked: unknown[] = [];
         const result = await invokeVoiceDeviceModelPackOperation({ ...input, operation: 'update',
             onUpdateChecked: (value: unknown) => checked.push(value),
         });
-        expect(result.status).toBe('cancelled');
+        expect(result.status).toBe('completed');
+        expect(nativeDialogs.alert).not.toHaveBeenCalled();
         expect(checked).toEqual([expect.objectContaining({ updateAvailable: true, build: expect.any(String) })]);
-        expect(filesystem.files.get(modelUri())).toEqual(new Uint8Array([9]));
+        expect(filesystem.files.get(modelUri())).toEqual(new Uint8Array([1]));
     });
 
     it('does not remove the old UI selection after the pack changes during consent', async () => {

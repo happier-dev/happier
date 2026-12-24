@@ -23,7 +23,6 @@ const runtimeState = vi.hoisted(() => ({ daemonStateVersion: 1, isOnline: true }
 const diagnostics = vi.hoisted(() => ({ v: 1 as const, enabled: true, consentVersion: 1 as 1 | null,
   captureSttInput: true, captureTtsOutput: false }));
 const machineState = vi.hoisted(() => ({ machineId: 'm1' as string | null }));
-const modalState = vi.hoisted(() => ({ confirmed: true }));
 const revokeState = vi.hoisted(() => ({ error: null as Error | null, pending: null as Promise<void> | null }));
 const configureState = vi.hoisted(() => ({ failedCalls: new Set<string>() }));
 const platformState = vi.hoisted(() => ({ OS: 'web' }));
@@ -36,7 +35,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // React-test-renderer is the host boundary here; ModalManager, ModalProvider,
-// WebAlertModal and its actual confirmation buttons remain real.
+// WebAlertModal and its actual buttons remain real.
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('@/utils/web/reactDomCjs', () => ({ requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }) }));
 const revokeCaptureAuthorization = vi.hoisted(() => vi.fn(async () => {
@@ -83,16 +82,6 @@ const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
 let modalScreen: RenderScreenResult;
 function readAlertDialogs() {
   return modalScreen.findAllByType(WebAlertModal).filter(node => node.props.config.type === 'alert');
-}
-async function respondToVisibleConfirmation(required = false) {
-  if (required) await waitForHomeGovernance(() => {
-    expect(modalScreen.findAllByType(WebAlertModal).some(node => node.props.visible !== false && node.props.config.type === 'confirm')).toBe(true);
-  });
-  // The host retains hidden dialogs during exit. Only a visible confirmation
-  // can accept another user gesture.
-  if (modalScreen.findAllByType(WebAlertModal).some(node => node.props.visible !== false && node.props.config.type === 'confirm')) {
-    await modalScreen.pressByTestIdAsync(modalState.confirmed ? 'web-modal-confirm' : 'web-modal-cancel');
-  }
 }
 let home: Awaited<ReturnType<typeof serveAccountHomes>>;
 let disconnect: (() => Promise<void>) | undefined;
@@ -191,7 +180,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     configureState.failedCalls.clear();
     rpcRequests.length = 0;
     announceForAccessibility.mockClear();
-    modalState.confirmed = true;
     revokeState.error = null;
     revokeState.pending = null;
     resetVoiceDiagnosticsSessionPolicyForTests();
@@ -225,7 +213,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     expect(tree.root.findByProps({ accessibilityLabel: tLoose('settingsVoice.diagnostics.sessionOptOut') })).toBeTruthy();
     expect(JSON.stringify(tree.toJSON())).toContain(tLoose('settingsVoice.diagnostics.activeIndicator'));
 
@@ -233,7 +220,6 @@ describe('VoiceDiagnosticsIndicator', () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation(true);
     await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
     expect(rpcRequests).toContainEqual(expect.objectContaining({ method: `m1:${RPC_METHODS.DAEMON_VOICE_DIAGNOSTICS_REVOKE_CAPTURE}`,
       params: expect.objectContaining({ authorizationId: expect.any(String) }) }));
@@ -244,7 +230,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     const action = tree.root.findByType('Pressable' as any);
     const style = typeof action.props.style === 'function'
@@ -265,7 +250,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator)); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     const root = tree.root.findByType('View' as any);
     const rootStyle = flattenStyle(root.props.style);
@@ -308,7 +292,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         ),
       ); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     expect(tree.root.findAllByType('Text' as any).filter(
       (node) => node.children.join('') === tLoose('settingsVoice.diagnostics.shutdownFailedIndicator'),
@@ -328,7 +311,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator)); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     await act(async () => {
       tree.root.findByType('Pressable' as any).props.onPress();
@@ -336,7 +318,6 @@ describe('VoiceDiagnosticsIndicator', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(readVoiceDiagnosticsRuntimeStatus().revocationObligations).toContainEqual(
       expect.objectContaining({
         target: { kind: 'machine_policy', machineId: 'm-inline-retry' },
@@ -360,7 +341,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     expect(tree.toJSON()).toBeNull();
   });
 
@@ -370,7 +350,6 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     expect(tree.toJSON()).toBeNull();
   });
 
@@ -380,13 +359,11 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     await act(async () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
 
     expect(tree.toJSON()).not.toBeNull();
     expect(readAlertDialogs().map(node => node.props.config)).toContainEqual(expect.objectContaining({
@@ -401,7 +378,6 @@ describe('VoiceDiagnosticsIndicator', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     expect(revokeCaptureAuthorization).toHaveBeenCalledTimes(2);
     expect(tree.toJSON()).toBeNull();
   });
@@ -440,14 +416,12 @@ describe('VoiceDiagnosticsIndicator', () => {
         sessionId: 'session-1',
       })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     await act(async () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(readVoiceDiagnosticsRuntimeStatus().revocationObligations).toEqual([
       expect.objectContaining({ status: 'failed' }),
     ]));
@@ -463,7 +437,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         sessionId: 'session-1',
       }));
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(readVoiceDiagnosticsRuntimeStatus().revocationObligations).toEqual([]));
 
     runtimeState.daemonStateVersion = 3;
@@ -473,7 +446,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         sessionId: 'session-1',
       }));
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(readVoiceDiagnosticsRuntimeStatus()).toMatchObject({
       machineId: 'm1',
       phase: 'active',
@@ -481,25 +453,13 @@ describe('VoiceDiagnosticsIndicator', () => {
     expect(resolveCaptureContext()).toBeUndefined();
     expect(tree.toJSON()).toBeNull();
     await act(async () => { tree.unmount(); });
-    await respondToVisibleConfirmation();
   });
 
-  it('does not revoke on cancel and suppresses duplicate actions while a revoke is pending', async () => {
+  it('suppresses duplicate actions while a revoke is pending', async () => {
     let tree!: renderer.ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
-    modalState.confirmed = false;
-    await act(async () => {
-      tree.root.findByType('Pressable' as any).props.onPress();
-      await Promise.resolve();
-    });
-    await respondToVisibleConfirmation(true);
-    expect(revokeCaptureAuthorization).not.toHaveBeenCalled();
-    await waitForHomeGovernance(() => expect(tree.root.findByType('Pressable' as any).props.disabled).toBe(false));
-
-    modalState.confirmed = true;
     let release!: () => void;
     revokeState.pending = new Promise<void>((resolve) => { release = resolve; });
     await act(async () => {
@@ -508,14 +468,12 @@ describe('VoiceDiagnosticsIndicator', () => {
       press();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation(true);
     await waitForHomeGovernance(() => expect(revokeCaptureAuthorization).toHaveBeenCalledOnce());
     await act(async () => {
       release();
       await revokeState.pending;
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
   });
 
@@ -526,25 +484,21 @@ describe('VoiceDiagnosticsIndicator', () => {
     await act(async () => {
       tree = renderer.create(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     await act(async () => {
       tree.root.findByType('Pressable' as any).props.onPress();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation(true);
     await waitForHomeGovernance(() => expect(revokeCaptureAuthorization).toHaveBeenCalledOnce());
     await act(async () => {
       publishVoiceDiagnosticsRuntimeStatus({ phase: 'status_unknown', machineId: 'm2' });
       tree.update(React.createElement(VoiceDiagnosticsIndicator, { sessionId: 'session-1' }));
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     await act(async () => {
       release();
       await revokeState.pending;
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
 
     await waitForHomeGovernance(() => expect(tree.toJSON()).toBeNull());
     expect(readAlertDialogs()).toEqual([]);
@@ -563,7 +517,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         sessionId: 'session-1',
       })); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(configure).toHaveBeenCalledWith('m1', expect.objectContaining({ enabled: true })));
 
     configureState.failedCalls.add('m1:disabled');
@@ -576,7 +529,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         sessionId: 'session-1',
       }));
     });
-    await respondToVisibleConfirmation();
     await diagnosticsEvents.waitFor(() => expect(configure).toHaveBeenCalledWith('m2', expect.objectContaining({ enabled: true })));
 
     expect(tree.toJSON()).not.toBeNull();
@@ -591,25 +543,21 @@ describe('VoiceDiagnosticsIndicator', () => {
         includeSecondSurface: true,
       }));
     });
-    await respondToVisibleConfirmation();
     await act(async () => {
       tree.update(React.createElement(RuntimeSyncIndicatorHarness, {
         voice: m2Voice,
         sessionId: 'session-1',
       }));
     });
-    await respondToVisibleConfirmation();
     const failedObligation = readVoiceDiagnosticsRuntimeStatus().revocationObligations.find(
       (candidate) => candidate.status === 'failed',
     )!;
     await act(async () => {
       updateVoiceDiagnosticsRevocationObligation(failedObligation, 'pending');
     });
-    await respondToVisibleConfirmation();
     await act(async () => {
       updateVoiceDiagnosticsRevocationObligation(failedObligation, 'failed');
     });
-    await respondToVisibleConfirmation();
     const retryActionStyle = tree.root.findByType('Pressable' as any).props.style;
     expect(retryActionStyle.minWidth).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
     expect(retryActionStyle.minHeight).toBeGreaterThanOrEqual(HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
@@ -623,7 +571,6 @@ describe('VoiceDiagnosticsIndicator', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    await respondToVisibleConfirmation();
     expect(configure.mock.calls.filter(
       ([machineId, settings]) => machineId === 'm1' && settings.enabled === false,
     )).toHaveLength(oldMachineDisableCallsBeforeRetry + 1);
@@ -653,7 +600,6 @@ describe('VoiceDiagnosticsIndicator', () => {
         React.createElement(AndroidVoiceDiagnosticsIndicator, { sessionId: 'session-android' }),
       )); registerStandardCleanupTarget(tree);
     });
-    await respondToVisibleConfirmation();
 
     const action = tree.root.findByType('Pressable' as any);
     const style = typeof action.props.style === 'function'

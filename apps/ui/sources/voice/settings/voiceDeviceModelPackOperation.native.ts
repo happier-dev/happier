@@ -77,14 +77,6 @@ export async function invokeVoiceDeviceModelPackOperation(input: VoiceDeviceMode
         const remoteBuild = formatModelPackBuildLabel(status.remoteManifest);
         input.onUpdateChecked?.({ build: remoteBuild, updateAvailable: status.updateAvailable });
         if (!status.updateAvailable) return { status: 'completed', value: { updateAvailable: false } };
-        const confirmed = await Modal.confirm(
-            t(input.role === 'stt_sherpa' ? 'settingsVoice.local.kokoro.updates.updateAvailable' : 'settingsVoice.local.kokoro.alerts.updateAvailableTitle'),
-            input.role === 'stt_sherpa'
-                ? t('settingsVoice.local.localNeuralStt.alerts.updateAvailableBody', { remoteBuild })
-                : t('settingsVoice.local.kokoro.alerts.updateAvailableBody', { remoteBuild }),
-            { confirmText: t('common.update') });
-        throwIfAborted(signal);
-        if (!confirmed || !await isCurrent()) return { status: 'cancelled' };
     }
     if (!await isCurrent()) return { status: 'cancelled' };
     input.onDownloadStarted?.();

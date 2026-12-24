@@ -136,7 +136,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     readAccountScope: VoiceVisualFeatureHost['readAccountScope'];
     recordComputerPoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1): boolean;
     subscribeSharedContext(listener: () => void): () => void;
-    readSharedObservation(label: string, turnKind?: 'spoken'): VoiceVisualMediaSource | null;
+    /** The picture a turn may carry, typed or spoken: only what is shared now, under the person's Visual observation choice. */
+    readSharedObservation(label: string): VoiceVisualMediaSource | null;
     prepareSharedSpokenTurn(turnId: string, destination: string, signal: AbortSignal):
         Promise<VoiceVisualMediaResult<Readonly<{ images: readonly VoiceMediaImagePart[]; source: VoiceVisualMediaSource }>> | null>;
     readHeldComputerObservation(
@@ -633,7 +634,7 @@ export async function registerVoiceVisualFeature(
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()
             && feature.recordComputerPicturePoint(binding, pictureKey, point, randomUUID),
         subscribeSharedContext: registered.subscribeShare,
-        readSharedObservation(label, turnKind) {
+        readSharedObservation(label) {
             if (readPrivateEntryMediaSignal().aborted) return null;
             const computer = registered.readComputerShare();
             const browser = registered.readVoiceVisualSelection(attempt.attemptId);
@@ -650,17 +651,16 @@ export async function registerVoiceVisualFeature(
                         externalActionTarget: { kind: 'machine', machineId }, signal: captureSignal,
                     }), signal, selection);
                 return result.ok && !selection.signal.aborted;
-            } : undefined, turnKind === 'spoken' && !snapshot);
+            } : undefined, !snapshot);
         },
         async prepareSharedSpokenTurn(turnId, destination, signal) {
             const accountScope = attempt.readAccountScope();
-            const source = accountScope && mounted.readSharedObservation('Shared visual source', 'spoken');
+            const source = accountScope && mounted.readSharedObservation('Shared visual source');
             if (!accountScope || !source || signal.aborted) return null;
             const lifetime = mergeAbortSignals([source.signal, signal, readPrivateEntryMediaSignal()]);
             try {
-                // Starting the share disclosed sending pictures to this attempt's provider.
                 const observation = await registered.prepareMountedTurn({
-                    turnId, text: '', accountScope, source: { ...source, signal: lifetime.signal }, confirm: async () => true,
+                    turnId, text: '', accountScope, source: { ...source, signal: lifetime.signal },
                 }, { native: destination, prepare: media => media?.parts.filter(part => part.kind === 'image') ?? [] });
                 if (observation.status === 'refused') return observation;
                 return observation.result.length ? { status: 'sent', result: { images: observation.result, source } }
