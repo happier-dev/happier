@@ -5295,7 +5295,7 @@ const browserPresenceTranslations = { fr: {
         takeControl: 'Prendre la main',
         stopping: ({ agent }) => `Arrêt de ${agent}…`,
         stoppingDetail: 'Termine sa dernière action',
-        lastActionMayHaveLanded: ({ agent }) => `La dernière action de ${agent} a peut-être eu lieu`,
+        lastActionMayHaveLanded: 'La dernière action a peut-être eu lieu',
         youHaveControl: 'Tu as la main',
         stopUnconfirmed: 'Arrêt non confirmé',
         closedUnanswered: 'Onglet fermé. Sa machine n’a pas répondu, la page y est peut-être encore ouverte.',

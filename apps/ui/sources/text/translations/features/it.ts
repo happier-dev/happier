@@ -5268,7 +5268,7 @@ const browserPresenceTranslations = { it: {
         takeControl: 'Prendi il controllo',
         stopping: ({ agent }) => `Arresto di ${agent}…`,
         stoppingDetail: 'Termina la sua ultima azione',
-        lastActionMayHaveLanded: ({ agent }) => `L’ultima azione di ${agent} potrebbe essere andata a segno`,
+        lastActionMayHaveLanded: 'L’ultima azione potrebbe essere andata a segno',
         youHaveControl: 'Hai il controllo',
         stopUnconfirmed: 'Impossibile confermare l’arresto',
         closedUnanswered: 'Scheda chiusa. La sua macchina non ha risposto, quindi la pagina potrebbe essere ancora aperta lì.',

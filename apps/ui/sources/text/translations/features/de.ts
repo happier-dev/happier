@@ -5272,7 +5272,7 @@ const browserPresenceTranslations = { de: {
         takeControl: 'Steuerung übernehmen',
         stopping: ({ agent }) => `${agent} wird angehalten…`,
         stoppingDetail: 'Beendet die letzte Aktion',
-        lastActionMayHaveLanded: ({ agent }) => `Die letzte Aktion von ${agent} wurde vielleicht ausgeführt`,
+        lastActionMayHaveLanded: 'Die letzte Aktion wurde vielleicht ausgeführt',
         youHaveControl: 'Du hast die Steuerung',
         stopUnconfirmed: 'Stopp nicht bestätigt',
         closedUnanswered: 'Tab geschlossen. Der zugehörige Rechner hat nicht geantwortet, die Seite ist dort möglicherweise noch geöffnet.',

@@ -5260,7 +5260,7 @@ const browserPresenceTranslations = { ca: {
         takeControl: 'Pren el control',
         stopping: ({ agent }) => `Aturant ${agent}…`,
         stoppingDetail: 'Acabant la seva darrera acció',
-        lastActionMayHaveLanded: ({ agent }) => `La darrera acció de ${agent} potser s’ha fet`,
+        lastActionMayHaveLanded: 'La darrera acció potser s’ha fet',
         youHaveControl: 'Tens el control',
         stopUnconfirmed: 'No s’ha pogut confirmar l’aturada',
         closedUnanswered: 'S’ha tancat la pestanya. La seva màquina no ha respost, així que la pàgina encara hi pot estar oberta.',

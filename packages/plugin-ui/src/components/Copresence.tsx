@@ -167,7 +167,7 @@ const PRESENCE_KEYS = {
   humanTitle: ['happier.plugin-ui.presence.youHaveControl', 'You have control'],
   pausedUntilHandBack: ['happier.plugin-ui.presence.pausedUntilHandBack', '{agent} is paused until you hand back'],
   stopUnconfirmed: ['happier.plugin-ui.presence.stopUnconfirmed', 'Couldn’t confirm the stop'],
-  lastActionMayHaveLanded: ['happier.plugin-ui.presence.lastActionMayHaveLanded', '{agent}’s last action may have landed'],
+  lastActionMayHaveLanded: ['happier.plugin-ui.presence.lastActionMayHaveLanded', 'The last action may have landed'],
   takeControl: ['happier.plugin-ui.presence.takeControl', 'Take control'],
   handBack: ['happier.plugin-ui.presence.handBack', 'Hand back'],
   checkAgain: ['happier.plugin-ui.presence.checkAgain', 'Check again'],

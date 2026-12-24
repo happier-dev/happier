@@ -5159,7 +5159,7 @@ const browserPresenceTranslations = { 'zh-Hans': {
         takeControl: '接管控制',
         stopping: ({ agent }) => `正在停止 ${agent}…`,
         stoppingDetail: '正在完成最后一个操作',
-        lastActionMayHaveLanded: ({ agent }) => `${agent}的最后一个操作可能已生效`,
+        lastActionMayHaveLanded: '最后一个操作可能已生效',
         youHaveControl: '你正在控制',
         stopUnconfirmed: '无法确认已停止',
         closedUnanswered: '标签页已关闭。其所在机器没有响应，页面可能仍在那里打开。',

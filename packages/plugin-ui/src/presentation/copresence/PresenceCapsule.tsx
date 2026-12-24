@@ -40,7 +40,7 @@ export type HappierPresenceCapsuleCopy = Readonly<{
   pausedUntilHandBack: string;
   /** "Couldn't confirm the stop." */
   stopUnconfirmed: string;
-  /** "Claude's last action may have landed." The one line that must be read whole. */
+  /** "The last action may have landed": the Agent's or a person's. The one line that must be read whole. */
   lastActionMayHaveLanded: string;
   takeControl: string;
   handBack: string;

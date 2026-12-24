@@ -118,7 +118,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
         humanDetail: props.humanDetail ?? null,
         pausedUntilHandBack: t('browserPresence.pausedUntilHandBack', { agent: agentName }),
         stopUnconfirmed: t('browserPresence.stopUnconfirmed'),
-        lastActionMayHaveLanded: t('browserPresence.lastActionMayHaveLanded', { agent: agentName }),
+        lastActionMayHaveLanded: t('browserPresence.lastActionMayHaveLanded'),
         takeControl: props.takeControlLabel ?? t('browserPresence.takeControl'),
         handBack: t('browserPresence.handBack'),
         checkAgain: t('browserPresence.checkAgain'),

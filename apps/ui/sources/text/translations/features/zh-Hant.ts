@@ -5180,7 +5180,7 @@ const browserPresenceTranslations = { 'zh-Hant': {
         takeControl: '接手控制',
         stopping: ({ agent }) => `正在停止 ${agent}…`,
         stoppingDetail: '正在完成最後一個動作',
-        lastActionMayHaveLanded: ({ agent }) => `${agent}的最後一個動作可能已生效`,
+        lastActionMayHaveLanded: '最後一個動作可能已生效',
         youHaveControl: '由你控制',
         stopUnconfirmed: '無法確認已停止',
         closedUnanswered: '分頁已關閉。其所在機器沒有回應，頁面可能仍在那裡開啟。',

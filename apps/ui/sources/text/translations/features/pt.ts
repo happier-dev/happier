@@ -5254,7 +5254,7 @@ const browserPresenceTranslations = { pt: {
         takeControl: 'Assumir o controle',
         stopping: ({ agent }) => `Parando ${agent}…`,
         stoppingDetail: 'Concluindo a última ação',
-        lastActionMayHaveLanded: ({ agent }) => `A última ação de ${agent} pode ter sido feita`,
+        lastActionMayHaveLanded: 'A última ação pode ter sido feita',
         youHaveControl: 'Você está no controle',
         stopUnconfirmed: 'Não foi possível confirmar a parada',
         closedUnanswered: 'Aba fechada. A máquina dela não respondeu, então a página ainda pode estar aberta lá.',

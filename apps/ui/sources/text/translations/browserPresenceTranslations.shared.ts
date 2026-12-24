@@ -44,7 +44,7 @@ export type BrowserPresenceTranslations = Readonly<{
     checkAgain: string;
     pausedUntilHandBack: (params: AgentParams) => string;
     /** A takeover interrupted an agent action whose effect could not be confirmed. */
-    lastActionMayHaveLanded: (params: AgentParams) => string;
+    lastActionMayHaveLanded: string;
     handBack: string;
     stream: Readonly<{
         connectingTitle: (params: AgentParams) => string;
@@ -188,7 +188,7 @@ export const browserPresenceTranslationsEnglish = { en: {
         takeControl: 'Take control',
         stopping: ({ agent }) => `Stopping ${agent}…`,
         stoppingDetail: 'Finishing its last action',
-        lastActionMayHaveLanded: ({ agent }) => `${agent}’s last action may have landed`,
+        lastActionMayHaveLanded: 'The last action may have landed',
         youHaveControl: 'You have control',
         stopUnconfirmed: 'Couldn’t confirm the stop',
         closedUnanswered: 'Tab closed. Its machine didn’t answer, so the page may still be open there.',
