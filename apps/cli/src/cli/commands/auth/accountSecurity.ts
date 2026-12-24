@@ -160,7 +160,7 @@ export async function handleAuthSecurityCommand(args: string[], signal?: AbortSi
       assertCommandArguments(args, {
         usage: ACCOUNT_SECURITY_COMMAND_USAGE,
         startIndex: 1,
-        booleanFlags: ['--json'],
+        booleanFlags: ['--json', '--yes'],
         valueFlags: [],
         maxPositionals: 0,
       });

@@ -38,6 +38,9 @@ it.each([
   { operation: 'connect', policy: 'ask', allow: true, entry: 'security' },
   { operation: 'replace', policy: 'ask', allow: false, entry: 'security' },
   { operation: 'disconnect', policy: 'default', allow: true, entry: 'security' },
+  { operation: 'connect', policy: 'ask', allow: true, yes: true, entry: 'actions' },
+  { operation: 'replace', policy: 'ask', allow: true, yes: true, entry: 'security' },
+  { operation: 'disconnect', policy: 'ask', allow: true, yes: true, entry: 'security' },
   { operation: 'disconnect', policy: 'ask', allow: true, entry: 'security' },
   { operation: 'replace', policy: 'ask', allow: true, entry: 'actions' },
   { operation: 'replace', policy: 'allow', allow: true, entry: 'actions' },
@@ -49,6 +52,7 @@ it.each([
   await withTempDir('happier-cli-certificate-action-', async homeDir => {
     const origin = 'https://account.test';
     const base = `${origin}/managed`;
+    const yes = 'yes' in scenario ? ['--yes'] : [];
     const actionId = scenario.operation === 'disconnect' ? 'account.identity.disconnect' : 'account.identity.connect';
     const token = `e30.${Buffer.from(JSON.stringify({
       sub: 'account-1', sid: 'terminal-sign-in', tokenEpoch: 0,
@@ -113,15 +117,15 @@ it.each([
       await runWithServerProfileSelection(saved.id, async () => {
         await writeCredentialsTokenOnly({ token });
         if (scenario.entry === 'security') {
-          await handleAuthCommand(['security', `${scenario.operation}-certificate`, '--json']);
+          await handleAuthCommand(['security', `${scenario.operation}-certificate`, ...yes, '--json']);
         } else {
           const input = scenario.operation === 'disconnect' ? { provider: 'mtls' } : { provider: 'mtls', intent: scenario.operation };
-          await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), '--json']);
+          await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), ...yes, '--json']);
         }
       });
       const expectedEvents = scenario.policy === 'deny' ? []
-        : scenario.operation === 'disconnect' ? ['review', 'disconnect']
-        : ['preview', ...(scenario.policy === 'ask' || scenario.policy === 'default' ? ['review'] : []), ...(scenario.allow ? ['claim'] : [])];
+        : scenario.operation === 'disconnect' ? [...(yes.length ? [] : ['review']), 'disconnect']
+        : ['preview', ...(!yes.length && (scenario.policy === 'ask' || scenario.policy === 'default') ? ['review'] : []), ...(scenario.allow ? ['claim'] : [])];
       expect(events).toEqual(expectedEvents);
       const envelope = JSON.parse(output.text());
       if ('isLastRoute' in scenario) expect(envelope).toMatchObject({ ok: false, error: { code: 'last_login_method' } });

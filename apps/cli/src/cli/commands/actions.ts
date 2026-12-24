@@ -472,9 +472,10 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       credentials, readCredentials, signal, serverApiUrl: fixedServer?.serverApiUrl });
     if (refusal) unwrapOuterActionResult(refusal);
   }
+  const approve = hasInvokeOption(args, INVOKE_YES_FLAG);
   const onApprovalRequested = credentials && !isSecretRequest
     ? (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
-        actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
+        actionId: requested, json, envelopeKind: 'actions_invoke', approve,
         credentialToken: credentials.token,
         getInput: () => approvalInput,
       })
@@ -491,7 +492,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       const ordinaryEndpoint = fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl();
       const { createCliCertificateIdentityPorts } = await import('@/cli/actions/adapters/certificateIdentity');
       certificatePorts = createCliCertificateIdentityPorts({
-        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint,
+        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint, approve,
         isCurrentTarget: () => fixedServer !== null || (
           configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === ordinaryEndpoint
         ),

@@ -52,7 +52,7 @@ ${chalk.bold('Usage:')}
   happier auth api-tokens revoke <tokenId> [--json]
   happier auth api-tokens revoke-all [--yes] [--json]
   happier auth security get [--json]   View Account security (sign-in email, password state)
-  happier auth security connect-certificate|replace-certificate|disconnect-certificate [--json]   Manage the Account certificate
+  happier auth security connect-certificate|replace-certificate|disconnect-certificate [--yes] [--json]   Manage the Account certificate
   happier auth password enroll|change|remove [--json]   Approve and finish in the signed-in Happier app Inbox
   happier auth email login --email <email> --password <password> [--invitation-token <token>] [--json]
   happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--json]

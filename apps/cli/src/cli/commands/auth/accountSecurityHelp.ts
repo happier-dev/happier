@@ -1,4 +1,4 @@
-export const ACCOUNT_SECURITY_COMMAND_USAGE = 'Usage: happier auth security get [--json] | happier auth security connect-certificate|replace-certificate|disconnect-certificate [--json]';
+export const ACCOUNT_SECURITY_COMMAND_USAGE = 'Usage: happier auth security get [--json] | happier auth security connect-certificate|replace-certificate|disconnect-certificate [--yes] [--json]';
 
 
 export const ACCOUNT_SECURITY_USAGE =

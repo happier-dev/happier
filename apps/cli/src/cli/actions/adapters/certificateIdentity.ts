@@ -29,6 +29,8 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
   serverId: string;
   serverIdentityId?: string;
   ordinaryEndpoint: string;
+  /** The person already answered with `--yes`. */
+  approve?: boolean;
   isCurrentTarget: () => boolean;
 }>): Pick<ActionExecutorDeps, 'accountIdentityConnectAction' | 'presentUserActionConfirmation'> {
   async function isCurrent() {
@@ -72,6 +74,7 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
     presentUserActionConfirmation: async ({ actionId, input, context }) => {
       if (!isPresentUserHostInvocation(context) || !await isCurrent()) return false;
       if (actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1) {
+        if (target.approve) return true;
         const prompt = await describeActionSummaryPrompt(actionId, () => input, 'Disconnect this certificate?');
         return await promptConfirmYesNo(prompt, { default: 'no', signal: context.signal });
       }
@@ -83,11 +86,13 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
         if (result.errorCode === 'approval_canceled') return false;
         throw createActionExecuteFailureError(result);
       }
-      const name = stripVTControlCharacters(result.displayName ?? '').replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
-      const subject = name ? `the verified certificate for ${name}` : 'this verified certificate';
-      const question = parsed.data.intent === 'replace'
-        ? `Replace the linked certificate with ${subject}?` : `Link ${subject} to this Account?`;
-      if (!await promptConfirmYesNo(question, { default: 'no', signal: context.signal })) return false;
+      if (!target.approve) {
+        const name = stripVTControlCharacters(result.displayName ?? '').replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
+        const subject = name ? `the verified certificate for ${name}` : 'this verified certificate';
+        const question = parsed.data.intent === 'replace'
+          ? `Replace the linked certificate with ${subject}?` : `Link ${subject} to this Account?`;
+        if (!await promptConfirmYesNo(question, { default: 'no', signal: context.signal })) return false;
+      }
       approvedClaim = result.claim;
       return true;
     },
