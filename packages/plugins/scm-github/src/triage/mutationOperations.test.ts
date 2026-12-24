@@ -2654,6 +2654,14 @@ describe('GitHub pull-request review publication', () => {
         .toMatchObject({ kind: 'rejected', reason: 'head_advanced' });
       expect(writes(stub)).toHaveLength(0);
     });
+
+    it('says that the provider head changed when it publishes a standalone comment', async () => {
+      const { stub, fields } = roundPublication(9, 'after', { movedHead: ADVANCED_HEAD });
+      const result = await createGithubPullRequestReviewCommentAction(standaloneInput(fields), stub.context);
+      expect(GithubPullRequestReviewCommentCreateResultV1Schema.parse(result))
+        .toMatchObject({ kind: 'rejected', reason: 'head_advanced' });
+      expect(writes(stub)).toHaveLength(0);
+    });
   });
 
   it.each([

@@ -804,13 +804,18 @@ export async function publishGithubPullRequestComment(
       ? githubReviewComment(entry, correlation.publicationCorrelationId) ?? null
       : null;
     if (projected === null) {
+      const { failure: unread } = anchorProof;
       const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
         publicationPlanId: claim.publicationPlanId,
-        entries: [{ ...correlation, outcome: { kind: 'failed', code: 'unsupported_anchor' } }],
+        entries: [{ ...correlation, outcome: { kind: 'failed',
+          code: unread === undefined ? 'unsupported_anchor' : unread === 'head_advanced' ? unread : unread.code } }],
         verdict: { kind: 'notRequested' },
       });
-      const settlementFailure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
-      const failure = anchorProof.failure ?? settlementFailure;
+      const failure = await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
+      if (unread !== undefined) {
+        return unread === 'head_advanced' ? { kind: 'rejected', reason: unread, observation: current.observation }
+          : { kind: 'rejected', reason: 'admission_failed', observation: current.observation, failure: unread };
+      }
       return Object.freeze({
         kind: 'rejected' as const,
         reason: 'unsupported_anchor' as const,
