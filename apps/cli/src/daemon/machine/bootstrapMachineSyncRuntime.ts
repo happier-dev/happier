@@ -2666,8 +2666,13 @@ export async function bootstrapMachineSyncRuntime(
       await runMachineReconnectPhase('orphan-settlement', async () => {
         // connect() starts the transport asynchronously. Settle dead markers only
         // on this connected edge; retain failures for reconnect or handoff resume.
+        let discovered: readonly OrphanedDeadDaemonSession[] = [];
         if (params.credentials) {
-          const discovered = await readOrphanedDeadPlainRunnerMarkers();
+          // A dead runner this daemon still tracks is not orphaned: its exit observation settles
+          // the turn, or hands it with the held Agent to the respawn.
+          const markers = await readOrphanedDeadPlainRunnerMarkers();
+          const tracked = new Set([...params.readStartingTrackedSessions?.() ?? []].map(session => session.trackingKey));
+          discovered = markers.filter(marker => !tracked.has(marker.trackingKey));
           const knownPids = new Set(pendingOrphanedSessions.map(marker => marker.pid));
           pendingOrphanedSessions = [...pendingOrphanedSessions, ...discovered.filter(marker => !knownPids.has(marker.pid))];
         }
@@ -2694,6 +2699,8 @@ export async function bootstrapMachineSyncRuntime(
                 releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext });
             } } : {}),
           });
+          // The next edge reads these from disk again: a respawn may have taken over their turn by then.
+          pendingOrphanedSessions = pendingOrphanedSessions.filter(marker => !discovered.includes(marker));
         }
       });
     };

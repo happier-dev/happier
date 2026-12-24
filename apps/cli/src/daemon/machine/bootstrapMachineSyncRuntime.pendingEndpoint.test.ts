@@ -19,6 +19,8 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { startAutomationWorker } from '../automation/automationWorker';
 import { acquireSessionRunnerLock } from '../sessionRunnerLock';
+import { updateSessionMarkerActiveTurn, writeSessionMarker } from '../sessionRegistry';
+import type { TrackedSession } from '../types';
 import { createDaemonTransferRuntimeState, createDaemonTransferRuntimeStatePublisher } from '../transferRuntimeState';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
@@ -420,6 +422,74 @@ describe('Pending recovery after Machine endpoint publication', () => {
         }
       } finally {
         if (liveLock?.ok) await liveLock.release();
+        if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
+        restoreHttp();
+        await app.close();
+      }
+    });
+  });
+
+  it.each([
+    { ownership: 'untracked', expectedEnds: ['turn-1'] },
+    // Its exit is still being settled by this daemon, which then hands the held Agent to the respawn.
+    { ownership: 'exit-settling', expectedEnds: [] },
+    { ownership: 'respawn-pending', expectedEnds: [] },
+  ] as const)('ends a dead runner turn on reconnect only when nobody owns it ($ownership)', async ({ ownership, expectedEnds }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'orphan-turn-owner-' }, async ({ homeDir }) => {
+      const sessionId = 'c222222222222222222222222';
+      const deadPid = 99_999_999;
+      const trackingKey = legacyPidSessionTrackingKey(deadPid);
+      await writeSessionMarker({ trackingKey, pid: deadPid, happySessionId: sessionId, startedBy: 'daemon',
+        processStartTimeMs: 1, activeTurnId: 'turn-1' });
+      const endedTurns: string[] = [];
+      let respawned = false;
+      let onConnect: (() => void | Promise<void>) | undefined;
+      type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
+      const transport = { ...createApiMachineTransportFixture(),
+        connect: (options: { onConnect?: typeof onConnect }) => { onConnect = options.onConnect; },
+        setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
+        updateDaemonState: async () => 'published' as const,
+        updateMachineMetadata: async () => 'published' as const,
+        getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+        enqueueDaemonTerminalExactTurnEnd: async (mutation: { turnId: string }) => { endedTurns.push(mutation.turnId); },
+        captureMachineSessionTerminal: async () => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
+        finalizeMachineSessionTerminal: async () => ({ v: 1 as const, status: 'closed' as const, sessionId }),
+      };
+      const app = fastify();
+      await app.ready();
+      const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
+      let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
+      try {
+        runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId: 'orphan-machine',
+          credentials: { token: 'e30.eyJzdWIiOiJvd25lciJ9.signature', encryption: null },
+          machine: { id: 'orphan-machine', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+          preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
+          filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+          createConnectedApiMachine: () => transport as unknown as MachineClient,
+          attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+          startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+          orphanedDeadDaemonSessions: [],
+          spawnSessionForInternalResume: async () => { throw new Error('Reconciliation must not launch a new runner'); },
+          spawnSession: async () => { throw new Error('Reconciliation must not start a Session'); },
+          stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => respawned,
+          isSessionRespawnPending: () => ownership === 'respawn-pending' && !respawned,
+          readStartingTrackedSessions: () => ownership === 'exit-settling' && !respawned
+            ? [{ trackingKey, pid: deadPid, happySessionId: sessionId, startedBy: 'daemon' } as TrackedSession] : [],
+          loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+          directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+          connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+          daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
+        });
+        if (!onConnect) throw new Error('Missing daemon connected startup edge');
+        await onConnect();
+        expect(endedTurns).toEqual(expectedEnds);
+        if (ownership === 'untracked') return;
+        // The respawned runner answers the same turn; the dead runner's record no longer names it.
+        await updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: null });
+        respawned = true;
+        await onConnect();
+        expect(endedTurns).toEqual([]);
+      } finally {
         if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
         restoreHttp();
         await app.close();
