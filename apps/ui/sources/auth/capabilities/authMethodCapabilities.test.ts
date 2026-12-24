@@ -55,6 +55,20 @@ describe('projectAuthenticationMethodCapabilities authentication actions', () =>
         expect(semanticProjection(featuresResult)).toEqual(semanticProjection(authEntryResult));
     });
 
+    it('offers a certificate that identifies a returning encrypted Account', () => {
+        const entry = projectAuthEntryMethodCapabilities({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [{
+                kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyed',
+                origin: 'home', presentation: { displayName: 'Certificate' },
+            }],
+        });
+        expect(entry.authenticationActions).toMatchObject([{
+            action: { id: 'login', mode: 'keyed' }, execution: { kind: 'mtls' },
+        }]);
+        expect(entry.keylessLoginMethodIds).toEqual([]);
+    });
+
     it('projects only a currently offered Home operation for automatic entry', () => {
         const action = {
             kind: 'authenticate', methodId: 'github', action: 'login', mode: 'keyless',

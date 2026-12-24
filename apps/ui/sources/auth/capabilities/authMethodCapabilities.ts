@@ -122,7 +122,8 @@ function projectAuthenticationExecution(
         return null;
     }
     if (methodId === 'mtls') {
-        if (action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')) return { kind: 'mtls' };
+        // A keyed login names a returning encrypted Account and continues in Restore.
+        if (action.id === 'login') return { kind: 'mtls' };
         if (action.id === 'provision' || action.id === 'connect') {
             return { kind: 'mtls', action: action.id, mode: action.mode };
         }
