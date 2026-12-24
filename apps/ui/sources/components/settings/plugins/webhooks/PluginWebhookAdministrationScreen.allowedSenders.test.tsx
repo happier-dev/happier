@@ -101,6 +101,7 @@ function createServer(stored: Stored, senderPolicyKind: 'emailSenderAllowListV1'
             }
             if (actionId === 'plugin.webhook.endpoint.routingPolicy.update') {
                 const parsed = PluginWebhookActionInputSchemasV1['plugin.webhook.endpoint.routingPolicy.update'].parse(input);
+                if (!('routingPolicy' in parsed)) throw new Error('This page edits the sender list only.');
                 if (parsed.expectedRevision !== stored.revision) {
                     throw new HappyError('idempotency_conflict', false, { code: 'idempotency_conflict', status: 409 });
                 }
