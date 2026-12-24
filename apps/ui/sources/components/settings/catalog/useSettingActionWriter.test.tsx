@@ -465,7 +465,7 @@ describe('declared setting Action writer', () => {
             expect(account.settingsWrites).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
     });
-    it('admits pane arrangement after the same Account runtime becomes available', async () => {
+    it('keeps pane arrangement working while the same Account runtime goes away and returns', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
         const scope = storage.getState().settingsScope;
         storage.setState({ localSettings: { ...storage.getState().localSettings, paneArrangement: 'session' } });
@@ -473,14 +473,35 @@ describe('declared setting Action writer', () => {
         const probe = await renderHook(usePaneArrangement);
         try {
             await act(async () => { probe.getCurrent().toggle(); });
-            expect(storage.getState().localSettings.paneArrangement).toBe('session');
+            await vi.waitFor(() => expect(storage.getState().localSettings.paneArrangement).toBe('editor'));
             await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
             expect(storage.getState().settingsScope).toBe(scope);
             await act(async () => { probe.getCurrent().toggle(); });
-            await vi.waitFor(() => expect(storage.getState().localSettings.paneArrangement).toBe('editor'));
+            await vi.waitFor(() => expect(storage.getState().localSettings.paneArrangement).toBe('session'));
             await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
             await act(async () => { probe.getCurrent().toggle(); });
-            expect(storage.getState().localSettings.paneArrangement).toBe('editor');
+            await vi.waitFor(() => expect(storage.getState().localSettings.paneArrangement).toBe('editor'));
+        } finally {
+            standardCleanup();
+            publishAppliedActiveServerRuntimeAvailability(true);
+            await account.dispose();
+        }
+    });
+    it('lets a person switch the Home connection back after that choice withdrew the Account runtime', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+        storage.getState().applyLocalSettings({ homeApplicationCarrierEligibility: 'standard_only' });
+        const writer = await renderHook(() => useSettingActionWriter());
+        try {
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+            await act(async () => {
+                expect(await writer.getCurrent()({ anchor: 'servers.standardOnly' }, false)).toMatchObject({ ok: true });
+            });
+            expect(storage.getState().localSettings.homeApplicationCarrierEligibility).toBe('automatic');
+            // An Account preference still needs its Account.
+            await act(async () => {
+                expect(await writer.getCurrent()({ anchor: 'transcript.showToolCalls' }, false)).toMatchObject({ ok: false });
+            });
+            expect(account.settingsWrites).toEqual([]);
         } finally {
             standardCleanup();
             publishAppliedActiveServerRuntimeAvailability(true);
