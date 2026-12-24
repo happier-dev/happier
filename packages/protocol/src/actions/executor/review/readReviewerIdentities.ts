@@ -29,12 +29,13 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
     catalogs.set(key, read);
     return read;
   };
-  const startedNamesRead = Promise.all(reviewers.flatMap(reviewer => reviewer.kind !== 'model'
-    && !(reviewer.kind === 'agent' && reviewer.choice.kind === 'role') ? [] : [(async () => {
-    if (reviewer.kind === 'agent') {
+  const roleIdOf = (reviewer: ReviewReviewerSelectionV1) => reviewer.kind === 'engine' ? reviewer.roleId
+    : reviewer.kind === 'agent' && reviewer.choice.kind === 'role' ? reviewer.choice.roleId : undefined;
+  const startedNamesRead = Promise.all(reviewers.flatMap(reviewer => reviewer.kind !== 'model' && !roleIdOf(reviewer) ? [] : [(async () => {
+    if (reviewer.kind !== 'model') {
       // The Role's name is copy too. Admission refuses a Role that is gone.
-      const read = reviewer.choice.kind === 'role' ? await executeHostChild('roles.get', { roleId: reviewer.choice.roleId }, ctx) : undefined;
-      const entry = read?.ok ? RoleActionOutputSchemasV1['roles.get'].safeParse(read.result) : undefined;
+      const read = await executeHostChild('roles.get', { roleId: roleIdOf(reviewer) }, ctx);
+      const entry = read.ok ? RoleActionOutputSchemasV1['roles.get'].safeParse(read.result) : undefined;
       return [reviewer, entry?.success ? entry.data.role.name : undefined] as const;
     }
     const { executionTarget, agentTarget } = reviewer.launch;
@@ -65,6 +66,6 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
   const [startedNameEntries, sessionIdentityEntries] = await Promise.all([startedNamesRead, sessionIdentitiesRead]);
   const startedNames = new Map<ReviewReviewerSelectionV1, string | undefined>(startedNameEntries);
   const sessionIdentities = new Map(sessionIdentityEntries);
-  return reviewReviewerIdentitiesForStartV1(reviewInput, undefined,
+  return reviewReviewerIdentitiesForStartV1(reviewInput, reviewer => startedNames.get(reviewer),
     reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => startedNames.get(reviewer));
 }

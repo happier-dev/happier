@@ -10,12 +10,15 @@ it('names saved reviewers by their Preset and Role, and still starts when a Role
     { kind: 'agent', choice: { kind: 'preset', presetId: 'release', presetName: 'Release reviewer' }, placement },
     { kind: 'agent', choice: { kind: 'role', roleId: 'inspector' }, placement },
     { kind: 'agent', choice: { kind: 'role', roleId: 'gone' }, placement },
+    // The form sends a Role picked for its suggested Agent as that Agent with the Role on it.
+    { kind: 'engine', engineId: 'opencode', roleId: 'inspector' },
+    { kind: 'engine', engineId: 'opencode' },
   ] });
   const read = async (_actionId: string, value: unknown): Promise<ActionExecuteResult> => (value as { roleId: string }).roleId === 'inspector'
     ? { ok: true, result: { roleId: 'inspector', role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release inspector' },
       shared: false, viewOnly: false, migratedFromV0_2: false } }
     : { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
   expect((await readReviewReviewerIdentitiesV1(input, { surface: 'ui', serverId: 'home' }, read)).reviewerDisplayNames).toEqual({
-    'step-1-reviewer-1': 'Release reviewer', 'step-1-reviewer-2': 'Release inspector',
+    'step-1-reviewer-1': 'Release reviewer', 'step-1-reviewer-2': 'Release inspector', 'step-1-reviewer-4': 'Release inspector',
   });
 });
