@@ -3025,13 +3025,15 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 && isDeepStrictEqual(createStoredReadSchema(SessionInputAdmissionReceiptV1Schema)
                     .safeParse(committedAdmission.inputAdmissionReceipt).data ?? null, admissionReceipt);
             const followOriginal = admissionReceipt?.followDeliveryV1?.original;
-            const withdrawParentRunFollow = params.decision.kind === 'reject' && params.decision.code === 'session_input_cancelled'
-                && existing.targetExecutionRunId === null && existing.turnStartWitnessId === null
+            const withdrawUnstartedInput = params.decision.kind === 'reject' && params.decision.code === 'session_input_cancelled'
+                && existing.targetExecutionRunId === null && existing.turnStartWitnessId === null;
+            const withdrawAnsweredRequest = withdrawUnstartedInput && followOriginal !== undefined && 'sourceRequests' in followOriginal;
+            const withdrawParentRunFollow = withdrawUnstartedInput
                 && admissionReceipt?.admittedTarget !== undefined && followOriginal !== undefined && 'terminalEventId' in followOriginal
                 && 'sessionId' in followOriginal.source && followOriginal.source.sessionId === sessionId;
             // The current publisher is retiring an exact claim before dispatch. No
             // provider input or autonomous exchange is being admitted in this case.
-            const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = withdrawParentRunFollow
+            const domainValidation: Awaited<ReturnType<typeof validateInputSettlementDomainFactsInTx>> = withdrawParentRunFollow || withdrawAnsweredRequest
                 ? { ok: true }
                 // Only a receipt carries another person's authorship and permission limit into the turn.
                 : !admissionReceipt && params.decision.kind === "admit" && existing.authorAccountId !== actorUserId

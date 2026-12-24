@@ -2789,6 +2789,47 @@ describe("pendingMessageService (shared sessions)", () => {
             .toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'next-input' } });
     });
 
+    it('removes a claimed question notice whose question was answered before the lead read it', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
+        const owner = await createAccount('answered-question-notice');
+        const member = await createSession(owner.id);
+        const lead = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: lead.id });
+        await db.machine.update({ where: { id: publisher.machineId }, data: {
+            installationId: `install-${publisher.machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1,
+        } });
+        expect(await setSessionManager({ accountId: owner.id, sessionId: member.id, managerSessionId: lead.id,
+            expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+        const edge = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: member.id } });
+        const turnId = randomUUID();
+        await db.sessionTurn.create({ data: { sessionId: member.id, turnId, initiator: 'host',
+            status: 'waiting', startedAt: 1n, updatedAt: 2n } });
+        await db.session.update({ where: { id: member.id }, data: { agentStateVersion: 1, latestTurnId: turnId, latestTurnStatus: 'waiting' } });
+        const delivery = { v: 1 as const, delivery: 'wake' as const,
+            original: { sourceSessionId: member.id, sourceRequests: { agentStateVersion: 1,
+                requests: [{ requestId: 'question', createdAt: 1, turnId }] } },
+            requestEvents: [{ requestId: 'question', event: { kind: 'needs_you' as const, type: 'decision' as const } }] };
+        const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: lead.id, original: delivery.original });
+        const content = { t: 'encrypted' as const, c: 'question-notice' };
+        expect(await enqueuePendingMessage({ actorUserId: owner.id, targetMachineId: publisher.machineId,
+            sessionId: lead.id, localId, content, followDeliveryV1: delivery,
+            followRelations: [{ relation: 'manager', attachedAt: edge.attachedAt.getTime() }] })).toMatchObject({ ok: true });
+        expect(await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: lead.id, publisherAuthority: publisher }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        // The person answers while the lead's Agent still prepares the notice.
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId: member.id, turnId } }, data: { status: 'in_progress' } });
+        await db.session.update({ where: { id: member.id }, data: { agentStateVersion: 2, latestTurnStatus: 'in_progress' } });
+
+        expect(await settlePendingInputAdmission({ actorUserId: owner.id, sessionId: lead.id, localId, publisherAuthority: publisher,
+            decision: { kind: 'reject', code: 'session_input_cancelled' } })).toMatchObject({ ok: true,
+            result: { status: 'rejected', code: 'session_input_cancelled' }, pendingCount: 0, pendingBlockedCount: 0 });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: lead.id, localId } } }))
+            .toMatchObject({ status: 'discarded', discardedReason: 'session_input_cancelled' });
+        expect(await db.sessionMessage.count({ where: { sessionId: lead.id, localId } })).toBe(0);
+        expect(await db.session.findUniqueOrThrow({ where: { id: lead.id } })).toMatchObject({ pendingCount: 0, pendingBlockedCount: 0 });
+    });
+
     it.each(['detached', 'reattached', 'overlapping follower', 'provider accepted'] as const)("rejoins an admitted retained Follow original after attachment changes (%s)", async state => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
         const owner = await createAccount('retained-follow-attachment');
