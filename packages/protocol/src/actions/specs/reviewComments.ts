@@ -60,6 +60,14 @@ export const REVIEW_COMMENT_ACTION_SUMMARIES: Readonly<Record<ReviewCommentActio
   'reviews.comments.claimPublicationDispatch': 'Reserve review comments for posting to the pull request, so they are posted only once.',
 });
 
+const REVIEW_FINDING_OUTCOME_RULES = `Check a finding against the current code first. If it is wrong, use toState "dismissed" with a concrete reason. Use toState "resolved" only once the fix is in place and tested. If you committed that fix, give evidence [{"kind":"commit","sha":"<full commit sha>"}]. If you did not, give a short reason and no commit evidence; never name a commit that does not contain the fix. Take the scope, expectedState and revision from the comment. If its revision changed, read it again and reconsider. Reuse a clientMutationId only to retry the same request, and never report a change as saved when it failed.`;
+
+/** What an Agent needs beyond the summary to record a finding's outcome truthfully. */
+const REVIEW_COMMENT_ACTION_AGENT_DESCRIPTIONS: Readonly<Partial<Record<ReviewCommentActionIdV1, string>>> = Object.freeze({
+  'reviews.comments.transition': `${REVIEW_COMMENT_ACTION_SUMMARIES['reviews.comments.transition']} ${REVIEW_FINDING_OUTCOME_RULES}`,
+  'reviews.comments.bulkTransition': `${REVIEW_COMMENT_ACTION_SUMMARIES['reviews.comments.bulkTransition']} Use it once for all findings you fixed together. ${REVIEW_FINDING_OUTCOME_RULES}`,
+});
+
 export const REVIEW_COMMENT_ACTION_VOICE_EXAMPLES = {
   'reviews.comments.create': '{"workspace":{"machineId":"machine-1","path":"/repo"},"anchor":{"kind":"file","filePath":"src/main.ts"},"snapshot":{"kind":"none","capturedAt":1},"body":"Check the failure path.","clientMutationId":"create-1"}',
   'reviews.comments.list': '{"workspace":{"machineId":"machine-1","path":"/repo"}}',
@@ -90,7 +98,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     ...(actionId === 'reviews.comments.claimPublicationDispatch' ? { irreversible: true as const } : {}),
     executionPlacement: 'account',
     ...REVIEW_COMMENT_ACTION_PRESENTATION[actionId],
-    description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
+    description: REVIEW_COMMENT_ACTION_AGENT_DESCRIPTIONS[actionId] ?? REVIEW_COMMENT_ACTION_SUMMARIES[actionId],
     safety: isDangerous ? 'danger' : 'safe',
     ...(isRead || isDangerous ? {} : { approvalPolicy: { requiredSurfaces: ['mcp' as const] } }),
     placements: [],

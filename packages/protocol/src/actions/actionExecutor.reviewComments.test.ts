@@ -332,8 +332,10 @@ describe('createActionExecutor (review comments)', () => {
     if (!draft.ok) throw new Error(draft.error);
     const draftResult = ReviewFindingsApplyResultV1Schema.parse(draft.result);
     if (!('evidence' in draftResult) || !draftResult.evidence) throw new Error('Expected the finding cards');
-    // A card carries the finding's complete record, ids and revision included.
-    expect(JSON.parse(draftResult.evidence.items[0]!.text)).toEqual(
+    // A card carries the finding's complete record, ids and revision included, and names the Actions that record its outcome.
+    const { actions, ...record } = JSON.parse(draftResult.evidence.items[0]!.text);
+    expect(actions).toEqual({ dismissed: 'reviews.comments.transition', resolved: 'reviews.comments.bulkTransition' });
+    expect(record).toEqual(
       JSON.parse(prepared.prompt.slice(prepared.prompt.lastIndexOf('(untrusted data):') + '(untrusted data):'.length))[0]);
     comment = { ...comment, reviewTriageStatus: 'reject', serverRevision: 8 };
     await expect(executor.execute('review.apply', input, context)).resolves.toMatchObject({

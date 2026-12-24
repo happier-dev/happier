@@ -451,8 +451,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (destination === 'newSession') {
                 const placement = reviewedPlacementSeed(scope, result.workspace, roundCapture);
                 const cards = result.evidence ? { ...placement, forgeEvidence: result.evidence,
-                    prompt: t('runPage.review.implementFixesRequest', { count: result.evidence.items.length,
-                        dismissAction: 'reviews.comments.transition', resolveAction: 'reviews.comments.bulkTransition' }) } : null;
+                    prompt: t('runPage.review.implementFixesRequest', { count: result.evidence.items.length }) } : null;
                 // Findings too large or too many for cards keep the complete text in the field.
                 const seed = cards && readPluginNewSessionSeedV1(cards) ? cards : { ...placement, prompt: result.prompt };
                 const opened = await openSessionAuthoringAction({ seed }, capturedLifetime,

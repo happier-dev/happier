@@ -16736,7 +16736,7 @@ const runPageTranslations = { pl: {
             fixesSelected: ({ count }) => (count === 1 ? 'Wybrano 1 poprawkę' : `Wybrane poprawki: ${count}`),
             noFixesSelected: 'Wybierz poprawki do wdrożenia',
             implementFixes: ({ count }) => (count === 1 ? 'Wdróż 1 poprawkę' : count > 1 ? `Wdróż poprawki (${count})` : 'Wdróż poprawki'),
-            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Napraw ${count === 1 ? 'uwagę z przeglądu dołączoną' : `uwagi z przeglądu (${count}) dołączone`} do tej wiadomości.\n\n1. Sprawdź każdą w aktualnym kodzie. Błędne odrzuć z podaniem powodu (${dismissAction}).\n2. Napraw pozostałe i przetestuj zmianę.\n3. Oznacz naprawione jako rozwiązane w jednym kroku (${resolveAction}): z pełnym SHA swojego commita jako dowodem albo z krótkim powodem, jeśli commita nie ma.\n4. Napisz, co udało się naprawić, co odrzucono, a czego nie udało się ukończyć lub zapisać.\n\nID i rewizje komentarzy są w załącznikach. Jeśli rewizja się zmieniła, przeczytaj komentarz ponownie. Nieudaną aktualizację powtórz z tym samym ID mutacji.`,
+            implementFixesRequest: ({ count }) => `Napraw ${count === 1 ? 'załączoną uwagę z przeglądu' : `załączone uwagi z przeglądu (${count})`}. Najpierw sprawdź i odrzuć to, co jest błędne. Przetestuj zmianę, oznacz naprawione jako rozwiązane i napisz mi, co udało się naprawić, a co odrzucono.`,
             couldNotSaveChoice: 'Nie udało się zapisać wyboru.',
             reviewers: 'Recenzenci',
             findingTotal: ({ count }) => (count === 1 ? '1 uwaga' : `${count} uwag`),

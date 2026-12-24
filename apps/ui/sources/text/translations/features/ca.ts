@@ -16705,7 +16705,7 @@ const runPageTranslations = { ca: {
             fixesSelected: ({ count }) => (count === 1 ? '1 correcció seleccionada' : `${count} correccions seleccionades`),
             noFixesSelected: 'Tria les correccions a implementar',
             implementFixes: ({ count }) => (count === 1 ? 'Implementa 1 correcció' : count > 1 ? `Implementa ${count} correccions` : 'Implementa correccions'),
-            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Corregeix ${count === 1 ? 'la troballa de la revisió adjunta' : `les ${count} troballes de la revisió adjuntes`} a aquest missatge.\n\n1. Comprova cadascuna amb el codi actual. Descarta les incorrectes amb un motiu (${dismissAction}).\n2. Corregeix la resta i prova el canvi.\n3. Marca les corregides com a resoltes en un sol pas (${resolveAction}): amb el SHA complet del teu commit com a prova, o amb un motiu breu si no has fet commit.\n4. Digues-me què has corregit, descartat o no has pogut completar o desar.\n\nEls ID i les revisions dels comentaris són als adjunts. Si una revisió ha canviat, torna a llegir el comentari. Repeteix una actualització fallida amb el mateix ID de mutació.`,
+            implementFixesRequest: ({ count }) => `Corregeix ${count === 1 ? 'la troballa de la revisió adjunta' : `les ${count} troballes de la revisió adjuntes`}. Comprova-ho primer i descarta el que sigui incorrecte. Prova el canvi, marca com a resolt el que hagis corregit i digues-me què has corregit i què has descartat.`,
             couldNotSaveChoice: 'No s’ha pogut desar la teva tria.',
             reviewers: 'Revisors',
             findingTotal: ({ count }) => (count === 1 ? '1 troballa' : `${count} troballes`),

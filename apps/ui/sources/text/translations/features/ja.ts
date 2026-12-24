@@ -16654,7 +16654,7 @@ const runPageTranslations = { ja: {
             fixesSelected: ({ count }) => `${count} 件の修正を選択`,
             noFixesSelected: '実装する修正を選んでください',
             implementFixes: ({ count }) => (count > 0 ? `${count} 件の修正を実装` : '修正を実装'),
-            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `このメッセージに添付したレビューの指摘${count === 1 ? '' : ` ${count} 件`}を修正してください。\n\n1. 各指摘を現在のコードで確認し、誤っているものは理由を付けて却下してください (${dismissAction})。\n2. 残りを修正し、変更をテストしてください。\n3. 修正した指摘を 1 回の操作でまとめて解決済みにしてください (${resolveAction})。コミットした場合はその完全な SHA を証拠として、していない場合は短い理由を付けてください。\n4. 修正したもの、却下したもの、完了または保存できなかったものを報告してください。\n\nコメント ID とリビジョンは添付にあります。リビジョンが変わっていたらコメントを読み直し、失敗した更新は同じミューテーション ID で再試行してください。`,
+            implementFixesRequest: ({ count }) => `添付したレビューの指摘${count === 1 ? '' : ` ${count} 件`}を修正してください。まず内容を確認し、誤っているものは却下してください。変更をテストし、修正したものを解決済みにしてから、修正したものと却下したものを教えてください。`,
             couldNotSaveChoice: '選択を保存できませんでした。',
             reviewers: 'レビュアー',
             findingTotal: ({ count }) => (count === 1 ? '1件の指摘' : `${count}件の指摘`),

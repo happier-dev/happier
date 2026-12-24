@@ -70,7 +70,7 @@ export type RunPageTranslations = Readonly<{
         noFixesSelected: string;
         implementFixes: (params: Count) => string;
         /** What the Agent of a new Session is asked; the findings are attached as cards. */
-        implementFixesRequest: (params: Readonly<{ count: number; dismissAction: string; resolveAction: string }>) => string;
+        implementFixesRequest: (params: Readonly<{ count: number }>) => string;
         couldNotSaveChoice: string;
         reviewers: string;
         findingTotal: (params: Count) => string;
@@ -199,7 +199,7 @@ export const runPageTranslationsEnglish = { en: {
             fixesSelected: ({ count }) => (count === 1 ? '1 fix selected' : `${count} fixes selected`),
             noFixesSelected: 'Choose the fixes to implement',
             implementFixes: ({ count }) => (count === 1 ? 'Implement 1 fix' : count > 1 ? `Implement ${count} fixes` : 'Implement fixes'),
-            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Fix the ${count === 1 ? 'review finding' : `${count} review findings`} attached to this message.\n\n1. Check each against the current code. Dismiss wrong ones with a reason (${dismissAction}).\n2. Fix the rest and test the change.\n3. Mark the fixed ones as resolved in one step (${resolveAction}): with your commit’s full SHA as evidence, or with a short reason if you did not commit.\n4. Tell me what you fixed, dismissed or could not complete or save.\n\nComment IDs and revisions are in the attachments. If a revision changed, read the comment again. Repeat a failed update with the same mutation ID.`,
+            implementFixesRequest: ({ count }) => `Fix the ${count === 1 ? 'review finding' : `${count} review findings`} attached here. Check first and dismiss anything that is wrong. Test the change, mark what you fixed as resolved, then tell me what you fixed and what you dismissed.`,
             couldNotSaveChoice: 'Couldn’t save your choice.',
             reviewers: 'Reviewers',
             findingTotal: ({ count }) => (count === 1 ? '1 finding' : `${count} findings`),

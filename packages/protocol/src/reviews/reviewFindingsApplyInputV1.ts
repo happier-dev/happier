@@ -144,6 +144,8 @@ export function buildReviewFindingsForgeEvidenceV1(findings: readonly ReviewFind
     source: { kind: 'entry', label: finding.filePath
       ? `${finding.filePath.split(/[\\/]/).at(-1)}${finding.startLine === undefined ? '' : `:${finding.startLine}`} · ${finding.title}` : finding.title },
     author: { kind: finding.engineId ? 'bot' : 'person' },
-    text: JSON.stringify(projectReviewFindingForVerifyV1(finding)),
+    // The Actions describe how to use them: a card is data, so instructions in it would not count.
+    text: JSON.stringify({ ...projectReviewFindingForVerifyV1(finding), ...(finding.comment ? { actions: {
+      dismissed: 'reviews.comments.transition', resolved: 'reviews.comments.bulkTransition' } } : {}) }),
   })) };
 }

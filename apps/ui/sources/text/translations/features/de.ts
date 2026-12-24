@@ -16706,7 +16706,7 @@ const runPageTranslations = { de: {
             fixesSelected: ({ count }) => (count === 1 ? '1 Korrektur ausgewählt' : `${count} Korrekturen ausgewählt`),
             noFixesSelected: 'Wähle die Korrekturen aus',
             implementFixes: ({ count }) => (count === 1 ? '1 Korrektur umsetzen' : count > 1 ? `${count} Korrekturen umsetzen` : 'Korrekturen umsetzen'),
-            implementFixesRequest: ({ count, dismissAction, resolveAction }) => `Behebe ${count === 1 ? 'den angehängten Review-Befund' : `die ${count} angehängten Review-Befunde`}.\n\n1. Prüfe jeden am aktuellen Code. Verwirf falsche mit Begründung (${dismissAction}).\n2. Behebe die übrigen und teste die Änderung.\n3. Markiere die behobenen in einem Schritt als gelöst (${resolveAction}): mit dem vollständigen SHA deines Commits als Nachweis oder, falls du nicht committet hast, mit einer kurzen Begründung.\n4. Sag mir, was du behoben oder verworfen hast und was du nicht abschließen oder speichern konntest.\n\nKommentar-IDs und Revisionen stehen in den Anhängen. Hat sich eine Revision geändert, lies den Kommentar erneut. Wiederhole eine fehlgeschlagene Aktualisierung mit derselben Mutation-ID.`,
+            implementFixesRequest: ({ count }) => `Behebe ${count === 1 ? 'den angehängten Review-Befund' : `die ${count} angehängten Review-Befunde`}. Prüfe zuerst und verwirf, was nicht stimmt. Teste die Änderung, markiere Behobenes als gelöst und sag mir, was du behoben und was du verworfen hast.`,
             couldNotSaveChoice: 'Deine Auswahl konnte nicht gespeichert werden.',
             reviewers: 'Prüfer',
             findingTotal: ({ count }) => (count === 1 ? '1 Befund' : `${count} Befunde`),

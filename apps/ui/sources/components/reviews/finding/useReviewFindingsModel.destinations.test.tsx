@@ -125,7 +125,9 @@ it('copies the complete current prompt without a Session and opens a readable Ne
         const navigation = effects.push.mock.calls[0]?.[0];
         expect(navigation).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
         const text = readDraftText(navigation.params.draftId);
-        expect(text).toContain('reviews.comments.bulkTransition');
+        // The person reads their own request; Action names and ids travel with the card.
+        expect(text).toBeTruthy();
+        expect(text).not.toContain('reviews.comments.');
         expect(text).not.toContain('Current accepted explanation.');
         expect(text).not.toContain('{');
         const [card] = readDraft(navigation.params.draftId)?.composerAttachmentSeeds ?? [];
@@ -133,6 +135,7 @@ it('copies the complete current prompt without a Session and opens a readable Ne
             value: { presentation: { label: 'Accepted defect' } } });
         expect(JSON.stringify(card)).toContain('Current accepted explanation.');
         expect(JSON.stringify(card)).toContain('expectedServerRevision');
+        expect(JSON.stringify(card)).toContain('reviews.comments.bulkTransition');
         // Nothing here names a folder, so the draft keeps the person's usual one.
         expect(readDraft(navigation.params.draftId)?.selectedMachineId).toBeNull();
         expect(homes.requests.some(request => request.path.includes('/messages'))).toBe(false);
