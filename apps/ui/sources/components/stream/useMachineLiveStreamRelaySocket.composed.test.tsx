@@ -11,19 +11,18 @@ import {
 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
+import { installSocketIoClientFactoryBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
 // HTTP Account/route discovery is external; the relay uses a real loopback Socket.IO
 // connection through the production pool, shared relay owner and mounted hook.
 const boundary = await installSessionOpsNetworkBoundary();
 const physicalClients: Socket[] = [];
-vi.doMock('socket.io-client', async importOriginal => {
-    const actual = await importOriginal<typeof import('socket.io-client')>();
-    return { ...actual, io: (...args: Parameters<typeof actual.io>) => {
-        const socket = actual.io(...args);
-        physicalClients.push(socket);
-        return socket;
-    } };
+const { io: dialSocket } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+installSocketIoClientFactoryBoundary((...args) => {
+    const socket = dialSocket(...args);
+    physicalClients.push(socket);
+    return socket;
 });
 const { useMachineLiveStreamRelaySocket } = await import('./useMachineLiveStreamRelaySocket');
 const { useMachineLiveStreamId } = await import('./useMachineLiveStreamId');
