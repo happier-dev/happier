@@ -61,7 +61,7 @@ describe('realtimeClientTools action projection', () => {
     await loadSyncSingletonForTests();
     const { getStorage } = await import('@/sync/domains/state/storage');
     initialState = getStorage().getState();
-    homeId = await homes.addHome({ name: 'Voice Home', serverUrl: 'https://realtime-tools.test', accountId: 'account-a' });
+    homeId = await homes.addHome({ name: 'Voice Home', serverUrl: 'https://realtime-tools.test', accountId: 'account-a', currentAccount: true });
     homes.answer(homeId, '/v2/cursor', { body: { cursor: '0' } });
     const bearer = homes.findByServerUrl('https://realtime-tools.test')?.token;
     if (!bearer) throw new Error('Expected Account credentials');
@@ -110,13 +110,14 @@ describe('realtimeClientTools action projection', () => {
 
   it('routes structured user-action answers through the shared voice handlers as a person-approval proposal', async () => {
     const { getStorage } = await import('@/sync/domains/state/storage');
-    getStorage().setState({ sessions: { s1: createSessionFixture({
-      id: 's1', serverId: homeId, active: true,
+    // An answer is only offered for a question the Home still shows as open.
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    installSessionActionFixture({ homes, storage: getStorage(), serverId: homeId, session: { id: 's1', active: true, encryptionMode: 'plain',
       agentState: { requests: {
         req_question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {} },
         req_permission: { tool: 'Bash', kind: 'permission', arguments: {} },
       } },
-    }) } });
+    } });
 
     const { createRealtimeClientTools } = await import('./realtimeClientTools');
     const realtimeClientTools = createRealtimeClientTools();
