@@ -24,6 +24,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import type { Server } from "socket.io";
 
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -902,6 +903,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             const { authority: _authority, ...provenance } = principal;
             return mintExecutionAuthorization({ ...routing, ...provenance }, context);
         };
+        let encryptedAcquireRequester = false;
         if (request.actionId === 'machines.managed.acquire') {
             if (target.kind !== 'machine' || !request.envelope.requestId) {
                 return { kind: 'invalid_request', errorCode: 'invalid_envelope',
@@ -913,6 +915,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 envelopeVersion: request.envelope.v })) {
                 return { kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope', requestId: request.envelope.requestId };
             }
+            encryptedAcquireRequester = mode.mode === 'e2ee';
             const projected = readExternalActionManagedAcquireAdmission(request.envelope);
             if (!projected) {
                 return { kind: 'invalid_request', errorCode: 'invalid_envelope', requestId: request.envelope.requestId };
@@ -1289,6 +1292,13 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const shareRefusal = ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED] as const)
             .find(code => rpcFailure && Reflect.get(rpcFailure, 'errorCode') === code);
         if (shareRefusal && rpcFailure && Reflect.get(rpcFailure, 'effectAttempted') === false) {
+            // A Team Preset never asks its members for a share of the managing computer, so name the real reason.
+            if (shareRefusal === MACHINE_OWNER_SHARE_REQUIRED && encryptedAcquireRequester
+                && currentAuthorization.binding.managedAcquireDelegation) {
+                const refusal = createTeamPresetEncryptedAccountFailure();
+                return createPlacementError({ code: refusal.errorCode, refusalBranch: 'daemon_authorization_refused',
+                    requestId: request.envelope.requestId, machineId, relayCode: shareRefusal, failureCause: refusal.failureCause });
+            }
             return createPlacementError({ code: shareRefusal, refusalBranch: 'daemon_authorization_refused',
                 requestId: request.envelope.requestId, machineId });
         }

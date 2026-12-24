@@ -2394,6 +2394,55 @@ describe('composed CLI managed Action origination', () => {
         } finally { restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await instance.close(); }
     });
 
+    it('tells an encrypted member that a Team Preset has no encrypted start when its computer refuses the share', async () => {
+        const selected = await fixture(true);
+        const requester = await fixture(true, 'e2ee');
+        const team = await db.team.create({ data: { name: 'Encrypted member Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: selected.account.id, role: 'owner' },
+            { teamId: team.id, accountId: requester.account.id, role: 'member' },
+        ] });
+        const presetId = crypto.randomUUID();
+        const presetContent = sealManagedMachinePresetContentV1({ presetId, mode: 'plain',
+            content: { v: 1, name: 'Refused guest', launch: selected.input.selection.launch }, randomBytes: tweetnacl.randomBytes });
+        expect(await createMachinePreset({ accountId: selected.account.id,
+            authentication: { authenticationAuthority: 'present_user' }, input: {
+                id: presetId, homeId, contentEncryptionMode: 'plain', ...presetContent, owner: { kind: 'team', teamId: team.id },
+                controller: selected.controller, teamAcquireDelegated: true,
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } })).toMatchObject({ kind: 'saved' });
+        const input = ManagedAcquireInputV1Schema.parse({ presetContentOverride: createManagedMachinePresetAcquireOverrideV1({
+            presetId, mode: 'plain', projection: projectManagedMachinePresetForRecipientV1({ ...presetContent, recipientAccountId: selected.account.id }),
+            enrollmentIdentity: selected.input.enrollmentIdentity }),
+            selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller: selected.controller,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const actionId = 'machines.managed.acquire';
+        const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
+        const binding = { serverIdentityId: homeId, accountId: requester.account.id,
+            authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch },
+            actionId, requestId: crypto.randomUUID(), target };
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: tweetnacl.randomBytes });
+        // The computer's own share check answers here, before any effect.
+        const instance = await app(async () => ({ ok: true, result: { error: 'private-refusal-prose',
+            errorCode: 'machine_owner_share_required', effectAttempted: false } }), () => {}, []);
+        try {
+            const issued = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: target.machineId, envelope } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = sealManagedControllerActionCodecV1({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse(issued.json()), material,
+                invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+                installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
+            const refused = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${requester.token}` },
+                payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: authorization } });
+            expect(refused.json()).toMatchObject({ code: 'pq_account_foreign_machine',
+                failureCause: { nativeErrorReason: 'team_preset_encrypted_account' } });
+        } finally { await instance.close(); }
+    });
+
     it.each([
         { actionId: 'machines.managed.cancel', creator: true, manage: false }, { actionId: 'machines.managed.delete', creator: true, manage: false },
         { actionId: 'machines.managed.cancel', creator: true, manage: true }, { actionId: 'machines.managed.delete', creator: true, manage: true },
