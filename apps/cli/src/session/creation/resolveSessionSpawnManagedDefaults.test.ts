@@ -187,8 +187,9 @@ describe('Session spawn defaults at admission', () => {
     expect(resolved.resolveIsolation()).toBeNull();
   });
 
-  // Only the Machine's managers may take earlier work out of the sandbox its policy names.
-  it.each([['manage', true], ['use', false]] as const)('continues an earlier Session on a Machine someone may %s', async (role, direct) => {
+  // Only a person who manages the Machine may take earlier work out of the sandbox its policy names, not their Agent.
+  it.each([['manage', 'host', true], ['use', 'host', false], ['manage', 'session', false]] as const)(
+    'continues an earlier Session on a Machine someone may %s, asked by a %s caller', async (role, caller, direct) => {
     const configured = { provisioner: { pluginId: 'example.sandbox', localId: 'sandbox' }, presetId: 'development-preset' };
     const choice = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'fresh' } as const;
     const machineAdmission = { actorAccountId: 'member', custodianAccountId: 'owner', machineId: 'machine',
@@ -199,7 +200,7 @@ describe('Session spawn defaults at admission', () => {
       agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' },
       openedMachineMetadata: { isolationPolicyV1: { configuredSandboxes: { development: configured },
         workKinds: { sessions: choice, botsChannels: choice, automationsWorkflows: choice } } },
-      startContext: { machineAdmission },
+      startContext: { machineAdmission, actionCaller: caller === 'session' ? { kind: caller, sessionId: 'asking' } : { kind: caller } },
       readTeam: async () => team(), readHome: async () => ({ homeDefaults: null }),
     });
     expect(resolveIsolation()).toEqual(direct ? null : expect.objectContaining({ choice, configuredSandbox: configured }));

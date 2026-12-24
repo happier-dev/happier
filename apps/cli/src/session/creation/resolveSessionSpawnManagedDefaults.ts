@@ -46,16 +46,19 @@ function isolationUnavailable(reason: string, message = 'target_unavailable'): n
 }
 
 /**
- * Work that goes on from an earlier Session keeps its own configuration, and the people who manage this Machine may take it
- * out of the sandbox. For anybody else the Machine's policy still decides, or naming earlier work would be the way around it.
+ * Work that goes on from an earlier Session keeps its own configuration, and a person who manages this Machine may take it
+ * out of the sandbox. For anybody else, and for Agents, Workflows, Automations and plugins, the Machine's policy still
+ * decides, or naming earlier work would be the way around it.
  */
 export function leavesMachineIsolationPolicy(
   input: Parameters<typeof readSessionSpawnConfigurationSource>[0], context?: ActionExecutorContext,
 ): boolean {
   if (readSessionSpawnConfigurationSource(input) !== 'retained') return false;
+  const binding = context?.externalActionExecutionAuthorization?.binding;
+  const caller = readInitiatingActionCallerV1(context?.actionCaller);
+  if ((caller && caller.kind !== 'host') || binding?.sessionActionOrigin || binding?.workflowActionOrigin) return false;
   const admission = context?.machineAdmission;
   if (admission) return admission.role === 'manage' || admission.actorAccountId === admission.custodianAccountId;
-  const binding = context?.externalActionExecutionAuthorization?.binding;
   return !binding || binding.admittedMachineRole === 'manage' || binding.accountId === binding.custodianAccountId;
 }
 
