@@ -423,7 +423,7 @@ test('the source-CI classifier fail-closes shared tooling and reaches direct roo
 
 test('ordinary protected pushes without ancestor proof cover complete source while hotfixes keep explicit coverage', async () => {
   const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', 'tests.yml'), 'utf8'));
-  assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'main', 'hotfix/**']);
+  assert.deepEqual(workflow.on.push.branches, ['dev', 'preview', 'hotfix/**']);
 
   for (const outputName of ['run_ui', 'run_server', 'run_cli', 'run_stack', 'run_typecheck', 'run_e2e_core']) {
     assert.match(

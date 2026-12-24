@@ -8,7 +8,7 @@ on:
     branches:
       - dev
       - preview
-      - main
+      # main only moves to a commit that a dev or hotfix push has already tested.
       - hotfix/**
   workflow_call:
     inputs:
@@ -560,7 +560,7 @@ jobs:
   build-windows-service-launcher:
     # Windows x64 CLI payloads carry the native service launcher, which only an MSVC host can
     # compile. Built only when build-cli builds Windows payloads (its BUILD_INSTALLER_BINARIES).
-    if: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main'))) }}
+    if: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !(github.event_name == 'pull_request' && github.base_ref == 'main')) }}
     needs: [ci_plan, trusted_ref_guard]
     name: Windows service launcher
     runs-on: windows-2022
@@ -605,7 +605,7 @@ jobs:
     timeout-minutes: 120
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: production
-      BUILD_INSTALLER_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main'))) }}
+      BUILD_INSTALLER_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_installers_smoke && inputs.installers_source == 'local-build') || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_installers_smoke == 'true' && !(github.event_name == 'pull_request' && github.base_ref == 'main')) }}
       BUILD_SMOKE_BINARIES: ${{ (inputs.select_jobs_explicitly && inputs.run_binary_smoke) || (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_binary_smoke == 'true') }}
     steps:
       - name: Checkout
@@ -1607,10 +1607,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1670,10 +1670,10 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 25
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -1733,10 +1733,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     env:
-      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
-      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'published-channel' || 'local-build' }}
-      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || '.' }}
-      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || ((github.event_name == 'push' && github.ref_name == 'main') || (github.event_name == 'pull_request' && github.base_ref == 'main')) && 'stable' || 'dev' }}
+      INSTALLERS_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
+      INSTALLERS_SOURCE: ${{ inputs.select_jobs_explicitly && inputs.installers_source || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'published-channel' || 'local-build' }}
+      INSTALLERS_REF: ${{ inputs.select_jobs_explicitly && (inputs.installers_ref != '' && inputs.installers_ref || inputs.installers_channel) || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || '.' }}
+      INSTALLERS_RELEASE_CHANNEL: ${{ inputs.select_jobs_explicitly && inputs.installers_channel || (github.event_name == 'pull_request' && github.base_ref == 'main') && 'stable' || 'dev' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
