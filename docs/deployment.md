@@ -4415,15 +4415,16 @@ is not reported as success. These source-owner checks are not composed CI/runtim
 certification.
 
 In development source, person-authored token create/update can save Automatic
-consent for one Environment through the existing exact-operation approval owner.
+consent through the existing exact-operation approval owner.
 The choice is the optional `ApiTokenGrantV1.deployApproval: 'automatic'` flag,
-valid only with the exact single-Environment deployment/operation-read grant.
+valid with every grant that names `deployments.deploy`, by its id or its group, on the
+Environments the grant covers. Other access doesn't change it; without the deploy it ends.
 Both direct grant authoring and the deployment choice use the same person-proof
 producer. A person's approval of an Agent's token create starts it on Automatic too; raw Account or terminal attribution alone does not supply consent.
 Ask removes the flag, and ordinary token revocation withdraws the credential.
 No private consent record, token Self consent read, or Environment-content basis
 is retained. Later Environment edits, including becoming Production, do not
-withdraw Automatic; explicitly stricter live Ask policy still wins. E2EE
+withdraw Automatic, and neither does an Account Ask setting; a Team's Ask still wins. E2EE
 content access uses a separate encryption-only wrapping facet inside the
 protected invocation, not the bearer secret, and is disposed with the invocation;
 the daemon does not borrow another Account's credentials. These checks do not by themselves

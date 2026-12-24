@@ -4345,6 +4345,7 @@ const apiTokenSettingsTranslations = { pt: translated({
             grant: {
                 accessTitle: 'Acesso',
                 messagesUseYourAccess: 'O agente executa com o seu acesso as mensagens enviadas com este token.',
+                pickedRunWithoutAsking: 'As ações que escolher são executadas sem perguntar, mesmo que a sua conta costume perguntar primeiro, a menos que as defina como “Perguntar primeiro”.',
                 back: 'Acesso',
                 onlyThese: 'Somente estes',
                 selectedCount: ({ count }) => (count === 1 ? '1 selecionado' : `${count} selecionados`),
@@ -4401,10 +4402,10 @@ const apiTokenSettingsTranslations = { pt: translated({
                     title: "Implantações",
                     automatic: "Automático",
                     ask: "Perguntar sempre",
-                    automaticDescription: "As implantações neste ambiente são executadas sem perguntar.",
+                    automaticDescription: "As implantações são executadas sem perguntar.",
                     automaticNamedDescription: ({ name }: { name: string }) => `As implantações em ${name} são executadas sem perguntar.`,
                     askDescription: "Cada implantação aguarda sua aprovação no Happier.",
-                    cleared: "Automático foi desativado: é preciso um token que só possa implantar em um ambiente.",
+                    askedByProfile: "O perfil de aprovação deste token pergunta antes de cada implantação.",
                 },
                 websites: {
                     title: 'Sites',

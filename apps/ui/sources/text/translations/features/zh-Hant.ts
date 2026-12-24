@@ -4276,6 +4276,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
             grant: {
                 accessTitle: '存取權',
                 messagesUseYourAccess: '代理會以你的存取權執行使用此權杖傳送的訊息。',
+                pickedRunWithoutAsking: '你選擇的動作會直接執行，不會詢問你，即使你的帳號通常會先詢問；除非你將其設為「先詢問」。',
                 back: '存取權',
                 onlyThese: '僅限這些',
                 selectedCount: ({ count }) => (count === 1 ? '已選 1 項' : `已選 ${count} 項`),
@@ -4332,10 +4333,10 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                     title: "部署",
                     automatic: "自動",
                     ask: "每次都問我",
-                    automaticDescription: "部署到此環境時不會詢問你。",
+                    automaticDescription: "部署時不會詢問你。",
                     automaticNamedDescription: ({ name }: { name: string }) => `部署到 ${name} 時不會詢問你。`,
                     askDescription: "每次部署都會在 Happier 中等待你核准。",
-                    cleared: "自動已關閉：需要一個只能部署到一個環境的權杖。",
+                    askedByProfile: "此權杖的核准設定檔會在每次部署前詢問。",
                 },
                 websites: {
                     title: '網站',

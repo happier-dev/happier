@@ -4360,6 +4360,8 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const approvedGrant = {
       ...API_TOKEN_FULL_GRANT_V1,
       actions: { families: [], ids: ['acme.external/actions/inspect'] },
+      // Naming the Action answers its approval question; the token's own Ask first still asks.
+      actionPolicy: { 'acme.external/actions/inspect': { approvalRequiredSurfaces: ['api' as const] } },
     };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1 as const,

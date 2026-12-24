@@ -339,8 +339,9 @@ describe("authRoutes (API-token management) (integration)", () => {
             expect((await mint(childCredential, { ...childPayload, tokenId: randomUUID() })).statusCode).toBe(403);
             const self = await app.inject({ method: 'GET', url: '/v1/auth/api-tokens/self', headers: bearer(childCredential) });
             expect(self.statusCode, self.body).toBe(200);
+            // Another token picked its Actions, so the approval settings still answer for it.
             expect(self.json()).toEqual({ accountId: account.id, accountEncryptionMode: 'plain', credentialId: childPayload.tokenId,
-                parentTokenId: tokenId, expiresAt, grant, embedConfig: null });
+                parentTokenId: tokenId, expiresAt, grant: { ...grant, followsApprovalSettings: true }, embedConfig: null });
             const list = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
                 headers: bearer(signed), payload: {} });
             expect(list.json().tokens).toEqual([expect.objectContaining({ tokenId, grant, activeChildCount: 1 })]);

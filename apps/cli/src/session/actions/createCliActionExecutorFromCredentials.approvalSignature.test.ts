@@ -73,6 +73,8 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
         const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: home,
           getAccountEncryptionMode: async () => 'plain' });
         const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['teams.members.remove'] },
+          // Naming the Action answers its approval question; the token's own Ask first still asks.
+          actionPolicy: { 'teams.members.remove': { approvalRequiredSurfaces: ['api'] } },
           targets: { sessions: ['source-session'], machines: [] }, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
         const authorization = { v: 1 as const, token: 'signed-invocation', binding: { serverIdentityId: homeId,
@@ -197,7 +199,7 @@ it.each([
         const store = createCliApprovalsArtifactStore({ credentials: ownerCredentials, serverId, serverHttpBaseUrl: home,
           getAccountEncryptionMode: async () => 'plain' });
         const grantFor = (targets: Readonly<{ sessions: string[]; machines: string[] }> | null) => ApiTokenGrantV1Schema.parse({ v: 1,
-          actions: { families: [], ids: [actionId] }, targets, approve: false, origins: [], models: null,
+          actions: { families: [], ids: [actionId] }, actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['api'] } }, targets, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
         // Deleting an Account's Secret reaches past any one Machine, so only a token without a target limit may ask for it.
         const accountWide = actionId === 'secrets.delete';
@@ -304,6 +306,7 @@ it('limits PAT approval_stale incumbent-store fallback to pre-claim credential_c
         const actionId = 'providers.probe' as const;
         const actionInput = { connectionId: 'provider', machineId: 'source-machine' };
         const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: [actionId] },
+          actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['api'] } },
           targets: { sessions: [], machines: ['source-machine'] }, approve: false, origins: [], models: null,
           permissionModes: null, create: null });
         const harness = createCliActionExecutorHarness({

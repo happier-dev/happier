@@ -4363,6 +4363,7 @@ const apiTokenSettingsTranslations = { ru: translated({
             grant: {
                 accessTitle: 'Доступ',
                 messagesUseYourAccess: 'Агент выполняет сообщения, отправленные с этим токеном, с вашими правами доступа.',
+                pickedRunWithoutAsking: 'Выбранные действия выполняются без вопросов, даже если аккаунт обычно сначала спрашивает, если только для них не выбрано «Сначала спрашивать».',
                 back: 'Доступ',
                 onlyThese: 'Только выбранные',
                 selectedCount: ({ count }) => (count === 1 ? '1 выбран' : `Выбрано: ${count}`),
@@ -4419,10 +4420,10 @@ const apiTokenSettingsTranslations = { ru: translated({
                     title: "Развёртывания",
                     automatic: "Автоматически",
                     ask: "Спрашивать каждый раз",
-                    automaticDescription: "Развёртывания в эту среду запускаются без вопросов.",
+                    automaticDescription: "Развёртывания запускаются без вопросов.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Развёртывания в ${name} запускаются без вопросов.`,
                     askDescription: "Каждое развёртывание ждёт вашего одобрения в Happier.",
-                    cleared: "Автоматический режим выключен: нужен токен, который может развёртывать только в одно окружение.",
+                    askedByProfile: "Профиль подтверждений этого токена спрашивает перед каждым развёртыванием.",
                 },
                 websites: {
                     title: 'Сайты',

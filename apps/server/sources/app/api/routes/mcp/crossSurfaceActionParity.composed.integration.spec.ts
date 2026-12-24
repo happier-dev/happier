@@ -899,12 +899,13 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const actionId = TEAM_UPDATE_ACTION_ID_V1;
         const toolName = getActionSpec(actionId).bindings?.mcpToolName;
         if (!toolName) throw new Error("Expected a Team update tool binding");
-        const issue = async (accountId: string) => (await auth.createApiToken({ accountId,
-            tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Team update"),
-            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } }),
+        const issue = async (accountId: string, grant = ApiTokenGrantV1Schema.parse({
+            ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } })) => (await auth.createApiToken({ accountId,
+            tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Team update"), grant,
         })).token;
         const ownerPat = await issue(owner.id);
         const memberPat = await issue(member.id);
+        const ownerFullPat = await issue(owner.id, API_TOKEN_FULL_GRANT_V1);
         const app = createComposedParityApp();
         registerTeamRoutes(app);
         await app.ready();
@@ -946,7 +947,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             } });
             for (const generic of [false, true]) {
                 const name = generic ? "Waiting for generic approval" : "Waiting for named approval";
-                const approval = await call(ownerPat, name, generic);
+                const approval = await call(ownerFullPat, name, generic);
                 expect(approval).toMatchObject({ errorCode: "approval_required", details: {
                     artifactId: expect.any(String), status: "open",
                 } });
@@ -954,6 +955,9 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     select: { accountId: true } })).toEqual({ accountId: owner.id });
                 expect(await currentName()).toBe("Renamed by generic Action");
             }
+            // Naming the Action for this token is the owner's yes, whatever their settings ask of a full token.
+            expect(await call(ownerPat, "Renamed without a question", true)).toMatchObject({ name: "Renamed without a question" });
+            expect(await currentName()).toBe("Renamed without a question");
         } finally {
             await app.close();
         }
@@ -1005,7 +1009,9 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                     accountId: owner.id, tokenId: crypto.randomUUID(),
                     label: await preparePlainAccountApiTokenLabel(owner.id, "Scoped Session access parity"),
                     grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
-                        actions: { families: [], ids: [actionId] }, targets: { sessions: [grantedSessionId], machines: [] } }),
+                        // Naming the Action answers its approval question; the token's own Ask first still asks.
+                        actions: { families: [], ids: [actionId] }, actionPolicy: { [actionId]: { approvalRequiredSurfaces: ["mcp"] } },
+                        targets: { sessions: [grantedSessionId], machines: [] } }),
                 });
                 const subject = { kind: "account", accountId: recipient.id };
                 const setGrant = { sessionId, subject, accessLevel: "view", canApprovePermissions: false };

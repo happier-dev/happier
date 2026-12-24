@@ -110,6 +110,7 @@ export const ApiTokenGrantActionsChooser = React.memo(function ApiTokenGrantActi
                 disabled={disabled}
                 options={options}
             />
+            {custom ? <Text style={styles.note}>{t('settingsApiTokens.grant.pickedRunWithoutAsking')}</Text> : null}
             {!ready ? <Text style={styles.note} testID={`${TEST_ID}:profiles`}>{t(unavailable ? 'apiTokenActions.profilesUnread' : 'common.loading')}</Text> : null}
             {refused.map((row) => (
                 <TextLinkButton key={row.id} testID={`${TEST_ID}:copy:${row.id}`} size="meta" disabled={disabled}

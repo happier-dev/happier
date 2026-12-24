@@ -93,7 +93,8 @@ it('projects only operator-granted verification through fresh public reads and r
             expect(publisherRefusal.statusCode, publisherRefusal.body).toBe(403);
             expect(publisherRefusal.json()).toEqual({ error: 'home_governance_forbidden' });
             const apiToken = (await auth.createApiToken({ accountId: operator.id, tokenId: randomUUID(), label: plainPrivateLabel('Verification'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [action.verificationGrant, action.verificationRevoke] } } })).token;
+                // A full token follows the approval settings, which this journey changes.
+                grant: API_TOKEN_FULL_GRANT_V1 })).token;
             const grantInput = { slug, reason: 'Reviewed source' };
             const invokeGrant = async () => {
                 const response = await app.inject({ method: 'POST', url: `/v1/actions/${action.verificationGrant}`, headers: bearer(apiToken),

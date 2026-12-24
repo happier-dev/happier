@@ -10,6 +10,7 @@ import {
     resolveApiTokenGrantDraftIssues,
     setApiTokenGrantAllActions,
     setApiTokenGrantAnyAutomation,
+    setApiTokenGrantDeployApproval,
     setApiTokenGrantSelection,
     readApiTokenGrantSelection,
     toggleApiTokenGrantAutomation,
@@ -66,6 +67,36 @@ describe('a key’s own Actions edited in the picker', () => {
         });
         const allowed = setApiTokenGrantSelection(next, { ...readApiTokenGrantSelection(next), modes: { 'session.list': 'allowed' } });
         expect(allowed.actionPolicy?.['session.list']).toEqual({ disabledSurfaces: ['mcp'] });
+    });
+});
+
+describe('the Automatic or Ask of a key that can deploy', () => {
+    const automatic: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['deployments.deploy'] },
+        targets: { sessions: [], machines: [], environments: ['staging'] }, deployApproval: 'automatic' };
+    const pick = (grant: ApiTokenGrantV1, ids: string[], modes = readApiTokenGrantSelection(grant).modes) =>
+        setApiTokenGrantSelection(grant, { families: [], ids, modes });
+
+    it('stays when the key gets more Actions, and ends with the deploy itself', () => {
+        const ask = setApiTokenGrantDeployApproval(automatic, 'ask');
+        expect(ask.deployApproval).toBeUndefined();
+        expect(pick(automatic, ['deployments.deploy', 'session.list']).deployApproval).toBe('automatic');
+        const widerAsk = pick(ask, ['deployments.deploy', 'session.list']);
+        expect(widerAsk.deployApproval).toBeUndefined();
+        expect(readApiTokenGrantSelection(widerAsk).modes).toEqual({ 'deployments.deploy': 'ask_first' });
+        for (const ended of [pick(automatic, ['session.list']), setApiTokenGrantAllActions(automatic, true)]) {
+            expect(ended).not.toHaveProperty('deployApproval');
+            expect(isApiTokenGrantDraftSendable(ended)).toBe(true);
+        }
+    });
+
+    it('starts on Automatic when the person picks the deploy, and is the same answer in the list and in its own row', () => {
+        const picked = pick({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } }, ['session.list', 'deployments.deploy']);
+        expect(picked.deployApproval).toBe('automatic');
+        const asked = pick(picked, ['deployments.deploy'], { 'deployments.deploy': 'ask_first' });
+        expect(asked).not.toHaveProperty('deployApproval');
+        expect(asked).not.toHaveProperty('actionPolicy');
+        const saved = { ...automatic, actionPolicy: { 'deployments.deploy': { approvalRequiredSurfaces: ['mcp' as const] } } };
+        expect(setApiTokenGrantDeployApproval(saved, 'automatic')).toEqual(automatic);
     });
 });
 

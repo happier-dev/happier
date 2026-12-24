@@ -4310,6 +4310,7 @@ const apiTokenSettingsTranslations = { ja: translated({
             grant: {
                 accessTitle: 'アクセス',
                 messagesUseYourAccess: 'このトークンで送信されたメッセージは、エージェントがあなたのアクセス権で実行します。',
+                pickedRunWithoutAsking: '選択したアクションは、アカウントが通常は先に確認する場合でも確認なしで実行されます。「先に確認」に設定したものは除きます。',
                 back: 'アクセス',
                 onlyThese: 'これらのみ',
                 selectedCount: ({ count }) => (count === 1 ? '1 件選択中' : `${count} 件選択中`),
@@ -4366,10 +4367,10 @@ const apiTokenSettingsTranslations = { ja: translated({
                     title: "デプロイ",
                     automatic: "自動",
                     ask: "毎回確認する",
-                    automaticDescription: "この環境へのデプロイは確認なしで実行されます。",
+                    automaticDescription: "デプロイは確認なしで実行されます。",
                     automaticNamedDescription: ({ name }: { name: string }) => `${name} へのデプロイは確認なしで実行されます。`,
                     askDescription: "各デプロイは Happier であなたの承認を待ちます。",
-                    cleared: "自動はオフになりました：1 つの環境にのみデプロイできるトークンが必要です。",
+                    askedByProfile: "このトークンの承認プロファイルは、デプロイのたびに確認します。",
                 },
                 websites: {
                     title: 'ウェブサイト',

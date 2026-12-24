@@ -153,6 +153,7 @@ export const english = {
         grant: {
             accessTitle: 'Access',
             messagesUseYourAccess: 'The Agent carries out messages sent with this token with your access.',
+            pickedRunWithoutAsking: 'Actions you pick run without asking you, even if your account usually asks first, unless you set them to Ask first.',
             back: 'Access',
             onlyThese: 'Only these',
             selectedCount: ({ count }: { count: number }) => (count === 1 ? '1 selected' : `${count} selected`),
@@ -209,10 +210,10 @@ export const english = {
                 title: "Deploys",
                 automatic: "Automatic",
                 ask: "Ask me each time",
-                automaticDescription: "Deploys to this Environment run without asking you.",
+                automaticDescription: "Deploys run without asking you.",
                 automaticNamedDescription: ({ name }: { name: string }) => `Deploys to ${name} run without asking you.`,
                 askDescription: "Each deploy waits for you to approve it in Happier.",
-                cleared: "Automatic is off now: it needs a token that can only deploy to one Environment.",
+                askedByProfile: "This token’s approval profile asks before each deploy.",
             },
             websites: {
                 title: 'Websites',

@@ -1718,8 +1718,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
             ok: false, errorCode: 'present_user_required',
             error: expect.stringMatching(/API token can’t complete this request.*signed-in Happier app/u),
         } });
+        // The token names the export, so no approval question comes first and both ways in give the same refusal.
         await expect(mcp(actionId, input, grant)).resolves.toMatchObject({
-            errorCode: 'e2ee_machine_required',
+            errorCode: 'present_user_required',
             message: expect.stringContaining('signed-in Happier app'),
         });
     });

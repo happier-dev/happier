@@ -2,7 +2,7 @@ import { ApprovalProfileActionRowV1Schema } from '../actions/approvalProfileActi
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ActionIdFamilyV1Schema } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ActionIdFamilyV1Schema } from '../actions/actionIds.js';
 import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
@@ -71,7 +71,7 @@ const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
 
 
-/** Exact authority that can carry the person's saved deployment choice. */
+/** The exact grant that "Deploy from CI" creates: one Environment, its deploys and nothing else. */
 export function isApiTokenDeploymentGrantV1(grant: Readonly<{
   approve: boolean;
   create: unknown;
@@ -85,6 +85,44 @@ export function isApiTokenDeploymentGrantV1(grant: Readonly<{
     && API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.every(id => actions.ids.includes(id))
     && grant.targets !== null && grant.targets.sessions.length === 0 && grant.targets.machines.length === 0
     && grant.targets.environments?.length === 1;
+}
+
+const DEPLOY_ACTION_ID = 'deployments.deploy';
+type GrantActions = Readonly<{ families: readonly z.infer<typeof ActionIdFamilyV1Schema>[]; ids: readonly string[] }> | null;
+const listsAction = (actions: GrantActions, actionId: string): boolean => actions !== null && (actions.ids.includes(actionId)
+  || actions.families.some(family => (ACTION_ID_FAMILIES_V1[family] as readonly string[]).includes(actionId)));
+
+/**
+ * The person's Ask on the token itself: Ask first in its Action list, or a deploy it names without Automatic, because
+ * the Ask next to Automatic is stored as no value. The rows of a chosen profile count too: the person chose that Ask.
+ */
+export function isApiTokenActionAskChosenV1(grant: ApiTokenGrantV1, actionId: string, surface: 'api' | 'mcp'): boolean {
+  if (actionId === DEPLOY_ACTION_ID && listsAction(grant.actions, actionId) && grant.deployApproval !== 'automatic') return true;
+  const row = grant.actionPolicy && Object.hasOwn(grant.actionPolicy, actionId) ? grant.actionPolicy[actionId] : undefined;
+  return row?.approvalRequiredSurfaces?.includes(surface) === true;
+}
+
+/**
+ * The person picked this Action, or its group, for this token and didn't choose Ask: that is their yes for calls made
+ * with it. A full token, a chosen approval profile and a token nobody picked Actions for leave the question to the
+ * settings, except for a deploy that carries Automatic.
+ */
+export function isApiTokenActionNamedV1(grant: ApiTokenGrantV1, actionId: string, surface: 'api' | 'mcp'): boolean {
+  return listsAction(grant.actions, actionId) && !isApiTokenActionAskChosenV1(grant, actionId, surface)
+    && (actionId === DEPLOY_ACTION_ID || !grant.approvalProfile && !grant.followsApprovalSettings);
+}
+
+/** The visible choice for deploys on a token that names them; null on every other token. */
+export function readApiTokenDeployChoiceV1(grant: ApiTokenGrantV1): 'automatic' | 'ask' | null {
+  if (!listsAction(grant.actions, DEPLOY_ACTION_ID)) return null;
+  return (['api', 'mcp'] as const).some(surface => isApiTokenActionAskChosenV1(grant, DEPLOY_ACTION_ID, surface)) ? 'ask' : 'automatic';
+}
+
+/** Automatic ends only when the token no longer names the deploy. */
+export function withCurrentApiTokenDeployChoiceV1(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
+  if (grant.deployApproval === undefined || readApiTokenDeployChoiceV1(grant) !== null) return grant;
+  const { deployApproval: _ended, ...rest } = grant;
+  return rest;
 }
 
 export const AccountApiTokenLabelSourceV1Schema = z.enum(['app', 'person']);
@@ -135,8 +173,10 @@ export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
     labelSource: z.optional(AccountApiTokenLabelSourceV1Schema),
   })),
   approve: z.boolean(),
-  /** Absent means Ask. Only an exact single-Environment deployment grant may save Automatic. */
+  /** Absent means Ask. Every grant that names the deploy, by its id or its group, may save Automatic. */
   deployApproval: z.optional(z.literal('automatic')),
+  /** Home marks this while admitting a token whose Actions nobody picked: one made by another token, or an Embed. */
+  followsApprovalSettings: z.optional(z.literal(true)),
   origins: z.array(ApiTokenGrantOriginV1Schema),
   models: CallerInputConstraintsV1Schema.shape.models,
   permissionModes: CallerInputConstraintsV1Schema.shape.permissionModes,
@@ -168,8 +208,8 @@ export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
   }
   if (value.actions && !named && !value.actions.families.length && !value.actions.ids.length) context.addIssue({ code: 'custom', path: ['actions'], message: 'A restricted action grant must be nonempty.' });
   if (value.targets && !value.targets.sessions.length && !value.targets.machines.length && !value.targets.environments?.length) context.addIssue({ code: 'custom', path: ['targets'], message: 'A restricted target grant must be nonempty.' });
-  if (value.deployApproval === 'automatic' && !isApiTokenDeploymentGrantV1(value)) {
-    context.addIssue({ code: 'custom', path: ['deployApproval'], message: 'Automatic deployment requires an exact single-Environment deployment grant.' });
+  if (value.deployApproval === 'automatic' && !listsAction(value.actions, DEPLOY_ACTION_ID)) {
+    context.addIssue({ code: 'custom', path: ['deployApproval'], message: 'Automatic deployment requires a grant that names the deploy.' });
   }
 })));
 export type ApiTokenGrantV1 = z.infer<typeof ApiTokenGrantReadV1Schema>;

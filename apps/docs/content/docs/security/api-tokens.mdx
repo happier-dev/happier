@@ -56,7 +56,9 @@ Happier shows the full secret once. The list keeps only a shortened, non-secret
 prefix such as `hap_v1_2c67deea…` plus metadata, so it cannot reveal the same
 secret later. Choose full access or a limited grant covering the Actions,
 sessions and computers it needs. A limited grant can also restrict models,
-permission modes and websites. The Agent carries out messages sent with a limited
+permission modes and websites. An Action you pick for a limited token runs without
+asking you again, unless you set it to **Ask first** on the token or a Team requires
+an approval; a full token follows your Action approval settings. The Agent carries out messages sent with a limited
 token with your access. Content access is a separate choice.
 
 A token limited to specific sessions, computers or Environments cannot read
@@ -225,7 +227,10 @@ deploy token, your yes to creating it covers its deploys. **Ask** uses your ordi
 Action approval settings.
 
 Environment edits, including changing protection to Production, preserve a saved
-Automatic choice. An explicit **Ask first** setting still requires approval.
+Automatic choice, and it also answers an **Ask first** in your Action settings.
+You can give the token more access and the choice stays; it ends only when the token
+no longer names the deploy. A token that names the deploy and is on **Ask** follows
+your approval settings for deploys. Its other Actions run without a question.
 Revoke or edit the token when its saved access should change.
 
 ## Use a token from the CLI
@@ -273,7 +278,8 @@ to:
 
 Every API-eligible Action starts **Allowed**, so API Token calls run without an
 approval prompt unless you change that Action's **External API & SDK** setting
-to **Ask first** or **Off**. The **Trusted plugins** setting also starts
+to **Ask first** or **Off**. **Ask first** here doesn't
+apply to an Action you picked for a limited token. The **Trusted plugins** setting also starts
 **Allowed** for Actions available on that surface. Review these defaults before
 handing a token to automation. They never override an Action's required
 authority, runtime availability, or placement, and host-internal Actions are

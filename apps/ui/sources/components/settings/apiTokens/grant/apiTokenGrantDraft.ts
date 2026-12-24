@@ -5,9 +5,10 @@ import {
     API_TOKEN_FULL_GRANT_V1,
     ApiTokenGrantOriginV1Schema,
     ApiTokenGrantV1Schema,
-    isApiTokenDeploymentGrantV1,
     isApiTokenGrantActionAllowedV1,
     materializeApiTokenApprovalProfileGrantV1,
+    readApiTokenDeployChoiceV1,
+    withCurrentApiTokenDeployChoiceV1,
     type ApiTokenGrantV1,
 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
@@ -96,7 +97,7 @@ function withoutApprovalProfile(grant: ApiTokenGrantV1): ApiTokenGrantV1 {
 
 export function setApiTokenGrantAllActions(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
     if (!grant.approvalProfile && all === (grant.actions === null)) return grant;
-    return { ...withoutApprovalProfile(grant), actions: all ? null : { families: [], ids: [] } };
+    return withCurrentApiTokenDeployChoiceV1({ ...withoutApprovalProfile(grant), actions: all ? null : { families: [], ids: [] } });
 }
 
 /** The person's own profile decides the Actions, at the revision they see here; the key's other limits stay. */
@@ -107,14 +108,17 @@ export function setApiTokenGrantProfile(grant: ApiTokenGrantV1, row: ReadableApp
 /** What a key's own Actions are called through: Ask first set in the picker covers both. */
 const KEY_SURFACES = ['api', 'mcp'] as const;
 
+/** Its answer in the picker is the Automatic or Ask of the Deploys row, saved as `deployApproval` and never as a row. */
+const DEPLOY_ACTION_ID = 'deployments.deploy';
+
 /**
  * The picker's answer for a key of its own. A stored row stays as long as its Action is still selected, a whole group's
  * included, whatever made it (the API, the CLI, an agent): the picker shows no Off and no per-surface answer, so it never
  * drops one. Only an Ask first the person changed here is written, on the two surfaces a key calls through; Allowed needs
- * no row, since the Account's own answer still applies.
+ * no row, since picking the Action is itself the person's yes for this key.
  */
 export function setApiTokenGrantSelection(grant: ApiTokenGrantV1, selection: ActionPickerSelection): ApiTokenGrantV1 {
-    const { actionPolicy: stored, ...own } = withoutApprovalProfile(grant);
+    const { actionPolicy: stored, deployApproval: _choice, ...own } = withoutApprovalProfile(grant);
     const actions = { families: [...selection.families], ids: [...selection.ids] };
     const selected = { ...API_TOKEN_FULL_GRANT_V1, actions };
     // An exact pick answers at once; only an Action a whole group may cover asks the grant owner.
@@ -129,18 +133,22 @@ export function setApiTokenGrantSelection(grant: ApiTokenGrantV1, selection: Act
         if (mode === (before[id] ?? 'allowed') || !stillSelected(id)) continue;
         const { approvalRequiredSurfaces: asks = [], ...rest } = rows[id] ?? {};
         const others = asks.filter((surface) => !(KEY_SURFACES as readonly string[]).includes(surface));
-        const next = mode === 'ask_first' ? [...others, ...KEY_SURFACES].sort() : others;
+        const next = mode === 'ask_first' && id !== DEPLOY_ACTION_ID ? [...others, ...KEY_SURFACES].sort() : others;
         const row = { ...rest, ...(next.length > 0 ? { approvalRequiredSurfaces: next } : {}) };
         if (Object.keys(row).length > 0) rows[id] = row; else delete rows[id];
     }
-    return { ...own, actions, ...(Object.keys(rows).length > 0 ? { actionPolicy: rows } : {}) };
+    // Picking the deploy is a yes like any other pick, so it starts on Automatic; an Ask stays until the person changes it.
+    const automatic = (selection.modes?.[DEPLOY_ACTION_ID] ?? before[DEPLOY_ACTION_ID] ?? 'allowed') === 'allowed';
+    return withCurrentApiTokenDeployChoiceV1({ ...own, actions, ...(Object.keys(rows).length > 0 ? { actionPolicy: rows } : {}),
+        ...(automatic ? { deployApproval: 'automatic' as const } : {}) });
 }
 
 export function readApiTokenGrantSelection(grant: ApiTokenGrantV1): ActionPickerSelection {
     if (grant.approvalProfile) return API_TOKEN_LIMITED_GRANT_START_V1.actions;
     const modes = Object.fromEntries(Object.entries(grant.actionPolicy ?? {}).flatMap(([id, row]) =>
         row.approvalRequiredSurfaces?.some((surface) => (KEY_SURFACES as readonly string[]).includes(surface)) ? [[id, 'ask_first' as const]] : []));
-    return { ...(grant.actions ?? { families: [], ids: [] }), modes };
+    return { ...(grant.actions ?? { families: [], ids: [] }),
+        modes: { ...modes, ...(readApiTokenDeployChoiceV1(grant) === 'ask' ? { [DEPLOY_ACTION_ID]: 'ask_first' as const } : {}) } };
 }
 
 export function setApiTokenGrantAllTargets(grant: ApiTokenGrantV1, all: boolean): ApiTokenGrantV1 {
@@ -205,23 +213,26 @@ export function toggleApiTokenGrantAutomation(grant: ApiTokenGrantV1, automation
     return { ...grant, automationIds: toggle(grant.automationIds ?? [], automationId) };
 }
 
-/** The saved deployment choice: Automatic, or Ask (the field absent). The protocol decides where Automatic is valid. */
+/** The Deploys row's answer: the same one the picker gives for the deploy, on a key that follows a profile too. */
 export function setApiTokenGrantDeployApproval(grant: ApiTokenGrantV1, approval: 'automatic' | 'ask'): ApiTokenGrantV1 {
-    if (approval === 'automatic') return grant.deployApproval === 'automatic' ? grant : { ...grant, deployApproval: 'automatic' };
-    if (grant.deployApproval === undefined) return grant;
-    const { deployApproval: _cleared, ...ask } = grant;
-    return ask;
+    if (grant.approvalProfile) {
+        const { deployApproval: _choice, ...ask } = grant;
+        return approval === 'automatic' ? { ...ask, deployApproval: 'automatic' } : ask;
+    }
+    const selection = readApiTokenGrantSelection(grant);
+    return setApiTokenGrantSelection(grant, { ...selection,
+        modes: { ...selection.modes, [DEPLOY_ACTION_ID]: approval === 'automatic' ? 'allowed' : 'ask_first' } });
 }
 
-/**
- * The editor's one coherence step after any edit: Automatic deployment belongs only to the exact
- * single-Environment deployment grant (the protocol's own predicate). An edit that widens the grant
- * returns it with Ask and `cleared`, so the editor says so in place instead of leaving an unsendable
- * draft or dropping the choice silently.
- */
-export function reconcileApiTokenGrantDeployApproval(grant: ApiTokenGrantV1): Readonly<{ grant: ApiTokenGrantV1; cleared: boolean }> {
-    if (grant.deployApproval !== 'automatic' || isApiTokenDeploymentGrantV1(grant)) return { grant, cleared: false };
-    return { grant: setApiTokenGrantDeployApproval(grant, 'ask'), cleared: true };
+/** The chosen profile asks before a deploy, so Automatic on the key can't answer it. */
+export function apiTokenGrantProfileAsksToDeploy(grant: ApiTokenGrantV1): boolean {
+    return grant.approvalProfile !== undefined && KEY_SURFACES.some((surface) =>
+        grant.actionPolicy?.[DEPLOY_ACTION_ID]?.approvalRequiredSurfaces?.includes(surface));
+}
+
+/** Whether the Deploys choice means something here: the token names the deploy and can reach an Environment. */
+export function apiTokenGrantOffersDeployChoice(grant: ApiTokenGrantV1): boolean {
+    return readApiTokenDeployChoiceV1(grant) !== null && (grant.targets === null || Boolean(grant.targets.environments?.length));
 }
 
 export function setApiTokenGrantApprove(grant: ApiTokenGrantV1, approve: boolean): ApiTokenGrantV1 {

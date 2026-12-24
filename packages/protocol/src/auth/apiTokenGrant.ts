@@ -1,5 +1,5 @@
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
-  ApiTokenGrantOriginV1Schema, isApiTokenDeploymentGrantV1,
+  ApiTokenGrantOriginV1Schema, readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
@@ -72,8 +72,8 @@ export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
 export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   deployment?: Readonly<{ environmentId: string; deployApproval?: 'automatic' | 'ask' }> | null): ApiTokenGrantV1 {
   if (deployment === undefined) return grant;
-  if (!isApiTokenDeploymentGrantV1(grant)
-    || deployment !== null && grant.targets?.environments?.[0] !== deployment.environmentId) {
+  if (readApiTokenDeployChoiceV1(grant) === null
+    || deployment !== null && grant.targets !== null && !grant.targets.environments?.includes(deployment.environmentId)) {
     throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
   }
   const { deployApproval: _previous, ...base } = grant;
@@ -91,7 +91,7 @@ export function materializeApiTokenApprovalProfileGrantV1(
   profile: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
 ): ApiTokenGrantV1 {
   const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldRows, ...base } = grant;
-  return { ...base, ...projectSavedApiTokenApprovalProfile(profile) };
+  return withCurrentApiTokenDeployChoiceV1({ ...base, ...projectSavedApiTokenApprovalProfile(profile) });
 }
 
 /** Use the same rule projection for a saved profile and automatic reapplication after a save. */
@@ -116,13 +116,11 @@ export function prepareApiTokenApprovalProfileUpdateV1(
 
 /** The profile's rules replace the key's own, end whatever stopped it, and keep its other restrictions. */
 export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, update: AccountApiTokenApprovalProfileUpdateV1): ApiTokenGrantV1 {
-  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, deployApproval, ...base } = stored;
-  const grant = {
+  const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, actionPolicy: _oldPolicy, ...base } = stored;
+  return withCurrentApiTokenDeployChoiceV1({
     ...base, approvalProfile: update.binding, actions: update.actions,
     ...(update.actionPolicy === undefined ? {} : { actionPolicy: update.actionPolicy }),
-  };
-  // Deploying without asking belongs only to a key that can do nothing else.
-  return deployApproval === undefined || !isApiTokenDeploymentGrantV1(grant) ? grant : { ...grant, deployApproval };
+  });
 }
 
 /**

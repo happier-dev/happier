@@ -4351,6 +4351,7 @@ const apiTokenSettingsTranslations = { ca: translated({
             grant: {
                 accessTitle: 'Accés',
                 messagesUseYourAccess: 'L’agent executa amb el teu accés els missatges enviats amb aquest token.',
+                pickedRunWithoutAsking: 'Les accions que triïs s’executen sense preguntar-te, encara que el teu compte normalment pregunti abans, tret que les posis en «Demana primer».',
                 back: 'Accés',
                 onlyThese: 'Només aquests',
                 selectedCount: ({ count }) => (count === 1 ? '1 seleccionat' : `${count} seleccionats`),
@@ -4407,10 +4408,10 @@ const apiTokenSettingsTranslations = { ca: translated({
                     title: "Desplegaments",
                     automatic: "Automàtic",
                     ask: "Pregunta’m cada vegada",
-                    automaticDescription: "Els desplegaments a aquest entorn s’executen sense preguntar-te.",
+                    automaticDescription: "Els desplegaments s’executen sense preguntar-te.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Els desplegaments a ${name} s’executen sense preguntar-te.`,
                     askDescription: "Cada desplegament espera que l’aprovis a Happier.",
-                    cleared: "Automàtic s’ha desactivat: cal un token que només pugui desplegar a un entorn.",
+                    askedByProfile: "El perfil d’aprovació d’aquest token pregunta abans de cada desplegament.",
                 },
                 websites: {
                     title: 'Llocs web',

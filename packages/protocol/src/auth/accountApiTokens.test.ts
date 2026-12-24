@@ -99,7 +99,7 @@ describe('API token encryption credentials', () => {
       } } },
     ]) expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse(invalid).success).toBe(false);
   });
-  it('carries Automatic only in a narrow Environment grant, with no private consent transport', () => {
+  it('carries Automatic in a grant that names the deploy, with no private consent transport', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1,
       actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
       targets: { sessions: [], machines: [], environments: ['staging'] },
@@ -107,12 +107,9 @@ describe('API token encryption credentials', () => {
     };
     const create = { tokenId: CREDENTIAL_ID, label: plainStoredLabel('Staging CI'), grant };
     expect(tokens.AccountApiTokensCreateActionInputV1Schema.parse(create).grant).toEqual(grant);
-    for (const changed of [
-      { ...grant, actions: null }, { ...grant, approve: true },
-      { ...grant, targets: null },
-      { ...grant, targets: { ...grant.targets, environments: ['staging', 'production'] } },
-      { ...grant, targets: { ...grant.targets, machines: ['machine'] } },
-    ]) expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse({ ...create, grant: changed }).success).toBe(false);
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse({ ...create,
+      grant: { ...grant, targets: { ...grant.targets, machines: ['machine'] } } }).success).toBe(true);
+    expect(tokens.AccountApiTokensCreateActionInputV1Schema.safeParse({ ...create, grant: { ...grant, actions: null } }).success).toBe(false);
     expect(tokens.AccountApiTokensCreateHttpInputV1Schema.safeParse({ ...create, deploymentConsent: null }).success).toBe(false);
     expect(tokens.AccountApiTokensUpdateHttpInputV1Schema.safeParse({ tokenId: CREDENTIAL_ID,
       deployment: { serverId: 'srv_home', environmentId: 'staging', deployApproval: 'ask' },

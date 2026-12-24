@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { isApiTokenDeploymentGrantV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantRestrictedV1, readApiTokenDeployChoiceV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
@@ -45,10 +45,11 @@ import {
     apiTokenGrantModelKey,
     API_TOKEN_LIMITED_GRANT_START_V1,
     apiTokenGrantOffersAutomations,
+    apiTokenGrantOffersDeployChoice,
+    apiTokenGrantProfileAsksToDeploy,
     apiTokenGrantSendsMessages,
     readApiTokenGrantOriginInput,
     readApiTokenGrantSelection,
-    reconcileApiTokenGrantDeployApproval,
     removeApiTokenGrantOrigin,
     resolveApiTokenGrantDraftIssues,
     setApiTokenGrantAllTargets,
@@ -175,16 +176,7 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
     const close = React.useCallback(() => onPickerChange(picker === 'actionList' ? 'actions' : null), [onPickerChange, picker]);
     const testID = props.testID ?? 'api-token-grant-editor';
     const fills = doesApiTokenGrantPickerFill(picker, props.value);
-    // Every edit passes the one coherence step: an edit that widens a token past the exact
-    // single-Environment deployment grant turns Automatic deploys off, and the Deploys row says so.
-    const [automaticCleared, setAutomaticCleared] = React.useState(false);
-    const { onChange: commit } = props;
-    const onChange = React.useCallback((next: ApiTokenGrantV1) => {
-        const reconciled = reconcileApiTokenGrantDeployApproval(next);
-        if (reconciled.cleared) setAutomaticCleared(true);
-        else if (next.deployApproval === 'automatic') setAutomaticCleared(false);
-        commit(reconciled.grant);
-    }, [commit]);
+    const { onChange } = props;
 
     return (
         <StepTransitionFrame
@@ -202,7 +194,6 @@ export const ApiTokenGrantEditor = React.memo(function ApiTokenGrantEditor(props
                         disabled={props.disabled}
                         onOpenPicker={onPickerChange}
                         opensOnlyOwnSessions={props.opensOnlyOwnSessions}
-                        automaticCleared={automaticCleared}
                     />
                     <ApiTokenGrantWebsitesSection value={props.value} onChange={onChange} disabled={props.disabled} />
                     <ApiTokenGrantReview value={props.value} label={props.label} expiresAt={props.expiresAt} />
@@ -251,12 +242,10 @@ export function ApiTokenGrantPickerBody(props: GrantPartProps & Readonly<{
     return <ApiTokenGrantModelsPicker value={value} onChange={onChange} disabled={disabled} />;
 }
 
-/** Actions, reach and models as value summaries, then the Approve switch and, for a deployment token, its Deploys choice. */
+/** Actions, reach and models as value summaries, then the Approve switch and, for a token that can deploy, its Deploys choice. */
 const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSection(props: GrantPartProps & Readonly<{
     onOpenPicker: (picker: ApiTokenGrantPicker) => void;
     opensOnlyOwnSessions?: boolean;
-    /** Automatic deploys were just turned off by an edit that widened this token. */
-    automaticCleared: boolean;
 }>) {
     return (
         <ItemGroup
@@ -266,7 +255,7 @@ const ApiTokenGrantAccessSection = React.memo(function ApiTokenGrantAccessSectio
             <ApiTokenGrantAccessRows value={props.value} disabled={props.disabled} onOpenPicker={props.onOpenPicker}
                 opensOnlyOwnSessions={props.opensOnlyOwnSessions} />
             <ApiTokenGrantApproveRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
-            {props.automaticCleared || isApiTokenDeploymentGrantV1(props.value) ? (
+            {apiTokenGrantOffersDeployChoice(props.value) ? (
                 <ApiTokenGrantDeployApprovalRow value={props.value} onChange={props.onChange} disabled={props.disabled} />
             ) : null}
         </ItemGroup>
@@ -349,25 +338,20 @@ export const ApiTokenGrantAccessRows = React.memo(function ApiTokenGrantAccessRo
     );
 });
 
-/**
- * The saved deployment choice of a token that can only deploy to one Environment: Automatic, or Ask
- * each time (the protocol's absent `deployApproval`). Shown while the grant is that exact grant, and
- * after an edit widened it, where Automatic stays visible but unavailable and says why it went off.
- */
+/** The saved deployment choice of a token that names the deploy, whatever else it may do: Automatic, or Ask each time. */
 export function ApiTokenGrantDeployApprovalRow(props: GrantPartProps) {
-    const narrow = isApiTokenDeploymentGrantV1(props.value);
     const options: ReadonlyArray<SegmentedChoiceOption<'automatic' | 'ask'>> = [
         {
             id: 'automatic',
             label: t('settingsApiTokens.grant.deployApproval.automatic'),
             description: t('settingsApiTokens.grant.deployApproval.automaticDescription'),
-            unavailableReason: narrow ? undefined : t('settingsApiTokens.grant.deployApproval.cleared'),
+            unavailableReason: apiTokenGrantProfileAsksToDeploy(props.value)
+                ? t('settingsApiTokens.grant.deployApproval.askedByProfile') : undefined,
         },
         {
             id: 'ask',
             label: t('settingsApiTokens.grant.deployApproval.ask'),
-            // After Automatic went off, the row says only why (one message per state).
-            description: narrow ? t('settingsApiTokens.grant.deployApproval.askDescription') : undefined,
+            description: t('settingsApiTokens.grant.deployApproval.askDescription'),
         },
     ];
     return (
@@ -376,7 +360,7 @@ export function ApiTokenGrantDeployApprovalRow(props: GrantPartProps) {
             testIDPrefix="api-token-grant-deploy-approval"
             title={t('settingsApiTokens.grant.deployApproval.title')}
             options={options}
-            value={props.value.deployApproval === 'automatic' ? 'automatic' : 'ask'}
+            value={readApiTokenDeployChoiceV1(props.value) ?? 'ask'}
             onChange={(next) => props.onChange(setApiTokenGrantDeployApproval(props.value, next))}
             disabled={props.disabled}
             subtitleLines={0}

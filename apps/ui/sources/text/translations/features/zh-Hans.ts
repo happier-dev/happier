@@ -4255,6 +4255,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
             grant: {
                 accessTitle: '访问权限',
                 messagesUseYourAccess: '代理会以你的访问权限执行使用此令牌发送的消息。',
+                pickedRunWithoutAsking: '你选择的操作会直接运行，不会询问你，即使你的账户通常会先询问；除非你将其设为“先询问”。',
                 back: '访问权限',
                 onlyThese: '仅限这些',
                 selectedCount: ({ count }) => (count === 1 ? '已选 1 项' : `已选 ${count} 项`),
@@ -4311,10 +4312,10 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                     title: "部署",
                     automatic: "自动",
                     ask: "每次都问我",
-                    automaticDescription: "部署到此环境时不会询问你。",
+                    automaticDescription: "部署时不会询问你。",
                     automaticNamedDescription: ({ name }: { name: string }) => `部署到 ${name} 时不会询问你。`,
                     askDescription: "每次部署都会在 Happier 中等待你批准。",
-                    cleared: "自动已关闭：需要一个只能部署到一个环境的令牌。",
+                    askedByProfile: "此令牌的审批配置会在每次部署前询问。",
                 },
                 websites: {
                     title: '网站',

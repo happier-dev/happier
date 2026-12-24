@@ -3020,6 +3020,8 @@ class AuthModule {
             grant = readApiTokenGrant(row.accessGrant);
             embedConfig = readApiTokenEmbedConfig(row.parentTokenId === null ? row.embedConfig : row.parent?.embedConfig);
         } catch { return null; }
+        // Another token chose these Actions, or an Embed's form that doesn't list them: they are nobody's yes.
+        if (row.parentTokenId !== null || embedConfig !== null) grant = { ...grant, followsApprovalSettings: true };
 
         await this.recordApiTokenLastUse({
             tokenId: row.id,

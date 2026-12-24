@@ -127,7 +127,7 @@ describe('API token grant admission', () => {
     expect(() => projectApiTokenSessionSpawnAdmissionV1({ ...authored, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'other' } },
       { managedPresetAcquisition: acquisition })).toThrow();
   });
-  it('admits Automatic only for one Environment deploy grant and never amplifies the saved consent', () => {
+  it('admits Automatic on every grant that names the deploy and never amplifies the saved consent', () => {
     const automatic = { ...full,
       actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
       targets: { sessions: [], machines: [], environments: ['staging'] },
@@ -139,13 +139,13 @@ describe('API token grant admission', () => {
     const { deployApproval: _approval, ...ask } = automatic;
     expect(within(ApiTokenGrantV1Schema.parse(ask), saved)).toBe(true);
     for (const patch of [
-      { approve: true }, { actions: null }, { actions: { families: [], ids: ['deployments.deploy'] } },
-      { targets: null }, { targets: { sessions: [], machines: ['machine-a'], environments: ['staging'] } },
-      { targets: { sessions: ['session-a'], machines: [], environments: ['staging'] } },
-      { targets: { sessions: [], machines: [], environments: ['staging', 'production'] } },
-      { actions: { families: ['deployments'], ids: ['deployments.deploy', 'action.operations.get'] } },
-      { create },
-    ]) expect(ApiTokenGrantV1Schema.safeParse({ ...automatic, ...patch }).success).toBe(false);
+      { approve: true }, { actions: { families: [], ids: ['deployments.deploy', 'session.list'] } }, { targets: null },
+      { targets: { sessions: ['session-a'], machines: ['machine-a'], environments: ['staging', 'production'] } },
+      { actions: { families: ['deployments'], ids: [] } },
+    ]) expect(ApiTokenGrantV1Schema.safeParse({ ...automatic, ...patch }).success).toBe(true);
+    for (const actions of [null, { families: [], ids: ['session.list'] }]) {
+      expect(ApiTokenGrantV1Schema.safeParse({ ...automatic, actions }).success).toBe(false);
+    }
     const production = ApiTokenGrantV1Schema.parse({ ...automatic,
       targets: { sessions: [], machines: [], environments: ['production'] },
     });

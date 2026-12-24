@@ -298,14 +298,15 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             const independent = await submit(askToken.token, 'independent-token');
             expect(independent.statusCode, independent.body).toBe(200);
             expect(independent.json(), independent.json().execution?.errorCode).toMatchObject({ execution: { ok: true, result: { kind: 'approval_request_created' } } });
+            // The Automatic saved on this token is the more specific choice, so the Account's Ask doesn't override it.
             requireApproval = true;
             const stricter = await submit(pat.token, 'stricter-policy');
             expect(stricter.statusCode, stricter.body).toBe(200);
-            expect(stricter.json(), stricter.json().execution?.errorCode).toMatchObject({ execution: { ok: true, result: { kind: 'approval_request_created' } } });
-            expect(holds).toHaveLength(2);
+            expect(stricter.json(), stricter.body).toMatchObject({ execution: { ok: false, errorCode: 'deployment_conflict' } });
+            expect(holds).toHaveLength(1);
             expect(holds).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'open', actionId: 'deployments.deploy',
                 actionArgs: preparedInput })]));
-            expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40)]);
+            expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40), 'a'.repeat(40)]);
             requireApproval = false;
             for (const denied of [
                 await submit(pat.token, 'wrong-environment', { ...preparedInput, environmentId: 'another-environment' }),
@@ -340,7 +341,7 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             const revoked = await submit(pat.token, 'after-revoke');
             expect(revoked.statusCode, revoked.body).toBe(401);
             expect(forwarded).toEqual(forwardedBeforeMove);
-            expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40)]);
+            expect(admittedShas).toEqual(['a'.repeat(40), 'b'.repeat(40), 'a'.repeat(40)]);
         } finally {
             await db.artifact.deleteMany({ where: { id: { in: holdArtifacts } } });
             await db.deploymentEnvironment.delete({ where: { id: environmentId } });

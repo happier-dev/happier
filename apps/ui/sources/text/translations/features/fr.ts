@@ -4386,6 +4386,7 @@ const apiTokenSettingsTranslations = { fr: translated({
             grant: {
                 accessTitle: 'Accès',
                 messagesUseYourAccess: 'L’agent exécute avec ton accès les messages envoyés avec ce jeton.',
+                pickedRunWithoutAsking: 'Les actions que tu choisis s’exécutent sans te demander, même si ton compte demande d’habitude d’abord, sauf si tu les règles sur « Demander d’abord ».',
                 back: 'Accès',
                 onlyThese: 'Uniquement ceux-ci',
                 selectedCount: ({ count }) => (count === 1 ? '1 sélectionné' : `${count} sélectionnés`),
@@ -4442,10 +4443,10 @@ const apiTokenSettingsTranslations = { fr: translated({
                     title: "Déploiements",
                     automatic: "Automatique",
                     ask: "Me demander à chaque fois",
-                    automaticDescription: "Les déploiements vers cet environnement s’exécutent sans vous demander.",
+                    automaticDescription: "Les déploiements s’exécutent sans vous demander.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Les déploiements vers ${name} s’exécutent sans vous demander.`,
                     askDescription: "Chaque déploiement attend votre approbation dans Happier.",
-                    cleared: "Automatique est désactivé : il faut un token qui ne peut déployer que vers un seul environnement.",
+                    askedByProfile: "Le profil d’approbation de ce token demande avant chaque déploiement.",
                 },
                 websites: {
                     title: 'Sites web',

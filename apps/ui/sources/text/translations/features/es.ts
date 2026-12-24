@@ -4246,6 +4246,7 @@ const apiTokenSettingsTranslations = { es: translated({
             grant: {
                 accessTitle: 'Acceso',
                 messagesUseYourAccess: 'El agente ejecuta con tu acceso los mensajes enviados con este token.',
+                pickedRunWithoutAsking: 'Las acciones que elijas se ejecutan sin preguntarte, aunque tu cuenta normalmente pregunte antes, salvo que las pongas en «Preguntar primero».',
                 back: 'Acceso',
                 onlyThese: 'Solo estos',
                 selectedCount: ({ count }) => (count === 1 ? '1 seleccionado' : `${count} seleccionados`),
@@ -4302,10 +4303,10 @@ const apiTokenSettingsTranslations = { es: translated({
                     title: "Despliegues",
                     automatic: "Automático",
                     ask: "Preguntarme cada vez",
-                    automaticDescription: "Los despliegues en este entorno se ejecutan sin preguntarte.",
+                    automaticDescription: "Los despliegues se ejecutan sin preguntarte.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Los despliegues en ${name} se ejecutan sin preguntarte.`,
                     askDescription: "Cada despliegue espera a que lo apruebes en Happier.",
-                    cleared: "Automático se ha desactivado: necesita un token que solo pueda desplegar en un entorno.",
+                    askedByProfile: "El perfil de aprobación de este token pregunta antes de cada despliegue.",
                 },
                 websites: {
                     title: 'Sitios web',

@@ -26,7 +26,9 @@ describe('installed API-token approval HTTP custody', () => {
       producedSessionId: null, executionDispatchState: null, executionAttempt: 0, replyHandoffState: 'none',
       replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1,
     } });
-    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.trigger.run_now'] }, automationIds: ['automation-1'] };
+    // Naming the Action answers its approval question; the token's own Ask first still asks.
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.trigger.run_now'] }, automationIds: ['automation-1'],
+      actionPolicy: { 'workflow.trigger.run_now': { approvalRequiredSurfaces: ['api' as const, 'mcp' as const] } } };
     h = await createHarness('workflow.trigger.run_now', 'ask', false, 'srv_portableHome', {
       token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,

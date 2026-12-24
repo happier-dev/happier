@@ -4359,6 +4359,7 @@ const apiTokenSettingsTranslations = { it: translated({
             grant: {
                 accessTitle: 'Accesso',
                 messagesUseYourAccess: 'L’agente esegue con il tuo accesso i messaggi inviati con questo token.',
+                pickedRunWithoutAsking: 'Le azioni che scegli partono senza chiederti nulla, anche se di solito il tuo account chiede prima, a meno che tu non le imposti su “Chiedi prima”.',
                 back: 'Accesso',
                 onlyThese: 'Solo questi',
                 selectedCount: ({ count }) => (count === 1 ? '1 selezionato' : `${count} selezionati`),
@@ -4415,10 +4416,10 @@ const apiTokenSettingsTranslations = { it: translated({
                     title: "Deploy",
                     automatic: "Automatico",
                     ask: "Chiedimi ogni volta",
-                    automaticDescription: "I deploy in questo ambiente partono senza chiederti nulla.",
+                    automaticDescription: "I deploy partono senza chiederti nulla.",
                     automaticNamedDescription: ({ name }: { name: string }) => `I deploy in ${name} partono senza chiederti nulla.`,
                     askDescription: "Ogni deploy attende la tua approvazione in Happier.",
-                    cleared: "Automatico è disattivato: serve un token che possa fare deploy solo in un ambiente.",
+                    askedByProfile: "Il profilo di approvazione di questo token chiede prima di ogni deploy.",
                 },
                 websites: {
                     title: 'Siti web',

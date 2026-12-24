@@ -460,7 +460,7 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await reapply(owner, widened)).toEqual([200, { updatedCount: 0 }]);
     });
 
-    it("asks before deploying again when a profile gains an Action, and still updates the other keys", async () => {
+    it("keeps Automatic deploys while a changed profile still names the deploy, and ends them when it no longer does", async () => {
         const owner = await createPerson();
         const actions = Object.fromEntries(API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.map(id => [id, { enabled: true }]));
         const opened = await save(owner, { ...refusing, actions });
@@ -481,8 +481,15 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await call(other.token)).toBe("ok");
         const updated = await readGrant(owner, deployment.tokenId);
         expect(updated.targets).toEqual(automatic.targets);
-        expect(updated).not.toHaveProperty("deployApproval");
+        expect(updated).toMatchObject({ deployApproval: "automatic" });
         expect(updated).not.toHaveProperty("approvalProfileUpdating");
+
+        const narrowed = await save(owner, { ...refusing, actions: { [ACTION]: { enabled: true } } }, widened);
+        const next = prepareApiTokenApprovalProfileUpdateV1("retry", narrowed.id, narrowed);
+        if (!next.ok) throw new Error(next.errorCode);
+        expect((await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
+            headers: owner.headers, payload: { profileUpdate: next.update } })).json()).toEqual({ updatedCount: 2 });
+        expect(await readGrant(owner, deployment.tokenId)).not.toHaveProperty("deployApproval");
     });
 
     it("tells the person's other devices whenever a key in their list is added, changed, stopped or revoked", async () => {

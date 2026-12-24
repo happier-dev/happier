@@ -125,6 +125,8 @@ describe('approval captured canonical context', () => {
     const target = { kind: 'machine', machineId } as const;
     const grant = ApiTokenGrantV1Schema.parse({
       v: 1, actions: { families: [], ids: [actionId] },
+      // Naming the Action answers the Account's Ask; the token's own Ask first still requests approval.
+      actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['api'] } },
       // Deleting a Saved Secret affects the whole Account, so a token limited to a Machine can't ask for it.
       targets: actionId === 'secrets.delete' ? null : { sessions: [], machines: [machineId] },
       approve: false, origins: [], models: null, permissionModes: null, create: null,

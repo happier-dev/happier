@@ -4364,6 +4364,7 @@ const apiTokenSettingsTranslations = { pl: translated({
             grant: {
                 accessTitle: 'Dostęp',
                 messagesUseYourAccess: 'Agent realizuje wiadomości wysłane z tym tokenem, korzystając z Twojego dostępu.',
+                pickedRunWithoutAsking: 'Wybrane akcje działają bez pytania, nawet jeśli Twoje konto zwykle najpierw pyta, chyba że ustawisz dla nich „Najpierw zapytaj”.',
                 back: 'Dostęp',
                 onlyThese: 'Tylko wybrane',
                 selectedCount: ({ count }) => (count === 1 ? '1 wybrany' : `Wybrano: ${count}`),
@@ -4420,10 +4421,10 @@ const apiTokenSettingsTranslations = { pl: translated({
                     title: "Wdrożenia",
                     automatic: "Automatycznie",
                     ask: "Pytaj za każdym razem",
-                    automaticDescription: "Wdrożenia do tego środowiska uruchamiają się bez pytania.",
+                    automaticDescription: "Wdrożenia uruchamiają się bez pytania.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Wdrożenia do środowiska ${name} uruchamiają się bez pytania.`,
                     askDescription: "Każde wdrożenie czeka na Twoje zatwierdzenie w Happier.",
-                    cleared: "Tryb automatyczny jest wyłączony: wymaga tokenu, który może wdrażać tylko do jednego środowiska.",
+                    askedByProfile: "Profil zatwierdzania tego tokenu pyta przed każdym wdrożeniem.",
                 },
                 websites: {
                     title: 'Witryny',

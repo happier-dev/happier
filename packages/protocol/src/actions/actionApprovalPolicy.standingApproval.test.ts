@@ -8,7 +8,7 @@ import { DeploymentDeployIntentInputV1Schema } from '../deployments/deploymentDe
 import { WorkflowApprovedOperationV1Schema, matchesApprovedOperationStepV1 } from './approvedOperationV1.js';
 import { bindWorkflowApprovedOperationSteps } from './executor/workflowRunActions.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, readApiTokenDeployChoiceV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfileIdV1.js';
 
 describe('Workflow exact-input standing approval', () => {
@@ -164,6 +164,21 @@ describe('deployment token standing approval', () => {
     expect(resolve({ context: { surface: 'api', authority: 'account_automation' } }).required).toBe(true);
   });
 
+  it('follows the visible Automatic or Ask on a token that may do more', () => {
+    const wide = { ...grant, approve: true, actions: { ids: ['session.list'], families: ['deployments' as const] },
+      targets: { sessions: [], machines: ['machine'], environments: ['production', 'staging'] } };
+    const { deployApproval: _automatic, ...ask } = wide;
+    const required = (value: ApiTokenGrantV1, environmentId = 'staging') => resolve({ input: { ...input, environmentId },
+      context: { ...context, externalActionCredential: { ...context.externalActionCredential, grant: value } } }).required;
+    expect([required(wide), required(wide, 'production'), required({ ...wide, targets: null })]).toEqual([false, false, false]);
+    expect(required(wide, 'other-environment')).toBe(true);
+    expect([required(ask), required({ ...ask, targets: null })]).toEqual([true, true]);
+    const asksFirst = { ...wide, actionPolicy: { [actionId]: { approvalRequiredSurfaces: ['api' as const] } } };
+    const profiled = { ...asksFirst, approvalProfile: { profileId: 'mine', profileRevision: { headerVersion: 1, bodyVersion: 1 } } };
+    // The form reads the same answer: it never shows Automatic for a deploy that asks.
+    for (const value of [asksFirst, profiled]) expect([required(value), readApiTokenDeployChoiceV1(value)]).toEqual([true, 'ask']);
+  });
+
   it('retains the token’s saved choice without a settings document or an Environment-content basis', () => {
     expect(resolve({ settings: null }).required).toBe(false);
     expect(resolve({ settings: null, input: { ...input, sha: 'b'.repeat(40), requestKey: 'next-ci' } }).required).toBe(false);
@@ -172,12 +187,10 @@ describe('deployment token standing approval', () => {
     } } }).required).toBe(true);
   });
 
-  it('retains explicit Require and independent policy above the token’s saved choice', () => {
+  it('keeps independent policy above the token’s saved choice, which answers the Account’s own Require', () => {
     expect(resolve({ settings: normalizeActionsSettingsV1({ v: 1,
-      actions: { [actionId]: { approvalRequiredSurfaces: ['api'] } } }) }).required).toBe(true);
+      actions: { [actionId]: { approvalRequiredSurfaces: ['api'] } } }) }).required).toBe(false);
     expect(resolve({ requiredByPolicy: true }).required).toBe(true);
-    expect(resolve({ context: { ...context, externalActionCredential: {
-      ...context.externalActionCredential, grant: { ...grant, approve: true } } } }).required).toBe(true);
   });
 });
 

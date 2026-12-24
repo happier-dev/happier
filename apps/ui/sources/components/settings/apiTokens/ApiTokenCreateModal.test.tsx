@@ -464,7 +464,7 @@ describe('ApiTokenCreateModal', () => {
         expect(footer.findByTestId('settings-api-tokens-edit-save')?.props.disabled).toBe(disabled);
     });
 
-    it('shows an Automatic deployment token its Environment and choice, and clears Automatic visibly when access widens', async () => {
+    it('shows an Automatic deployment token its Environment and choice, and keeps the choice when access widens', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const deployGrant: ApiTokenGrantV1 = {
             ...API_TOKEN_FULL_GRANT_V1,
@@ -526,11 +526,11 @@ describe('ApiTokenCreateModal', () => {
         await screen.pressByTestIdAsync('api-token-grant-deploy-approval:automatic');
         expect(state.accessEdit?.grant.deployApproval).toBe('automatic');
 
-        // Widening access ends the narrow grant: Automatic is cleared, said in place, and Save stays possible.
+        // More access keeps the visible choice, and Save stays possible.
         await act(async () => { screen.findByTestId('api-token-grant-approve-switch')?.props.onValueChange(true); });
         expect(state.accessEdit?.grant.approve).toBe(true);
-        expect(state.accessEdit?.grant.deployApproval).toBeUndefined();
-        expect(textOf(screen.findByTestId('api-token-grant-deploy-approval'))).toContain('settingsApiTokens.grant.deployApproval.cleared');
+        expect(state.accessEdit?.grant.deployApproval).toBe('automatic');
+        expect(textOf(screen.findByTestId('api-token-grant-deploy-approval'))).toContain('settingsApiTokens.grant.deployApproval.automaticDescription');
         expect(await saveDisabled()).toBe(false);
 
         // The Environment stays listed in the picker, where it can be kept or removed.

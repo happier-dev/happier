@@ -369,6 +369,12 @@ describe("auth (API tokens)", () => {
             expiresAt: new Date(Date.now() + 60_000), grant: minted.grant })).resolves.toMatchObject({
                 parentTokenId: minted.tokenId, grant: minted.grant,
             });
+        // The person picked the first token's Actions; a token it made keeps following their approval settings.
+        const child = await apiTokenAuth.createChildApiToken({ principal, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(principal.accountId, 'Second child'),
+            expiresAt: new Date(Date.now() + 60_000), grant: minted.grant });
+        expect(principal.grant).not.toHaveProperty('followsApprovalSettings');
+        expect((await apiTokenAuth.verifyToken(child.token))?.apiTokenPrincipal?.grant).toMatchObject({ followsApprovalSettings: true });
+        expect(await db.accountApiToken.findUniqueOrThrow({ where: { id: child.tokenId } })).toMatchObject({ accessGrant: minted.grant });
         await apiTokenAuth.updateApiToken(Object.assign({ accountId: account.id, tokenId },
             { deployment: { ...deployment, deployApproval: "ask" as const } }));
         expect((await apiTokenAuth.listApiTokens(account.id))[0]?.grant).not.toHaveProperty('deployApproval');
@@ -655,7 +661,7 @@ describe("auth (API tokens)", () => {
         await db.accountApiToken.update({
             where: { id: minted.tokenId }, data: { accessGrant: grant, embedConfig: storedConfig },
         });
-        expect(await auth.verifyPat(minted.token)).toMatchObject({ ok: true, grant, embedConfig });
+        expect(await auth.verifyPat(minted.token)).toMatchObject({ ok: true, grant: { ...grant, followsApprovalSettings: true }, embedConfig });
         expect(await auth.listApiTokens(account.id)).toEqual([expect.objectContaining({ grant, embedConfig })]);
         await expect(auth.updateApiToken({ accountId: account.id, tokenId: minted.tokenId, grant: storedGrant })).rejects.toThrow();
         await expect(auth.updateApiToken({ accountId: account.id, tokenId: minted.tokenId, embedConfig: storedConfig })).rejects.toThrow();

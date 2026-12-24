@@ -12354,12 +12354,17 @@ program. It neither reads nor compares an Environment-content basis; new saves
 write only `actionApprovals`.
 
 Development API-token deployment consent is the optional
-`ApiTokenGrantV1.deployApproval: 'automatic'` choice on an exact single-Environment
-grant for `deployments.deploy` and `action.operations.get`, with no approval,
-creation, Session or Machine grant. Direct grant authoring and deployment
+`ApiTokenGrantV1.deployApproval: 'automatic'` choice on a grant that names
+`deployments.deploy`, whatever else the grant allows. Direct grant authoring and deployment
 authoring both use the existing person/approval-decider proof owner before
-storage. The shared policy reads this choice after explicit Require; absence
-uses ordinary approval policy. It does not reopen a token consent record or
+storage. The saved choice also answers an explicit Account Require; absence is Ask and
+uses ordinary approval policy, also when the grant names the deploy. Any other Action or group named in `grant.actions` is the
+person's yes for direct `api` and `mcp` calls with that token, including the Action's own
+reviewed steps (`readPersonsYesV1`). The token's own Ask first, a chosen approval
+profile, a Team or External profile, a requester policy and a person-only decision stay
+above it. A full grant follows the approval settings, and so does a token whose Actions
+nobody picked: Home marks an Embed key or a token made by another token with
+`followsApprovalSettings` while admitting it. It does not reopen a token consent record or
 read Environment content, and Production changes do not renew consent.
 
 The receiving Action executor reopens the admitted Run and its exact invocation

@@ -38,8 +38,8 @@ const roleInput = DeploymentTargetRoleInputSchemasV1.deploy.parse({ v: 1 as cons
     compose: { path: 'compose.yaml', profiles: [], services: [] } } });
 const request = { action: { pluginId: 'acme.fixture', localId: 'deploy' }, role: 'deploy' as const, input: roleInput };
 
-function context(): ActionExecutorContext {
-  const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['deployments.deploy'] },
+function context(tokenActions: 'named' | 'full' = 'named'): ActionExecutorContext {
+  const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: tokenActions === 'full' ? null : { families: [], ids: ['deployments.deploy'] },
     targets: { sessions: [], machines: [], environments: ['environment'] } };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
     serverIdentityId: 'home-identity', accountId: 'owner', principalId: 'principal', credentialId: 'deployment-token', grant,
@@ -273,8 +273,9 @@ describe('deployment role host-child scope', () => {
         return result.ok ? { ok: false, errorCode: 'unexpected_runtime', error: 'unexpected_runtime' } : result;
       },
     } satisfies Partial<ActionExecutorDeps>);
-    const outcome = await executor.execute('deployments.deploy', input, { ...context(),
-      interactivePresentation: 'unavailable', bypassApprovals: true,
+    const outcome = await executor.execute('deployments.deploy', input, {
+      // A token that names the deployment already answers for its steps; a full token follows these settings.
+      ...context('full'), interactivePresentation: 'unavailable', bypassApprovals: true,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
         approvalWaivedSurfaces: { 'deployments.deploy': ['api'] },
         actions: { [requiredActionId]: { approvalRequiredSurfaces: ['api'] } } }) });

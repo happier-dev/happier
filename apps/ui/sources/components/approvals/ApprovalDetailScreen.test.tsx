@@ -489,7 +489,9 @@ async function captureApiApprovalProducer(actionId: ApprovalRequestV2['actionId'
     authority: 'account_automation', grant: { v: 1,
       actions: { families: [], ids: [grantedActionId] },
       targets: { sessions: ['session-1'], machines: ['machine-exact'] },
-      approve: false, origins: [], models: null, permissionModes: null, create: null },
+      approve: false, origins: [], models: null, permissionModes: null, create: null,
+      // These rows are about the request on screen, so the token follows the settings that ask.
+      followsApprovalSettings: true },
   });
   const { authority, ...credential } = principal;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,

@@ -56,7 +56,10 @@ it('carries out what an operator approves for the reports queue through MCP, and
             const operatorToken = await auth.createToken(home.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const moderation = [action.reports, action.restrict, action.restore, action.dismiss, action.purge] as const;
             const apiToken = (await auth.createApiToken({ accountId: home.accountId, tokenId: randomUUID(), label: plainPrivateLabel('Moderation'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [...moderation] } } })).token;
+                // Naming the Action answers its approval question; the token's own Ask first still asks.
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [...moderation] },
+                    actionPolicy: Object.fromEntries(moderation.filter(id => id !== action.reports)
+                        .map(id => [id, { approvalRequiredSurfaces: ['mcp' as const] }])) } })).token;
             const slug = 'reported-asset';
             const payload = RegistryAssetPackPayloadV1Schema.parse({ kind: 'asset', version: '1', itemType: 'icon',
                 items: [{ id: 'notes', label: 'Notes', mediaType: 'image/png', contentBase64: 'AAAA' }] });

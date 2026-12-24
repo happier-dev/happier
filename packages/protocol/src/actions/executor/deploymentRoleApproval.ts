@@ -7,7 +7,7 @@ import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '../../machines/ma
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
-import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
+import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, readPersonsYesV1, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import { resolveApprovalSurface } from '../actionApprovalSurface.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
@@ -29,7 +29,7 @@ export function readHostReviewedChildrenPlanV1(value: unknown): HostReviewedChil
 }
 /** Resolve demanded child policy once at the parent's natural preparation boundary. */
 export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlanV1['children'][number],
-  context: ActionExecutorContext, approvalScope?: ActionApprovalPolicyScopeV1, reviewAdmitted = false,
+  context: ActionExecutorContext, approvalScope?: ActionApprovalPolicyScopeV1, reviewAdmitted = false, parentActionId?: ActionId,
 ): (HostReviewedChildPolicyV1 & Readonly<{ requiredActionIds: readonly string[]; personDecisionRequired?: true }>) | null {
   const settings = context.actionsSettings;
   const surface = resolveApprovalSurface(context);
@@ -41,6 +41,10 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
     approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived,
     context,
   }).settings;
+  const operand = child.input === undefined ? child.scopeInput : child.input;
+  // A token that names the parent Action already answered for its steps.
+  const explicitlyRequired = (id: ActionSettingsActionId) => readPersonsYesV1(context, id, operand, parentActionId) !== 'named_token'
+    && readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true;
   const candidateIds: readonly ActionSettingsActionId[] = typeof child.action === 'string'
     ? [child.action] : ['action.invoke', formatQualifiedPluginActionId(child.action)];
   let personDecisionRequired = false;
@@ -52,12 +56,14 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
         // Fresh preparation reads child preferences. An admitted parent
         // already answers that policy through the same review owner.
         ...(context.bypassApprovals === true ? { defaultUiConfirmation: false,
-          requiredByPolicy: readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true } : {}),
+          requiredByPolicy: explicitlyRequired(id) } : {}),
+        ...(parentActionId ? { reviewedParentActionId: parentActionId } : {}),
         ...(approvalScope ? { approvalScope } : {}) })
       : resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: id, spec: getActionSpec('action.invoke'),
         input: child.input === undefined ? child.scopeInput : child.input,
         context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
-        requiredByPolicy: readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true,
+        requiredByPolicy: explicitlyRequired(id),
+        ...(parentActionId ? { reviewedParentActionId: parentActionId } : {}),
         ...(approvalScope ? { approvalScope } : {}) });
       // A present person decides their own invocation; anyone else's step names who must decide the whole Action.
       personDecisionRequired ||= routing.deciderRequirement === 'person' && context.authority !== 'present_user';
@@ -113,7 +119,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const invokePreparationChild = async (child: HostReviewedChildInvocationV1) => {
     const scope = await readParentScopeAdmission();
     if ('ok' in scope) return scope;
-    const policy = prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope.approvalScope);
+    const policy = prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope.approvalScope, false, actionId);
     return invokeHostReviewedChildV1({ parent: parent(), context, child,
       // Explicit Require still enters ordinary review without an accepted parent.
       ...(policy && policy.requiredActionIds.length === 0 ? { admittedReview: policy } : {}),
@@ -258,7 +264,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }
-      : prepareHostReviewedChildPolicyV1(child, childContext, scope?.approvalScope, admittedStart || params.reviewAdmitted);
+      : prepareHostReviewedChildPolicyV1(child, childContext, scope?.approvalScope, admittedStart || params.reviewAdmitted, actionId);
     if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     if ('personDecisionRequired' in policy && policy.personDecisionRequired) childRequiresPerson = true;
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);

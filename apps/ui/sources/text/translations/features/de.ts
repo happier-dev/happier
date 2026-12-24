@@ -4363,6 +4363,7 @@ const apiTokenSettingsTranslations = { de: translated({
             grant: {
                 accessTitle: 'Zugriff',
                 messagesUseYourAccess: 'Der Agent führt mit diesem Token gesendete Nachrichten mit deinem Zugriff aus.',
+                pickedRunWithoutAsking: 'Aktionen, die du auswählst, laufen ohne Rückfrage, auch wenn dein Konto sonst zuerst fragt, außer du stellst sie auf „Erst fragen“.',
                 back: 'Zugriff',
                 onlyThese: 'Nur diese',
                 selectedCount: ({ count }) => (count === 1 ? '1 ausgewählt' : `${count} ausgewählt`),
@@ -4419,10 +4420,10 @@ const apiTokenSettingsTranslations = { de: translated({
                     title: "Deployments",
                     automatic: "Automatisch",
                     ask: "Jedes Mal fragen",
-                    automaticDescription: "Deployments in diese Umgebung laufen, ohne dich zu fragen.",
+                    automaticDescription: "Deployments laufen, ohne dich zu fragen.",
                     automaticNamedDescription: ({ name }: { name: string }) => `Deployments in ${name} laufen, ohne dich zu fragen.`,
                     askDescription: "Jedes Deployment wartet in Happier auf deine Freigabe.",
-                    cleared: "Automatisch ist jetzt aus: Dafür braucht es einen Token, der nur in eine Umgebung deployen kann.",
+                    askedByProfile: "Das Freigabeprofil dieses Tokens fragt vor jedem Deployment.",
                 },
                 websites: {
                     title: 'Webseiten',

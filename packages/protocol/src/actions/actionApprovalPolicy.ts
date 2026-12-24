@@ -32,7 +32,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { matchesApprovedOperationStepV1 } from './approvedOperationV1.js';
 import { isActionHeldByExternalRestrictedV1 } from './externalRestrictedActions.js';
 import { delegatesApprovalClassificationToResolvedAction } from './executor/actionFamilies.js';
-import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
+import { isApiTokenActionAskChosenV1, isApiTokenActionNamedV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
 import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from './invocationAuthority.js';
@@ -93,19 +93,32 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 }
 
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
-  'approvalProfileId' | 'approvalProfile' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
+  'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
   | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
 
 /**
- * Who already said yes to this call. `typed_command`: the person typed it at their own command line. That answers the
- * default question; their settings stay above it.
+ * Who already said yes to this call. `named_token`: it is made with a token that names this Action, or the Action whose
+ * own step this is. That answers the person's settings too; what a Team or an External profile requires stays above it.
+ * `typed_command`: the person typed it at their own command line. That answers the default question; their settings stay
+ * above it.
  */
-export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefined, actionId: ActionSettingsActionId): 'typed_command' | null {
+export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefined, actionId: ActionSettingsActionId,
+  input: unknown, parentActionId?: ActionSettingsActionId): 'named_token' | 'typed_command' | null {
   // A profile that this call names and that can't be found leaves the question to the settings: its rules are unknown.
   if (ctx?.approvalProfileId && !(ctx.approvalProfile === undefined
     ? getBuiltInApprovalProfileV1(ctx.approvalProfileId) : ctx.approvalProfile?.profile)) return null;
-  return ctx?.surface === 'cli' && isOwnPersonInvocation(actionId, ctx) && !asksDespiteTypedCommandV1(actionId) ? 'typed_command' : null;
+  if (ctx?.surface === 'cli' && isOwnPersonInvocation(actionId, ctx) && !asksDespiteTypedCommandV1(actionId)) return 'typed_command';
+  const grant = ctx?.externalActionCredential?.grant;
+  if (!ctx || !grant || ctx.surface !== 'api' && ctx.surface !== 'mcp' || ctx.actionCaller && ctx.actionCaller.kind !== 'host'
+    || ctx.approvalProfileTeamOrGroupDerived || isExternalRestrictedApprovalProfileIdV1(ctx.approvalProfileId)
+    || isExternalRestrictedApprovalProfileIdV1(ctx.approvalProfile?.profile?.id)) return null;
+  // For a deploy the token's visible Automatic or Ask decides, on the Environments it names. Edits to them don't withdraw it.
+  const environments = actionId === 'deployments.deploy' ? grant.targets && (grant.targets.environments ?? []) : null;
+  const covered = environments === null || environments.some(id => id === readRecord(input).environmentId);
+  return covered && isApiTokenActionNamedV1(grant, actionId, ctx.surface)
+    || parentActionId !== undefined && isApiTokenActionNamedV1(grant, parentActionId, ctx.surface)
+      && !isApiTokenActionAskChosenV1(grant, actionId, ctx.surface) ? 'named_token' : null;
 }
 
 function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx: ApprovalInvocationContext | null | undefined, input: unknown): boolean {
@@ -206,6 +219,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   hasSessionActionConfirmation?: boolean;
   /** Private operation opened from current admitted Run storage, never caller input. */
   approvedOperation?: Pick<WorkflowApprovedOperationV1, 'parent' | 'steps'> | null;
+  /** The Action whose own reviewed step this is. */
+  reviewedParentActionId?: ActionId;
 }>;
 
 /**
@@ -292,7 +307,7 @@ function requiresDefaultApprovalFloor(
   // What a person types at their own command line is their yes. What can't be undone keeps its question in the
   // terminal, and so do the Actions named in the list. A danger that only the host found was not in what they typed.
   const hostFoundDanger = safety === 'danger' && (spec.safetyForInput?.(input) ?? spec.safety) !== 'danger';
-  if (spec.irreversible !== true && !hostFoundDanger && readPersonsYesV1(ctx, actionId) === 'typed_command') return false;
+  if (spec.irreversible !== true && !hostFoundDanger && readPersonsYesV1(ctx, actionId, input) === 'typed_command') return false;
   // Admitted Run cleanup retains its consent; the trigger owner restricts it
   // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
   // authorizes execution but does not answer the dangerous Action's Ask default.
@@ -405,6 +420,7 @@ export function isApprovalRequiredByActionsSettings(
   const mountedHostedUiDirect = builtInSpec !== null && usesMountedHostedUiDirectDefault(builtInSpec, ctx, input);
   if (mountedHostedUiDirect
     && readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope, ignoreGlobalWaiver) === true) return true;
+  if (readPersonsYesV1(ctx, actionId, input) === 'named_token') return false;
   const explicit = readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, ctx, approvalScope, ignoreGlobalWaiver);
   if (explicit !== undefined) return explicit;
   if (ignoreGlobalWaiver) {
@@ -418,13 +434,6 @@ export function isApprovalRequiredByActionsSettings(
   // explicit Settings Require and nonwaivable authority remain above it.
   // Saved variable bindings become execution consent only after host materialization.
   if (hasExactApprovedOperationStep(approvedOperation, actionId, input)) return false;
-
-  // The person saved this choice on the credential's exact Environment grant.
-  // Environment edits, including protection, do not withdraw that consent.
-  const grant = ctx?.externalActionCredential?.grant;
-  if (actionId === 'deployments.deploy' && grant?.deployApproval === 'automatic'
-    && isApiTokenDeploymentGrantV1(grant)
-    && grant.targets?.environments?.[0] === readRecord(input).environmentId) return false;
 
   return builtInSpec !== null
     ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInSpec, ctx, defaultSafety, input, mountedHostedUiDirect)
@@ -608,8 +617,9 @@ function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRouti
   if (!args.reviewAdmitted && args.context?.bypassApprovals !== true && changesApprovalProfile(args)) {
     changingActionIds.push(SESSION_APPROVAL_PROFILE_SET_ACTION_ID);
   }
-  return changingActionIds.some(actionId => surface.kind !== 'non_agent' || !args.settings
-    || readExplicitActionApprovalPreferenceV1(actionId, args.settings, args.context, args.approvalScope) !== false || credentialRequiresApproval);
+  return changingActionIds.some(actionId => readPersonsYesV1(args.context, actionId, args.input, args.reviewedParentActionId) !== 'named_token'
+    && (surface.kind !== 'non_agent' || !args.settings
+    || readExplicitActionApprovalPreferenceV1(actionId, args.settings, args.context, args.approvalScope) !== false || credentialRequiresApproval));
 }
 
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
@@ -739,6 +749,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
     ? false
     : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
+    : readPersonsYesV1(args.context, policyActionId, args.input, args.reviewedParentActionId) === 'named_token'
+    // The owner of the shared computer or database chose this Ask, not the person who made the token.
+    ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
     : admittedVerificationSuggestion ? false
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true

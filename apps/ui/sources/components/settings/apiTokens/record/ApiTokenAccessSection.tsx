@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
@@ -120,10 +119,7 @@ function CustomCanDoFact(props: Readonly<{ token: ApiTokenSettingsToken }>) {
             ...actions.ids.map((id) => ({ key: id, label: catalog.byId.get(id)?.title ?? id })),
         ]),
         detail: t('apiTokenRecord.ownSelection', { label: token.label }),
-        // A deployment key keeps its exact grant: a profile would end its Automatic deploys.
-        ...(isApiTokenDeploymentGrantV1(token.grant) ? {} : {
-            link: { label: t('approvalProfilePage.saveAsTitle'), testID: 'settings-api-token-detail-save-as-profile', onPress: saveAsProfile },
-        }),
+        link: { label: t('approvalProfilePage.saveAsTitle'), testID: 'settings-api-token-detail-save-as-profile', onPress: saveAsProfile },
     }} />;
 }
 
