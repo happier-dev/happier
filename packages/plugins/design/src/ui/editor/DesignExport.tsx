@@ -78,6 +78,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xr > .l em{font-style:normal;color:var(--dce-text3)}
 .dce-xr.tg > :last-child{justify-self:end}
 .dce-xr .dce-slider{min-width:0}
+.dce-xr .dce-seg button{min-width:0;padding:0 6px}
 .dce-xpv{display:flex;flex-direction:column;gap:6px;margin:0}
 .dce-xpv .img{display:grid;place-items:center;min-height:120px;padding:8px;border-radius:8px;background:var(--dce-field);overflow:hidden}
 .dce-xpv .img img{display:block;max-width:100%;max-height:220px;object-fit:contain}
