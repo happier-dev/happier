@@ -23,11 +23,9 @@ function asNonEmptyString(value: unknown): string | null {
  * in the home Gemini CLI reads on ACP `loadSession` — or in a source the switch WILL import
  * before spawn (the candidate persisted file hint or the native `~/.gemini` home)?
  *
- * When `input.targetStrict` is set (the spawn-time §2 gate), reachability is proven ONLY from the
- * EXACT final home the materialized Gemini process reads (`GEMINI_CLI_HOME`/`HOME` of the target
- * materialized env), so a chat that exists only in a source/staging location cannot produce a
- * false-positive spawn gate. The non-strict (early continuity) probe keeps the broad source-proof
- * search, matching the Pi reference shape.
+ * The spawn-time `targetStrict` check requires the exact materialized Gemini home. The ACP
+ * backend imports the same conversation from that home into its private launch. The earlier
+ * continuity check can also accept a conversation the materializer can import into that home.
  */
 export async function verifyResumeReachableGemini(
   input: VerifyResumeReachableInput,

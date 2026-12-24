@@ -1456,6 +1456,9 @@ older copy. This handoff is local to the same Happier session and native profile
 home. Standalone Gemini keeps its own history. Happier delivers MCP servers
 through ACP and leaves native MCP OAuth grants in the source home.
 Connected-service Gemini sessions and execution runs use disposable ACP homes.
+For connected resume, the same importer stages the exact conversation from the
+verified materialized home into the private launch. Direct ACP loads and the
+interactive replay-capture path use the same journal handoff.
 
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does

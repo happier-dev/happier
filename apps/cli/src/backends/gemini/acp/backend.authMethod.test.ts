@@ -15,6 +15,8 @@ import {
 } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { ensureGeminiAcpSession } from '../runtime/ensureGeminiAcpSession';
 
 import { createGeminiBackend } from './backend';
 import { probeAcpCatalogs } from '@/capabilities/probes/probeAcpCatalogs';
@@ -188,7 +190,7 @@ async function main() {
       }
       return { sessionId };
     })
-    .onRequest('session/load', async ({ params }) => {
+    .onRequest('session/load', async ({ params, client }) => {
       const geminiDir = join(process.env.GEMINI_CLI_HOME, '.gemini');
       const slug = JSON.parse(readFileSync(join(geminiDir, 'projects.json'), 'utf8')).projects[params.cwd];
       const chatsDir = join(geminiDir, 'tmp', slug, 'chats');
@@ -197,6 +199,9 @@ async function main() {
       )) {
         throw new Error('Invalid session identifier');
       }
+      await client.notify('session/update', { sessionId: params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Restored conversation' },
+      } });
       return {};
     })
     .onRequest('session/prompt', async ({ params, client }) => {
@@ -885,11 +890,53 @@ main().catch((error) => {
           await Promise.all(sessions.map(async ({ happierSessionId, sessionId }) => {
             const reopened = await createGeminiBackendInstance({ ...options, happierSessionId });
             try {
-              await expect(reopened.backend.loadSession(sessionId)).resolves.toMatchObject({ sessionId });
+              const resumed = await ensureGeminiAcpSession({
+                backend: reopened.backend,
+                session: new FakePermissionSession().asApiSessionClient(),
+                permissionHandler: options.permissionHandler,
+                messageBuffer: new MessageBuffer(),
+                storedResumeId: sessionId,
+                deferReplayImport: true,
+                onDebug: () => {},
+              });
+              expect(resumed.acpSessionId).toBe(sessionId);
+              expect(resumed.deferredReplay).toHaveLength(1);
             } finally {
               await reopened.backend.dispose();
             }
           }));
+        });
+      });
+    });
+  }, 15_000);
+
+  it('loads the exact materialized connected conversation in the private launch', async () => {
+    await withTempDir('happier-gemini-connected-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          const sessionId = '12345678-9abc-4def-89ab-0123456789ab';
+          const geminiDir = join(homeDir, '.gemini');
+          const chatsDir = join(geminiDir, 'tmp', 'workspace', 'chats');
+          const sourceFile = join(chatsDir, 'session-connected-12345678.jsonl');
+          const journal = `${JSON.stringify({ sessionId })}\n`;
+          mkdirSync(chatsDir, { recursive: true });
+          writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { [cwd]: 'workspace' } }));
+          writeFileSync(sourceFile, journal);
+          const { backend } = createGeminiBackend({
+            cwd,
+            env: {
+              GEMINI_CLI_HOME: homeDir,
+              [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelections(new Map([
+                ['gemini', { kind: 'profile', serviceId: 'gemini', profileId: 'selected' }],
+              ])) ?? undefined,
+            },
+          });
+          try {
+            await expect(backend.loadSessionWithReplayCapture(sessionId)).resolves.toMatchObject({ sessionId });
+          } finally {
+            await backend.dispose();
+          }
+          expect(readFileSync(sourceFile, 'utf8')).toBe(journal);
         });
       });
     });
@@ -931,6 +978,8 @@ main().catch((error) => {
               });
           await backend.startSession().finally(() => backend.dispose());
           expect(existsSync(join(configuration.activeServerDir, 'gemini-journals'))).toBe(false);
+          expect(existsSync(join(homeDir, '.gemini', 'tmp'))).toBe(false);
+          expect(existsSync(join(homeDir, '.gemini', 'projects.json'))).toBe(false);
         });
       });
     });

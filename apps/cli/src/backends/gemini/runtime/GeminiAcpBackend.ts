@@ -1,0 +1,114 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { AcpBackend, type AcpBackendOptions } from '@/agent/acp/AcpBackend';
+import {
+  findGeminiChatSessionFile,
+  importGeminiChatSessionForResume,
+  readGeminiChatSessionFileSessionId,
+} from '@/backends/gemini/connectedServices/geminiChatSessionFiles';
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
+import { configuration } from '@/configuration';
+import {
+  removeProtectedLocalStateFile,
+  verifyProtectedLocalStatePath,
+  writeProtectedLocalStateFileAtomic,
+} from '@/utils/fs/protectedLocalState';
+
+type GeminiResumeSource =
+  | Readonly<{ kind: 'local'; happierSessionId: string; configHome: string }>
+  | Readonly<{ kind: 'connected'; materializedEnv: Readonly<Record<string, string | undefined>> }>;
+
+export class GeminiAcpBackend extends AcpBackend {
+  private readonly cwd: string;
+  private readonly checkpointFile: string | null;
+  private readonly launchEnv: Readonly<{ GEMINI_CLI_HOME: string }>;
+  private liveSessionId: string | null = null;
+  private disposal: Promise<void> | undefined;
+
+  constructor(
+    options: AcpBackendOptions,
+    private readonly launch: Readonly<{ cliHomeDir: string; cleanup: () => void }>,
+    private readonly resumeSource?: GeminiResumeSource,
+  ) {
+    super(options);
+    this.cwd = options.cwd;
+    this.launchEnv = { GEMINI_CLI_HOME: launch.cliHomeDir };
+    this.checkpointFile = resumeSource?.kind === 'local'
+      ? join(
+        configuration.activeServerDir,
+        'gemini-journals',
+        createHash('sha256').update(JSON.stringify([resumeSource.happierSessionId, resumeSource.configHome])).digest('hex'),
+        'session-happier.jsonl',
+      )
+      : null;
+  }
+
+  override async startSession(initialPrompt?: string) {
+    const result = await super.startSession(initialPrompt);
+    this.liveSessionId = result.sessionId;
+    return result;
+  }
+
+  // ACP's replay-capture path calls this same load method.
+  override async loadSession(sessionId: string) {
+    const checkpoint = this.checkpointFile;
+    const restoredCheckpoint = checkpoint ? await this.restoreCheckpoint(checkpoint, sessionId) : false;
+    if (this.resumeSource?.kind === 'connected') {
+      await importGeminiChatSessionForResume({
+        cwd: this.cwd,
+        sourceEnv: this.resumeSource.materializedEnv,
+        targetHomeDir: this.launch.cliHomeDir,
+        vendorResumeId: sessionId,
+      });
+    }
+
+    const result = await super.loadSession(sessionId);
+    this.liveSessionId = result.sessionId;
+    // The live journal now owns the conversation. A crash must not revive the older copy.
+    if (restoredCheckpoint && checkpoint) await removeProtectedLocalStateFile(checkpoint);
+    return result;
+  }
+
+  override dispose(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
+    this.disposal ??= this.saveJournalAndDisposeLaunch(options);
+    return this.disposal;
+  }
+
+  private async restoreCheckpoint(checkpointFile: string, sessionId: string): Promise<boolean> {
+    try {
+      await verifyProtectedLocalStatePath(checkpointFile, 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+    if (await readGeminiChatSessionFileSessionId(checkpointFile) !== sessionId) return false;
+    const restore = await importGeminiChatSessionForResume({
+      cwd: this.cwd,
+      sourceEnv: this.launchEnv,
+      targetHomeDir: this.launch.cliHomeDir,
+      vendorResumeId: sessionId,
+      candidatePersistedSessionFile: checkpointFile,
+    });
+    if (!restore.imported && restore.reason !== 'already_present') {
+      throw new Error('Could not restore the saved Gemini conversation.');
+    }
+    return true;
+  }
+
+  private async saveJournalAndDisposeLaunch(options?: Parameters<AcpBackend['dispose']>[0]): Promise<void> {
+    try {
+      await super.dispose(options);
+      if (!this.checkpointFile || !this.liveSessionId) return;
+      const chat = await findGeminiChatSessionFile({
+        cwd: this.cwd,
+        geminiDir: resolveGeminiConfigPaths(this.launchEnv).geminiDir,
+        sessionId: this.liveSessionId,
+      });
+      if (chat) await writeProtectedLocalStateFileAtomic(this.checkpointFile, await readFile(chat.filePath));
+    } finally {
+      this.launch.cleanup();
+    }
+  }
+}

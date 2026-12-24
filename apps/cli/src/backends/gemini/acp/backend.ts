@@ -8,7 +8,7 @@
  * the --acp flag for ACP mode.
  */
 
-import { AcpBackend, type AcpBackendOptions, type AcpPermissionHandler } from '@/agent/acp/AcpBackend';
+import type { AcpBackend, AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
 import type { AgentBackend, McpServerConfig, AgentFactoryOptions } from '@/agent/core';
 import { geminiTransport } from '@/backends/gemini/acp/transport';
@@ -26,7 +26,7 @@ import {
   getGeminiModelSource
 } from '@/backends/gemini/utils/config';
 import { createGeminiMcpCliEnvironment } from '@/backends/gemini/mcp/createGeminiMcpCliEnvironment';
-import { bindGeminiLaunchLifetime } from '@/backends/gemini/runtime/bindGeminiLaunchLifetime';
+import { GeminiAcpBackend } from '@/backends/gemini/runtime/GeminiAcpBackend';
 import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import {
   GEMINI_ACP_AUTH_METHOD_ENV,
@@ -326,15 +326,20 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
     mcpServerCount: options.mcpServers ? Object.keys(options.mcpServers).length : 0,
   });
 
+  const connectedResumeEnv = hasExactConnectedGeminiSelection && scopedEnv.GEMINI_CLI_HOME?.trim()
+    ? mergedSourceEnv
+    : undefined;
+  const localSessionId = hasExactConnectedGeminiSelection ? undefined : options.happierSessionId;
   return {
-    backend: bindGeminiLaunchLifetime({
-      backend: new AcpBackend(backendOptions),
-      launch: preparedGeminiCliEnvironment,
-      cwd: options.cwd,
-      nativeSession: options.happierSessionId && !hasExactConnectedGeminiSelection
-        ? { happierSessionId: options.happierSessionId, configHome: resolveGeminiConfigPaths(mergedSourceEnv).geminiDir }
-        : undefined,
-    }),
+    backend: new GeminiAcpBackend(
+      backendOptions,
+      preparedGeminiCliEnvironment,
+      connectedResumeEnv
+        ? { kind: 'connected', materializedEnv: connectedResumeEnv }
+        : localSessionId
+          ? { kind: 'local', happierSessionId: localSessionId, configHome: resolveGeminiConfigPaths(mergedSourceEnv).geminiDir }
+          : undefined,
+    ),
     model: reportedModel,
     modelSource,
   };
