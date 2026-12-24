@@ -7463,8 +7463,12 @@ async function resolveNativeManagedAction(actionId: ActionId, input: unknown, ac
     const parsed = ManagedMachineActionInputSchemasV1[actionId].safeParse(input);
     if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     try {
-      const retainedMachine = actionId === 'machines.managed.delete' && reviewedManagedMachine
-        ? readManagedMachineReadForSnapshot(reviewedManagedMachine)
+      const reviewed = actionId === 'machines.managed.delete' && reviewedManagedMachine
+        ? { read: readManagedMachineReadForSnapshot(reviewedManagedMachine) } : undefined;
+      const reviewedRow = reviewed?.read && unwrapManagedMachineReadV1(reviewed.read);
+      // A list row never says how to reach somebody else's managing machine; the full read does.
+      const lacksControllerAccess = reviewedRow && reviewedRow.custodianAccountId !== account.accountId && !reviewedRow.controllerAccess;
+      const retainedMachine = reviewed && !lacksControllerAccess ? reviewed.read
         : await createManagedMachineActionClient({ request: account.request }).execute('machines.managed.get', {
         homeId: parsed.data.homeId,
         managedId: 'managedMachineId' in parsed.data ? parsed.data.managedMachineId : parsed.data.managedId,

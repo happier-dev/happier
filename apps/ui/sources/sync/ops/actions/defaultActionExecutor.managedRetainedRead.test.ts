@@ -1,3 +1,4 @@
+import nacl from 'tweetnacl';
 import { afterEach, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -52,6 +53,54 @@ it.each([
         expect(result).toMatchObject({ ok: false, errorCode: carrier === 'retained' ? 'permission_denied' : 'content_unavailable' });
         expect(gets).toBe(0);
         expect(nativeAdmissions).toBe(carrier === 'retained' ? 1 : 0);
+    } finally { await homes.dispose(); }
+});
+
+it.each(['execute', 'prepare'] as const)('deletes a computer that somebody else\'s machine manages from its list row, whose details name no way to that machine ($0)', async entry => {
+    const homeId = `srv_member_delete_${entry}`;
+    const installationPublicKey = Buffer.from(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey).toString('base64url');
+    let gets = 0;
+    const admitted: unknown[] = [];
+    // The computer runs under this person's Account; the Team owner's machine made and manages it.
+    const listed = { machine: {
+        id: 'member-computer', homeId, custodianAccountId: 'owner', enrollmentAccountId: 'member',
+        controller: { machineId: 'controller', installationId: 'installation' },
+        preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' },
+        allocation: 'may-exist', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 4,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+    }, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Unavailable private launch' } }, recipientEnvelope: null } };
+    const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://member-delete-${entry}.test`,
+        serverIdentityId: homeId, accountId: 'member', currentAccount: true }], route: request => {
+        if (request.path === '/v1/machines/managed/actions/get') {
+            gets++;
+            return Response.json({ ...listed, machine: { ...listed.machine, controllerAccess: {
+                custodian: { accountId: 'owner' }, installationPublicKey } } });
+        }
+        if (request.path.startsWith('/v1/actions/machines.managed.delete')) {
+            admitted.push(request.body);
+            // Any refusal by the Home itself shows that the request reached it.
+            return Response.json({ error: 'present_user_required' }, { status: 403 });
+        }
+        return undefined;
+    } });
+    try {
+        const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { openManagedMachineReadSnapshots } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+        const serverId = homes.homes.a!.id;
+        const [reviewedManagedMachine] = await openManagedMachineReadSnapshots({ serverId, accountId: 'member' }, [ManagedMachineReadV1Schema.parse(listed)]);
+        if (!reviewedManagedMachine) throw new Error('Expected the reviewed row');
+        const input = { homeId, managedId: 'member-computer', expectedRevision: 4, when: 'now', intent: 'delete', reviewedDependencies: true };
+        const context = { serverId, expectedAccountId: 'member', surface: 'ui' as const, authority: 'present_user' as const,
+            actionCaller: { kind: 'host' as const }, reviewedManagedMachine };
+        const executor = createDefaultActionExecutor();
+        const result = entry === 'execute' ? await executor.execute('machines.managed.delete', input, context)
+            : await executor.prepare('machines.managed.delete', input, context).then(prepared =>
+                prepared.kind === 'ready' ? prepared.invocation.run() : prepared.result);
+        expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(gets).toBe(1);
+        // The Home still checks the revision the person reviewed.
+        expect(admitted).toHaveLength(1);
+        expect(JSON.stringify(admitted[0])).toContain('"expectedRevision":4');
     } finally { await homes.dispose(); }
 });
 
