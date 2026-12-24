@@ -38,6 +38,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { describeMachineReadinessCause, presentSessionReadiness } from '@/components/sessions/model/sessionReadinessPresentation';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { participantStartAsKey } from '@/components/sessions/authoring/useParticipantStartAs';
 import { SessionServerStartDraftRecipeEditor } from '@/components/sessions/new/SessionServerStartDraftRecipeEditor';
@@ -102,11 +103,19 @@ export function resolveNewParticipantPlace(input: Readonly<{
   return { machineId, ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
 }
 
+/** The Agent the consumer Session already runs on this Machine; the person can still pick another. */
+function readConsumerSessionAgentTarget(serverId: string, consumerSessionId: string | null, machineId: string) {
+  const session = consumerSessionId
+    ? selectHomeQualifiedSession(getStorage().getState(), consumerSessionId, serverId, getActiveServerSnapshot().serverId) : null;
+  return session && readSessionOwnerMetadataView(session)?.machineId === machineId
+    ? resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) : null;
+}
+
 /**
  * The one presenter of who can take part (lab dpRev): existing Sessions, then Bots from the same
  * exact-Home Session inventory, and models already taking part. Nothing new is listed by default:
  * `addAgent` opens the ordinary session setup (the shared authoring chips and the Where chip) on the
- * consumer's Machine and folder, and its result is chosen like any other row.
+ * consumer's Machine, folder and Agent, and its result is chosen like any other row.
  * Mount it only while a participant choice is open: it reads the session listing and machines.
  * Discussion invites and Workflow participant inputs both choose through it.
  */
@@ -435,7 +444,8 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       : resolveNewParticipantPlace({ serverId, launchMachines, consumerSessionId, preferredMachineId });
     if (!place) return;
     const { machineId, directory } = place;
-    setRecipe({ seed: { permissionMode: 'read-only', ...(directory ? { directory } : {}),
+    const agentTarget = readConsumerSessionAgentTarget(serverId, consumerSessionId, machineId);
+    setRecipe({ seed: { permissionMode: 'read-only', ...(directory ? { directory } : {}), ...(agentTarget ? { agentTarget } : {}),
       ...(seedProfileId ? { profileId: seedProfileId } : {}) },
       target: { serverId, machineId }, onChoose });
   }, [consumerSessionId, hostDirectory, hostMachineId, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);

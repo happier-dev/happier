@@ -5,6 +5,7 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 
@@ -110,13 +111,16 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const [edited, setEdited] = React.useState<ReadonlySet<keyof RecipeSelection>>(() => new Set());
     // A new recipe starts on the seeded Agent, else the one default-Agent owner's
     // answer for this Machine, once this Machine lists its Agents.
-    const initialAgentTarget = agentTargets.find((option) => option.agentId === props.seed.agentId)?.target
+    const seededAgentTarget = props.seed.agentTarget;
+    const initialAgentTarget = agentTargets.find((option) => seededAgentTarget
+        ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target
         ?? facts.contextualDefaultAgentTarget
         ?? (props.requireWorkspaceWriteDenial ? agentTargets[0]?.target : null);
     React.useEffect(() => {
-        if (selection.agentTarget || !initialAgentTarget) return;
-        setSelection((current) => current.agentTarget ? current : { ...current, agentTarget: initialAgentTarget });
-    }, [initialAgentTarget, selection.agentTarget]);
+        // The Machine's readiness can answer after its catalog; until the person edits, the recipe follows that answer.
+        if (!initialAgentTarget || (selection.agentTarget && (existingDraft || edited.size > 0))) return;
+        setSelection((current) => ({ ...current, agentTarget: initialAgentTarget }));
+    }, [edited, existingDraft, initialAgentTarget, selection.agentTarget !== undefined]);
     const changeFields = React.useCallback((fields: Partial<RecipeSelection>) => {
         setError(false);
         setSelection((current) => ({ ...current, ...fields }));

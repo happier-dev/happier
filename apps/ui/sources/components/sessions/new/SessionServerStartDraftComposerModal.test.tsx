@@ -437,6 +437,23 @@ describe('mounted Session server-start recipe composer', () => {
         return { screen, submit, submitButton };
     }
 
+    it('starts a new recipe on the Session\'s own Agent, not on the first one of the catalog', async () => {
+        const agent = (agentId: string, title: string) => ({ id: agentId, identity: { pluginId: `happier.agent.${agentId}`, localId: agentId }, title,
+            capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } } });
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 2, agentsById: {
+            claude: agent('claude', 'Claude'), opencode: agent('opencode', 'OpenCode'),
+        } });
+        network.setRpcAckResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            ? { ok: true, result: { protocolVersion: 1, projection } }
+            : { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+            seed={{ directory: '/repo', agentTarget: { kind: 'backend', backendId: 'opencode' } }}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()}
+            requireWorkspaceWriteDenial onResolve={vi.fn()} />);
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.selection.agentTarget)
+            .toMatchObject({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }));
+    });
+
     it('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset', async () => {
         refuseFirstPresetWrite = true;
         const draft = recipe();

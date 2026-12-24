@@ -272,6 +272,31 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('opens a new agent on the Agent the reviewed Session runs, while it starts on that Session\'s Machine', async () => {
+    const accountLifetime = await captureHome();
+    const serverId = accountLifetime.scope.serverId;
+    storage.setState({ machineListByServerId: { [serverId]: ['session-host', 'other-host'].map(id => createMachineFixture({ id })) } });
+    await act(async () => storage.getState().applySessions([createSessionFixture({ id: 'reviewed', serverId, encryptionMode: 'plain',
+      metadata: { machineId: 'session-host', path: '/work', host: 'session-host', flavor: 'opencode' }, access: createSessionAccessFixture('owner') })]));
+    let source!: ReturnType<typeof useExecutableParticipantSections>;
+    function Host(props: { machineId: string }) {
+      source = useExecutableParticipantSections({ accountLifetime, enabled: true, sessionsContext: 'Reviewer', onChoose: vi.fn(),
+        consumerSessionId: 'reviewed', place: { machineId: props.machineId } });
+      return source.recipeEditor;
+    }
+    const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+    const { backendTargetKeysMatch } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const screen = await renderScreen(<Host machineId="session-host" />);
+    await vi.waitFor(() => expect(source.addAgent).not.toBeNull());
+    await act(async () => source.addAgent?.());
+    const seed = () => screen.findByType(SessionServerStartDraftRecipeEditor).props.seed;
+    expect(backendTargetKeysMatch(seed().agentTarget, { kind: 'backend', backendId: 'opencode' })).toBe(true);
+    await screen.update(<Host machineId="other-host" />);
+    await act(async () => source.addAgent?.());
+    expect(seed().agentTarget).toBeUndefined();
+    await screen.unmount();
+  });
+
   it('withdraws a model setup result when its actual captured Account retires before selection', async () => {
     const accountLifetime = await captureHome();
     const serverId = accountLifetime.scope.serverId;
