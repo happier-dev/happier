@@ -1324,7 +1324,6 @@ export function createHappierMcpServer(
               ...(result.automationNotices?.length
                 ? [{ type: 'text' as const, text: stringifyPayload({ automationNotices: result.automationNotices }) }]
                 : []),
-              ...(result.readerNotice ? [{ type: 'text' as const, text: result.readerNotice }] : []),
               ...images,
             ],
             ...(registration.tool.outputSchema === undefined && reviewText === null

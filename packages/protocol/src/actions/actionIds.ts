@@ -316,13 +316,6 @@ export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as c
 export const SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1 = [
   SESSION_TRANSCRIPT_GET_ACTION_ID_V1, 'session.events.get', 'session.history.get', SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
 ] as const;
-/** Home's answer when a Session's Agent may not read text that people who share that Session can't read themselves. */
-export const SHARED_SESSION_READ_REFUSED_ERROR_V1 = 'shared_session_read_refused' as const;
-/** Reads whose text can come from outside the Session that asks. Only their signed origin says that a person typed the turn. */
-export const SHARED_SESSION_OUTSIDE_READ_ACTION_IDS_V1 = [
-  ...SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1,
-  'discussion.list', 'discussion.get', 'discussion.read', 'discussion.attachment.read', 'doc.read',
-] as const;
 export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
 export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
 export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.create' as const;

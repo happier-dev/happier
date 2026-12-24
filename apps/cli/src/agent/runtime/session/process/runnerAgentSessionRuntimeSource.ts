@@ -755,7 +755,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                 .authorizeNewTurn(witness, options);
         },
         async endTurn(turnId) { await requireClaimed().endTurn?.(turnId); },
-        async nameNobody(turnId) { await requireClaimed().nameNobody?.(turnId); },
+        async nameSelfStartedTurn(turnId, whose) { await requireClaimed().nameSelfStartedTurn?.(turnId, whose); },
         async attestSessionOpen(params) {
             return await requireClaimed()
                 .attestSessionOpen?.(params);
@@ -2100,8 +2100,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             await gitTurn.endTurn(turnId);
             publishGitTurnLater();
         },
-        async nameNobody(turnId) {
-            await gitTurn.nameNobody(turnId);
+        async nameSelfStartedTurn(turnId, whose) {
+            await gitTurn.nameSelfStartedTurn(turnId, whose);
             publishGitTurnLater();
         },
         async attestSessionOpen(params) {

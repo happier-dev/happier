@@ -34,8 +34,8 @@ export type SessionAccessAuthentication = Readonly<{
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     /** Verified executable destination, not an additional source-access grant. */
     contentDisclosureSessionId?: string;
-    /** Whose turn asks: work for another person keeps a refusal's reason to itself. */
-    contentDisclosureRequester?: 'account' | 'typedByAccount';
+    /** The turn that asks is this Account's own, not another person's. */
+    contentDisclosureForOwnAccount?: true;
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
@@ -54,20 +54,14 @@ export type SessionAccessAuthentication = Readonly<{
 }>;
 
 /**
- * Whether this signed Session request is its Account's own, and whether a person typed the turn that makes it. The computer
- * that hosts the Session says so, and only the Account's own computer is believed: another person's could say it for any turn.
+ * Whether the signed Session request comes from a turn of its own Account. The host decided whose turn it is
+ * (`createTurnRequester`). Without an attribution it is the Account's own; one that names nobody, or another person, isn't.
  */
-function readContentDisclosureRequester(binding: Partial<Pick<ExternalActionExecutionAuthorizationBindingV1,
-    'sessionActionOrigin' | 'sessionActionSource' | 'accountId' | 'machineId' | 'custodianAccountId'>> | undefined,
-): SessionAccessAuthentication['contentDisclosureRequester'] {
-    const origin = binding?.sessionActionOrigin;
-    if (!origin || !binding.accountId) return undefined;
-    // Without an attribution it is the Account's own turn. One that names nobody, or another person, isn't.
-    const asked = origin.actionRequestAttributionV1;
-    if (asked && (asked.fromAnotherPerson || asked.requester?.accountId !== binding.accountId)) return undefined;
-    return origin.personTypedTurn === true && asked
-        && binding.custodianAccountId === binding.accountId
-        && binding.sessionActionSource?.machineId === binding.machineId ? 'typedByAccount' : 'account';
+function isFromOwnAccountTurn(binding: Partial<Pick<ExternalActionExecutionAuthorizationBindingV1,
+    'sessionActionOrigin' | 'accountId'>> | undefined): boolean {
+    if (!binding?.sessionActionOrigin || !binding.accountId) return false;
+    const asked = binding.sessionActionOrigin.actionRequestAttributionV1;
+    return !asked || !asked.fromAnotherPerson && asked.requester?.accountId === binding.accountId;
 }
 
 /** Exact request credential context stamped by the central authentication decorator. */
@@ -83,8 +77,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     externalActionSessionAccessAdmitted?: boolean;
     externalActionInputConstraints?: CallerInputConstraintsV1;
     externalActionExecutionAuthorizationBinding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionActionOrigin'>
-        & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'approvalDecisionAdmission' | 'sessionActionSource'
-            | 'accountId' | 'machineId' | 'custodianAccountId'>>;
+        & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'approvalDecisionAdmission' | 'accountId'>>;
 }>, admittedExternalCaller?: ExternalActionServerPrincipalV1): SessionAccessAuthentication {
     const authority = admittedExternalCaller?.authority ?? request.authAuthority;
     if (!authority) {
@@ -101,8 +94,6 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ?? installedOrigin?.caller.sessionId
         ?? (request.externalActionExecutionAuthorized === true
             ? request.externalActionExecutionAuthorizationBinding?.sessionActionOrigin?.caller.sessionId : undefined);
-    const contentDisclosureRequester = request.externalActionExecutionAuthorized === true
-        ? readContentDisclosureRequester(request.externalActionExecutionAuthorizationBinding) : undefined;
     const tokenEpoch = signedAuthentication?.tokenEpoch ?? request.authTokenEpoch;
     return {
         env: process.env,
@@ -115,7 +106,8 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
             && request.externalActionExecutionAuthorizationBinding?.actionId === 'approval.request.decide'
             ? { approvalDecisionAdmission: request.externalActionExecutionAuthorizationBinding.approvalDecisionAdmission } : {}),
         ...(contentDisclosureSessionId ? { contentDisclosureSessionId } : {}),
-        ...(contentDisclosureRequester ? { contentDisclosureRequester } : {}),
+        ...(request.externalActionExecutionAuthorized === true && isFromOwnAccountTurn(request.externalActionExecutionAuthorizationBinding)
+            ? { contentDisclosureForOwnAccount: true } : {}),
         ...(request.externalActionExecutionAuthorized === true ? {
             externalActionExecutionAuthorized: true,
             callerInputConstraints: request.externalActionInputConstraints,

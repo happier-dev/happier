@@ -162,7 +162,9 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
   origin: ActionRequestAttributionV1['origin'];
 }>): ActionRequestAttributionV1 | undefined {
   const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(params.inputAdmissionReceipt);
-  if (!params.requestRef || !receipt.success) return undefined;
+  // A client may send a message without an id of its own; the stored message's id names it then.
+  const requestRef = params.requestRef || params.origin?.messageId;
+  if (!requestRef || !receipt.success) return undefined;
   // The Account an Embed's visitor sends through, or the computer that passes it on, is not who asked.
   const visitor = receipt.data.sentByEmbedVisitor;
   if (!visitor && receipt.data.issuer === 'authenticatedMachine' && params.messageRole === 'user') {
@@ -174,9 +176,11 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
   if (!params.persona) return undefined;
   // The owner's computer delivers a followed update, but a follow someone else set is not the owner's request.
   const fromAnotherPerson = visitor || receipt.data.followSetByAnotherPerson;
-  const accountId = fromAnotherPerson ? null : deriveSessionMessageAuthorAccountIdV1(params);
+  // Home's receipt says who sent it, whatever role its client gave the message.
+  const accountId = fromAnotherPerson ? null
+    : deriveSessionMessageAuthorAccountIdV1({ messageRole: 'user', inputAdmissionReceipt: params.inputAdmissionReceipt });
   return materializeActionRequestAttributionV1({
-    requestRef: params.requestRef,
+    requestRef,
     requester: accountId ? { serverId: params.persona.serverId, accountId } : null,
     ...(fromAnotherPerson ? { fromAnotherPerson: true } : {}),
     persona: params.persona,

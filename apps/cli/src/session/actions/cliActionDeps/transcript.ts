@@ -1,7 +1,6 @@
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { SHARED_SESSION_READ_REFUSED_ERROR_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
@@ -16,13 +15,8 @@ import type { CliProjectAdmission } from './projectAdmission';
 function homeRefusalResult(error: unknown): Readonly<{ ok: false; errorCode: string; errorMessage: string }> {
   const code = error instanceof SignedHomeAuthorizationHttpError ? null : readHomeRefusalCode(error);
   if (code === null) throw error;
-  return { ok: false, errorCode: code, errorMessage: code === SHARED_SESSION_READ_REFUSED_ERROR_V1 ? SHARED_SESSION_READ_REFUSED : code };
+  return { ok: false, errorCode: code, errorMessage: code };
 }
-
-/** For the Agent, which can then tell the person what to do. */
-const SHARED_SESSION_READ_REFUSED = 'People who share this Session can\u2019t read that text. '
-  + 'It can be read when the owner of this Session asks for it in a typed message here, '
-  + 'from the App or a command line signed in with this version.';
 
 export function createCliTranscriptActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot' | 'includeInheritedHistory'>,

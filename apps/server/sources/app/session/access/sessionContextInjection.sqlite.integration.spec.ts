@@ -86,11 +86,9 @@ describe("ordinary authenticated Follow context admission", () => {
         const refused = await read();
         expect(refused.status).toBe(404);
         expect(JSON.stringify(refused.body)).not.toContain('Private source answer');
-        // The present audience holds for a turn nobody typed; the owner's own typed request reads what the owner may read.
+        // The owner's own turn reads what the owner may read.
         expect(await readSessionMessagePage({ userId: owner.id, sessionId: source.id, query: { messageId: message.id },
-            authentication: { ...runtimeAuthentication, contentDisclosureRequester: 'account' } })).toMatchObject({ status: 403 });
-        expect(await readSessionMessagePage({ userId: owner.id, sessionId: source.id, query: { messageId: message.id },
-            authentication: { ...runtimeAuthentication, contentDisclosureRequester: 'typedByAccount' } })).toMatchObject({ status: 200 });
+            authentication: { ...runtimeAuthentication, contentDisclosureForOwnAccount: true } })).toMatchObject({ status: 200 });
         expect(await readSessionMessagePage({ userId: owner.id, sessionId: source.id, authentication,
             query: { messageId: message.id } })).toMatchObject({ status: 200 });
         await grant(source, reader.id, 'view');

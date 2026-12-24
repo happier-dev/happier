@@ -533,7 +533,7 @@ describe('createHappierMcpServer real host admission', () => {
   it.each((['session', 'account'] as const).flatMap(authority => (['stream', 'terminal'] as const).flatMap(mode => ([
     { starter: 'owner', between: 'owner', rights: 'owner' },
     { starter: 'guest', between: 'owner', rights: 'guest' },
-    { starter: 'owner', between: 'guest', rights: 'guest' },
+    { starter: 'owner', between: 'guest', rights: 'owner' },
     { starter: 'guest', between: 'owner', rights: 'guest', waits: true },
     ...(mode === 'terminal' ? [{ starter: 'owner', between: 'guest', rights: 'owner', types: true }] as const : []),
   ] as const).map(row => ({ waits: false, types: false, ...row, mode, authority })))))(
@@ -653,13 +653,11 @@ describe('createHappierMcpServer real host admission', () => {
     const ask = (name: string, person: 'owner' | 'guest', seq: number) => {
       const accountId = person === 'owner' ? 'account-1' : 'account-2';
       const actionRequestAttributionV1 = { requestRef: `${name}-input`, requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null };
-      const message = { role: 'user' as const, localId: `${name}-input`, content: { type: 'text' as const, text: name }, meta: {}, actionRequestAttributionV1,
-        inputAdmissionReceipt: { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: accountId, sessionRelationship: person === 'owner' ? 'owner' as const : 'sharedEditor' as const, verifiedPresentUser: true as const } };
-      turnRequester.observe(message);
+      turnRequester.observe({ role: 'user', localId: `${name}-input`, content: { type: 'text', text: name }, meta: {}, actionRequestAttributionV1,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: person === 'owner' ? 'owner' : 'sharedEditor' } });
       return native.sendTurnPrompt(name, { localId: `${name}-input`, turnId: name,
         userMessageSeq: seq, userMessageSeqs: [seq], agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
-        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' }, actionRequestAttributionV1,
-        ...(turnRequester.personTyped(message) ? { personTypedTurn: true as const } : {}) });
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' }, actionRequestAttributionV1 });
     };
     try {
       await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
@@ -671,7 +669,6 @@ describe('createHappierMcpServer real host admission', () => {
         await agent.starts();
         const asking = ask('starts-command', starter, 1);
         await agent.takes(1);
-        await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).toMatchObject({ turnId: 'starts-command', personTypedTurn: true }));
         await agent.runsInBackground();
         await agent.answers('It runs in the background.');
         await asking;
@@ -699,7 +696,6 @@ describe('createHappierMcpServer real host admission', () => {
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-start')).toHaveLength(types ? 4 : 3));
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()).not.toBeNull());
         const answering = native.readActiveTurnAdmissionWitness!()!;
-        expect(answering, 'nobody typed the turn the ended command wakes').not.toHaveProperty('personTypedTurn');
         // Claude works on in the process that ran the command.
         if (mode === 'stream') expect(claude.spawnClient).toHaveBeenCalledTimes(1);
         const titled = await act('session.title.set', { title: 'Set after the command' });

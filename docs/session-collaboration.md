@@ -172,12 +172,11 @@ started it. Every road that starts a Run or gives it a turn must say who asked: 
 `ExecutionRunRequestedBy` requires the person, `account_owner`, or `not_named` for a record or host that
 predates this.
 
-A message somebody typed gives the Session a turn with its sender's rights, also when it waited. A turn
-nobody typed (a finished Run, a Workflow step, a schedule, an Automation, a followed Session, another
-Session's Agent, an answered question) has at most the rights of the person who started that work and at
-most those of the person who typed last. An input that names nobody, such as the end of
-something the Session follows, keeps the limits of the last other person whose Agent sent a message, as in a
-Session that Agent started, until somebody types. A message from the owner's own Agent doesn't end them.
+One question decides what a turn may do: is it another person's? A turn belongs to the person who sent its
+message, also when it waited, or who started its work (a finished Run, a Workflow step, a schedule), whoever
+typed something else since. An input that names nobody, such as the end of something the Session follows or an
+Automation, belongs to whoever typed last; or to the last other person whose Agent sent a message since, as in a
+Session that Agent started. A message from the owner's own Agent doesn't change that.
 `createTurnRequester`
 (`apps/cli/src/agent/runtime/session/turn/turnRequester.ts`) decides this once for the prompt loop, before
 the turn begins. A visitor of an Embed is another person without an Account: Home says so in the receipt
@@ -1432,46 +1431,23 @@ executable source read returns the existing access error before opened content r
 the Session; authorized Discussion metadata remains available without source-bearing
 latest content. Ordinary human history paging retains its independent row-withholding behavior.
 
-### What the owner typed reads as the owner
+### The owner's own turns read as the owner
 
-The full-audience rule holds for work nobody typed and for another person's turn. When the
-Session's own Account typed the message, its Agent may read whatever that Account may read,
-also in a shared Session or one with a public link. The one place is
+The full-audience rule holds for another person's turn. In a turn of the Session's own Account, typed or
+not, its Agent may read whatever that Account may read, also in a shared Session or one with a public link.
+Home takes whose turn it is from the signed Session Action origin (`isFromOwnAccountTurn` in
+`sessionAccessAuthentication.ts`); the host decided it once in `createTurnRequester`. The one place is
 `evaluateContextDisclosurePair` in `sessionContextInjection.ts`; it covers transcripts, recent
 messages, history, events, and Discussions with the chat messages and Doc passages they quote.
 A lasting Follow and every write keep the audience rule. `doc.read` and `artifact.get` never
-had it: they return any document the Account may read. `doc.read` only gives the reminder below.
+had it: they return any document the Account may read.
 
-`isPersonTyped` in the CLI's `typedSender.ts` decides once, at message intake, that a person
-typed the message. It counts only with Home's proof that a person was signed in
-(`verifiedPresentUser`), whatever the message says about its origin. These count: the App, a
-message that waited in the queue or joined the running turn, words said to the Voice Agent, and
-`happier session send` by a present person. A typed message collected into one turn with a
-message of the same person that nobody typed makes the turn typed. These don't count: an API
-token, a visitor of an Embed, a schedule, an Automation, a finished Run, a followed Session,
-another Session's Agent, the continuation of a stopped turn, a turn the Agent starts by itself,
-and a send through a command-line sign-in that is marked automatic. The host carries the
-decision to Home as `personTypedTurn` in the signed Session Action origin, for these reads only,
-so nothing the turn starts inherits it. Home believes it only when the request's Account is the
-one that asked and the Session runs on that Account's own Machine. Messages from different
-people never share a turn; an owner's message that joins a guest's running turn leaves it the
-guest's.
-
-The read's result then carries `readerNotice`, one sentence beside the unchanged result, when
-other people or a public link can open the Session. A refusal answers
-`shared_session_read_refused` for the Account's own turn. Another person's turn gets the same
-"Session not found" whether the Session exists or not.
+Another person's turn, and one whose person isn't known, gets the same "Session not found" whether the
+Session exists or not. That includes a visitor of an Embed and messages from an external chat.
 
 Whoever may write in a Session can influence what its Agent does later in the owner's turns:
-what they wrote stays in the conversation, and the Agent may act on it when the owner asks
-something. Nothing in this rule prevents that.
-
-Known limits: a tool call counts for the turn that runs when it arrives, also when earlier
-background work makes it. An edit of a waiting message that the person's App carries out counts
-as typed. A shell in which an Agent uses the person's own present sign-in can't be told
-apart from that person. A command-line sign-in from 0.2 carries no proof of presence, and a live
-native voice conversation inside the Session names no requester; both keep the audience rule,
-and the refusal says to ask in a typed message.
+what they wrote stays in the conversation, and the Agent may act on it. Everyone who can open the
+Session can read what the Agent answers. Nothing in this rule prevents either.
 
 CLI and UI adapters share Protocol's `hasProtectedDiscussionActionContextV1` and withhold
 this preview as `null` in an actual protected addressed-Agent context, including summary

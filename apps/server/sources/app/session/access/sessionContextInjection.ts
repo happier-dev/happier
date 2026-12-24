@@ -134,7 +134,7 @@ export async function mayInjectResourceContextForSourcesInTx(tx: Tx, input: Read
     const destinationPublic = isPublicSessionShareActive(destination.publicShare);
     for (const id of admittedIds) {
         decisions.set(id, evaluateResourceSourceDisclosure(
-            sourceAudiences.get(id)!, audience, destinationPublic, destination.accountId, isReadTypedByOwner(input, destination),
+            sourceAudiences.get(id)!, audience, destinationPublic, destination.accountId, isOwnersRead(input, destination),
         ));
     }
     return decisions;
@@ -209,11 +209,11 @@ async function evaluateResourceDestinationInTx(tx: Tx, input: Readonly<{
 }
 
 function evaluateResourceSourceDisclosure(source: readonly string[], audience: readonly string[],
-    destinationPublic: boolean, runtimeAccountId?: string, typedByOwner?: boolean): ResourceContextInjectionDecision {
+    destinationPublic: boolean, runtimeAccountId?: string, ownersRead?: boolean): ResourceContextInjectionDecision {
     const sourceAudience = new Set(source);
     const canReadSource = (accountId: string) => sourceAudience.has(accountId);
     return evaluateContextDisclosurePair({ runtimeMayReadSource: runtimeAccountId === undefined || canReadSource(runtimeAccountId),
-        destinationPublic, audienceMayReadSource: audience.every(canReadSource), typedByOwner });
+        destinationPublic, audienceMayReadSource: audience.every(canReadSource), ownersRead });
 }
 
 export type SessionContextInjectionDecision =
@@ -242,19 +242,19 @@ const AUDIENCE_PAGE_SIZE = 100;
 function evaluateSessionContextPair(destination: DestinationSession, facts: Readonly<{
     runtimeMayReadSource: boolean;
     audienceMayReadSource: boolean;
-    typedByOwner?: boolean;
+    ownersRead?: boolean;
 }>): SessionContextInjectionDecision {
     const decision = evaluateContextDisclosurePair({ ...facts, destinationPublic: isPublicSessionShareActive(destination.publicShare) });
     return decision.ok ? { ok: true, destinationRuntimeAccountId: destination.accountId } : decision;
 }
 
 /**
- * A read the Session's own Account typed opens whatever that Account may read; sharing the Session doesn't limit its owner.
- * Everything else that brings text into a Session (a follow, a quote written into a Discussion) keeps the audience rule.
+ * A read in a turn of the Session's own Account opens whatever that Account may read; sharing the Session doesn't limit its
+ * owner. Everything else that brings text into a Session (a follow, a quote written into a Discussion) keeps the audience rule.
  */
-function isReadTypedByOwner(input: Readonly<{ purpose?: 'read'; configuringAccountId: string; authentication: SessionAccessAuthentication }>,
+function isOwnersRead(input: Readonly<{ purpose?: 'read'; configuringAccountId: string; authentication: SessionAccessAuthentication }>,
     destination: Readonly<{ accountId: string }>): boolean {
-    return input.purpose === 'read' && input.authentication.contentDisclosureRequester === 'typedByAccount'
+    return input.purpose === 'read' && input.authentication.contentDisclosureForOwnAccount === true
         && destination.accountId === input.configuringAccountId;
 }
 
@@ -263,10 +263,10 @@ function evaluateContextDisclosurePair(facts: Readonly<{
     runtimeMayReadSource: boolean;
     audienceMayReadSource: boolean;
     destinationPublic: boolean;
-    typedByOwner?: boolean;
+    ownersRead?: boolean;
 }>): ResourceContextInjectionDecision {
     if (!facts.runtimeMayReadSource) return { ok: false, reason: "destination_runtime_not_allowed" };
-    if (facts.typedByOwner) return { ok: true };
+    if (facts.ownersRead) return { ok: true };
     if (facts.destinationPublic) return { ok: false, reason: "destination_public" };
     if (!facts.audienceMayReadSource) return { ok: false, reason: "destination_audience_broader" };
     return { ok: true };
@@ -524,7 +524,7 @@ async function readSessionContextSourcesInTx(tx: Tx, input: Readonly<{
                 ? access.get(id)?.capabilities.readTranscript === true
                 : structural?.get(destination.accountId)?.capabilities.readTranscript === true,
             audienceMayReadSource: audience.every(account => structural?.get(account)?.capabilities.readTranscript === true),
-            typedByOwner: input.admission.kind === 'authoring' && isReadTypedByOwner({ purpose: input.purpose,
+            ownersRead: input.admission.kind === 'authoring' && isOwnersRead({ purpose: input.purpose,
                 configuringAccountId: input.admission.accountId, authentication: input.admission.authentication }, destination),
         }));
     }
@@ -622,11 +622,11 @@ export async function mayInjectContextForSessionDestinationsInTx(tx: Tx, input: 
         for (const destination of pending.values()) {
             const audience = currentAudiences.get(destination.id) ?? [];
             const decision = sourceResource
-                ? evaluateResourceSourceDisclosure(sourceResource, audience, isPublicSessionShareActive(destination.publicShare), destination.accountId, isReadTypedByOwner(input, destination))
+                ? evaluateResourceSourceDisclosure(sourceResource, audience, isPublicSessionShareActive(destination.publicShare), destination.accountId, isOwnersRead(input, destination))
                 : evaluateSessionContextPair(destination, {
                     runtimeMayReadSource: structural?.get(destination.accountId)?.capabilities.readTranscript === true,
                     audienceMayReadSource: audience.every(id => structural?.get(id)?.capabilities.readTranscript === true),
-                    typedByOwner: isReadTypedByOwner(input, destination),
+                    ownersRead: isOwnersRead(input, destination),
                 });
             if (!decision.ok) {
                 decisions.set(destination.id, decision);

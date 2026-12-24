@@ -467,7 +467,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             sourceInputId: source.inputId,
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
-            ...(source.personTypedTurn ? { personTypedTurn: true as const } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
         });
     };
@@ -904,7 +903,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             if (observation.providerContinuationContext) {
                 const { witness, authorityInputId } = observation.providerContinuationContext;
-                const { actionRequestAttributionV1: startedBy, sealedGitIdentityV1: _nameOfTypedMessage, personTypedTurn: _typedBefore, ...started } = witness;
+                const { actionRequestAttributionV1: startedBy, sealedGitIdentityV1: _nameOfTypedMessage, ...started } = witness;
                 // Nobody typed this turn. Without an answer to whose limits apply it gets nobody's rights.
                 const limit = limitSelfStartedTurn?.(startedBy) ?? null;
                 selfStartedTurn = { turnId: event.turnId, limit };

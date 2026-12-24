@@ -13,7 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionActionRpcMethodV1, type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { readProjectExecutionOutputMachineAdmissionMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema, isActionSpecReadActionIdV1, SHARED_SESSION_OUTSIDE_READ_ACTION_IDS_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isActionSpecReadActionIdV1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -134,9 +134,6 @@ export type SessionAccountCatalogPreparation = Pick<SessionAccountActionAuthoriz
   'authority' | 'isCallerCurrent' | 'admittedSessionOwnerRead'> & Readonly<{
     accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode'];
   }>;
-
-/** Joins a read the owner typed for, when others can open the Session it is answered in. */
-const SHARED_SESSION_READER_NOTICE = 'People who share this Session can read your answer. Quote no more of this text than you were asked for.';
 
 /** Adapts authenticated Session custody to the existing credentialed Account executor. */
 export function createDaemonSessionAccountActionExecutor(params: Readonly<{
@@ -528,10 +525,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       operation = { ...operation, input: StrictJsonValueSchema.parse(prepared.input) };
     }
     let sessionActionOrigin: SessionActionRpcOriginV1;
-    // Only a read carries it, so nothing this turn starts can inherit it. A Run's own turn has none.
-    const ownersRead = witness.personTypedTurn === true && !operation.executionRun
-      && SHARED_SESSION_OUTSIDE_READ_ACTION_IDS_V1.some(id => id === operation.actionId);
-    try { sessionActionOrigin = { ...resolveSessionRoleRpcOrigin(context), ...(ownersRead ? { personTypedTurn: true as const } : {}) }; }
+    try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
     let external: Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>;
     let admittedSessionBirth: ActionPreparedOperation['admittedSessionBirth'];
@@ -884,12 +878,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         errorCode: 'unsupported_action', scopeFailureCause: scopeFailure.data.cause,
       });
     }
-    // Another person's turn never opens the owner's text, so it needs no reminder.
-    const callingSession = admitted.sessionOwnerRead?.session;
-    const readsOwnConversation = readRecord(operation.input).sessionId === authority.sessionId;
-    return outcome.ok && readRecord(outcome.result).kind !== 'approval_request_created' && ownersRead && !readsOwnConversation
-      && (callingSession?.hasOtherNamedCollaborator === true || callingSession?.hasActivePublicLink === true)
-      ? { ...outcome, readerNotice: SHARED_SESSION_READER_NOTICE } : outcome;
+    return outcome;
   };
   return execute;
 }

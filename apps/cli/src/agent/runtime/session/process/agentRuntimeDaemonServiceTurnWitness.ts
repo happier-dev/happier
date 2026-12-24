@@ -40,7 +40,6 @@ export const AgentRuntimeDaemonServiceTurnWitnessV1Schema =
     causalPermissionAuthority:
       z.optional(HostSessionInputCausalPermissionAuthorityV1Schema),
     actionRequestAttributionV1: z.optional(asHostProtocolZod(ActionRequestAttributionV1Schema)),
-    personTypedTurn: z.optional(z.literal(true)),
     callerPermissionMode:
       z.optional(z.nullable(z.enum(SESSION_PERMISSION_MODES))),
     agentStartCaller: z.optional(HostAgentStartSessionCallerV1Schema),
@@ -86,7 +85,6 @@ export function projectAgentRuntimeDaemonServiceTurnWitnessV1(
     userMessageSeq: witness.userMessageSeq,
     userMessageSeqs: [...witness.userMessageSeqs],
     ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
-    ...(witness.personTypedTurn ? { personTypedTurn: true } : {}),
     ...(witness.causalPermissionAuthority
       ? { causalPermissionAuthority: witness.causalPermissionAuthority }
       : {}),

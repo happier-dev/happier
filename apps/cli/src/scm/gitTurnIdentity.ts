@@ -93,13 +93,13 @@ export function readGitTurnIdentity(turn: Readonly<{ sessionId: string; accountI
 
 /**
  * The turn file in the Session's own process. The daemon writes it while it admits a turn. When background work ends,
- * some Agents start a turn themselves, and nothing is admitted for it: unless that is the Session's own person's, it
- * names nobody, and its end gives back what the file held, unless another turn was admitted meanwhile.
+ * some Agents start a turn themselves, and nothing is admitted for it: it names the Session's own person, or nobody for
+ * somebody else's work, and its end gives back what the file held, unless another turn was admitted meanwhile.
  */
 export function createGitTurnFile(sessionId: string) {
   const file = gitTurnIdentityFile(sessionId);
   const nobody = commitsNamed(null);
-  let selfStarted: { turnId: string; before: string; replaced: boolean } | null = null;
+  let selfStarted: { turnId: string; named: string; before: string; replaced: boolean } | null = null;
   let admitting = 0;
   let last = Promise.resolve();
   const read = () => readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
@@ -119,11 +119,13 @@ export function createGitTurnFile(sessionId: string) {
       try { return await request(); } finally { admitting -= 1; }
     },
     /** Once more for the same turn after a message sent meanwhile was refused: admitting it had already written its name. */
-    nameNobody: (turnId: string) => inOrder(async () => {
+    nameSelfStartedTurn: (turnId: string, whose: 'own' | 'nobody') => inOrder(async () => {
       const content = await read();
+      // Empty names the Session's own person.
+      const named = whose === 'own' ? '' : nobody;
       // The first name on this computer: nothing in it is anybody's, and an isolated Agent has to read it.
-      await writeTurnFile(file, nobody, content ? undefined : 0o644);
-      selfStarted = { turnId, before: content === nobody && selfStarted?.turnId === turnId ? selfStarted.before : content,
+      if (named !== content) await writeTurnFile(file, named, content ? undefined : 0o644);
+      selfStarted = { turnId, named, before: content === named && selfStarted?.turnId === turnId ? selfStarted.before : content,
         replaced: admitting > 0 };
     }),
     endTurn: (turnId: string) => inOrder(async () => {
@@ -135,9 +137,9 @@ export function createGitTurnFile(sessionId: string) {
         if (withoutName(content) !== content) await writeFile(file, nobody);
         return;
       }
-      const { before, replaced } = selfStarted;
+      const { named, before, replaced } = selfStarted;
       selfStarted = null;
-      if (!replaced && content === nobody) await writeFile(file, before);
+      if (!replaced && content === named && content !== before) await writeFile(file, before);
     }),
   };
 }

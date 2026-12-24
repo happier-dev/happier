@@ -93,8 +93,8 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
         const askedBy = (accountId: string | null, extra: Partial<ActionRequestAttributionV1> = {}): ActionRequestAttributionV1 => ({
             requestRef: 'input', requester: accountId ? { serverId: homeId, accountId } : null,
             persona: { serverId: homeId, sessionId: calling.id }, origin: null, ...extra });
-        /** The computer names who asked, and that a person typed it, inside the proof it signs; the Action's own input never does. */
-        const send = async (actionId: ActionId, input: unknown, path: string, asked: Readonly<{ by?: ActionRequestAttributionV1; typed?: true }>) => {
+        /** The computer names whose turn asks inside the proof it signs; the Action's own input never does. */
+        const send = async (actionId: ActionId, input: unknown, path: string, askedFor: ActionRequestAttributionV1 | undefined) => {
             const requestId = crypto.randomUUID();
             const source = { machineId: machine.id, installationId: machine.installationId! };
             const target = { kind: 'machine' as const, machineId: machine.id };
@@ -106,7 +106,7 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
             const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
                 caller: { kind: 'session', sessionId: calling.id, starterDepth: 0, turnDepth: 0 },
                 sourceTurnId: 'turn', callerPermissionMode: null, requestId,
-                ...(asked.by ? { actionRequestAttributionV1: asked.by } : {}), ...(asked.typed ? { personTypedTurn: true } : {}) });
+                ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) });
             const installationProof = signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1,
                 accountId: owner, ...source, externalActionOrigin: { homeId, actionId, requestId,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
@@ -125,8 +125,8 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
                     method: 'GET', path, privateKey: keys.secretKey }),
             } });
         };
-        const read = async (actionId: typeof CONVERSATION_READS[number], asked: Parameters<typeof send>[3], sessionId = privateSession.id) => {
-            const response = await send(actionId, { sessionId }, `/v1/sessions/${sessionId}/messages?limit=10&scope=main`, asked);
+        const read = async (actionId: typeof CONVERSATION_READS[number], askedFor?: ActionRequestAttributionV1, sessionId = privateSession.id) => {
+            const response = await send(actionId, { sessionId }, `/v1/sessions/${sessionId}/messages?limit=10&scope=main`, askedFor);
             // Text and status agree: a refusal never carries what it refuses.
             expect(response.body.includes(text), response.body).toBe(response.statusCode === 200);
             return response.statusCode === 200 ? 200 : `${response.statusCode} ${response.json().error}`;
@@ -142,62 +142,45 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
             if (!result.ok) throw new Error(result.error);
             return result.value.discussion.id;
         };
-        const shows = async (discussionId: string, asked: Parameters<typeof send>[3]) => {
+        const shows = async (discussionId: string, askedFor?: ActionRequestAttributionV1) => {
             const input = { discussionId };
-            return (await send('discussion.read', input, bindDiscussionActionHttpRequestV1('discussion.read', input).path, asked)).body.includes(text);
+            return (await send('discussion.read', input, bindDiscussionActionHttpRequestV1('discussion.read', input).path, askedFor)).body.includes(text);
         };
         return { app, discuss, shows, owner, guest, calling, privateSession, message, text, homeId, askedBy, send, read, share };
     }
 
-    const FOR_OTHERS = '403 shared_session_read_refused', UNKNOWN = '404 Session not found';
+    const UNKNOWN = '404 Session not found';
 
-    it.each(['plain', 'e2ee'] as const)('opens a chat for what the owner typed, and for nobody else\u2019s or untyped work (%s)', async encryptionMode => {
+    it.each(['plain', 'e2ee'] as const)('opens a chat in the owner\u2019s own turn, and in nobody else\u2019s (%s)', async encryptionMode => {
         const f = await fixture(encryptionMode);
         try {
-            const owners = f.askedBy(f.owner);
-            for (const actionId of CONVERSATION_READS) {
-                expect(await f.read(actionId, { by: owners }), `${actionId}: nobody else reads the calling Session`).toBe(200);
-            }
             await f.share();
             for (const actionId of CONVERSATION_READS) {
-                expect(await f.read(actionId, { by: owners, typed: true }), `${actionId}: the owner typed it`).toBe(200);
-                // A Run's result, an Automation, a wake: the owner typed last, but not this.
-                expect(await f.read(actionId, { by: owners }), `${actionId}: the owner's untyped turn`).toBe(FOR_OTHERS);
-                expect(await f.read(actionId, {}), `${actionId}: a computer that doesn't say who asked`).toBe(FOR_OTHERS);
-                expect(await f.read(actionId, { by: f.askedBy(null), typed: true }), `${actionId}: nobody is named`).toBe(UNKNOWN);
-                expect(await f.read(actionId, { by: f.askedBy(f.owner, { fromAnotherPerson: true }), typed: true }), `${actionId}: another person set it off`).toBe(UNKNOWN);
-                expect(await f.read(actionId, { by: f.askedBy(f.guest), typed: true }), `${actionId}: the guest typed it`).toBe(UNKNOWN);
-                expect(await f.read(actionId, { by: f.askedBy(f.guest) }), `${actionId}: the guest's untyped turn`).toBe(UNKNOWN);
+                expect(await f.read(actionId, f.askedBy(f.owner)), `${actionId}: the owner's turn`).toBe(200);
+                expect(await f.read(actionId), `${actionId}: a turn without a name is the Session's own Account's`).toBe(200);
+                expect(await f.read(actionId, f.askedBy(null)), `${actionId}: nobody is known`).toBe(UNKNOWN);
+                expect(await f.read(actionId, f.askedBy(f.owner, { fromAnotherPerson: true })), `${actionId}: another person set it off`).toBe(UNKNOWN);
+                expect(await f.read(actionId, f.askedBy(null, { fromAnotherPerson: true })), `${actionId}: an Embed's visitor`).toBe(UNKNOWN);
+                expect(await f.read(actionId, f.askedBy(f.guest)), `${actionId}: the guest's turn`).toBe(UNKNOWN);
             }
-            // What the owner can't read stays closed and unnamed, whoever typed.
+            // What the owner can't read stays closed and unnamed in the owner's own turn too.
             const foreign = await db.session.create({ data: { accountId: f.guest, tag: crypto.randomUUID(), encryptionMode,
                 metadata: encryptionMode === 'plain' ? '{}' : 'ciphertext' } });
             for (const sessionId of [foreign.id, 'c' + crypto.randomUUID().replaceAll('-', '').slice(0, 24)]) {
-                for (const typed of [{ typed: true as const }, {}]) {
-                    expect(await f.read('session.transcript.get', { by: owners, ...typed }, sessionId)).toBe(UNKNOWN);
-                }
+                expect(await f.read('session.transcript.get', f.askedBy(f.owner), sessionId)).toBe(UNKNOWN);
             }
         } finally { await f.app.close(); }
     });
 
-    it('keeps a public link from closing what the owner typed', async () => {
-        const f = await fixture('plain');
-        try {
-            await db.publicSessionShare.create({ data: { sessionId: f.calling.id, tokenHash: tweetnacl.randomBytes(32), createdByUserId: f.owner } });
-            expect(await f.read('session.transcript.get', { by: f.askedBy(f.owner), typed: true })).toBe(200);
-            expect(await f.read('session.transcript.get', { by: f.askedBy(f.owner) })).toBe(FOR_OTHERS);
-        } finally { await f.app.close(); }
-    });
-
-    it('doesn\u2019t believe another person\u2019s computer that the owner typed', async () => {
+    it('reads as the owner in a Session with a public link, also on a computer somebody shared with them', async () => {
         const f = await fixture('plain', 'guest');
         try {
+            await f.share();
+            await db.publicSessionShare.create({ data: { sessionId: f.calling.id, tokenHash: tweetnacl.randomBytes(32), createdByUserId: f.owner } });
             const quote = await f.discuss({ kind: 'session', sessionId: f.privateSession.id, messageId: f.message.id },
                 { content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: f.text }] } } });
-            const typed = { by: f.askedBy(f.owner), typed: true as const };
-            expect(await f.shows(quote, typed), 'nobody else reads the calling Session').toBe(true);
-            await f.share();
-            expect(await f.shows(quote, typed)).toBe(false);
+            expect(await f.shows(quote, f.askedBy(f.owner))).toBe(true);
+            expect(await f.shows(quote, f.askedBy(f.guest))).toBe(false);
         } finally { await f.app.close(); }
     });
 
@@ -219,9 +202,8 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
             };
             await f.share();
             for (const [kind, id] of Object.entries(quotes)) {
-                expect(await f.shows(id, { by: f.askedBy(f.owner), typed: true }), `${kind}: the owner typed it`).toBe(true);
-                expect(await f.shows(id, { by: f.askedBy(f.owner) }), `${kind}: the owner's untyped turn`).toBe(false);
-                expect(await f.shows(id, { by: f.askedBy(f.guest), typed: true }), `${kind}: the guest typed it`).toBe(false);
+                expect(await f.shows(id, f.askedBy(f.owner)), `${kind}: the owner's turn`).toBe(true);
+                expect(await f.shows(id, f.askedBy(f.guest)), `${kind}: the guest's turn`).toBe(false);
             }
         } finally { await f.app.close(); }
     });

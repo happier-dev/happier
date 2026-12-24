@@ -156,7 +156,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
         ]
     >;
     endNativeAgentTurn?: (turnId: string) => Promise<void>;
-    nameNobodyInNativeAgentTurn?: (turnId: string) => Promise<void>;
+    nameNativeAgentSelfStartedTurn?: (turnId: string, whose: 'own' | 'nobody') => Promise<void>;
     retireNativeAgentRuntimeSource?: () => Promise<void>;
     attestNativeAgentSessionOpen?: NonNullable<
         import('./types').RunnerAgentSessionRuntimeSource[
@@ -461,7 +461,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 }
                                 : {}),
                             ...(params.endNativeAgentTurn ? { endTurn: params.endNativeAgentTurn } : {}),
-                            ...(params.nameNobodyInNativeAgentTurn ? { nameNobody: params.nameNobodyInNativeAgentTurn } : {}),
+                            ...(params.nameNativeAgentSelfStartedTurn ? { nameSelfStartedTurn: params.nameNativeAgentSelfStartedTurn } : {}),
                             ...(params.retireNativeAgentRuntimeSource
                                 ? {
                                     retireRuntimeSource:

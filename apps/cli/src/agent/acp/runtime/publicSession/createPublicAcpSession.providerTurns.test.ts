@@ -181,7 +181,7 @@ it.skipIf(process.platform === 'win32').each([
 });
 
 it.each((['kimi', 'antigravity'] as const).flatMap(agent => [
-  { agent, starter: 'owner', between: 'guest', rights: 'guest' },
+  { agent, starter: 'owner', between: 'guest', rights: 'owner' },
   { agent, starter: 'guest', between: 'owner', rights: 'guest' },
   { agent, starter: 'owner', between: 'owner', rights: 'owner' },
 ] as const))('gives a turn $agent starts itself after work of the $starter and a message of the $between the $rights\'s rights', async ({ agent, starter, between, rights }) => {

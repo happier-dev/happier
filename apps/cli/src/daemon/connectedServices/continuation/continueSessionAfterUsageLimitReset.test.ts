@@ -532,7 +532,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(postedModes()).toEqual(['queued_user_input_only']);
       });
 
-      // The owner's schedule, which the Session's process ran with the guest's limits because the guest typed last.
+      // A schedule that names nobody, which the Session's process ran with the guest's limits because the guest typed last.
       it.each([
         { asGuest: true, hasOtherNamedCollaborator: true },
         // The guest's access ended since; their request is still in the conversation.

@@ -49,7 +49,6 @@ import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, type 
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { sessionEvidenceSql } from '@/app/usage/query/sessionEvidenceSql';
 import { readSessionObservationCursorInTx } from '@/app/session/access/readObservation';
-import { isPublicSessionShareActive } from '@/app/share/publicSessionSharePublication';
 import { type Fastify } from "../../types";
 import {
     createV2SessionListRowSelect,
@@ -413,7 +412,6 @@ type PostgresSessionDetailRawRow = Readonly<{
     viewer_authored_message: boolean;
     has_collective_grant: boolean;
     has_other_direct_share: boolean;
-    has_public_link: boolean;
     has_discussions: boolean;
     has_manager_edge: boolean;
     has_team_credential_binding: boolean;
@@ -548,10 +546,6 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
           AND og."principalKind" = 'account'
           AND og."sharedWithUserId" <> $2
     ) AS "has_other_direct_share",
-    EXISTS (
-        SELECT 1 FROM "PublicSessionShare" pl
-        WHERE pl."sessionId" = s."id" AND (pl."expiresAt" IS NULL OR pl."expiresAt" > (NOW() AT TIME ZONE 'UTC'))
-    ) AS "has_public_link",
     EXISTS (
         SELECT 1 FROM "Discussion" d
         WHERE d."anchorSessionId" = s."id"
@@ -1065,7 +1059,6 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 discussionFacts,
                 latestFailureSequences,
                 hasOtherNamedCollaborator,
-                hasActivePublicLink: raw.has_public_link,
                 effectiveAccess: admission.access,
                 omitViewer: input.ownerMetadataOnly,
                 includeRuntimePlacement: true,
@@ -1308,10 +1301,6 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     : await loadSessionRuleReadStatesInTx(tx, { accountId: userId, authentication, rows: candidates, ruleRows });
                 const otherNamed = runtimeManagedSubtree || input.runtimeSnapshot || input.ownerMetadataOnly
                     ? undefined : await readSessionListOtherNamedCollaboratorFacts(candidates, userId, tx);
-                const publicLinks = otherNamed && new Map((await tx.publicSessionShare.findMany({
-                    where: { sessionId: { in: candidates.filter(session => session.accountId === userId).map(session => session.id) } },
-                    select: { sessionId: true, expiresAt: true },
-                })).map(link => [link.sessionId, isPublicSessionShareActive(link)]));
                 const ownerModes = new Map<string, ReturnType<typeof deriveSessionMetadataOwnerAccountMode>>();
                 const supporterEnabled = await readSessionResponsibilitySupporterDecision(candidates, { tx });
                 const mapped = candidates.flatMap(session => {
@@ -1324,7 +1313,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         return [mapV2SessionListRow({ row: session, userId, supporterEnabled,
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
-                            hasOtherNamedCollaborator: otherNamed?.get(session.id), hasActivePublicLink: publicLinks && publicLinks.get(session.id) === true, effectiveAccess: admission.access, omitViewer,
+                            hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,
                             includeRuntimePlacement: !input.runtimeSnapshot,
                             ...(input.usageProjection ? { onMetadataDocumentProjection: descriptor =>
                                 input.onUsageStateAdmission?.(session.id, descriptor.agentStateDocument === 'omitted') } : {}) })];

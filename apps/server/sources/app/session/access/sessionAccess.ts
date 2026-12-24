@@ -749,8 +749,7 @@ export type SessionAccessOperationDecision =
     | Readonly<{ status: "authentication_unavailable" }>
     | Readonly<{ status: "team_seat_required" }>
     | Readonly<{ status: "forbidden" }>
-    /** `sharedSession`: only the people who share the asking Session stand in the way, and the asker may know that. */
-    | Readonly<{ status: "unavailable"; reason?: 'sharedSession' }>;
+    | Readonly<{ status: "unavailable" }>;
 
 function allowedSessionOperation(access: EffectiveSessionAccess, row: SessionAccessAdmissionRow, routing?: SessionAccessRouting):
     Extract<SessionAccessOperationDecision, { status: 'allowed' }> {
@@ -965,7 +964,7 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
             && (!destinationSessionId || destinationSessionId === actor.sessionId)
             ? 'forbidden' : 'unavailable',
     });
-    let disclosure: Promise<SessionAccessOperationDecision | null> | undefined;
+    let disclosure: Promise<boolean> | undefined;
     const admit = (resolved: EffectiveSessionAccess, projected: EffectiveSessionAccess, request: SessionAccessCapabilityRequest): SessionAccessOperationDecision | Promise<SessionAccessOperationDecision> => {
         if (request.capability !== undefined && !(exactTokenAction ? resolved : projected).capabilities[request.capability]) {
             return missingCapability(request, resolved, projected);
@@ -973,11 +972,8 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
         const allowed = () => allowedSessionOperation(projected, row, actor.routing);
         if (request.capability === 'readTranscript' && destinationSessionId && destinationSessionId !== actor.sessionId) {
             disclosure ??= mayInjectSessionContextInTx(reader, { configuringAccountId: actor.accountId, sourceSessionId: actor.sessionId,
-                destinationSessionId, authentication: actor.authentication, purpose: 'read' }).then(result => result.ok ? null
-                : { status: 'unavailable', ...(actor.authentication.contentDisclosureRequester
-                    && (result.reason === 'destination_public' || result.reason === 'destination_audience_broader')
-                    ? { reason: 'sharedSession' as const } : {}) });
-            return disclosure.then(refused => refused ?? allowed());
+                destinationSessionId, authentication: actor.authentication, purpose: 'read' }).then(result => result.ok);
+            return disclosure.then(ok => (ok ? allowed() : { status: 'unavailable' }));
         }
         return allowed();
     };

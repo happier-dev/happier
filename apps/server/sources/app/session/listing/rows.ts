@@ -401,7 +401,6 @@ type SessionRowMappingParams = Readonly<{
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
     hasOtherNamedCollaborator?: boolean;
-    hasActivePublicLink?: boolean;
     includeRuntimePlacement?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
     recipientReadiness?: AccountRecipientEnvelopeReadinessReadScope;
@@ -541,9 +540,6 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         ...(params.hasOtherNamedCollaborator !== undefined
             ? { hasOtherNamedCollaborator: params.hasOtherNamedCollaborator }
             : {}),
-        // Only the owner manages the link, so only the owner's row says that there is one.
-        ...(params.hasActivePublicLink !== undefined && effectiveAccess.level === 'owner'
-            ? { hasActivePublicLink: params.hasActivePublicLink } : {}),
         ...(viewer
             ? {
                 viewer,

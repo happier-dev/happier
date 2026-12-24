@@ -193,8 +193,8 @@ export async function resolveEngineAdapterResolutionFromRegistry(params: Readonl
                 runnerRuntimeSource.authorizeNewTurn,
             endNativeAgentTurn:
                 runnerRuntimeSource.endTurn,
-            nameNobodyInNativeAgentTurn:
-                runnerRuntimeSource.nameNobody,
+            nameNativeAgentSelfStartedTurn:
+                runnerRuntimeSource.nameSelfStartedTurn,
             retireNativeAgentRuntimeSource:
                 runnerRuntimeSource.retire,
             attestNativeAgentSessionOpen:

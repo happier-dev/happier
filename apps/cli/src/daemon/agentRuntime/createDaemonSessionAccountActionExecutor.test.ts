@@ -98,7 +98,6 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
-import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
@@ -2451,21 +2450,6 @@ describe('daemon Session Account authority', () => {
     expect(harness.delivered).toEqual([]);
   });
 
-  /** The Home signer is the boundary: it signs exactly the requested Action for this Session's origin. */
-  const homeSigner = (accountId: string, onSign: (action: Operation, origin: SessionActionRpcOriginV1) => void) =>
-    async ({ operation: action, sessionActionOrigin }: Readonly<{ operation: Operation; sessionActionOrigin: SessionActionRpcOriginV1 }>) => {
-      onSign(action, sessionActionOrigin);
-      const target = { kind: 'machine' as const, machineId: 'alice-machine' };
-      const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: action.requestId, target, input: action.input });
-      return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `proof:${action.actionId}`, binding: {
-        accountId, authentication: { kind: 'account', tokenEpoch: 4 }, serverIdentityId: 'alice-home',
-        machineId: target.machineId, custodianAccountId: 'alice', installationId: 'alice-installation',
-        actionId: action.actionId, requestId: action.requestId, target, accountEncryptionMode: 'plain',
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
-        sessionActionSource: { machineId: target.machineId, installationId: 'alice-installation' },
-      } }) };
-    };
-
   it('signs a mounted Team Usage child of a Session command with its own Home proof for the same requester', async () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord() } });
     const target = { kind: 'machine' as const, machineId: 'alice-machine' };
@@ -2476,7 +2460,18 @@ describe('daemon Session Account authority', () => {
     let foreign: unknown;
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('alice-daemon-token'),
       serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token',
-      prepareExternalActionAuthorization: homeSigner('bob', action => { signed.push(action.actionId); }),
+      // The Home signer is the boundary: it signs exactly the requested Action for Bob's Session origin.
+      prepareExternalActionAuthorization: async ({ operation: action, sessionActionOrigin }) => {
+        signed.push(action.actionId);
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: action.requestId, target, input: action.input });
+        return { target, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `proof:${action.actionId}`, binding: {
+          accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 4 }, serverIdentityId: 'alice-home',
+          machineId: target.machineId, custodianAccountId: 'alice', installationId: 'alice-installation',
+          actionId: action.actionId, requestId: action.requestId, target, accountEncryptionMode: 'plain',
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
+          sessionActionSource: { machineId: target.machineId, installationId: 'alice-installation' },
+        } }) };
+      },
       createExecutor: () => createActionExecutor({
         ...createUnavailableActionTransportDeps(),
         // Bob has no before-Action automations; the admitted effect still settles that owner.
@@ -2603,39 +2598,6 @@ describe('daemon Session Account authority', () => {
       actionRequestAttributionV1: { requestRef: `${accountId}-input`, requester: { accountId },
         persona: { sessionId: 'bob-session' } },
     } })));
-  });
-
-  it('tells Home that a person typed the turn for a read only, and reminds the Agent who can read its answer', async () => {
-    const said: Array<readonly [string, unknown]> = [];
-    let sharing: object = { hasOtherNamedCollaborator: true };
-    vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: { session: { ...ownedSessionRecord(), ...sharing } } }));
-    const execute = createDaemonSessionAccountActionExecutor({ serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'alice-daemon-token',
-      ...plainSessionAdmission('alice-daemon-token'),
-      prepareExternalActionAuthorization: homeSigner('alice', (action, origin) => { said.push([action.actionId, origin.personTypedTurn]); }),
-      createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(),
-        actionAutomations: createEmptyActionAutomationPort('alice'),
-        // Home's stored messages and the notification network are boundaries.
-        notificationsNotifyMe: async () => ({ attemptedChannels: 1, deliveredChannels: 1 }),
-        sessionTranscriptGet: async ({ sessionId }) => ({ ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
-          diagnostics: { rawRowsScanned: 0, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 } }) }) });
-    const read = async (sessionId: string, extra: object = {}, typed = true) => {
-      const result = await execute({ ...operation, actionId: 'session.transcript.get', input: { sessionId },
-        witness: { ...operation.witness, ...(typed ? { personTypedTurn: true as const } : {}) }, ...extra }, { sessionId: 'bob-session', isCurrent: async () => true });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-      return [said.at(-1), 'readerNotice' in result] as const;
-    };
-    const transcript = (typed: true | undefined) => ['session.transcript.get', typed] as const;
-    expect(await read('private-session')).toEqual([transcript(true), true]);
-    expect(await read('bob-session'), 'the conversation they already share').toEqual([transcript(true), false]);
-    expect(await read('private-session', {}, false), 'nobody typed the turn').toEqual([transcript(undefined), false]);
-    sharing = { hasOtherNamedCollaborator: false, hasActivePublicLink: true };
-    expect(await read('private-session')).toEqual([transcript(true), true]);
-    sharing = { hasOtherNamedCollaborator: false, hasActivePublicLink: false };
-    expect(await read('private-session'), 'nobody else reads this Session').toEqual([transcript(true), false]);
-    // What the turn starts or sends says nothing, so it can't hand the reading on.
-    expect(await execute({ ...operation, witness: { ...operation.witness, personTypedTurn: true } }, { sessionId: 'bob-session', isCurrent: async () => true }))
-      .toMatchObject({ ok: true });
-    expect(said.at(-1)).toEqual(['notifications.notify_me', undefined]);
   });
 
   it('refuses retired runtime custody before reading the Account or delivering', async () => {

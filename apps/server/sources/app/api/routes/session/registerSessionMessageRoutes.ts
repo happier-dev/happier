@@ -2,7 +2,6 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
-import { SHARED_SESSION_READ_REFUSED_ERROR_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionMessageSelectionSeqV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 
@@ -628,7 +627,6 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     z.strictObject({ error: z.literal("team_authentication_required") }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
-                    z.strictObject({ error: z.literal(SHARED_SESSION_READ_REFUSED_ERROR_V1) }),
                 ]),
                 404: z.strictObject({ error: z.string() }),
                 503: z.union([

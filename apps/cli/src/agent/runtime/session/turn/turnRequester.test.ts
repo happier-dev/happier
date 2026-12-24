@@ -4,8 +4,8 @@ import { SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, with
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
-import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
+import type { StoredSender } from '@/session/services/transcript/typedSender';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
@@ -53,12 +53,12 @@ it.each([
   ['an Automation, which names nobody', () => ({ meta: { happierProvenanceV1: { v: 1, kind: 'automation', automationId: 'automation-1', runId: 'run-1' } } })],
   ['another Session\u2019s Agent', () => ({ meta: { happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'c223456789012345678901234', via: 'action' } } })],
   ['a followed Session', follow],
-] as const)('gives the turn that %s starts no more rights than who typed last', async (_road, untyped) => {
+] as const)('gives the turn that %s starts to the person it names, and otherwise to whoever typed last', async (road, untyped) => {
   const session = openSession();
   session.typed('guest', 'guest-message');
   session.send('untyped', untyped() as unknown as Partial<UserMessage>);
   expect(await session.next()).toBe('guest');
-  expect(await session.next()).toBe('guest');
+  expect(await session.next()).toBe(road === 'the owner\u2019s schedule' ? 'owner' : 'guest');
   session.typed('owner', 'owner-message');
   session.send('untyped-again', untyped() as unknown as Partial<UserMessage>);
   expect(await session.next()).toMatch(/owner|own Account/u);
@@ -72,7 +72,7 @@ it('keeps the sender of a typed message that waited, and never widens another pe
   expect(await session.next()).toBe('owner');
   expect(await session.next()).toBe('guest');
   session.typed('owner', 'owner-again');
-  // A guest's own finished Run or Workflow step.
+  // A finished Run or Workflow step stays with the person who started it.
   expect(await session.turnOf({ text: '', localId: 'guest-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('guest', 'guest-run') })).toBe('guest');
   expect(await session.turnOf({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe('the Session\u2019s own Account');
   expect(session.stored).not.toHaveBeenCalled();
@@ -121,7 +121,10 @@ it('counts text typed in the terminal as typed by the Session\u2019s own Account
 it('asks the stored messages once after a restart, and holds the input while the Home can\u2019t answer', async () => {
   let reachable = false;
   const session = openSession(async () => { if (!reachable) throw new Error('offline'); return { person: askedBy('guest', 'before-the-restart') }; });
-  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') };
+  const ownerRun: PermissionModeQueuedPrompt = { text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') };
+  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'follow-wake', hostContextOnly: {} as never };
+  expect(await session.turnOf(ownerRun)).toBe('owner');
+  expect(session.stored).not.toHaveBeenCalled();
   await expect(session.turnOf(wake)).rejects.toMatchObject({ status: 'preparation_pending' });
   reachable = true;
   expect(await session.turnOf(wake)).toBe('guest');
@@ -131,18 +134,17 @@ it('asks the stored messages once after a restart, and holds the input while the
 
 it('never asks or waits in a Session this process created, until somebody else types there', async () => {
   const session = openSession(async () => { throw new Error('offline'); }, true);
-  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') };
-  expect(await session.turnOf(wake)).toBe('owner');
-  expect(await session.turnOf({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe('the Session\u2019s own Account');
+  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'follow-wake', hostContextOnly: {} as never };
+  expect(await session.turnOf(wake)).toBe('the Session\u2019s own Account');
   expect(session.stored).not.toHaveBeenCalled();
   session.typed('guest', 'guest-joined');
   expect(await session.turnOf(wake)).toBe('guest');
 });
 
-it.each(['guest', 'owner'])('takes the limits of the turn that a restarted Session goes on with, for %s', async (person) => {
+it('gives what names nobody to the guest a restarted Session goes on for', async () => {
   const session = openSession(async () => { throw new Error('offline'); });
-  session.send('connected-service-continuation:4567', { meta: {}, ...(person === 'guest' ? { actionRequestAttributionV1: askedBy('guest', 'stopped') } : {}) });
-  expect(await session.turnOf({ text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') })).toBe(person);
+  session.send('connected-service-continuation:4567', { meta: {}, actionRequestAttributionV1: askedBy('guest', 'stopped') });
+  expect(await session.turnOf({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe('guest');
   expect(session.stored).not.toHaveBeenCalled();
 });
 
@@ -176,44 +178,19 @@ it('gives another person without an Account a guest\u2019s place, whatever their
   await session.next();
   visits('visitor-message', { meta: { happierProvenanceV1: fromHost } as never });
   expect(await turn((await session.batch())!.message)).toBe(true);
-  expect(await turn(ownerRun)).toBe(true);
+  const wake: PermissionModeQueuedPrompt = { text: '', localId: 'follow-wake', hostContextOnly: {} as never };
+  expect(await turn(wake)).toBe(true);
+  expect(await turn(ownerRun)).toBe(false);
+  // What the visitor started stays theirs after the owner typed.
+  const visitorRun: PermissionModeQueuedPrompt = { ...wake, localId: 'visitor-run', actionRequestAttributionV1: visitor('visitor-run') };
   session.typed('owner', 'owner-again');
   expect(await session.next()).toBe('owner');
-  expect(await turn(ownerRun)).toBe(false);
+  expect(await turn(wake)).toBe(false);
+  expect(await turn(visitorRun)).toBe(true);
   // Their Agent's own message, such as the first of a Session it started, names them the same way.
   session.send('visitor-agent', { actionRequestAttributionV1: visitor('visitor-agent'), meta: { happierProvenanceV1: fromHost } as never });
   expect(await turn((await session.batch())!.message)).toBe(true);
-  expect(await turn({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe(true);
-});
-
-it('says of a turn that a person typed it only when a person typed one of its messages', async () => {
-  const session = openSession();
-  /** The next turn: who asked, and whether somebody typed it. */
-  const next = async () => {
-    const { message } = (await session.batch())!;
-    return [await session.turnOf(message), message.personTyped === true] as const;
-  };
-  const receipt = (extra: object = {}) => ({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', ...extra });
-  const road = (localId: string, producer: string, extra?: object) => session.send(localId, { actionRequestAttributionV1: askedBy('owner', localId),
-    meta: { happierProvenanceV1: { v: 1, kind: 'host', producer } }, inputAdmissionReceipt: receipt(extra) } as never);
-  for (const producer of ['happierApp', 'voiceInput', 'cli']) {
-    road(`${producer}-person`, producer, { verifiedPresentUser: true });
-    expect(await next(), producer).toEqual(['owner', true]);
-    // The same words about itself from a script, an Agent or an API token: Home saw nobody there.
-    road(`${producer}-automatic`, producer);
-    expect(await next(), producer).toEqual(['owner', false]);
-    // An Embed's visitor uses the owner's Account, but Home saw no person signed in.
-    session.send(`${producer}-visitor`, { actionRequestAttributionV1: { ...askedBy('owner', `${producer}-visitor`), requester: null, fromAnotherPerson: true },
-      meta: { happierProvenanceV1: { v: 1, kind: 'host', producer } }, inputAdmissionReceipt: receipt({ sentByEmbedVisitor: true }) } as never);
-    expect((await session.batch())!.message.personTyped, producer).toBeUndefined();
-  }
-  session.typed('owner', 'without-provenance');
-  expect(await next()).toEqual(['owner', false]);
-  for (const [localId, untyped] of [['schedule', { actionRequestAttributionV1: askedBy('owner', 'schedule'), meta: { happierProvenanceV1: fromHost } }],
-    ['follow', follow()], ['connected-service-continuation:0123', { actionRequestAttributionV1: askedBy('owner', 'stopped'), meta: {} }]] as const) {
-    session.send(localId, untyped as never);
-    expect((await next())[1], localId).toBe(false);
-  }
+  expect(await turn(wake)).toBe(true);
 });
 
 it.each([['owner', 'guest'], ['guest', 'owner']])('never joins what the %s and the %s typed into one turn', async (first, second) => {
@@ -222,6 +199,6 @@ it.each([['owner', 'guest'], ['guest', 'owner']])('never joins what the %s and t
   session.typed(second, 'second');
   expect(await session.next()).toBe(first);
   expect(await session.next()).toBe(second);
-  expect(() => combinePermissionModeQueuedPrompts([first, second].map(person => ({ text: person, localId: person, personTyped: true as const,
+  expect(() => combinePermissionModeQueuedPrompts([first, second].map(person => ({ text: person, localId: person,
     actionRequestAttributionV1: askedBy(person, person) })))).toThrow('distinct admitted request causes');
 });

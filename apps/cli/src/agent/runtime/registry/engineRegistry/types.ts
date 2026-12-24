@@ -160,8 +160,8 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
     ) => Promise<Readonly<{ status: 'admitted' }>>;
     /** Settles what `authorizeNewTurn` prepared for this turn alone. */
     endTurn?(turnId: string): Promise<void>;
-    /** The Agent started a turn itself for somebody else: its Git names nobody until `endTurn`. */
-    nameNobody?(turnId: string): Promise<void>;
+    /** The Agent started a turn itself: its Git names the Session's own person, or nobody for somebody else's work, until `endTurn`. */
+    nameSelfStartedTurn?(turnId: string, whose: 'own' | 'nobody'): Promise<void>;
     prepareRuntimeFactory?(): Promise<void>;
     retire?(): Promise<void>;
     attestSessionOpen?(params: Readonly<{

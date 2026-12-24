@@ -1949,7 +1949,6 @@ export async function runPermissionModePromptLoop(opts: {
         const promptDeliveryMeta = {
           ...(message.message.discussionAddressing ? { discussionAddressing: message.message.discussionAddressing } : {}),
           ...(requestedBy ? { actionRequestAttributionV1: requestedBy } : {}),
-          ...(message.message.personTyped ? { personTypedTurn: true as const } : {}),
           ...(message.message.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.message.sealedGitIdentityV1 } : {}),
           ...(localId === null ? {} : { localId }),
           ...(localIds.length === 0 ? {} : { localIds }),

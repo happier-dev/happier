@@ -12430,7 +12430,7 @@ describe('native Agent session host adapter', () => {
         try {
             await runtime.sendTurnPrompt('initial', {
                 localId: 'initial', turnId, agentStartCaller: caller,
-                userMessageSeq: 7, userMessageSeqs: [6, 7], personTypedTurn: true,
+                userMessageSeq: 7, userMessageSeqs: [6, 7],
                 causalPermissionAuthority: ceiling, actionRequestAttributionV1: attribution,
             });
             let admitted = read();
@@ -12491,9 +12491,7 @@ describe('native Agent session host adapter', () => {
                     : { actionRequestAttributionV1: { ...attribution, requester: { ...requester, accountId: 'other' } } }),
             })).rejects.toThrow('requires fresh turn admission');
             expect(deliveredSteer).toBeUndefined();
-            // Another person's message waits for its own turn, so it never gets what this person's typed turn may read.
             expect(read()).toEqual(previousSource);
-            expect(read()).toMatchObject({ personTypedTurn: true });
             expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });
 
             listener?.({ ...identity(), kind: 'turn-complete', turnId });

@@ -97,9 +97,9 @@ it.each(['throughout', 'only when the row is written', 'only before the turn fai
 });
 
 it.each([
-  ['the guest who typed last', 'the Agent started itself for the owner\u2019s work', 'guest'],
-  ['the owner', 'the owner typed in the terminal after a guest', 'owner'],
-])('names %s on the row that closes a turn %s', async (_named, _turn, person) => {
+  'the Agent started itself for the owner\u2019s work',
+  'the owner typed in the terminal',
+] as const)('names the owner on the row that closes a turn %s after a guest typed', async begins => {
   const base = createLifecycleParams({ policyAgentId: 'codex' });
   Object.assign(base.session, { requiresDurableTurnCompletionMarker: true, getServerIdentityId: () => 'srv_turn_requester' });
   let listener: (event: AgentSessionRuntimeEvent) => void = () => {};
@@ -140,7 +140,7 @@ it.each([
         }
         emit({ kind: 'turn-complete', turnId });
       }
-      if (person === 'guest') emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });
+      if (begins !== 'the owner typed in the terminal') emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });
       else {
         emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider' });
         emit({ kind: 'turn-progress', turnId: 'own-turn', typedInTerminal: true });
@@ -148,6 +148,6 @@ it.each([
       emit({ kind: 'turn-failed', turnId: 'own-turn', diagnostic: { code: 'usage_limit', severity: 'error', message: 'Usage limit reached' } });
     }) } });
   const row = vi.mocked(base.session.enqueueAgentMessageCommitted).mock.calls.find(([, , options]) => options?.localId === 'own-turn:turn_failed');
-  expect(row?.[2]?.meta?.actionRequestAttributionV1).toMatchObject({ requester: { accountId: person } });
+  expect(row?.[2]?.meta?.actionRequestAttributionV1).toMatchObject({ requester: { accountId: 'owner' } });
   await native.resetOrDisposeRuntime('session_closed');
 });

@@ -1956,7 +1956,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         options: NativeAgentNewTurnAdmissionOptions,
     ) => Promise<Readonly<{ status: 'admitted' }>>;
     endTurn?: (turnId: string) => Promise<void>;
-    nameNobody?: (turnId: string) => Promise<void>;
+    nameSelfStartedTurn?: (turnId: string, whose: 'own' | 'nobody') => Promise<void>;
     retireRuntimeSource?: () => Promise<void>;
     attestSessionOpen?: import('./types').RunnerAgentSessionRuntimeSource['attestSessionOpen'];
     transformAgentRequest?: (params: Readonly<{
@@ -3911,10 +3911,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 persistedRollbackTurns,
                 {
                     onSelfStartedTurn: (turnId, limit) => {
-                        if (limit && !isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: hostRuntimeParams.session.ownAccountId ?? undefined,
-                            actionRequestAttributionV1: limit.person })) return;
-                        void params.nameNobody?.(turnId).catch((error: NodeJS.ErrnoException) => {
-                            logger.warn('[NativeAgentSession] The Git name of a turn the Agent started itself could not be cleared', { code: error?.code });
+                        const own = limit && !isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: hostRuntimeParams.session.ownAccountId ?? undefined,
+                            actionRequestAttributionV1: limit.person });
+                        void params.nameSelfStartedTurn?.(turnId, own ? 'own' : 'nobody').catch((error: NodeJS.ErrnoException) => {
+                            logger.warn('[NativeAgentSession] The Git name of a turn the Agent started itself could not be set', { code: error?.code });
                         });
                     },
                     onTurnTerminal: async (

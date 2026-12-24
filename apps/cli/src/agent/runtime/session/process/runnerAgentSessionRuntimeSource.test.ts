@@ -941,7 +941,7 @@ describe('runner Agent session runtime source', () => {
             await source!.endTurn!('admitted');
             expect(author().stdout).toContain('Settings Owner <owner@example.test>');
             // The Agent goes on by itself for somebody else: nobody is named there either, until that turn ends.
-            await source!.nameNobody!('by-itself');
+            await source!.nameSelfStartedTurn!('by-itself', 'nobody');
             await vi.waitFor(() => expect(author()).toMatchObject({ status: 128, stdout: '' }));
             await source!.endTurn!('by-itself');
             await vi.waitFor(() => expect(author().stdout).toContain('Settings Owner <owner@example.test>'));
@@ -960,7 +960,7 @@ describe('runner Agent session runtime source', () => {
     // The Agent's background work ends and it goes on by itself: no message was admitted for that turn.
     it.each([
         { starter: 'guest', between: 'owner', named: 'nobody' },
-        { starter: 'owner', between: 'guest', named: 'nobody' },
+        { starter: 'owner', between: 'guest', named: 'owner' },
         { starter: 'owner', between: 'owner', named: 'owner' },
     ] as const)('names $named in Git when the Agent goes on by itself with work of the $starter after a message of the $between', async ({ starter, between, named }) => {
         const root = await mkdtemp('/tmp/git-self-started-');
@@ -1012,7 +1012,7 @@ describe('runner Agent session runtime source', () => {
                 dispose() {},
             }) } },
             lease: createLease('acme-self-started'), backend, agent, createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
-            authorizeNewTurn: source.authorizeNewTurn, endTurn: async turnId => { await source.endTurn!(turnId); settled.push(turnId); }, nameNobody: source.nameNobody,
+            authorizeNewTurn: source.authorizeNewTurn, endTurn: async turnId => { await source.endTurn!(turnId); settled.push(turnId); }, nameSelfStartedTurn: source.nameSelfStartedTurn,
             sessionInput: buildPluginSessionBindingInput({
                 credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
                 directory: root, backendTarget: { kind: 'backend', backendId: 'acme-self-started' },
@@ -1093,7 +1093,7 @@ describe('runner Agent session runtime source', () => {
             await guestSent.promise;
             expect(author().stdout).toContain('Waiting Guest');
             emit({ kind: 'turn-start', turnId: 'turn-before-guest', startedBy: 'provider', causedByTurnId: 'starts-work', continuationId: 'before-guest' });
-            await vi.waitFor(() => expect(author()).toMatchObject(refused));
+            await vi.waitFor(() => expect(author()).toMatchObject(starter === 'owner' ? own : refused));
             await end('turn-before-guest');
             await vi.waitFor(() => expect(author().stdout).toContain('Waiting Guest'));
             guestWaiting.resolve();

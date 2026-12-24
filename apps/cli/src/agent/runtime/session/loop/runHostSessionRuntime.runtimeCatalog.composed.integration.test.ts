@@ -17507,16 +17507,11 @@ describe('runHostSessionRuntime', () => {
     }
   }
 
-  // Whose limits the turn has that the owner's finished Run starts, after the given person typed last.
   it.each([
-    { typedLast: 'guest', typedIn: 'this process', refused: true },
-    // This process created the Session; it was shared afterwards.
-    { typedLast: 'guest', typedIn: 'this process', createdHere: true, refused: true },
-    { typedLast: 'guest', typedIn: 'the process before', refused: true },
-    { typedLast: 'owner', typedIn: 'this process', refused: false },
-    // Nobody else can reach the Session, and its Home doesn't answer.
-    { typedLast: 'nobody', typedIn: 'this process', refused: false },
-  ] satisfies readonly { typedLast: 'guest' | 'owner' | 'nobody'; typedIn: 'this process' | 'the process before'; createdHere?: boolean; refused: boolean }[])('gives the turn the owner\u2019s finished Run starts no more rights than who typed last ($typedLast, in $typedIn, created here: $createdHere)', async ({ typedLast, typedIn, refused, createdHere = typedLast === 'nobody' }) => {
+    { typedLast: 'guest', typedIn: 'this process' },
+    { typedLast: 'guest', typedIn: 'the process before' },
+    { typedLast: 'owner', typedIn: 'this process' },
+  ] as const)('gives the turn the owner\u2019s finished Run starts the owner\u2019s rights, whoever typed last ($typedLast, in $typedIn)', async ({ typedLast, typedIn }) => {
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-run-end-requester-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
@@ -17561,13 +17556,10 @@ describe('runHostSessionRuntime', () => {
       harness.session.waitForExecutionRunWorkerUpdateChange = (signal: AbortSignal) => bridge.waitForWorkerUpdateChange(harness.session.sessionId, signal);
       const guestMessage = typedBy('guest', 'guest-message');
       // The Home's stored messages are the boundary; the reader has its own test.
-      const readLastTypedSender = vi.fn(async () => {
-        if (typedIn !== 'the process before') throw new Error('The Home does not answer');
-        return { person: guestMessage.actionRequestAttributionV1 };
-      });
+      const readLastTypedSender = vi.fn(async () => ({ person: guestMessage.actionRequestAttributionV1 }));
       harness.session.readLastTypedSender = readLastTypedSender;
       harness.session.ownAccountId = 'owner';
-      harness.session.createdHere = createdHere;
+      harness.session.createdHere = false;
       let receive: ((message: ReturnType<typeof typedBy>) => unknown) | null = null;
       harness.session.onUserMessage = (handler: typeof receive) => { receive = handler; };
       harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
@@ -17584,7 +17576,7 @@ describe('runHostSessionRuntime', () => {
       let completed = false;
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
         if (typedIn === 'this process') {
-          if (typedLast !== 'nobody') receive!(guestMessage);
+          receive!(guestMessage);
           if (typedLast === 'owner') receive!(typedBy('owner', 'owner-message'));
         }
         await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
@@ -17596,15 +17588,15 @@ describe('runHostSessionRuntime', () => {
       };
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
       expect(turns).toEqual([
-        ...(typedIn === 'this process' && typedLast !== 'nobody' ? [{ localId: 'guest-message', refused: true }] : []),
+        ...(typedIn === 'this process' ? [{ localId: 'guest-message', refused: true }] : []),
         ...(typedLast === 'owner' ? [{ localId: 'owner-message', refused: false }] : []),
-        { localId: update.localId, refused },
+        { localId: update.localId, refused: false },
       ]);
       // Without the authority of the turn behind the Run, the Agent's file changes are refused without a question.
       expect(permissions.at(-1)).toEqual({ localId: update.localId,
         authority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } });
-      // Home is asked only while nobody typed in this process yet, and only where other people can write.
-      expect(readLastTypedSender).toHaveBeenCalledTimes(typedIn === 'the process before' ? 1 : 0);
+      // Home is asked who typed last only for work that names nobody.
+      expect(readLastTypedSender).not.toHaveBeenCalled();
     } finally {
       envScope.restore();
       reloadConfiguration();

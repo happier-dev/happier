@@ -85,6 +85,22 @@ describe('handleSessionNewMessageUpdate', () => {
   });
 
   it.each([
+    ['without an id of its own', { localId: null, messageRole: 'user' }, 'message-1'],
+    ['stored with another role', { messageRole: 'agent' }, 'local-1'],
+    ['stored without a role', {}, 'local-1'],
+  ])('names who sent a message %s', (_case, row, requestRef) => {
+    const update = createUserUpdate();
+    if (update.body?.t !== 'new-message' || update.body.delivery !== 'full') throw new Error('unexpected fixture');
+    Object.assign(update.body.message, {
+      ...row,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'sharedEditor' },
+    });
+    const emit = vi.fn();
+    handle(update, { emit });
+    expect(emit.mock.calls[0]?.[1]).toMatchObject({ actionRequestAttributionV1: { requestRef, requester: { accountId: 'bob' } } });
+  });
+
+  it.each([
     { mode: 'plain', legacy: false },
     { mode: 'e2ee', legacy: false },
     { mode: 'plain', legacy: true },

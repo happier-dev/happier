@@ -303,8 +303,6 @@ export type ActionExecuteResult = Readonly<{
   /** Host-only settlement annotation; public failure envelopes remain unchanged. Never Action input. */
   operationCredentialUses?: readonly ActionOperationCredentialUseV1[];
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
-  /** One sentence for the Agent beside a read's result; the result itself stays as its schema declares it. */
-  readerNotice?: string;
 }> & (
   | Readonly<{ ok: true; result: unknown }>
   | ActionExecuteFailure);
@@ -317,7 +315,6 @@ export function createActionExecuteResultSchema<TSchema extends z.core.$ZodType>
       result: resultSchema,
       operationCredentialUses: z.optional(z.array(ActionOperationCredentialUseV1Schema)),
       automationNotices: z.optional(ActionAutomationNoticesV1Schema),
-      readerNotice: z.optional(z.string()),
     }),
     z.strictObject({
       ...ActionExecuteFailureSchema.shape,

@@ -106,8 +106,6 @@ export type RuntimeTurnPromptMeta = Readonly<{
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
   sealedGitIdentityV1?: string;
-  /** A person typed this message (`turnRequester.ts`). */
-  personTypedTurn?: true;
   /** Host-owned turn correlation; native Agent runtimes must preserve it when supplied. */
   turnId?: string | null;
   localId?: string | null;

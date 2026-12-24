@@ -4,29 +4,24 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
-import { isPersonTyped, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
+import { keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender'>
   & Partial<Pick<ApiSessionClient, 'getServerIdentityId'>>;
 
 /**
- * Whose turn it is. A message somebody typed keeps its sender. A turn nobody typed (a finished Run, a Workflow step,
- * a schedule, a followed Session) has at most the rights of the person who started that work, and at most those of
- * the person who typed last. An input that names nobody also stays with the last other person whose Agent
- * sent a message, such as the first one of a Session that Agent started, until somebody types.
+ * Whose turn it is: the Session's own Account's, or another person's. A turn belongs to the person who sent its message or
+ * started its work (a finished Run, a Workflow step, a schedule), whoever typed something else since. Only an input that
+ * names nobody, such as the end of something the Session follows, belongs to whoever typed last; or to the last other
+ * person whose Agent sent a message since, such as the first one of a Session that Agent started.
  */
 export type TurnRequester = Readonly<{
   bindSession: (session: RequesterSession) => void;
   /** Remembers who typed the message. Returns whether its turn stays its sender's, as for a typed message. */
   observe: (message: UserMessage) => boolean;
   /**
-   * The one decision that a person typed the message (or said it to the Voice Agent). Its turn, and nothing that turn
-   * starts, may then read what this person may read. Unlike `observe`, no continuation and no automatic send counts.
-   */
-  personTyped: (message: UserMessage) => boolean;
-  /**
-   * For work of `startedBy` that nobody typed; an undefined person is the Session's own Account. Null while it isn't known who typed
-   * last, which `resolve` finds out.
+   * For work nobody typed. Work that names nobody goes to whoever typed last, where an undefined person is the Session's
+   * own Account. Null while that isn't known, which `resolve` finds out.
    */
   limit: (startedBy: ActionRequestAttributionV1 | undefined) => Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
   /** Undefined is the Session's own Account. Asks the Session's stored messages once if nobody typed in this process yet. */
@@ -39,6 +34,10 @@ export type TurnRequester = Readonly<{
   typedInTerminal: (turnId: string) => Readonly<{ person?: ActionRequestAttributionV1 }>;
 }>;
 
+/** An Embed's visitor has no Account to name, but is known to be another person. */
+const namesPerson = (attribution: ActionRequestAttributionV1 | undefined): boolean =>
+  Boolean(attribution?.requester || attribution?.fromAnotherPerson);
+
 export function createTurnRequester(openedSession: RequesterSession): TurnRequester {
   let session = openedSession;
   // Nobody typed before this process in a Session it created.
@@ -48,12 +47,11 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   /** The last other person whose Agent sent something since somebody typed; undefined until that is known. */
   let relayed: ActionRequestAttributionV1 | null | undefined = whenOpened();
   const limit: TurnRequester['limit'] = (startedBy) => {
-    if (startedBy?.requester && startedBy.requester.accountId !== session.ownAccountId) return { person: startedBy };
+    if (namesPerson(startedBy)) return { person: startedBy };
     return lastTyped === undefined ? null : { person: lastTyped?.person ?? startedBy };
   };
   return {
     limit,
-    personTyped: message => isPersonTyped(message, session.ownAccountId),
     bindSession: (next) => {
       const same = next.sessionId === session.sessionId;
       session = next;
@@ -74,10 +72,10 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     },
     resolve: async (prompt, signal) => {
       const startedBy = prompt.actionRequestAttributionV1;
-      if (!prompt.hostContextOnly && !prompt.nobodyTyped) return startedBy;
-      const limited = () => limit(startedBy?.requester ? startedBy : relayed ?? startedBy);
+      if (!prompt.hostContextOnly && !prompt.nobodyTyped || namesPerson(startedBy)) return startedBy;
+      const limited = () => limit(relayed ?? startedBy);
       // A continuation says for whom it goes on, not what an Agent sent before it.
-      const known = relayed === undefined && !startedBy?.requester && !lastTyped?.person ? null : limited();
+      const known = relayed === undefined && !lastTyped?.person ? null : limited();
       if (known) return known.person;
       const asked = session.sessionId;
       try {
