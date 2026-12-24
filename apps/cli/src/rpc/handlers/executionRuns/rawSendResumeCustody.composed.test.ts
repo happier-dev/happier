@@ -21,6 +21,7 @@ import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSess
 import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { encodeRequesterCredentials } from '@/persistence';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
@@ -301,7 +302,7 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     const purpose = { kind: 'external_action' } as const;
     const credentials = home.bootstrap.credentials;
     const authorization = sealExternalActionRequesterAccountContextV1({ authorization: binding, purpose,
-      credentials: { token: credentials.token, encryption: null },
+      credentials: await encodeRequesterCredentials(credentials),
       installationPublicKey: Buffer.from(home.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
     const ingress = new AbortController();
     const current = async () => home.isHomeCurrent();

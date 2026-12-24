@@ -58,7 +58,7 @@ import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeC
   resolveRequesterSessionBootstrapFromCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { activateRequesterPendingSession, createPendingSessionActivationRecovery } from './pendingSessionActivationRecovery';
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { activatePendingInactiveSession } from './activatePendingInactiveSession';
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
@@ -71,6 +71,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
 
   it.each([
     { name: 'wakes an own stopped encrypted SELF Session from its exact queued message on reconnect', source: 'self' },
+    { name: 'wakes an idle-stopped Session once from a message sent while its computer was away, also after a daemon restart', source: 'away' },
+    { name: 'leaves a message queued that asked for no start', source: 'queue-only' },
     { name: 'holds the unreadable queued message for an own stopped encrypted Session on reconnect', source: 'unreadable' },
     { name: 'wakes a migrated Session under an older key kind via the sender Account proof', source: 'proof' },
     { name: 'wakes a not yet migrated Session via the sender Account proof without a local conversation', source: 'proof-layout-0' },
@@ -187,6 +189,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
           ...(guest ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
       const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: 'codex',
+        ...(source === 'away' || source === 'queue-only' ? {
+          sessionGuardStateV1: { v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions', idleMs: 900_000 } } : {}),
         ...(source === 'guest' && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
       const openedView = layout0 ? released02Metadata
         : projectSessionOwnerCompatibilityViewV1({ sharedMetadata: sharedView, ownerMetadata: ownerView });
@@ -251,7 +255,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const stored = plain ? { content: { t: 'plain' as const, v: source === 'plain-text'
         ? { ...proved, content: { type: 'text', text: 'Delete the folder.' } } : proved } }
         : { ciphertext: encodeBase64(encrypt(messageKey, 'dataKey', proved), 'base64') };
-      const requestedAction = { v: 1, kind: 'send_now' } as const;
+      const requestedAction = { v: 1, kind: source === 'away' || source === 'queue-only' ? 'enqueue' : 'send_now' } as const;
       if (creation) {
         const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/template-onboarding`,
           headers: { authorization: `Bearer ${token}` },
@@ -267,7 +271,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       } else {
         expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingQueueV2MessageViaHttp({
           token, sessionId, executionAuthority: 'present_user',
-          body: { localId, messageRole: 'user', ...stored, requestedAction, targetMachineId: machineId },
+          body: { localId, messageRole: 'user', ...stored, requestedAction, targetMachineId: machineId,
+            ...(source === 'away' ? { resumeWhenAvailable: true as const } : {}) },
         }))).toMatchObject({ didWrite: true, terminal: false, suppressed: false });
       }
       const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
@@ -275,11 +280,12 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const stamp = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
         pendingActivationRequestId: true, pendingActivationStatus: true,
       } });
-      expect(stamp).toEqual({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
+      expect(stamp).toEqual(source === 'queue-only' ? { pendingActivationRequestId: null, pendingActivationStatus: null }
+        : { pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
       if (managed) await db.managedMachine.update({ where: { id: managed.id }, data: {
         desired: 'start', observation: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' },
       } });
-      const spawn = vi.fn(async (options: SpawnSessionOptions) => {
+      const spawn = vi.fn(async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
         expect(options.admittedPendingSessionAttach).toBeDefined();
         const plan = await resolveSpawnBackendIdentity({
           existingSessionId: options.existingSessionId ?? '', resume: options.resume ?? '',
@@ -289,7 +295,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         expect(plan).toMatchObject({ ok: true, normalizedExistingSessionId: sessionId, catalogAgentId: 'codex',
           effectiveResume: creation ? '' : vendorResumeId,
           sessionAttachPayload: { encryptionMode: plain ? 'plain' : 'e2ee' } });
-        return { type: 'success' as const, sessionId };
+        return { type: 'success', sessionId };
       });
       const outcomes: Awaited<ReturnType<typeof activatePendingInactiveSession>>[] = [];
       const recovery = createPendingSessionActivationRecovery({ token: daemonToken,
@@ -299,8 +305,18 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         })); },
         warn: (_message, _hint, error) => { throw error; },
       });
+      if (source === 'away') {
+        // The first daemon goes away before it can start anything; the next one asks the Home again.
+        spawn.mockResolvedValueOnce({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, errorMessage: 'Daemon is shutting down' });
+        await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
+        expect(outcomes.splice(0)).toEqual([{ status: 'not-needed', reason: 'spawn-retryable' }]);
+        spawn.mockClear();
+      }
       await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
-      if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
+      if (source === 'queue-only') {
+        expect(outcomes).toEqual([]);
+        expect(spawn).not.toHaveBeenCalled();
+      } else if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
         && source !== 'swapped-key' && source !== 'other-session' && source !== 'unnamed' && source !== 'plain-text'
         && source !== 'plain-folder' && source !== 'plain-mode' && source !== 'plain-unproved' && source !== 'own-key-layout-0') {
         expect(outcomes, JSON.stringify(homeStatuses)).toEqual([{ status: 'activated' }]);
@@ -485,7 +501,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       request: { homeId, controller: { machineId: controller.id, installationId: controller.installationId! } } });
     expect((await census()).targets).toMatchObject([{ managedId: managed.id }]);
     const before = await db.session.findUniqueOrThrow({ where: { id: session.id } });
-    const credentials = { token: await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }), encryption: null };
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerSessionListingRoutes(app); registerSessionReadBatchRoute(app); sessionPendingRoutes(app); registerAccountEncryptionRoutes(app);
     await app.ready();
