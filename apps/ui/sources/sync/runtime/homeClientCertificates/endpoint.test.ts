@@ -95,6 +95,35 @@ describe('protected Home endpoint supervision', () => {
         await endpoint.release();
     });
 
+    it('keeps the endpoint the open Home uses when another request arrives during the resume recheck', async () => {
+        const native = createNativeListenerBoundary();
+        let settle!: (value: boolean) => void;
+        let resumed = false;
+        const endpoints = createHomeCertificateEndpointSupervisor({
+            ...native,
+            isEndpointListening: async (origin, bindingId) => resumed
+                ? await new Promise<boolean>(resolve => { settle = resolve; })
+                : await native.isEndpointListening(origin, bindingId),
+        });
+        const scope = { origin: 'https://home.example.test', bindingId: 'original' };
+        const openHome = await endpoints.acquire(scope);
+        endpoints.markSuspended();
+        resumed = true;
+        const recheck = endpoints.markForeground();
+        await vi.waitFor(() => expect(settle).toBeDefined());
+
+        const request = endpoints.acquire(scope);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        resumed = false;
+        settle(true);
+
+        await expect(recheck).resolves.toEqual([]);
+        await (await request).release();
+        expect(openHome.requestUrl('https://home.example.test/v1/features')).toBe('http://127.0.0.1:49151/v1/features');
+        await openHome.release();
+        expect(native.active.size).toBe(0);
+    });
+
     it('retains a healthy local endpoint and retires its upstream pool before rechecking on resume', async () => {
         const native = createNativeListenerBoundary();
         const checks: boolean[] = [];

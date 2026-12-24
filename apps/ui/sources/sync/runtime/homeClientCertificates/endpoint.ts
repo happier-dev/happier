@@ -77,8 +77,25 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
         },
     });
 
+    async function recheckAfterResume(): Promise<readonly string[]> {
+        const rechecking = new Set(supervisor.listTunnels().leases
+            .filter(lease => lease.status === 'ready' || lease.status === 'degraded')
+            .map(lease => lease.leaseId));
+        if (rechecking.size && adapter.retireUpstreamConnections) {
+            try { await adapter.retireUpstreamConnections([...rechecking]); }
+            catch { console.warn('[homeClientCertificate] Could not retire idle upstream connections'); }
+        }
+        await supervisor.markForeground();
+        return supervisor.listTunnels().leases
+            .filter(lease => lease.status === 'failed' && rechecking.has(lease.leaseId))
+            .map(lease => lease.leaseId);
+    }
+    let resumeRecheck: Promise<unknown> | undefined;
+
     return {
         async acquire(scope: BindingScope): Promise<HomeCertificateEndpoint> {
+            // Opening during the recheck would replace the endpoint its holders, such as the open Home, still use.
+            await resumeRecheck;
             const lease = await supervisor.ensureTunnel({ ...scope, remoteHostId: scope.origin, purpose: 'home-client-certificate' });
             const requestUrl = (upstream: string) => {
                 if (!supervisor.canUseTunnel(lease.key, lease.leaseId)) {
@@ -132,18 +149,10 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
             return true;
         },
         markSuspended: supervisor.markSuspended,
-        async markForeground(): Promise<readonly string[]> {
-            const rechecking = new Set(supervisor.listTunnels().leases
-                .filter(lease => lease.status === 'ready' || lease.status === 'degraded')
-                .map(lease => lease.leaseId));
-            if (rechecking.size && adapter.retireUpstreamConnections) {
-                try { await adapter.retireUpstreamConnections([...rechecking]); }
-                catch { console.warn('[homeClientCertificate] Could not retire idle upstream connections'); }
-            }
-            await supervisor.markForeground();
-            return supervisor.listTunnels().leases
-                .filter(lease => lease.status === 'failed' && rechecking.has(lease.leaseId))
-                .map(lease => lease.leaseId);
+        markForeground(): Promise<readonly string[]> {
+            const recheck = recheckAfterResume();
+            resumeRecheck = recheck.catch(() => {});
+            return recheck;
         },
     };
 }
