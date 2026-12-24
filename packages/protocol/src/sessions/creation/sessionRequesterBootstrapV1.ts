@@ -349,7 +349,7 @@ type RequesterPolicyProjection = Readonly<{
   settingsVersion?: number;
   invocation?: ExternalActionRequesterInvocationV1;
   /** The Ask a decide call approves, and the surface its Action was asked from. */
-  approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: ActionExecutorContext['surface'] }>;
+  approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
 }>;
 
 /** The saved connection a Describe names, or every one when it names none. Drafts, Account reads and probes have no saved operand here. */
