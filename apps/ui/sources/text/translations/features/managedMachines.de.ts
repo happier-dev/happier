@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "Wähle, was darauf läuft.",
             launchForm: "Was darauf läuft",
             startFrom: "Ausgangspunkt",
-            startFromDescription: "Eine Voreinstellung richtet den Rechner ein, sobald er beitritt. Du siehst jede Änderung, bevor sie angewendet wird.",
+            startFromDescription: "Eine Voreinstellung richtet den Rechner ein, sobald er beitritt.",
             chooseByHand: "Selbst auswählen",
             chooseByHandSubtitle: "Wähle alles selbst",
             startFromSetsUp: ({ items }: { items: string }) => `Richtet ein: ${items}`,

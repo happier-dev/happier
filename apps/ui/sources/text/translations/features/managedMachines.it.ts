@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "Scegli cosa esegue.",
             launchForm: "Cosa esegue",
             startFrom: "Parti da",
-            startFromDescription: "Un preset la configura appena si unisce. Vedi ogni modifica prima che venga applicata.",
+            startFromDescription: "Un preset la configura appena si unisce.",
             chooseByHand: "Scegli a mano",
             chooseByHandSubtitle: "Scegli tu ogni opzione",
             startFromSetsUp: ({ items }: { items: string }) => `Configura: ${items}`,

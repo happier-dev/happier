@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "Escolha o que ela executa.",
             launchForm: "O que executa",
             startFrom: "Começar de",
-            startFromDescription: "Uma predefinição configura-a assim que se liga. Vês cada alteração antes de ser aplicada.",
+            startFromDescription: "Uma predefinição configura-a assim que se liga.",
             chooseByHand: "Escolher à mão",
             chooseByHandSubtitle: "Escolha cada opção você mesmo",
             startFromSetsUp: ({ items }: { items: string }) => `Configura: ${items}`,

@@ -1207,7 +1207,8 @@ describe('mounted managed configurator', () => {
     const saved = { id: 'home-makes', homeId, revision: 3, name: 'Cloud box', owner: { kind: 'account' as const, accountId: 'owner' },
       // Saved under another name: a machine from a preset takes the preset's own.
       launch: { provider, schemaVersion: 1, name: 'Agent37', choices: { kind: 'default', size: '2-4', region: 'us' },
-        credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } };
+        credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] },
+      setup: { scripts: [{ body: 'pnpm install' }] } };
     const { QualifiedConnectedAccountListResponseV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
     harness.answer(serverId, '/v4/connect/qualified/accounts', { body: QualifiedConnectedAccountListResponseV4Schema.parse({ service: account.service, accounts: [{
       ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true,
@@ -1260,6 +1261,9 @@ describe('mounted managed configurator', () => {
       }
       // The same button gives the missing permission and goes on, so nothing else has to be found or pressed.
       expect(screen.getTextContent().includes(t('machinePresets.cloudRuns'))).toBe(!allowed);
+      // It is the person's own preset: the page says what Create does, and Create creates.
+      expect(screen.getTextContent()).toContain(t('machinePresets.setup.setupLines', { count: 1 }));
+      expect(screen.getTextContent().includes(t('machineSignIn.consequence')) || surface === 'flow').toBe(true);
       await screen.pressByTestIdAsync(primary);
       if (surface !== 'create') {
         await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
@@ -1790,7 +1794,8 @@ describe('mounted managed configurator', () => {
       name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controllerPoolId: poolId,
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } }, teamAcquireDelegated: true });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
-      preset: { ...saved.opened, launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } },
+      preset: { ...saved.opened, launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } },
+        setup: { scripts: [{ body: 'corepack enable\npnpm install' }] } },
       descriptor: provisioner.descriptor, installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) } });
     const { MachinePoolListOutputV1Schema } = await import('@happier-dev/protocol/machines/pools/v1');
     harness.answer(serverId, machinePoolActionEndpointPathV1('machines.pools.list'), availability === null ? { status: 503, body: { error: 'unavailable' } } : { body: MachinePoolListOutputV1Schema.parse({ pools: [{ pool: { id: poolId,
@@ -1799,9 +1804,10 @@ describe('mounted managed configurator', () => {
       availability, access: { canManage: false, canResolve: false, canViewMembers: false } }] }) });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
+    const onUse = vi.fn();
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id}
-      {...(surface === 'use' ? { onUse: vi.fn() } : {})} />);
+      {...(surface === 'use' ? { onUse } : {})} />);
     const primaryTestId = surface === 'use' ? 'managed-config.use' : 'managed-config.create';
     try {
       if (availability === null) {
@@ -1815,7 +1821,26 @@ describe('mounted managed configurator', () => {
       expect(screen.findByTestId('managed-config.receipt')).not.toBeNull();
       expect(screen.findByTestId('managed-config.receipt-aside')).toBeNull();
       if (disabled) expect(screen.getTextContent()).toContain(t('machinePresets.poolNoMachine'));
-      else expect(screen.getTextContent()).not.toContain(t('machinePresets.poolNoMachine'));
+      else {
+        expect(screen.getTextContent()).not.toContain(t('machinePresets.poolNoMachine'));
+        // Somebody else wrote its script, and it runs in this person's name: they read it before anything is sent.
+        const { Modal } = await import('@/modal');
+        const show = vi.mocked(Modal.show);
+        show.mockClear();
+        await act(async () => screen.pressByTestIdAsync(primaryTestId));
+        expect(onUse).not.toHaveBeenCalled();
+        expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
+        expect(show).toHaveBeenCalledTimes(1);
+        const shown = show.mock.calls[0]![0] as unknown as Readonly<{ component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> }>;
+        const setChrome = vi.fn();
+        const review = await renderScreen(<shown.component {...shown.props} setChrome={setChrome} onClose={() => {}} />);
+        // The script the person approves is shown by its lines.
+        expect(review.getTextContent()).toContain('corepack enable');
+        const chrome = setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> };
+        await act(async () => chrome.footer.props.primary.onPress());
+        if (surface === 'use') await waitForHomeGovernance(() => expect(onUse).toHaveBeenCalledOnce());
+        await review.unmount();
+      }
     } finally { await screen.unmount(); }
   });
 
@@ -4160,7 +4185,7 @@ describe('mounted managed configurator', () => {
     expect(errorCard()?.props.action).toBeUndefined();
     await screen.unmount();
   });
-  it('starts from a saved preset inline, reviews what it sets up and creates only after the confirm', async () => {
+  it('starts from a saved preset inline, and creates from the person\'s own one without a second page', async () => {
     const launch = { provider: provisioner.contribution, schemaVersion: 1, name: 'web-2', choices: { cpu: 2 } };
     const owner = { kind: 'account' as const, accountId: 'owner' };
     const setup = { items: [MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: {
@@ -4184,29 +4209,23 @@ describe('mounted managed configurator', () => {
     const { Modal } = await import('@/modal');
     const show = vi.mocked(Modal.show);
     show.mockClear();
+    const { t } = await import('@/text');
+    // What Create does stands on this page: the setup it runs and whose account the machine signs into.
+    expect(screen.getTextContent()).toContain(t('machinePresets.setup.setupLines', { count: 2 }));
+    expect(screen.getTextContent()).toContain(t('machineSignIn.consequence'));
+    expect(screen.getTextContent()).not.toContain(t('managedMachines.receipt.reviewAndCreate'));
     await act(async () => screen.pressByTestIdAsync('managed-config.create'));
-    expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
-    expect(show).toHaveBeenCalledTimes(1);
-    const shown = show.mock.calls[0]![0] as unknown as Readonly<{ component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> }>;
-    const setChrome = vi.fn();
-    const review = await renderScreen(<shown.component {...shown.props} setChrome={setChrome} onClose={() => {}} />);
-    await waitForHomeGovernance(() => expect(review.getTextContent()).toContain('editor'));
-    // The server line is its spec, not the machine's name.
-    expect(String(review.findByTestId('managed-config.review.server')?.props.subtitle ?? '')).not.toContain('Hardened server');
-    const chrome = setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> };
-    await act(async () => chrome.footer.props.primary.onPress());
     await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
     expect(acquiredIdentity()).toMatchObject({ selection: { kind: 'preset', homeId: 'srv_add_server', id: 'hardened', revision: 3 } });
     // The Machine is called what its preset is called; only a one-off takes the provider's name.
     expect(acquiredIdentity()).toMatchObject({ presetContentOverride: { content: { t: 'plain', v: { launch: { name: 'Hardened server' } } } } });
     expect(acquiredIdentity()).not.toHaveProperty('selection.name');
-    expect(review.getTextContent()).not.toContain('web-2');
-    // The script the person approves is shown by its lines.
-    expect(review.getTextContent()).toContain('corepack enable');
-    await review.unmount();
+    expect(show).not.toHaveBeenCalled();
     await screen.unmount();
   });
-  it('reviews what a preset sets up on the composer Use path before handing over the draft', async () => {
+  it('uses the person\'s own preset at once on a phone, with what it sets up on the page', async () => {
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    restoreViewport = () => viewport.mockRestore();
     const launch = { provider: provisioner.contribution, schemaVersion: 1, name: 'web-2', choices: { cpu: 2 } };
     const setup = { items: [MachinePresetItemV1Schema.parse({ kind: 'softwareRecipe', selection: {
       ref: { pluginId: 'tools.example', recipeId: 'editor', revision: 'pinned' }, inputs: {} } })] };
@@ -4223,24 +4242,16 @@ describe('mounted managed configurator', () => {
     const { Modal } = await import('@/modal');
     const show = vi.mocked(Modal.show);
     show.mockClear();
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('machinePresets.setup.itemCount', { count: 1 }));
+    expect(screen.getTextContent()).toContain(t('machineSignIn.consequence'));
     await act(async () => screen.pressByTestIdAsync('managed-config.use'));
-    expect(onUse).not.toHaveBeenCalled();
-    expect(show).toHaveBeenCalledTimes(1);
-    const shown = show.mock.calls[0]![0] as unknown as Readonly<{ component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> }>;
-    expect(shown.props).toMatchObject({ preset: { name: 'Hardened server', revision: 3 }, setup });
-    const setChrome = vi.fn();
-    const review = await renderScreen(<shown.component {...shown.props} setChrome={setChrome} onClose={() => {}} />);
-    expect(review.findByTestId('managed-config.review')).not.toBeNull();
-    expect(review.getTextContent()).toContain('editor');
-    expect(onUse).not.toHaveBeenCalled();
-    const chrome = setChrome.mock.calls.at(-1)![0] as { footer: React.ReactElement<{ primary: { onPress(): void } }> };
-    await act(async () => chrome.footer.props.primary.onPress());
+    expect(show).not.toHaveBeenCalled();
     expect(onUse).toHaveBeenCalledTimes(1);
     expect(onUse).toHaveBeenCalledWith(expect.objectContaining({
       selection: expect.objectContaining({ kind: 'preset', homeId: 'srv_add_server', id: 'hardened', revision: 3 }),
     }));
     expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
-    await review.unmount();
     await screen.unmount();
   });
   it('makes a free-form host\u2019s own size fields its one Size choice instead of echoing them as a one-row table', async () => {

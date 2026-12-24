@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "Tria què hi vols executar.",
             launchForm: "Què s’hi executa",
             startFrom: "Comença des de",
-            startFromDescription: "Un preajust la configura tan bon punt s’uneix. Veuràs cada canvi abans d’aplicar-lo.",
+            startFromDescription: "Un preajust la configura tan bon punt s’uneix.",
             chooseByHand: "Tria a mà",
             chooseByHandSubtitle: "Tria-ho tot tu",
             startFromSetsUp: ({ items }: { items: string }) => `Configura: ${items}`,

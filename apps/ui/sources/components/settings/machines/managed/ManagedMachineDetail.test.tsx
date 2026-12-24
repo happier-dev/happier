@@ -1783,6 +1783,8 @@ describe('managed Machine detail', () => {
             });
             expect(screen.findByTestId('managed-machine.delete')).toBeNull();
             expect(screen.findByTestId('managed-machine.rebuild')).toBeNull();
+            // Its Home refuses a Keep change there too.
+            expect(screen.findByTestId('managed-machine.policy')).toBeNull();
         } finally { await screen.unmount(); }
     });
     it('keeps an archived enrolled resource at its retained recovery destination', async () => {

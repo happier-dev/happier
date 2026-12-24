@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "実行する内容を選択します。",
             launchForm: "実行する内容",
             startFrom: "開始点",
-            startFromDescription: "プリセットは参加と同時にセットアップします。適用前にすべての変更を確認できます。",
+            startFromDescription: "プリセットは参加と同時にセットアップします。",
             chooseByHand: "手動で選択",
             chooseByHandSubtitle: "各項目を自分で選びます",
             startFromSetsUp: ({ items }: { items: string }) => `セットアップ: ${items}`,

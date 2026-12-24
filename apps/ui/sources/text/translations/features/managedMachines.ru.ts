@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "Выберите, что она будет запускать.",
             launchForm: "Что запускается",
             startFrom: "Начать с",
-            startFromDescription: "Пресет настроит её сразу после подключения. Вы увидите каждое изменение до его применения.",
+            startFromDescription: "Пресет настроит её сразу после подключения.",
             chooseByHand: "Выбрать вручную",
             chooseByHandSubtitle: "Выберите всё сами",
             startFromSetsUp: ({ items }: { items: string }) => `Настраивает: ${items}`,

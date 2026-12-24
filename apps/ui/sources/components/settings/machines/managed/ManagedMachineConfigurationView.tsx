@@ -580,7 +580,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         && !createsWithoutMachine && !creatorPending && scope.machineList === 'settled' && !scope.hasCandidates;
     const teams = useTeamsDirectory({ serverIds: [props.serverId], enabled: !!draft });
     const team = useTeamBinding(props.serverId, teamId || (preset?.owner.kind === 'team' ? preset.owner.teamId : ''));
-    const teamWritable = !teamId && preset?.owner.kind !== 'team' && (!preset || preset.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId)
+    const ownPreset = preset?.owner.kind === 'account' && preset.owner.accountId === catalog.binding?.accountId;
+    const teamWritable = !teamId && (!preset || ownPreset)
         || team.kind === 'bound' && team.state.kind === 'ready'
         && team.state.mutationsAvailable && team.state.team.capabilities.manageSettings;
     const presetClient = React.useMemo(() => catalog.binding && catalog.homeId ? createMachinePresetCollectionClient(catalog.binding.scope, catalog.homeId) : null, [catalog.binding, catalog.homeId]);
@@ -895,7 +896,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     currentRepairTarget.current = repairTarget;
     const isRepairTargetCurrent = (target: ProvisionerRepairTarget) =>
         target.binding.isCurrent() && sameProvisionerRepairTarget(target, currentRepairTarget.current);
-    const setupProjection = !props.presetOnly && draft?.preset && draft.setup && activeBinding
+    const setupProjection = !props.presetOnly && (draft?.preset && draft.setup || reviewsSavedPreset && creationPreset?.setup) && activeBinding
         ? readCurrentAppShellPluginUiProjection({ scope: activeBinding.scope, declarationsOnly: true }) : null;
     const setupInputsValid = props.presetOnly || !draft?.preset || !draft.setup
         || readMachineSetupRecipeInputState(draft.setup, setupProjection).valid;
@@ -1157,8 +1158,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const cancelContinuation = continuation?.onReturn ?? props.onCancel;
     const continuationCancel: ManagedReceiptModel['secondary'] = cancelContinuation ? [{ label: t(props.flowHeading ? 'common.back' : 'common.cancel'), onPress: cancelContinuation,
         disabled: busy, testID: 'managed-config.continuation-cancel', tone: 'text' }] : undefined;
-    // A Preset with setup changes the new Machine: the receipt's Create opens one review of what it does, and that review's confirm is the Create.
-    const reviewsSetup = !props.presetOnly && !!draft?.preset && describeMachineSetup(draft.setup).length > 0;
+    // Somebody else's Preset runs their setup in this person's name: the receipt's Create opens one review of it, and that
+    // review's confirm is the Create. The person's own Preset creates at once; the page itself says what it does.
+    const setupFacts = !props.presetOnly && draft?.preset ? describeMachineSetup(draft.setup) : [];
+    const reviewsSetup = setupFacts.length > 0 && !ownPreset;
+    // A flow step and a phone keep the receipt out of sight, so its setup facts stand under the fields there.
+    const ownSetupNote = setupFacts.length > 0 && ownPreset && (compact || props.flowHeading)
+        ? [...setupFacts.map(fact => `${fact.label}: ${fact.value}`),
+            ...(draft?.enrollmentIdentity?.kind === 'dedicatedDaemonUser'
+                ? [`${t('machinePresets.setup.review.administrator')}: ${t(`managedMachines.identity.${draft.enrollmentIdentity.adminAccessAtCreation}`)}`] : []),
+            ...(accountSignInLine ? [accountSignInLine] : [])].join(' · ') : null;
     const openCreationReview = () => {
         if (!draft?.preset || !draft.setup) return;
         const identity = draft.enrollmentIdentity;
@@ -1405,7 +1414,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 .then(value => { if (value?.trim() && activeBinding?.isCurrent()) setDelegatedName(value.trim()); }); },
             primary: { label: start.label,
                 onPress: () => {
-                    if (creationPreset.setup && describeMachineSetup(creationPreset.setup).length > 0) {
+                    if (creationPreset.setup && describeMachineSetup(creationPreset.setup).length > 0
+                        && !(ownPreset && readMachineSetupRecipeInputState(creationPreset.setup, setupProjection).valid)) {
                         showManagedCreationReview({ name, setup: creationPreset.setup, scope: activeBinding?.scope ?? null,
                             projection: setupProjection, onEditSetup: () => router.push(`/settings/machines/presets/${encodeURIComponent(creationPreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true` as never),
                             preset: { name: creationPreset.name, revision: creationPreset.revision },
@@ -1424,7 +1434,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         };
         if (cloudRunsStartAccount && activeBinding) return <MachinePresetCloudRunsStart lifetime={activeBinding} account={cloudRunsStartAccount}
             accountName={title} onAllowed={pin => { void submit(pin); }}>
-            {step => savedReview({ label: step.label, footnote: step.help, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
+            {step => savedReview({ label: step.label, footnote: `${step.help} ${t('machineSignIn.consequence')}`, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
         </MachinePresetCloudRunsStart>;
         return savedReview({ label: props.flowHeading ? flowPrimaryLabel : props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
             // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
@@ -1811,6 +1821,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
             </>}
+            {ownSetupNote ? <ManagedFlowFactLine testID="managed-config.own-setup" text={ownSetupNote} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}
             {errorContent}
         </>;
@@ -1938,6 +1949,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 onChange: next => { if (activeBinding?.isCurrent()) setLimit(next); } })} />
         </ItemGroup> : null}
         {prewarmControl(mayCreate)}
+        {ownSetupNote ? <ItemGroup surface="none"><SectionContentRow><ManagedFlowFactLine testID="managed-config.own-setup" text={ownSetupNote} /></SectionContentRow></ItemGroup> : null}
         {saved && !props.presetOnly ? <SurfaceStateCard testID="managed-config.saved" kind="success" size="line" title={t('machinePresets.saved', { name: saved.name })}
             action={{ label: t('machinePresets.openPreset'), onPress: () => router.push(`/settings/machines/presets/${encodeURIComponent(saved.id)}?serverId=${encodeURIComponent(saved.serverId)}` as never) }} /> : null}
         </>}

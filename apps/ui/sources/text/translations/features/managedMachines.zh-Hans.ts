@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "选择它要运行的内容。",
             launchForm: "运行内容",
             startFrom: "起点",
-            startFromDescription: "预设会在机器加入时立即完成设置。应用前你可以看到每项更改。",
+            startFromDescription: "预设会在机器加入时立即完成设置。",
             chooseByHand: "手动选择",
             chooseByHandSubtitle: "逐项自行选择",
             startFromSetsUp: ({ items }: { items: string }) => `设置内容：${items}`,

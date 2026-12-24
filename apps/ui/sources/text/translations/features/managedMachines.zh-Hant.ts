@@ -225,7 +225,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             descriptionForm: "選擇它要執行的內容。",
             launchForm: "執行內容",
             startFrom: "起點",
-            startFromDescription: "預設會在機器加入時立即完成設定。套用前你可以看到每項變更。",
+            startFromDescription: "預設會在機器加入時立即完成設定。",
             chooseByHand: "手動選擇",
             chooseByHandSubtitle: "逐項自行選擇",
             startFromSetsUp: ({ items }: { items: string }) => `設定內容：${items}`,

@@ -351,7 +351,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         return () => { abort.abort(); retirement.dispose(); };
     }, [props.binding, parentControllerAvailable, parentReadKey, parentReadRevision, provisionerPresentation.descriptor]);
     const policy = proposedPolicy ?? machine;
-    // Happier only works on a computer made elsewhere: its Home refuses to delete or rebuild it, whatever its provider can do.
+    // Happier only works on a computer made elsewhere: its Home refuses to delete or rebuild it or to change its Keep, whatever its provider can do.
     const attached = machine.workspaceAttachment !== undefined;
     const supportedIntents = (policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [])
         .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
@@ -1065,14 +1065,14 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
             title={t('managedPower.endedRecordTitle')} description={t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
         {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
-        {isManagedCreationCanceledBeforeMade(machine) ? null
+        {attached || isManagedCreationCanceledBeforeMade(machine) ? null
             : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
                 disabled={!canMutate || pending !== null} supportedEffects={supportedMachineRetentionEffectsV1(supportedIntents)}
                 onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
                     expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
         {/* A resource confirmed gone, one that can't start again, or a creation canceled has nothing left to keep; its state row says what remains. */}
-        {resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
+        {attached || resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
             compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking),
                 onPress: () => {
                     closeKeepSheet();

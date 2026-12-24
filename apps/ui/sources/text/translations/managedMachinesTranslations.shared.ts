@@ -240,7 +240,7 @@ export const managedMachinesEn = {
             descriptionForm: "Choose what it runs.",
             launchForm: "What it runs",
             startFrom: "Start from",
-            startFromDescription: "A preset sets it up the moment it joins. You’ll see every change before it’s applied.",
+            startFromDescription: "A preset sets it up the moment it joins.",
             chooseByHand: "Choose by hand",
             chooseByHandSubtitle: "Set each choice yourself",
             startFromSetsUp: ({ items }: { items: string }) => `Sets it up: ${items}`,
