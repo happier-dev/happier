@@ -16955,7 +16955,7 @@ const sessionAccessTranslations = { "pl": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} usunięty z dostępu do sesji`,
         browseMore: "Przeglądaj wszystko",
         allLoaded: "Wszystkie wyniki wczytane",
-        levelHelp: { view: "czytać sesję", edit: "kierować Agentem, który pracuje wtedy dla tej osoby na maszynie tej sesji, z plikami i kluczami, które się tam znajdują", admin: "także zarządzać dostępem do sesji" },
+        levelHelp: { view: "czytać sesję", edit: "kierować Agentem, który pracuje wtedy dla tej osoby na maszynie tej sesji, z plikami, kluczami i zalogowanymi kontami, które się tam znajdują", admin: "także zarządzać dostępem do sesji" },
         steeringScopeNotice: "Kierowanie nie jest izolowanym czatem: folder roboczy i nazwa autora nie ograniczają dostępu do powłoki, systemu plików ani sieci.",
     } } as const;
 

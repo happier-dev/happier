@@ -16833,7 +16833,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         removedAnnouncement: ({ name }: { name: string }) => `已將 ${name} 從工作階段存取權限中移除`,
         browseMore: "瀏覽全部",
         allLoaded: "已載入全部結果",
-        levelHelp: { view: "閱讀工作階段", edit: "指揮代理；代理隨後會在此工作階段的機器上為對方工作，並可使用那裡的檔案和金鑰", admin: "也可管理工作階段存取" },
+        levelHelp: { view: "閱讀工作階段", edit: "指揮代理；代理隨後會在此工作階段的機器上為對方工作，並可使用那裡的檔案、金鑰和已登入的帳戶", admin: "也可管理工作階段存取" },
         steeringScopeNotice: "指揮代理不是隔離的聊天：工作目錄和署名不會限制 shell、檔案系統或網路存取。",
     } } as const;
 

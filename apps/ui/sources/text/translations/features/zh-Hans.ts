@@ -16813,7 +16813,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         removedAnnouncement: ({ name }: { name: string }) => `已将 ${name} 从会话访问权限中移除`,
         browseMore: "浏览全部",
         allLoaded: "已加载全部结果",
-        levelHelp: { view: "阅读会话", edit: "指挥智能体；智能体随后会在此会话的机器上为对方工作，并可使用那里的文件和密钥", admin: "还可管理会话访问" },
+        levelHelp: { view: "阅读会话", edit: "指挥智能体；智能体随后会在此会话的机器上为对方工作，并可使用那里的文件、密钥和已登录的账户", admin: "还可管理会话访问" },
         steeringScopeNotice: "指挥智能体不是隔离的聊天：工作目录和署名不会限制 shell、文件系统或网络访问。",
     } } as const;
 

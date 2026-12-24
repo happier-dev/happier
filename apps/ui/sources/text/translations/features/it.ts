@@ -16932,7 +16932,7 @@ const sessionAccessTranslations = { "it": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} rimosso dall’accesso alla sessione`,
         browseMore: "Sfoglia tutto",
         allLoaded: "Tutti i risultati caricati",
-        levelHelp: { view: "leggere la sessione", edit: "guidare l’Agente, che lavora poi per questa persona sulla macchina della sessione, con i file e le chiavi che vi si trovano", admin: "anche gestire l’accesso alla sessione" },
+        levelHelp: { view: "leggere la sessione", edit: "guidare l’Agente, che lavora poi per questa persona sulla macchina della sessione, con i file, le chiavi e gli account connessi che vi si trovano", admin: "anche gestire l’accesso alla sessione" },
         steeringScopeNotice: "Guidare non è una chat isolata: la cartella di lavoro e il nome dell’autore non limitano l’accesso a shell, filesystem o rete.",
     } } as const;
 

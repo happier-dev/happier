@@ -276,6 +276,8 @@ Use this when someone should be able to participate in the session itself.
 
 This is the collaborative mode for continuing the transcript together. It also applies to session-wide features such as the pending queue.
 
+Commands the agent runs in the session use what the owner is signed in to on that computer, such as Git or a code hosting tool, also when a collaborator asked for them. Give **Can steer** only to people you trust with that.
+
 A message sent to a closed session waits until the session owner resumes it, and Happier tells the sender so. A session in the cloud can wake for the message instead.
 
 A message from someone else, or work it starts (a workflow, a background run or a scheduled wake), doesn't let the agent act directly in the session owner's open Happier app, including the browser the session uses there. The agent is told that only the owner can request it, and the owner can send that request themselves.

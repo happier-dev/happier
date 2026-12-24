@@ -16960,7 +16960,7 @@ const sessionAccessTranslations = { "fr": {
         removedAnnouncement: ({ name }: { name: string }) => `${name} retiré de l’accès à la session`,
         browseMore: "Tout parcourir",
         allLoaded: "Tous les résultats sont chargés",
-        levelHelp: { view: "lire la session", edit: "diriger l’Agent, qui travaille alors pour cette personne sur la machine de la session, avec les fichiers et les clés qui s’y trouvent", admin: "gérer aussi l’accès à la Session" },
+        levelHelp: { view: "lire la session", edit: "diriger l’Agent, qui travaille alors pour cette personne sur la machine de la session, avec les fichiers, les clés et les comptes connectés qui s’y trouvent", admin: "gérer aussi l’accès à la Session" },
         steeringScopeNotice: "Diriger n’est pas une discussion isolée : le dossier de travail et le nom affiché ne limitent pas l’accès au shell, au système de fichiers ou au réseau.",
     } } as const;
 
