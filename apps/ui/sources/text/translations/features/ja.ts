@@ -4358,6 +4358,7 @@ const apiTokenSettingsTranslations = { ja: translated({
                     automatic: "自動",
                     ask: "毎回確認する",
                     automaticDescription: "この環境へのデプロイは確認なしで実行されます。",
+                    automaticNamedDescription: ({ name }: { name: string }) => `${name} へのデプロイは確認なしで実行されます。`,
                     askDescription: "各デプロイは Happier であなたの承認を待ちます。",
                     cleared: "自動はオフになりました：1 つの環境にのみデプロイできるトークンが必要です。",
                 },

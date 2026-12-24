@@ -1090,14 +1090,26 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         error: GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } };
     }
   };
-  const prepareActionConsent = async (input: Readonly<{
+  type ActionConsentSource = Readonly<{
     context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowTriggerProjectV1 | undefined; target: TriggerTargetV1;
+  }>;
+  const readActionConsent = async ({ context, definition, project, target }: ActionConsentSource, triggerId: string,
+    triggerKind: AutomationTriggerDefinition['kind'] | undefined, caller: Caller) => {
+    const reviewed = reviewProject(project ?? refuse('invalid_input'));
+    return readWorkflowTriggerActionConsent({
+      definition, context, project: reviewed, triggerId, useScheduledRoleAgentDefaults: triggerKind === 'schedule',
+      resolveWorkflow: async ref => (await deps.resolveWorkflow(ref, { project: machineProject(project), caller })).definition,
+      ...(target.kind === 'workflow' ? { workflowRef: target.ref } : {}),
+      materializer: await deps.resolveMaterializer?.(reviewed, caller),
+    });
+  };
+  const prepareActionConsent = async (input: ActionConsentSource & Readonly<{
     triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean;
     triggerKind?: AutomationTriggerDefinition['kind'];
     parent: Readonly<{ actionId: 'workflow.trigger.add' | 'workflow.trigger.update'; input: WorkflowApprovedOperationV1['parent']['input'] }>;
     caller?: Caller;
   }>) => {
-    if (input.mode === undefined && input.enabled && !input.initialDeployment) return;
+    if (input.mode === undefined && !(input.enabled && input.initialDeployment)) return;
     const retained = input.context.actionApprovals?.filter(row => row.triggerId !== input.triggerId) ?? [];
     if (retained.length) input.context.actionApprovals = retained;
     else delete input.context.actionApprovals;
@@ -1109,19 +1121,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     if (!input.enabled || input.mode === 'ask') return;
     if (!input.project) refuse('invalid_input');
-    const reviewed = reviewProject(input.project);
     if (!input.caller) {
       if (input.mode === 'automatic') refuse('approval_required');
       return;
     }
-    const { steps, materializedLeaves } = await readWorkflowTriggerActionConsent({
-      definition: input.definition, context: input.context, project: reviewed,
-      triggerId: input.triggerId,
-      useScheduledRoleAgentDefaults: input.triggerKind === 'schedule',
-      resolveWorkflow: async ref => (await deps.resolveWorkflow(ref, { project: machineProject(input.project), caller: input.caller })).definition,
-      ...(input.target.kind === 'workflow' ? { workflowRef: input.target.ref } : {}),
-      materializer: await deps.resolveMaterializer?.(reviewed, input.caller),
-    });
+    const { steps, materializedLeaves } = await readActionConsent(input, input.triggerId, input.triggerKind, input.caller);
     let mode: 'automatic' | 'ask' | undefined = input.mode;
     if (mode === undefined) {
       const step = steps[0];
@@ -1140,6 +1144,33 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const operation = await prepareWorkflowApprovedOperation({ parent: input.parent, steps, materializedLeaves, context: input.caller,
       ...(deps.nativeAccount ? { nativeAccount: deps.nativeAccount } : {}) });
     input.context.actionApprovals = [...retained, { triggerId: AutomationTriggerIdSchema.parse(input.triggerId), operation }];
+  };
+  /**
+   * A person's own edit, or one they approved, keeps the triggers of the set on Automatic, bound to what they run
+   * with now. Nothing else carries it on: not an edit an Agent makes without them, and not what somebody changed in
+   * the Workflow since their yes. A trigger whose Actions can't be read now asks, as its sheet then shows.
+   */
+  const keepOwnApprovals = async (input: Omit<Parameters<typeof prepareActionConsent>[0], 'triggerId' | 'enabled' | 'mode' | 'triggerKind'>
+    & Readonly<{ row: AutomationDefinitionDetail; previous: Awaited<ReturnType<typeof opened>>; edited?: Readonly<{
+      triggerId?: string; kind?: AutomationTriggerDefinition['kind']; chosen: boolean }> }>) => {
+    const { row, previous, edited, ...edit } = input;
+    if (!edit.caller || isWorkflowTriggerAgentCallerV1(edit.caller)) return;
+    for (const { triggerId, operation } of previous.context.actionApprovals ?? []) {
+      const { actionApprovals, actionAsks } = edit.context;
+      const kind = row.triggers.find(item => item.id === triggerId)?.kind;
+      if (!kind || edited?.chosen && edited.triggerId === triggerId || operation.approvedBy.accountId !== edit.caller.runtimeAccountId
+        || actionAsks?.includes(triggerId) || actionApprovals?.some(row => row.triggerId === triggerId)) continue;
+      try {
+        const { definition } = await resolveTarget(previous.target, false, undefined,
+          resolveSelectedWorkflow(savedProject(row, previous.context), edit.caller));
+        const { steps } = await readActionConsent({ ...previous, definition, project: savedProject(row, previous.context) }, triggerId, kind, edit.caller);
+        if (!sameStrictJsonValue(steps, operation.steps)) continue;
+        await prepareActionConsent({ ...edit, triggerId, triggerKind: edited?.triggerId === triggerId ? edited.kind ?? kind : kind,
+          enabled: true, mode: 'automatic' });
+      } catch {
+        edit.caller.signal?.throwIfAborted();
+      }
+    }
   };
   type PreparedTriggerProjection = Readonly<{
     fields: Pick<WorkflowTriggerSetV1, 'health' | 'target' | 'context' | 'destinations' | 'sourceSavedBy' | 'sourceSavedAt' | 'legacy'>;
@@ -2001,6 +2032,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
           parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
+        await keepOwnApprovals({ context: mergedContext, definition: admittedSource.definition, project: retainedProject, target,
+          row, previous: current,
+          parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
         if (scheduleConsent) {
           mergedContext.actionApprovals = [...(mergedContext.actionApprovals ?? []), { triggerId, operation: scheduleConsent.operation }];
         }
@@ -2266,8 +2300,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           || !approval.operation.steps.some(step => step.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1));
         if (context.actionApprovals.length === 0) delete context.actionApprovals;
       }
-      if (disabledSiblings.size && context.actionApprovals) {
-        context.actionApprovals = context.actionApprovals.filter(row => !disabledSiblings.has(row.triggerId));
+      const switchedOn = new Set(setEnabled ? triggers.filter((item, index) => {
+        const wasEnabled = row.triggers[index]?.enabled ?? false;
+        return (item.enabled ?? wasEnabled) && !(row.enabled && wasEnabled);
+      }).map(item => item.triggerId) : []);
+      if (switchedOn.size && context.actionApprovals) {
+        context.actionApprovals = context.actionApprovals.filter(row => !switchedOn.has(row.triggerId));
         if (context.actionApprovals.length === 0) delete context.actionApprovals;
       }
       if (deployment !== undefined && input.triggerId !== undefined) context.deploymentTriggers = [
@@ -2284,7 +2322,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         initialDeployment: deployment != null && !current.context.deploymentTriggers?.some(item => item.triggerId === input.triggerId)
           && (trigger?.kind ?? row.triggers.find(item => item.id === input.triggerId)?.kind) === 'pluginEvent',
         mode: actionApproval, parent: { actionId: 'workflow.trigger.update', input: approvalInput(input) }, caller });
-      else if (!setEnabled) delete context.actionApprovals;
+      await keepOwnApprovals({ context, definition: admittedSource.definition, project: targetProject, target,
+        row, previous: current, edited: { triggerId: input.triggerId, kind: trigger?.kind, chosen: actionApproval !== undefined },
+        parent: { actionId: 'workflow.trigger.update', input: approvalInput(input) }, caller });
       if (input.armingCustody !== undefined) context.display ??= { name: row.name, description: row.description };
       const prepared = await prepareTriggerProjection({ target, context }, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
       const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },

@@ -692,8 +692,8 @@ In unreleased 0.3 development source, open an Environment's **Triggers** section
 and choose **Run a job on a schedule**. Select a current service that supports
 commands, enter the command arguments, choose the schedule, and save. Opening
 setup runs no command and starts no Agent. The saved job uses the ordinary
-Workflow trigger and Action approval path; changing its command or target does
-not inherit approval for the previous exact operation.
+Workflow trigger and Action approval path; a change of its command or
+target that you didn't make or approve does not inherit approval for the previous exact operation.
 
 Environment managers can use a peer schedule's menu to turn it off or remove
 that schedule from the exact Environment. Other triggers and existing opt-ins
@@ -703,9 +703,13 @@ For a repository Environment with a linked runtime target, the same section
 offers **Deploy on push or merge**. Configure the repository event and optional
 branch filter, then save. The default is **Automatic** for a non-production
 Environment and **Ask** for Production; you can choose either explicitly for
-that trigger. Each admitted event supplies its exact commit. Later edits to the
-fixed deployment destination need their own approval rather than borrowing the
-previous trigger's consent.
+that trigger. Each admitted event supplies its exact commit.
+
+A trigger on **Automatic** stays on it when you change it yourself, for example its time,
+branch, inputs or Project, or switch it off and on again. That holds for an
+Agent's change you approve, too. When an Agent changes what
+it runs with (inputs, Project or branch) or switches it on again without asking you, the
+deployments it starts ask until you choose **Automatic** again.
 
 ## What can trigger one
 

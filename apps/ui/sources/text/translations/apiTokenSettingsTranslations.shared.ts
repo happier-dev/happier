@@ -209,6 +209,7 @@ export const english = {
                 automatic: "Automatic",
                 ask: "Ask me each time",
                 automaticDescription: "Deploys to this Environment run without asking you.",
+                automaticNamedDescription: ({ name }: { name: string }) => `Deploys to ${name} run without asking you.`,
                 askDescription: "Each deploy waits for you to approve it in Happier.",
                 cleared: "Automatic is off now: it needs a token that can only deploy to one Environment.",
             },

@@ -4411,6 +4411,7 @@ const apiTokenSettingsTranslations = { ru: translated({
                     automatic: "Автоматически",
                     ask: "Спрашивать каждый раз",
                     automaticDescription: "Развёртывания в эту среду запускаются без вопросов.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `Развёртывания в ${name} запускаются без вопросов.`,
                     askDescription: "Каждое развёртывание ждёт вашего одобрения в Happier.",
                     cleared: "Автоматический режим выключен: нужен токен, который может развёртывать только в одно окружение.",
                 },

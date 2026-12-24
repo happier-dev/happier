@@ -438,6 +438,9 @@ function AccountTriggerPopover(props: Readonly<{
         }
     };
     const deploymentTrigger = set.context?.deploymentTriggers?.find(trigger => trigger.triggerId === triggerId);
+    const { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } = set.context?.inputs ?? {};
+    const deploymentEnvironment = typeof deploymentServerId === 'string' && typeof deploymentEnvironmentId === 'string'
+        ? { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } : null;
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
     const savedActionApproval = set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
@@ -520,6 +523,7 @@ function AccountTriggerPopover(props: Readonly<{
             showThen={deploymentTrigger ? false : undefined}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
+                environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField : undefined}
             onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
@@ -552,7 +556,7 @@ function AccountTriggerPopover(props: Readonly<{
                 const executionTarget = buildTriggerExecutionTarget(value.then, base.context?.executionTarget);
                 const inputs = deploymentTrigger ? base.context?.inputs ?? {} : write.inputs;
                 // A new time keeps the approval given for the schedule, so it sends only what changed.
-                // Any other start needs a new approval: it sends the whole set, which drops the saved one.
+                // Any other start sends the whole set; the person's own save renews the approval for it.
                 const onlyTimeMayChange = !needsReview && definition?.kind === 'schedule'
                     && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule';
                 const changed = (next: unknown, saved: unknown) => !onlyTimeMayChange || !sameStrictJsonValue(next, saved);
@@ -563,7 +567,7 @@ function AccountTriggerPopover(props: Readonly<{
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
                         ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
-                            actionApprovals: _actionApprovals, deploymentTriggers: _deploymentTriggers,
+                            actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
                             workflowTarget: _workflowTarget, presetTarget: _presetTarget,
                             ...context }) => context)(base.context) : {}),

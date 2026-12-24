@@ -2389,11 +2389,26 @@ describe('Account Workflow Library and settings', () => {
             } }] });
         rows = [AutomationDefinitionDetailSchema.parse({ ...saved, executionRecipe: { ...recipe,
             workflow: { t: 'plain', v: context } } })];
+        const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+        const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+        const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { environment, content } = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId }), targetLinks: [] });
+        const artifacts = await captureLazyActionAccountContext(serverId);
+        try {
+            await artifacts.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify({ ...content, name: 'Production' }) });
+        } finally { artifacts.dispose(); }
+        home.answer(serverId, 'GET /v1/deployments/environments/staging', { body: { ok: true, environment, targetLinks: [] } });
         resetTriggerSets();
         const screen = await renderAccountScreen(<AccountTriggersSection />);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
         expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe('automatic');
+        // Nothing asks again before one runs, so the row names where these deploys go.
+        await waitForHomeGovernance(() => expect(screen.getTextContent())
+            .toContain('deployApproval.automaticNamedDescription(name=Production)'));
         expect(screen.findByTestId('deployment-push-branch')?.props.value).toBe('main');
         await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
         if (choice === 'ask') await screen.pressByTestIdAsync('deployment-push-approval:ask');
@@ -3549,7 +3564,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
-    it.each(['time', 'workflow', 'project'] as const)('keeps a digest\'s automatic approval when only its time changes in the Workflow editor (%s changed)', async changed => {
+    it.each(['time', 'workflow', 'project'] as const)('keeps a digest\'s automatic approval through the person\'s own edit in the Workflow editor (%s changed)', async changed => {
         const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
         if (!built.ready) throw new Error('Expected a digest write');
         await addTrigger(built.write);
@@ -3573,7 +3588,8 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
         expect(writes()[0]).toMatchObject({ triggers: [{ trigger: { kind: 'schedule', schedule: { scheduleExpr: '30 10 * * 1' } } }] });
-        expect(savedDigestRecipe(saved.id).actionApprovals).toEqual(changed === 'time' ? approvals : undefined);
+        expect(savedDigestRecipe(saved.id).actionApprovals).toMatchObject([{ triggerId: saved.triggers[0]!.id, operation: { approvedBy: approvals![0]!.operation.approvedBy } }]);
+        if (changed === 'time') expect(savedDigestRecipe(saved.id).actionApprovals).toEqual(approvals);
         await screen.unmount();
     });
 
@@ -3609,7 +3625,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
-    it('drops the approval given for a schedule when an outside event starts the digest instead', async () => {
+    it('keeps the approval when the person lets an event start the digest instead of a schedule', async () => {
         const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
         const { saved, screen } = await openSavedDigest();
         const event = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
@@ -3624,7 +3640,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         // Configuring the event is covered by its own editor; its completed value goes through the real save.
         await act(async () => { await onSubmit({ ...initial, when: { kind: 'pluginEvent', value: event } }, { target, trigger: event, inputs: {} }); });
         expect(rows[0]?.triggers).toMatchObject([{ kind: 'pluginEvent' }]);
-        expect(savedDigestRecipe(saved.id).actionApprovals).toBeUndefined();
+        expect(savedDigestRecipe(saved.id).actionApprovals).toHaveLength(1);
         await screen.unmount();
     });
 

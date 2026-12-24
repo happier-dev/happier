@@ -4407,6 +4407,7 @@ const apiTokenSettingsTranslations = { it: translated({
                     automatic: "Automatico",
                     ask: "Chiedimi ogni volta",
                     automaticDescription: "I deploy in questo ambiente partono senza chiederti nulla.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `I deploy in ${name} partono senza chiederti nulla.`,
                     askDescription: "Ogni deploy attende la tua approvazione in Happier.",
                     cleared: "Automatico è disattivato: serve un token che possa fare deploy solo in un ambiente.",
                 },

@@ -4412,6 +4412,7 @@ const apiTokenSettingsTranslations = { pl: translated({
                     automatic: "Automatycznie",
                     ask: "Pytaj za każdym razem",
                     automaticDescription: "Wdrożenia do tego środowiska uruchamiają się bez pytania.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `Wdrożenia do środowiska ${name} uruchamiają się bez pytania.`,
                     askDescription: "Każde wdrożenie czeka na Twoje zatwierdzenie w Happier.",
                     cleared: "Tryb automatyczny jest wyłączony: wymaga tokenu, który może wdrażać tylko do jednego środowiska.",
                 },

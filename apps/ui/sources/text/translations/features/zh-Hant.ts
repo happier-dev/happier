@@ -4324,6 +4324,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                     automatic: "自動",
                     ask: "每次都問我",
                     automaticDescription: "部署到此環境時不會詢問你。",
+                    automaticNamedDescription: ({ name }: { name: string }) => `部署到 ${name} 時不會詢問你。`,
                     askDescription: "每次部署都會在 Happier 中等待你核准。",
                     cleared: "自動已關閉：需要一個只能部署到一個環境的權杖。",
                 },

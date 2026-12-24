@@ -7,15 +7,19 @@ import { readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { t } from '@/text';
 
 export function DeploymentPushTriggerFields(props: Readonly<{
   branch: string; onBranchChange: (value: string) => void;
   approval: 'automatic' | 'ask'; inherited?: boolean;
   onApprovalChange: (value: 'automatic' | 'ask') => void;
+  /** Where these deploys go. The row names it once read, since nothing asks again before one runs. */
+  environment: Readonly<{ serverId: string; environmentId: string }> | null;
   source?: Omit<AutomationPluginEventDefinitionTrigger, 'enabled'> | null;
   confirmedWebhookEndpointId?: string | null;
 }>) {
+  const { name } = useEnvironmentName(props.environment?.serverId ?? null, props.environment?.environmentId ?? null);
   const deliverySubtitle = props.source
     ? props.source.observationTransport.kind === 'durablePush'
       ? (props.confirmedWebhookEndpointId && props.source.observationTransport.webhookEndpointId === props.confirmedWebhookEndpointId
@@ -33,8 +37,11 @@ export function DeploymentPushTriggerFields(props: Readonly<{
       testIDPrefix="deployment-push-approval" value={props.approval}
       valueSource={props.inherited ? 'inherited' : 'set'} onChange={props.onApprovalChange}
       options={[
-        { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic') },
-        { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask') },
+        { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic'),
+          description: name === null ? t('settingsApiTokens.grant.deployApproval.automaticDescription')
+            : t('settingsApiTokens.grant.deployApproval.automaticNamedDescription', { name }) },
+        { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask'),
+          description: t('settingsApiTokens.grant.deployApproval.askDescription') },
       ]} />
     {deliverySubtitle ? <Item mode="info" testID="deployment-push-trigger-setup.delivery"
       title={t('projects.deployments.pushDelivery.title')}

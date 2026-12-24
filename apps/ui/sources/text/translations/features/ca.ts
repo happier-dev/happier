@@ -4399,6 +4399,7 @@ const apiTokenSettingsTranslations = { ca: translated({
                     automatic: "Automàtic",
                     ask: "Pregunta’m cada vegada",
                     automaticDescription: "Els desplegaments a aquest entorn s’executen sense preguntar-te.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `Els desplegaments a ${name} s’executen sense preguntar-te.`,
                     askDescription: "Cada desplegament espera que l’aprovis a Happier.",
                     cleared: "Automàtic s’ha desactivat: cal un token que només pugui desplegar a un entorn.",
                 },

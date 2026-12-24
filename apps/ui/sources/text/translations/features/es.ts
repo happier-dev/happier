@@ -4294,6 +4294,7 @@ const apiTokenSettingsTranslations = { es: translated({
                     automatic: "Automático",
                     ask: "Preguntarme cada vez",
                     automaticDescription: "Los despliegues en este entorno se ejecutan sin preguntarte.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `Los despliegues en ${name} se ejecutan sin preguntarte.`,
                     askDescription: "Cada despliegue espera a que lo apruebes en Happier.",
                     cleared: "Automático se ha desactivado: necesita un token que solo pueda desplegar en un entorno.",
                 },

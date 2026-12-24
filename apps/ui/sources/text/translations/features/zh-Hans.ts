@@ -4303,6 +4303,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                     automatic: "自动",
                     ask: "每次都问我",
                     automaticDescription: "部署到此环境时不会询问你。",
+                    automaticNamedDescription: ({ name }: { name: string }) => `部署到 ${name} 时不会询问你。`,
                     askDescription: "每次部署都会在 Happier 中等待你批准。",
                     cleared: "自动已关闭：需要一个只能部署到一个环境的令牌。",
                 },

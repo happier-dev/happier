@@ -4393,6 +4393,7 @@ const apiTokenSettingsTranslations = { pt: translated({
                     automatic: "Automático",
                     ask: "Perguntar sempre",
                     automaticDescription: "As implantações neste ambiente são executadas sem perguntar.",
+                    automaticNamedDescription: ({ name }: { name: string }) => `As implantações em ${name} são executadas sem perguntar.`,
                     askDescription: "Cada implantação aguarda sua aprovação no Happier.",
                     cleared: "Automático foi desativado: é preciso um token que só possa implantar em um ambiente.",
                 },

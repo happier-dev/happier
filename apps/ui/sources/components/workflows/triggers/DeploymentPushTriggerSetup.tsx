@@ -42,6 +42,7 @@ export function DeploymentPushTriggerSetup(props: Readonly<{
     serverId={props.accountLifetime?.scope.serverId ?? props.config.environment.serverId}
     afterRows={when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
       approval={displayedApproval} inherited={approval === undefined} onApprovalChange={setApproval}
+      environment={props.config.environment}
       source={when.kind === 'pluginEvent' ? when.value : undefined} />}
     onSubmit={async (_value, write) => {
       if (write.trigger === null) return;

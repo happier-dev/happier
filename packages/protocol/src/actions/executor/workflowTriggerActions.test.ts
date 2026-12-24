@@ -2291,7 +2291,7 @@ describe('person-saved exact-input trigger consent', () => {
     expect((await actions.list({ scope: 'account_all' })).sets[0]?.context).not.toHaveProperty('actionApprovals');
   });
 
-  it('stores exact materialised service commands through the person Save and withdraws them through Ask or disable', async () => {
+  it('stores exact materialised service commands through the person Save, keeps them through their edits and withdraws them through Ask or the edit of an Agent', async () => {
     const command = { serverId: 'home', machineId: project.machineId,
       target: { kind: 'current', serviceId: 'app', expectedGeneration: 'generation-one' },
       mode: 'exec', argv: ['app', 'scheduled-task'] };
@@ -2302,7 +2302,9 @@ describe('person-saved exact-input trigger consent', () => {
     const f = fixture(source);
     const caller: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'save-exact-command' };
+    let saves = source;
     const actions = createWorkflowTriggerActions({ ...f.deps,
+      resolveWorkflow: async (...args) => ({ ...await f.deps.resolveWorkflow(...args), definition: saves }),
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true },
       resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
@@ -2328,9 +2330,53 @@ describe('person-saved exact-input trigger consent', () => {
       expectedRevision: ask.set.revision }, { patch: { actionApproval: 'automatic' } }), caller);
     expect(again.set.context).toHaveProperty('actionApprovals');
     expect(again.set.context).not.toHaveProperty('actionAsks');
-    const disabled = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      expectedRevision: again.set.revision, patch: { enabled: false } }, caller);
-    expect(disabled.set.context).not.toHaveProperty('actionApprovals');
+    const agent: ActionExecutorContext = { ...caller, ...ownCaller, authority: 'account_automation' };
+    const edit = (current: typeof saved, patch: WorkflowTriggerUpdateRequestV1['patch'], by = caller) => actions.update({
+      automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: current.set.revision, patch }, by);
+    const approved = [{ triggerId: saved.triggerId, operation: { approvedBy: { accountId: 'owner' },
+      steps: [{ actionId: 'machines.services.exec', input: command }] } }];
+    // The person's own edit keeps their yes, a Project change and off and on again included.
+    const moved = await edit(again, { project: { ...project, directory: '/elsewhere' } });
+    expect(moved.set.context).toMatchObject({ actionApprovals: approved });
+    const disabled = await edit(moved, { enabled: false });
+    const enabled = await edit(disabled, { enabled: true });
+    expect(enabled.set.context).toMatchObject({ actionApprovals: approved });
+    // A sibling's edit changes the shared inputs, not what the person decided for this trigger.
+    const sibling = await actions.add({ workflow, project, trigger, display: { name: 'Nightly', description: null } }, caller);
+    expect(sibling.set.context).toMatchObject({ actionApprovals: approved });
+    // What somebody changed in the Workflow since the person's yes isn't covered by an unrelated edit.
+    saves = WorkflowDefinitionV1Schema.parse({ ...source, blocks: [{ ...source.blocks[0],
+      input: Object.fromEntries(Object.entries({ ...command, argv: ['app', 'something-else'] }).map(([key, value]) => [key, { kind: 'literal', value }])) }] });
+    const renamed = await edit(sibling, { display: { name: 'Renamed', description: null } });
+    expect(renamed.set.context).not.toHaveProperty('actionApprovals');
+    saves = source;
+    const restored = await edit(renamed, { actionApproval: 'automatic' });
+    // An Agent's edit without the person doesn't carry it on, neither a change of the Project nor switching on what the person switched off.
+    const byAgent = await edit(restored, { project: { ...project, directory: '/by-agent' } }, agent);
+    expect(byAgent.set.context).not.toHaveProperty('actionApprovals');
+    const paused = await edit(await edit(byAgent, { actionApproval: 'automatic' }), { enabled: false });
+    const resumedByAgent = await edit(paused, { enabled: true }, agent);
+    expect(resumedByAgent.set.context).not.toHaveProperty('actionApprovals');
+    // The same edit is the person's own once they approve it.
+    const automatic = await edit(resumedByAgent, { actionApproval: 'automatic' });
+    let proposal: ApprovalRequest | null = null;
+    const settings = ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'workflow.trigger.update': { approvalRequiredSurfaces: ['agent'] } } });
+    const executor = f.executor(actions, {
+      readActionsSettings: () => settings,
+      approvalsCreate: async ({ request }) => { proposal = request; return { artifactId: 'agent-edit' }; },
+      approvalsGet: async () => proposal,
+      approvalsUpdate: async ({ request }) => { proposal = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    expect(await executor.execute('workflow.trigger.update', { automationId: saved.set.automationId, triggerId: saved.triggerId,
+      expectedRevision: automatic.set.revision, patch: { project: { ...project, directory: '/approved' } } },
+    { ...agent, actionRequestId: 'agent-edit' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'agent-edit', decision: 'approve' },
+      { ...caller, actionRequestId: 'decide-agent-edit' });
+    expect(ApprovalRequestV2Schema.parse(proposal), JSON.stringify(decided)).toMatchObject({ status: 'executed', execution: { ok: true } });
+    expect((await actions.list({ scope: 'account_all' })).sets[0]?.context).toMatchObject({
+      workspace: { directory: '/approved' }, actionApprovals: approved });
   });
 });
 
@@ -3231,15 +3277,15 @@ describe('person-saved deployment trigger consent', () => {
       expectedRevision: ask.set.revision, patch: { actionApproval: 'automatic' } }, caller);
     const disabled = await actions.update({ automationId: saved.set.automationId, triggerId,
       expectedRevision: again.set.revision, patch: { enabled: false } }, caller);
-    expect(disabled.set.context).not.toHaveProperty('actionApprovals');
+    expect(disabled.set.context?.actionApprovals).toHaveLength(1);
     const { actionApproval: _choice, ...ordinarySave } = request;
     const ordinary = await actions.add({ ...ordinarySave, actionApproval: 'ask' }, caller);
-    expect(ordinary.set.context?.actionApprovals).toBeUndefined();
+    expect(ordinary.set.context?.actionApprovals?.map(row => row.triggerId)).toEqual([triggerId]);
     const automated = await actions.add(ordinarySave, { ...caller, authority: 'account_automation' });
-    expect(automated.set.context?.actionApprovals).toBeUndefined();
+    expect(automated.set.context?.actionApprovals?.map(row => row.triggerId)).toEqual([triggerId]);
   });
 
-  it('holds changed backup schedules and allows explicit Automatic renewal without resupplying the schedule', async () => {
+  it('keeps Automatic when the person changes a backup schedule', async () => {
     const f = fixture(capturedBackup());
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
@@ -3255,13 +3301,10 @@ describe('person-saved deployment trigger consent', () => {
     const changed = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: unchanged.set.revision,
       patch: { trigger: { ...scheduleTrigger, schedule: { ...trigger.schedule, everyMs: 120_000 } } } }, caller);
-    expect(changed.set.context).not.toHaveProperty('actionApprovals');
-    const renewed = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      expectedRevision: changed.set.revision, patch: { actionApproval: 'automatic' } }, caller);
-    expect(renewed.set.context?.actionApprovals).toHaveLength(1);
+    expect(changed.set.context?.actionApprovals).toHaveLength(1);
   });
 
-  it('retires saved proof when trigger execution operands or deployment routing change', async () => {
+  it('keeps Automatic, bound to the new values, when the person changes the inputs or the branch', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
@@ -3271,15 +3314,14 @@ describe('person-saved deployment trigger consent', () => {
       actionApproval: 'automatic' }, caller);
     const changed = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
       expectedRevision: saved.set.revision, patch: { inputs: { sha: 'a'.repeat(40), requestKey: 'changed-context' } } }, caller);
-    expect(changed.set.context).not.toHaveProperty('actionApprovals');
-    const again = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      expectedRevision: changed.set.revision, patch: { actionApproval: 'automatic' } }, caller);
+    expect(changed.set.context?.actionApprovals).toMatchObject([{ operation: { parent: { actionId: 'workflow.trigger.update',
+      input: { patch: { inputs: { requestKey: 'changed-context' } } } } } }]);
     const rerouted = await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
-      expectedRevision: again.set.revision, patch: { deployment: { branch: 'release' } } }, caller);
-    expect(rerouted.set.context).not.toHaveProperty('actionApprovals');
+      expectedRevision: changed.set.revision, patch: { deployment: { branch: 'release' } } }, caller);
+    expect(rerouted.set.context?.actionApprovals).toHaveLength(1);
   });
 
-  it('keeps the saved proof when the sent project is the saved one, and retires it when the project changes', async () => {
+  it('keeps the saved proof when the sent project is the saved one, and renews it when the person changes the project', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
@@ -3294,10 +3336,11 @@ describe('person-saved deployment trigger consent', () => {
     expect(same.set.context?.actionApprovals).toEqual(proof);
     const moved = await actions.update({ automationId: saved.set.automationId, expectedRevision: same.set.revision,
       patch: { enabled: true, project: { ...project, directory: '/another/project' } } }, caller);
-    expect(moved.set.context).not.toHaveProperty('actionApprovals');
+    expect(moved.set.context?.actionApprovals).toHaveLength(1);
+    expect(moved.set.context?.actionApprovals).not.toEqual(proof);
   });
 
-  it('retires only disabled siblings when another trigger resumes a paused container', async () => {
+  it('switches siblings off, still on Automatic, when another trigger resumes a paused container', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
@@ -3313,7 +3356,7 @@ describe('person-saved deployment trigger consent', () => {
     const resumed = await actions.update({ automationId: row.id, triggerId: ask.triggerId,
       expectedRevision: row.templateVersion, patch: { enabled: true } }, caller);
     expect(resumed.set.triggers.find(item => item.id === automatic.triggerId)?.enabled).toBe(false);
-    expect(resumed.set.context).not.toHaveProperty('actionApprovals');
+    expect(resumed.set.context?.actionApprovals).toMatchObject([{ triggerId: automatic.triggerId }]);
     expect(resumed.set.context?.deploymentTriggers).toEqual([
       { triggerId: automatic.triggerId }, { triggerId: ask.triggerId },
     ]);

@@ -4481,7 +4481,8 @@ remain exact. Ask records no proof. The omitted-choice default is Automatic
 for a verified person's non-production deployment and Ask for Production or
 automation. That default is decided when saving, not when reading saved consent.
 Agent/automation attribution alone supplies no person consent. Failed saves cannot
-publish it; Ask, selected-trigger disable or changed operands withdraw the matching proof.
+publish it, and Ask withdraws the matching proof. A person's own or approved edit of what the trigger runs with, a sibling's
+edit and switching off and on again renew it through the same producer; any other edit of these drops it.
 Pausing the outer Automation retains its per-trigger configuration and proof.
 An Environment-content edit, including changing protection to Production, does
 not withdraw saved Automatic. The stored reader normalizes the actually emitted
