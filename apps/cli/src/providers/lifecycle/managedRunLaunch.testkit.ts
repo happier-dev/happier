@@ -32,7 +32,10 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   agentIsolation?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['agentIsolation'];
   catalogModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['catalogModels'];
   connectedAccountModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['connectedAccountModels'];
+  gatewayAccountService?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['connectedAccountService'];
   observedAccountCatalog?: true;
+  /** The Agent can open a stopped conversation again. */
+  resumableConversation?: true;
   modelLoad?: ProviderModelLoadDescriptorV1;
   manualModelPolicy?: 'allowed' | 'catalog-only';
   supportsFreeformModelIds?: boolean;
@@ -67,6 +70,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     ...(input.happyHomeDir ? { happyHomeDir: input.happyHomeDir } : {}),
     ...(input.catalogModels ? { catalogModels: input.catalogModels } : {}),
     ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
+    ...(input.gatewayAccountService ? { connectedAccountService: input.gatewayAccountService } : {}),
     ...(input.observedAccountCatalog ? { connectedAccountCatalogAgent: { pluginId, localId: 'agent' } } : {}),
     ...(input.sourceEnvelopeTransport ? { sourceEnvelopeTransport: input.sourceEnvelopeTransport } : {}),
     ...(input.holdResponseForInput ? { holdResponseForInput: input.holdResponseForInput } : {}),
@@ -118,7 +122,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
         capabilities: { ...(input.sessionSkills ? { tools: input.sessionSkills === 'native_mcp'
           ? { delivery: 'native_mcp', mcpToolControl: { off: 'hidden', approval: 'native' } }
           : { delivery: 'native_extension' },
-          skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' } } : {}), sessions: { open: ['create'], delivery: ['newTurn'], cancel: true,
+          skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' } } : {}), sessions: { open: input.resumableConversation ? ['create', 'resume'] : ['create'], delivery: ['newTurn'], cancel: true,
           ...(input.workspaceWrites ? { workspaceWrites: input.workspaceWrites } : {}),
           executionRunContext: { versions: [1] } } },
         providerRequirements: { acceptsProtocols: ['openai-responses'], required: input.requiredCapabilities ?? { streaming: true },
@@ -174,7 +178,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     });
   }
   function openConversation(request, context) {
-    if (request.kind !== 'create') throw new Error('Fixture supports create only');
+    if (request.kind !== 'create'${input.resumableConversation ? " && request.kind !== 'resume'" : ''}) throw new Error('Fixture supports create only');
     const listeners = new Set();
     const emit = event => { for (const listener of listeners) listener(event); };
     return {
@@ -193,7 +197,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       },
       async cancel(input) { emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
         return { status: 'requested', turnId: input.turnId }; },
-      watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
+      watch(listener) { listeners.add(listener); ${input.resumableConversation ? "listener({ kind: 'provider-session-id', providerSessionId: 'conversation', emittedAtMs: Date.now() });" : ''} return { dispose() { listeners.delete(listener); } }; },
       async dispose() { listeners.clear(); }
     };
   }

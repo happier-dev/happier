@@ -1,6 +1,6 @@
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
-import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { restoreAcceptedSessionTeamCredentialModelIntent } from '@/agent/runtime/mergeSessionMetadataForStartup';
@@ -75,6 +75,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     connectedServiceMaterializationIdentity: ConnectedServiceMaterializationIdentityV1 | null;
     providerBindingAttempt: ProviderSpawnAuthorizationAttempt | null;
     managedPurpose?: PreparedManagedPurposeLaunch;
+    /** The accounts the Session keeps when the Agent itself is not signed in with all of them. */
+    retainedConnectedServices?: ConnectedServiceBindingsV2;
     managedTarget?: Pick<ManagedSessionTarget, 'home' | 'holderPath' | 'openChannel' | 'lifetime'>;
     providerAgentTargetKey: string | null;
     providerDiagnosticRedactionLease: ProviderRedactionLease;
@@ -125,7 +127,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         options: input.options,
-        retainedConnectedServices: input.managedPurpose?.connectedServices,
+        retainedConnectedServices: input.retainedConnectedServices ?? input.managedPurpose?.connectedServices,
         ...(existingSessionMetadata ? { existingSessionMetadata } : {}),
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,

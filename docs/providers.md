@@ -2378,8 +2378,16 @@ and for a pool shared with a Team, in Sessions and Runs. An admitted request kee
 account (`memberPools` names the pool it came from); the next request uses the new member.
 When the owner makes an account borrowed from a Team the active one, a running Session or
 Run that asks the pool for its account per request keeps the account it used last. A borrowed
-account runs through its Team's broker, which is entered only at a start. A new start with
-that pool as the model source is refused until one of the pool's own accounts is active.
+account runs through its Team's broker, which is entered only at a start. So each start and
+reopen of the pool owner's own Session or Run looks at the pool's active account
+(`poolTeamCredentialLaunch.ts`). When it is a borrowed one, the start admits it as if the person
+had picked it directly and records it for the Home's checks: a Session in its `provider_model`
+Team credential binding (`writeSessionPoolTeamAccount.ts`), a Run in its launch's
+`teamCredentialModel`. When one of the pool's own accounts is active again, the next start clears that
+record. The saved choice stays the pool, which is how a start tells this record from an account the
+person picked directly; that one is never cleared here. If the record can't be written or the
+share has ended, the start is refused with that reason and no other account is used. A start by
+another person decides nothing here: it neither reads the owner's pool nor changes the record.
 Renewal, the usage pause and the pool move belong to the Account that owns the binding, not to
 the Session: a guest's account uses the guest's own runtime or none, and a shared account
 stays with the Account that shares it (`resolveBindingAccountRuntime`).

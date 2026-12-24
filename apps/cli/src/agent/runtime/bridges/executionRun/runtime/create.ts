@@ -1,3 +1,4 @@
+import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -158,6 +159,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Matching attached Session metadata, retained only for this runtime construction. */
     sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
+    resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -202,6 +205,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
         signal.throwIfAborted();
         if (resolvedBackendPromise) return await resolvedBackendPromise;
         resolvedBackendPromise = (async () => {
+            if (opts.resolvePoolTeamAccount) opts = { ...opts, ...await opts.resolvePoolTeamAccount(signal) };
             assertExecutionRunProviderLaunchPlacement({ scope: opts.scope,
                 selection: opts.modelSelection, teamCredentialModel: opts.teamCredentialModel,
                 providerLaunch: opts.providerLaunch });
@@ -822,6 +826,8 @@ export function createExecutionRunRuntime(opts: Readonly<{
     /** Matching attached Session metadata, retained only for this runtime construction. */
     sessionConfigurationMetadata?: import('@/api/types').Metadata;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    /** With a pool as the model source: which account in it pays, decided when this runtime opens. */
+    resolvePoolTeamAccount?: (signal: AbortSignal) => Promise<Awaited<ReturnType<typeof resolvePoolRunTeamAccount>>>;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
@@ -924,6 +930,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.teamCredentialModel
                 ? { teamCredentialModel: opts.teamCredentialModel }
                 : {}),
+            ...(opts.resolvePoolTeamAccount ? { resolvePoolTeamAccount: opts.resolvePoolTeamAccount } : {}),
             ...(opts.sessionConfigOptionOverrides
                 ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
                 : {}),

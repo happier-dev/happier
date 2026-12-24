@@ -1166,7 +1166,9 @@ async function runHostedSessionRuntime(
   const teamModelIntentCandidate = (() => {
     const binding = opts.teamCredentialBindings?.find((candidate) => candidate.slot.kind === 'provider_model');
     const selection = opts.modelSelection;
-    return binding?.slot.kind === 'provider_model'
+    // A pool stays the person's choice while a shared account of it pays.
+    return !(selection?.v === 2 && selection.ref.source === 'connected_account')
+      && binding?.slot.kind === 'provider_model'
       && binding.resourceId !== null
       && typeof opts.primaryTeamId === 'string'
       && selection
@@ -1245,6 +1247,9 @@ async function runHostedSessionRuntime(
   }) : undefined;
   const launchConnectedAccountSelection = runtimeOpts.modelSelection?.v === 2
     && runtimeOpts.modelSelection.ref.source === 'connected_account' ? runtimeOpts.modelSelection.ref : undefined;
+  // The shared account a pool runs on is opened from the Home's record, not from a handoff.
+  const acceptedLaunchBinding = runtimeOpts.sessionAttachSecret?.snapshot?.acceptedTeamCredentialBinding;
+  const launchTeamBinding = acceptedLaunchBinding?.slot.kind === 'provider_model' && acceptedLaunchBinding.resourceId !== null;
   const selectedProviderConnectionId = launchModelRef?.providerConnectionId;
   if (providerBindingHandoff) {
     assertProviderBindingHandoffMatchesSelection({
@@ -1252,7 +1257,7 @@ async function runHostedSessionRuntime(
       connectedAccountSelection: launchConnectedAccountSelection,
       handoff: providerBindingHandoff,
     });
-  } else if ((selectedProviderConnectionId || launchConnectedAccountSelection) && !hasLateEnvironmentAdmission) {
+  } else if ((selectedProviderConnectionId || (launchConnectedAccountSelection && !launchTeamBinding)) && !hasLateEnvironmentAdmission) {
     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
   const providerBindingMetadataUpdate = providerBindingHandoff?.sessionBindingMetadata
@@ -3778,12 +3783,14 @@ async function runHostedSessionRuntime(
       connectedAccountSelection: initialConnectedAccountSelection,
       handoff: activeProviderBindingHandoff,
     });
-  } else if (initialActiveSelection.providerConnectionId !== null || initialConnectedAccountSelection) {
+  } else if (initialActiveSelection.providerConnectionId !== null
+    || (initialConnectedAccountSelection && !hookRuntime.readAppliedTeamCredentialModel?.())) {
     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider-bound model selection requires a validated provider binding handoff');
   }
   const initialActiveTargetBasis: AuthorizedSessionModelTransitionTarget = {
     selection: initialActiveSelection,
-    ...(activeProviderBindingHandoff?.selection ? { connectedAccountSelection: activeProviderBindingHandoff.selection } : {}),
+    ...(activeProviderBindingHandoff?.selection ? { connectedAccountSelection: activeProviderBindingHandoff.selection }
+      : initialConnectedAccountSelection ? { connectedAccountSelection: initialConnectedAccountSelection } : {}),
     ...(activeProviderBindingHandoff?.connectedAccountBinding ? { connectedAccountBinding: activeProviderBindingHandoff.connectedAccountBinding } : {}),
     ...(hookRuntime.readAppliedTeamCredentialModel
       ? { readAppliedTeamCredentialModel: hookRuntime.readAppliedTeamCredentialModel.bind(hookRuntime) }
@@ -3813,7 +3820,8 @@ async function runHostedSessionRuntime(
           selection: target.selection,
           source,
           runner: runnerProcessIdentity,
-          teamCredentialModel: hookRuntime.readAppliedTeamCredentialModel ? hookRuntime.readAppliedTeamCredentialModel() : null,
+          teamCredentialModel: hookRuntime.readAppliedTeamCredentialModel && !target.connectedAccountSelection
+            ? hookRuntime.readAppliedTeamCredentialModel() : null,
           connectedAccountSelection: target.connectedAccountSelection,
         })
       : null;
@@ -4422,7 +4430,7 @@ async function runHostedSessionRuntime(
     if (teamCredentialModel === undefined) return unavailable('native_applied_selection_unavailable');
     if (teamCredentialModel && teamCredentialModel.modelId !== appliedTarget.selection.modelId) return unavailable('team_model_mismatch');
     const modelSelection = appliedTarget.connectedAccountSelection ?? appliedTarget.selection;
-    if (teamCredentialModel && isSessionModelRefSourceBound(modelSelection)) return unavailable('team_route_mismatch');
+    if (teamCredentialModel && !appliedTarget.connectedAccountSelection && isSessionModelRefSourceBound(modelSelection)) return unavailable('team_route_mismatch');
     const connected = await readAppliedParentConnectedServices({
       sessionId: currentLifecycleSession.sessionId, runnerPid: process.pid, agentId: policyAgentId,
     }, { signal: startupRegistrationLifetime.signal }).catch(() => null);
@@ -4449,7 +4457,8 @@ async function runHostedSessionRuntime(
       status: 'applied',
       backendTarget: runtimeOpts.backendTarget ?? { kind: 'backend', backendId: policyAgentId },
       modelId: unknownNativeModel ? null : modelSelection.modelId,
-      ...(teamCredentialModel ? { teamCredentialModel } : unknownNativeModel ? {} : { modelSelection }),
+      // A child Run gets the pool and decides at its own start which account pays.
+      ...(teamCredentialModel && !appliedTarget.connectedAccountSelection ? { teamCredentialModel } : unknownNativeModel ? {} : { modelSelection }),
       connectedServices: filterSuppressedConnectedServiceBindings({
         bindings: connected.connectedServices,
         suppressConnectedServiceIds: appliedTarget.runtimeBindingBasis?.agentSupport.authIsolation.suppressConnectedServiceIds ?? [],

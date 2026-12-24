@@ -5,6 +5,7 @@ import type { ExecutionRunInputTurnV1, ExecutionRunPublicState } from '@happier-
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from './executionRunTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
+import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
 import { readRetryableSavedReviewWorkCwd } from './reviewSavedWork';
 
 export type ExecutionRunPublicStateUpdateOptions =
@@ -36,7 +37,7 @@ export function projectExecutionRunPublicState(
     source: run.launch?.selectionSource,
     modelId: run.launch?.modelId,
     modelSelection: run.launch?.modelSelection,
-    teamCredentialModel: run.launch?.teamCredentialModel,
+    ...readChosenTeamCredentialModel(run.launch),
     connectedServices: run.launch?.connectedServicesSelection,
   });
   const sideQuestionMeta = run.intent === 'side_question' && run.structuredMeta?.kind === 'side_question.v1'

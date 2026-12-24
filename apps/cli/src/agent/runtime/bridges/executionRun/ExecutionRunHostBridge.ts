@@ -94,6 +94,8 @@ import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/man
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
+import { readStoredCredentials } from '@/persistence';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -1868,6 +1870,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         : undefined;
     })();
     const ownRun = isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId });
+    const poolRef = opts.modelSelection && 'source' in opts.modelSelection ? opts.modelSelection : undefined;
+    const contributes = opts.engineRegistry?.contributions;
     const runtime = createExecutionRunBridgeRuntime({
       filterHostEnvironment: !ownRun,
       requesterHome: !ownRun && !isUnnamedOwnerExecutionRun(run),
@@ -1930,6 +1934,25 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.modelSelection ? { modelSelection: opts.modelSelection } : {}),
       ...(sessionConfigurationMetadata ? { sessionConfigurationMetadata } : {}),
       ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
+      // Only the pool's owner decides which of its accounts pays for a Run.
+      ...(poolRef && contributes && opts.runId && canUseInstalledAccount && (ownRun || isUnnamedOwnerExecutionRun(run)) ? {
+        resolvePoolTeamAccount: async (signal: AbortSignal) => {
+          const [{ resolvePoolRunTeamAccount }, { createAccountServerActionDeps }] = await Promise.all([
+            import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
+          const credentials = accountSnapshotResolver?.readOperationContext?.()?.credentials ?? await readStoredCredentials();
+          if (!credentials) throw new SessionTeamCredentialLaunchUnavailableError();
+          const decided = await resolvePoolRunTeamAccount({ token: credentials.token, contributes, ref: poolRef,
+            connectedServices: opts.connectedServices ?? null, signal,
+            homeDomainAction: createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction });
+          // The Home asks this owner to attest the account while the broker opens.
+          const current = this.runs.get(opts.runId!);
+          if (!current || current.status !== 'running') throw new Error('Execution-run pool account has no live run owner');
+          const { teamCredentialModel: _previous, ...launch } = current.launch ?? {};
+          this.runs.set(current.runId, { ...current, launch: { ...launch,
+            ...(decided.teamCredentialModel ? { teamCredentialModel: decided.teamCredentialModel } : {}) } });
+          return decided;
+        },
+      } : {}),
       ...(opts.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides }
         : {}),

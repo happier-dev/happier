@@ -38,6 +38,8 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     catalog?: ProviderContributionV1['catalog'];
     catalogModels?: readonly ProviderCatalogProbeModelV1[];
     connectedAccountModels?: readonly Readonly<{ id: string; name: string }>[];
+    /** The Account service the gateway spends; its own fixture service by default. */
+    connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
     connectedAccountCatalogAgent?: Readonly<{ pluginId: string; localId: string }>;
     sourceEnvelopeTransport?: 'cpx-v1';
     holdResponseForInput?: string;
@@ -52,7 +54,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     const identity = { pluginId, localId: 'gateway' };
     const purposes = input.connectedAccountCatalogAgent ? ['upstream', 'empty-upstream', 'static-upstream'] : ['upstream'];
     const purposeBindings = { v: 1 as const, bindings: purposes.map(purpose => ({ purpose: { consumer: identity, purpose },
-        target: { kind: 'account' as const, account: { service: { pluginId, localId: 'accounts' }, accountId: `${purpose}-account` } } })) };
+        target: { kind: 'account' as const, account: { service: input.connectedAccountService ?? { pluginId, localId: 'accounts' }, accountId: `${purpose}-account` } } })) };
     const readCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({
         token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.fixture`, encryption: null,
     });
@@ -95,7 +97,7 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
                         capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],
                     catalog: input.catalog ?? { source: 'static', manualModelPolicy: 'allowed', staticModels: [{ id: 'example', name: 'Example' }] },
                     connectedAccounts: purposes.map(purpose => ({ purpose, title: { key: `${purpose}.title`, fallback: 'Upstream account' },
-                        service: 'accounts', required: false, materializationKinds: ['httpHeaders'], endpointTemplateIds: ['api'],
+                        service: input.connectedAccountService ?? 'accounts', required: false, materializationKinds: ['httpHeaders'], endpointTemplateIds: ['api'],
                         ...(purpose === 'static-upstream' ? { staticModels: [{ id: 'static-only', name: 'Static only' }] }
                             : input.connectedAccountModels ? { staticModels: input.connectedAccountModels } : {}),
                         ...(purpose !== 'static-upstream' && input.connectedAccountCatalogAgent

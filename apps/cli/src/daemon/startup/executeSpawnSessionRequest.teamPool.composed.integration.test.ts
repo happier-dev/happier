@@ -1,4 +1,5 @@
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+import { setSessionModel } from '@/session/services/setSessionModel';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type TestContext } from 'vitest';
 import { createServer } from 'node:http';
@@ -106,6 +107,11 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { trackedSessionForSingleSessionProcess, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
+// Process creation is the boundary here, so a host's systemd user scope is too.
+vi.mock('@/daemon/platform/linux/linuxProcessLaunchScope', async original => ({
+  ...await original<typeof import('@/daemon/platform/linux/linuxProcessLaunchScope')>(),
+  buildSystemdScopedHappyCliLaunchSpec: async () => null,
+}));
 
 // Only process creation is replaced. Production daemon preparation creates
 // the bootstrap/attach files; the admitted external Agent runs in this worker.
@@ -168,6 +174,8 @@ const { writeSessionTeamCredentialBindingsInTx }: typeof import('../../../../ser
 const { inTx }: typeof import('../../../../server/sources/storage/inTx') = await import(server + 'storage/inTx');
 const { getOrCreateServerIdentityId }: typeof import('../../../../server/sources/app/serverIdentity/serverIdentity') = await import(server + 'app/serverIdentity/serverIdentity');
 const { setEligibleMachineAccessGrantInTx }: typeof import('../../../../server/sources/testkit/machineAccessGrant.testkit') = await import(server + 'testkit/machineAccessGrant.testkit');
+const { registerQualifiedConnectedAccountCredentialRoutesV4 }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
+const { registerSessionPatchRoute }: typeof import('../../../../server/sources/app/api/routes/session/registerSessionPatchRoute') = await import(server + 'app/api/routes/session/registerSessionPatchRoute');
 const { createQualifiedConnectedAccountServiceDigest, createQualifiedConnectedAccountGroupDigest,
   createQualifiedConnectedAccountIdentityDigest, createServiceAccountTokenIdentityFields }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/identity') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/identity');
 
@@ -195,7 +203,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-team-pool-journey-db-', env: {
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
-      HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+      HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
     } });
   }, 180_000);
@@ -203,8 +211,10 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
   afterAll(async () => { await pluginReloadController.shutdown(); });
 
   const runJourney = async (brokerOnly: boolean, onTestFailed: TestContext['onTestFailed'], resumeOnly = false, uiAuthoring: boolean | 'profile' = false,
-    startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false) => withTempHappyCliEntrypoint(async entrypoint => {
+    startupOutcomes?: readonly ('exited' | 'acknowledged' | 'misbound')[], pendingRestart = false, preRunnerRefusalOnly = false, ownPool = false) => withTempHappyCliEntrypoint(async entrypoint => {
     let phase = 'setup';
+    let borrowedActive = false;
+    let beforeSessionWrite: (() => Promise<unknown>) | undefined;
     let runnerFailure: string | null = null;
     const answersObserved: string[] = [];
     const completedIngresses: string[] = [];
@@ -267,6 +277,12 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
       controller: pluginReloadController, physicalGateway: true, signedOutAgentCli: true, readUpstreamAnswer: true,
       includeBundledDeclarations: true,
       runtimeCredentialHeader: { name: 'x-api-key', format: 'raw' },
+      ...(ownPool ? { gatewayAccountService: service, connectedAccountModels: [{ id: 'gpt-5.6-luna', name: 'gpt-5.6-luna' }],
+        sourceEnvelopeTransport: 'cpx-v1' as const,
+        resolveAccountTarget: async (_target: unknown, signal: AbortSignal) => { signal.throwIfAborted();
+          if (borrowedActive) throw new Error('A borrowed member is not an Account of this person');
+          return {
+          account: { service, accountId: 'own-account' }, displayName: 'Own', group: { groupId: 'own-pool', generation: 1 } }; } } : {}),
       connectedAccounts: [{ purpose: 'primary', service, required: false, credentialKinds: ['oauth'], materializationKinds: ['httpHeaders'] }] });
     const source = createSharedGatewayRegistryTestkit({ directory: join(directory, 'source'),
       includeBundledDeclarations: true,
@@ -446,6 +462,11 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
       registerSessionTurnMutationRoute(app);
       machinesRoutes(app);
       registerTeamRoutes(app);
+      if (ownPool) {
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
+        app.addHook('preHandler', async request => { if (request.method === 'PATCH') await beforeSessionWrite?.(); });
+        registerSessionPatchRoute(app);
+      }
       app.get('/v1/features', async () => resolveServerFeaturesForGating(process.env));
       app.get('/v1/account/profile', async () => AccountProfileResponseSchema.parse({ id: recipient.id }));
       app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
@@ -630,6 +651,11 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             catch (error) { readinessErrors.push(error); throw error; }
           } });
         let runner: Promise<void> | undefined;
+        const ownPoolPurpose = { consumer: worker.gateway.identity, purpose: 'upstream' };
+        const ownPoolServices = { v: 2 as const, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
+          source: 'connected' as const, selection: 'group' as const, groupId: 'own-pool' } } };
+        const launchedOn: string[] = [];
+        let ownPoolChoice = ownPool;
         let restartAttempt = false;
         const startupFailures: unknown[] = [];
         let sessionId = '';
@@ -658,6 +684,25 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
           const attach = SessionAttachPayloadV2Schema.parse(JSON.parse(await readFile(attachPath, 'utf8')));
           if (!attach.snapshot) throw new Error('Missing committed Session snapshot');
           const acceptedTeamBinding = attach.snapshot.acceptedTeamCredentialBinding;
+          if (ownPoolChoice) {
+            // Whatever pays for it, the person's choice stays the pool.
+            const choice = { source: 'connected_account', purpose: ownPoolPurpose };
+            expect(launch.modelSelection?.ref).toMatchObject(choice);
+            const saved = attach.snapshot.ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
+              sharedMetadata: attach.snapshot.metadata, ownerMetadata: attach.snapshot.ownerMetadata,
+            }) : attach.snapshot.metadata;
+            expect(saved.modelSelectionIntentV2?.ref).toMatchObject(choice);
+            expect(JSON.parse(environment.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null'), 'the pool stays the Session\'s Account')
+              .toEqual(ownPoolServices);
+            launchedOn.push(environment.RUN_PROVIDER_URL ? 'own account' : 'no gateway');
+          }
+          if (ownPool && !acceptedTeamBinding?.resourceId) {
+            const own = trackedForPid(os.pid);
+            const acceptWebhook = awaiters.get(keyForPid(os.pid));
+            if (!own || !acceptWebhook) throw new Error('Daemon webhook custody is unavailable');
+            acceptWebhook(own);
+            return;
+          }
           if (!acceptedTeamBinding || !('teamId' in acceptedTeamBinding) || !acceptedTeamBinding.teamId) {
             throw new Error('Missing committed Team binding');
           }
@@ -899,6 +944,13 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               },
               processEnv: { ...process.env, RUN_NATIVE_API_KEY: '', HAPPIER_HOME_DIR: worker.happyHomeDir },
               resolveProvidersFeatureEnabled: () => true,
+              ...(ownPool ? {
+                resolveManagedPurposeBindingIntent: worker.gateway!.purposeBindingOwner.resolveBindingIntent,
+                resolveManagedPurposeBindingIntentSelection: worker.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+                managedProviderAccountAuthority: { readCredentials: async () => credentials,
+                  connectedAccountsOwner: worker.gateway!.purposeBindingOwner,
+                  operationAuthority: worker.gateway!.operationAuthority.forPurposeBindingOwner(worker.gateway!.purposeBindingOwner) },
+              } : {}),
             });
             if (result.type === 'error') lastDaemonRefusal = { errorCode: result.errorCode,
               reason: result.errorDetail?.kind === 'launch_error' ? result.errorDetail.code : result.errorDetail?.kind };
@@ -988,6 +1040,129 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
             expectedResourceRevision: resource.revision, deliveryMode: 'brokered',
             providerModelSelection: { agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id },
           }] });
+          if (ownPool) {
+            phase = 'own-pool:setup';
+            const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+              qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId: 'own-pool' }) };
+            const ownAccount = { service, accountId: 'own-account' };
+            const ownCredential = await db.serviceAccountToken.create({ data: { accountId: recipient.id,
+              ...createServiceAccountTokenIdentityFields({ ref: ownAccount, authenticationModeId: 'manual' }),
+              token: Buffer.from('synthetic-own-credential'), metadata: { v: 4, storage: 'stored_envelope_v1',
+                credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', values: { scopes: [] } } } });
+            const ownGroup = await db.connectedServiceAuthGroup.create({ data: { accountId: recipient.id, servicePluginId: service.pluginId,
+              serviceLocalId: service.localId, ...digests, groupId: 'own-pool', policyJson: '{}' } });
+            await db.connectedServiceAuthGroupMember.create({ data: { groupDbId: ownGroup.id, accountId: recipient.id, ...digests,
+              credentialId: ownCredential.id, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(ownAccount), priority: 0 } });
+            const borrowedMember = await db.connectedServiceAuthGroupMember.create({ data: { groupDbId: ownGroup.id,
+              accountId: recipient.id, ...digests, teamCredentialResourceId: resource.id, priority: 1 } });
+            const makeActive = async (member: 'own' | 'borrowed') => { borrowedActive = member === 'borrowed'; await db.connectedServiceAuthGroup.update({ where: { id: ownGroup.id },
+              data: { generation: { increment: 1 }, activeConnectedAccountId: member === 'own' ? 'own-account' : null,
+                activeTeamCredentialMemberKey: member === 'own' ? null : borrowedMember.id } }); };
+            const poolStart = { directory, machineId: worker.machineId, permissionMode: 'default' as const,
+              agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+              connectedServices: ownPoolServices, modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'connected_account' as const,
+                purpose: ownPoolPurpose, endpointTemplateId: 'api', agentTargetKey: worker.agentTargetKey, modelId: offered.descriptor.id } } };
+            /** The Home's record of the shared account this Session runs on. */
+            const savedAccount = async () => (await db.sessionTeamCredentialBinding.findMany({ where: { sessionId } }))
+              .map(row => ({ slotKind: row.slotKind, resourceId: row.resourceId }));
+            const borrowed = [{ slotKind: 'provider_model:brokered', resourceId: resource.id }];
+            const launchPool = async (start: Partial<SpawnSessionOptions> = {}) => {
+              await closePublisher?.(); closePublisher = undefined;
+              await closeControlledRunner(); await Promise.all(exitTasks); tracked.clear();
+              runner = undefined; os.runner = runControlledRunner;
+              const result = await spawnSession({ ...poolStart, ...(sessionId ? { existingSessionId: sessionId }
+                : { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'own-pool' }) }), ...start });
+              await runner;
+              return result;
+            };
+            const launched = async (start?: Partial<SpawnSessionOptions>) => {
+              const result = await launchPool(start);
+              expect(result, JSON.stringify({ result, runnerFailure })).toMatchObject({ type: 'success' });
+            };
+
+            phase = 'own-pool:start';
+            await makeActive('borrowed');
+            await launched();
+            expect(await savedAccount()).toEqual(borrowed);
+            expect(requests).toEqual([{ model: 'gpt-5.6-luna', input: 'TEAM_POOL_NATIVE_PROMPT' }]);
+
+            phase = 'own-pool:reopen';
+            await launched();
+            expect(requests).toHaveLength(2);
+            expect(await savedAccount()).toEqual(borrowed);
+
+            phase = 'own-pool:own-account-again';
+            await makeActive('own');
+            await launched();
+            expect(await savedAccount()).toEqual([]);
+            expect(launchedOn).toEqual(['no gateway', 'no gateway', 'own account']);
+
+            phase = 'own-pool:guest';
+            // Another person's start runs under the pool owner's sign-in here. It decides nothing about the record.
+            const guest: Partial<SpawnSessionOptions> = { requesterWorkAttributionV1: { serverId: configuration.activeServerId,
+              accountId: custodian.id, machineId: worker.machineId, installationId: workerInstallationId } };
+            await makeActive('borrowed');
+            expect(await launchPool(guest)).toMatchObject({ type: 'error' });
+            expect(await savedAccount()).toEqual([]);
+
+            phase = 'own-pool:record-refused';
+            // The share ends between the check and the write. The start says so and runs on no other account.
+            const enable = (enabled: boolean) => db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled } });
+            beforeSessionWrite = () => enable(false);
+            const refused = await launchPool();
+            expect(refused, JSON.stringify(refused)).toMatchObject({ type: 'error', errorDetail: {
+              kind: 'session_creation_team_credential_refused', reason: 'disabled' } });
+            expect(runner).toBeUndefined();
+            expect(await savedAccount()).toEqual([]);
+            beforeSessionWrite = undefined;
+            await enable(true);
+
+            phase = 'own-pool:borrowed-again';
+            await launched();
+            expect(await savedAccount()).toEqual(borrowed);
+            await makeActive('own');
+            await launchPool(guest);
+            expect(await savedAccount()).toEqual(borrowed);
+
+            phase = 'own-pool:direct-pick';
+            // The person picked the shared account itself. A start never clears that record.
+            const picked = await setSessionModel({ credentials, idOrPrefix: sessionId!, teamCredentialModel: {
+              kind: 'team_credential_provider_model', teamId: team.id, resourceId: resource.id,
+              expectedResourceRevision: resource.revision, deliveryMode: 'brokered', agentTargetKey: worker.agentTargetKey,
+              modelId: offered.descriptor.id } });
+            // A Session that still counts as running takes the pick at its next start.
+            expect(picked, JSON.stringify(picked)).toMatchObject({ status: expect.stringMatching(/^(intent_updated|restart_required)$/) });
+            expect(await savedAccount()).toEqual(borrowed);
+            ownPoolChoice = false;
+            await launched({ modelSelection: undefined });
+            ownPoolChoice = true;
+            expect(await savedAccount()).toEqual(borrowed);
+
+            phase = 'own-pool:pool-again';
+            await db.session.update({ where: { id: sessionId }, data: { active: false } });
+            const chosen = await setSessionModel({ credentials, idOrPrefix: sessionId!, modelSelection: poolStart.modelSelection.ref });
+            expect(await savedAccount(), JSON.stringify(chosen)).toEqual([]);
+            // A reopen sends the saved choice again.
+            const reopened = { modelSelection: { ...poolStart.modelSelection, updatedAt: Date.now() } };
+            await makeActive('borrowed');
+            await launched(reopened);
+            expect(await savedAccount()).toEqual(borrowed);
+
+            phase = 'own-pool:share-ended';
+            await enable(false);
+            // The record of the last start holds nothing up once one of the person's own accounts is active.
+            await makeActive('own');
+            await launched(reopened);
+            expect(await savedAccount()).toEqual([]);
+            await makeActive('borrowed');
+            const asked = requests.length;
+            const ended = await launchPool(reopened);
+            expect(ended, JSON.stringify(ended)).toMatchObject({ type: 'error', errorDetail: {
+              kind: 'session_creation_team_credential_refused', reason: 'access_removed' } });
+            expect(runner).toBeUndefined();
+            expect(requests).toHaveLength(asked);
+            return;
+          }
           if (preRunnerRefusalOnly) {
             // Enter at the admitted daemon request. Home must produce the row
             // and its accepted Team binding before the OS refuses launch.
@@ -1326,6 +1501,8 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
     ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, true));
   it('settles pre-created brokered Team startup through the real control webhook',
     ({ onTestFailed }) => runJourney(false, onTestFailed, true, false, ['exited', 'acknowledged', 'misbound']));
+  it('runs a person\'s own pool on the shared account active in it, at a start and at every reopen',
+    ({ onTestFailed }) => runJourney(false, onTestFailed, false, false, undefined, false, false, true));
   it('opens the offered source catalog revision through the real Home broker route and source runtime',
     ({ onTestFailed }) => runJourney(true, onTestFailed));
   it('runs gpt-5.6-luna with an answer distinct from its prompt through recipient confirmation, CLI/RPC ingress and protected attach',

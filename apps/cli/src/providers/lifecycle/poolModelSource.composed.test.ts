@@ -1,12 +1,16 @@
 import { once } from 'node:events';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
-import { ProviderContributionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import { expect, it, vi } from 'vitest';
+import { convertBackendTargetRefV2ToV1, ProviderContributionV1Schema, type QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { applyConnectedAccountRequestAuthRecovery } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthRecovery';
@@ -21,6 +25,13 @@ import { createProviderConnectionHttpTransport } from '@/providers/broker/provid
 import { createTeamCredentialBrokerSourceOwner } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { plainShare } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { openSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
+import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { createManagedRunLaunchFixture } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
 
@@ -52,6 +63,7 @@ function createSavedPool() {
     readGroup,
     /** The owner presses "Make active" on the Account borrowed from a Team. */
     makeBorrowedActive: () => { borrowed = true; generation += 1; },
+    makeOwnActive: () => { borrowed = false; generation += 1; },
     turnOff: (accountId: string) => { turnedOff.add(accountId); generation += 1; },
     listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
       accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
@@ -128,7 +140,10 @@ async function openPoolHost(homeDir: string) {
   if (!address || typeof address === 'string') throw new Error('Expected a TCP gateway');
   const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
     physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', upstreamUrl: `http://127.0.0.1:${address.port}/responses`,
-    connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+    connectedAccountModels: [{ id: 'example', name: 'Example' }], resumableConversation: true,
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+      requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAgent: {
+        accountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation' } }) } });
   return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture,
     accountAuthority: { readCredentials: async () => ({ token: 'home-token', encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
@@ -263,4 +278,165 @@ it.each([
       await close();
     }
   });
+});
+
+it('pays for a Run on the owner\'s pool with the shared account active in it, at the start and at every reopen', async () => {
+  let pool: ReturnType<typeof createSavedPool> | undefined;
+  let shared = true;
+  const homeReads: string[] = [];
+  const home = createServer(async (request, response) => {
+    const path = request.url!.split('?')[0]!;
+    homeReads.push(path);
+    request.resume();
+    response.setHeader('content-type', 'application/json');
+    if (path === '/v4/connect/qualified/group') { response.end(JSON.stringify({ group: await pool!.readGroup() })); return; }
+    if (path === '/v1/account/encryption/currentness') { response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 })); return; }
+    if (path.startsWith('/v1/teams/credential-resources/entitled/')) {
+      response.end(JSON.stringify({ nextCursor: null, failures: [], resources: shared ? [{ id: 'team-account', teamId: 'team', displayName: null,
+        sourceOwnerDisplayName: 'Colleague', resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        directMaterialState: 'never_delivered', sessionUsePolicy: null, providerModels: [], connectedServiceSelections: [],
+        sourcePresentation: { kind: 'connected_service', service } }] : [] }));
+      return;
+    }
+    response.writeHead(404).end('{}');
+  });
+  home.listen(0, '127.0.0.1');
+  await once(home, 'listening');
+  const homeAddress = home.address();
+  if (!homeAddress || typeof homeAddress === 'string') throw new Error('Expected a TCP Home');
+  const homeUrl = `http://127.0.0.1:${homeAddress.port}`;
+  const brokerBodies: string[] = [];
+  const broker = createServer(async (request, response) => {
+    if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+      response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+      return;
+    }
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    brokerBodies.push(body);
+    response.setHeader('content-type', 'application/json');
+    response.end('{"output_text":"answered"}');
+  });
+  broker.listen(0, '127.0.0.1');
+  await once(broker, 'listening');
+  const brokerAddress = broker.address();
+  if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Expected a TCP broker');
+  try {
+    await withConfiguredDaemonTestHome({ prefix: 'pool-run-', env: { HAPPIER_SERVER_URL: homeUrl } }, async ({ homeDir }) => {
+      const host = await openPoolHost(homeDir);
+      pool = host.pool;
+      host.spent.clear();
+      const { fixture, owner, requestAuth, accountAuthority, vendorKeys } = host;
+      // The daemon's loaded plugins are the fixture's.
+      const runtimeRegistry = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue({ ...fixture.lease, release: async () => {} });
+      const credentials = { token: 'home-token', encryption: null } as const;
+      setActiveAccountSettingsSnapshot({ ...fixture.snapshot, source: 'network', rawSettings: {}, scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
+      const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({
+        resolveAgentIdentity: () => ({ pluginId: 'acme.managed-run', localId: 'agent' }) });
+      const template = resolveProviderSourceFacts(fixture.record).endpointTemplates.find(candidate => candidate.id === 'api')!;
+      const opened: unknown[] = [];
+      const bridge: ExecutionRunHostBridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
+        machineId: fixture.machineId, runtimeAccountId: 'owner', sendAcp: async () => {},
+        resolveAccountSettingsSnapshot: createExecutionRunAccountSettingsSnapshotResolver({ machineId: fixture.machineId,
+          serverHttpBaseUrl: homeUrl, readCredentials: async () => credentials, isOwnerCurrent: () => true, onSettings() {} }),
+        resolveProvidersFeatureEnabled: () => true,
+        resolveManagedPurposeBindingIntentSelection: owner.resolveBindingIntentSelection,
+        managedProviderAccountAuthority: accountAuthority,
+        connectedAccountProviderLaunch: { purposeBindings: owner, connectedAccountRequestAuth: requestAuth },
+        resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
+        prepareRunTeamCredentialProviderBinding: async ({ runId, selection }) => {
+          if (!selection) return null;
+          opened.push({ selection, attested: bridge.resolveLiveBrokerAuthority({ v: 1, executionRunId: runId, expectedOccurrenceId: null }) });
+          const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: provider,
+            endpointTemplateId: template.id, protocol: template.protocol };
+          const facts = resolveProviderSourceFacts(fixture.record);
+          return await openSessionTeamCredentialProviderBinding({ consumer: { kind: 'execution_run', executionRunId: runId },
+            machineId: fixture.machineId, agentId: fixture.agentId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+            binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
+              expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
+            lease: fixture.lease, materializationBaseDir: homeDir, signal: new AbortController().signal,
+            readCatalog: async () => [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
+              availability: 'available', application, sourceFacts: ProviderModelBindingSourceV1Schema.parse({
+                endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
+                credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }],
+            openBroker: async request => ({ ok: true, authority: { payload: {
+              v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: 'team',
+              resourceId: request.resourceId, sourceRevision: 'source-v1', brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
+              initiator: { accountId: 'owner', machineId: fixture.machineId, endpointId: 'a'.repeat(64) },
+              target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application,
+            }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+              target: { custodianAccountId: 'colleague', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
+                endpoint: { endpointId: 'b'.repeat(64) } } }),
+            openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
+              retire: async () => {}, close: async () => {} }) });
+        } });
+      const choice = { source: 'connected_account', purpose, endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' } as const;
+      const connectedServices = { v: 2, bindingsByServiceId: {
+        'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' } } } as const;
+      const started: string[] = [];
+      const start = async (accountId: string, turn: string) => {
+        const run = await bridge.start({ sessionId: null, intent: 'agent',
+        backendTarget: convertBackendTargetRefV2ToV1({ kind: 'backend', backendId: fixture.agentId }), instructions: turn,
+        modelSelection: choice, connectedServices, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+        ioMode: 'request_response', requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: fixture.machineId, installationId: 'installation' } });
+        started.push(run.runId);
+        return run;
+      };
+      const answered = async (count: number) => await vi.waitFor(() => expect(brokerBodies.length + vendorKeys.length,
+        JSON.stringify({ runs: started.map(id => bridge.get(id)?.error ?? bridge.get(id)?.status), homeReads, opened })).toBe(count), { timeout: 15_000 });
+      const borrowed = { teamId: 'team', resourceId: 'team-account', expectedResourceRevision: 4, deliveryMode: 'brokered', modelId: 'example' };
+      try {
+        pool.makeBorrowedActive();
+        const { runId } = await start('owner', 'first');
+        await answered(1);
+        expect(brokerBodies[0]).toContain('first');
+        // The Home asks this Run's owner which account it may use; the person's choice stays the pool.
+        expect(opened).toEqual([{ selection: expect.objectContaining(borrowed), attested: expect.objectContaining({ status: 'current',
+          teamCredentialProviderModel: { resourceId: 'team-account', deliveryMode: 'brokered' } }) }]);
+        expect(bridge.getPublic(runId)?.resolvedSelection).toMatchObject({ modelSelection: choice, connectedServices });
+        expect(bridge.getPublic(runId)?.resolvedSelection).not.toHaveProperty('teamCredentialModel');
+        const reopen = async (turn: string) => {
+          await bridge.stop(runId);
+          await bridge.waitForTerminal(runId);
+          return await bridge.send(runId, { message: turn, resume: true });
+        };
+
+        expect(await reopen('second')).toMatchObject({ ok: true });
+        await answered(2);
+        expect(opened).toHaveLength(2);
+        expect(bridge.get(runId)?.launch?.teamCredentialModel).toMatchObject(borrowed);
+
+        pool.makeOwnActive();
+        expect(await reopen('third')).toMatchObject({ ok: true });
+        await answered(3);
+        expect(vendorKeys).toEqual(['Bearer key-first']);
+        expect(bridge.get(runId)?.launch).not.toHaveProperty('teamCredentialModel');
+        expect(bridge.get(runId)?.launch?.modelSelection).toEqual(choice);
+
+        // Another person's Run decides nothing about this pool.
+        pool.makeBorrowedActive();
+        homeReads.length = 0;
+        await start('guest', 'guest').then(guest => bridge.waitForTerminal(guest.runId), () => undefined);
+        expect(homeReads.filter(path => path.includes('/qualified/group') || path.includes('/credential-resources/'))).toEqual([]);
+        expect(opened).toHaveLength(2);
+
+        shared = false;
+        expect(await reopen('fourth')).toMatchObject({ ok: false, errorCode: 'session_team_credential_binding_rejected' });
+        const refused = await start('owner', 'fifth');
+        await bridge.waitForTerminal(refused.runId);
+        expect(bridge.getPublic(refused.runId)?.error).toMatchObject({ code: 'session_team_credential_binding_rejected',
+          details: { reason: 'access_removed' } });
+        expect(brokerBodies.length + vendorKeys.length).toBe(3);
+      } finally {
+        await bridge.dispose();
+        resetActiveAccountSettingsSnapshotForTests();
+        runtimeRegistry.mockRestore();
+        await host.close();
+      }
+    });
+  } finally {
+    for (const server of [home, broker]) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  }
 });

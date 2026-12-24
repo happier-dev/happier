@@ -37,6 +37,17 @@ export type ExecutionRunResumeBackendOptions = Readonly<{
   start?: ExecutionRunBackendStartContext & Pick<ExecutionRunManagerStartParams, 'reviewOutputSelection'>;
 }>;
 
+/**
+ * The Team account the person picked. Beside a pool it only records which of the pool's accounts paid for the
+ * last start: the pool stays the choice, and the next start decides anew.
+ */
+export function readChosenTeamCredentialModel(
+  launch: ExecutionRunState['launch'] | null | undefined,
+): Pick<NonNullable<ExecutionRunState['launch']>, 'teamCredentialModel'> {
+  const fromPool = launch?.modelSelection && 'source' in launch.modelSelection;
+  return launch?.teamCredentialModel && !fromPool ? { teamCredentialModel: launch.teamCredentialModel } : {};
+}
+
 export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
   run: ExecutionRunState | null;
 }>): ExecutionRunResumeBackendOptions {
@@ -56,7 +67,7 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
       ?? (launch?.selectionSource === 'explicit' ? 'explicit' : 'inherited'),
     ...(launch?.modelId ? { modelId: launch.modelId } : {}),
     ...(launch?.modelSelection ? { modelSelection: launch.modelSelection } : {}),
-    ...(launch?.teamCredentialModel ? { teamCredentialModel: launch.teamCredentialModel } : {}),
+    ...readChosenTeamCredentialModel(launch),
     ...(launch?.sessionConfigOptionOverrides
       ? { sessionConfigOptionOverrides: launch.sessionConfigOptionOverrides }
       : {}),

@@ -191,8 +191,10 @@ function readTeamRoute(target: AuthorizedSessionModelTransitionTarget) {
 }
 
 function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget): SessionModelRef {
+  // A pool stays the choice while a shared account of it pays.
+  if (target.connectedAccountSelection) return target.connectedAccountSelection;
   const team = readTeamRoute(target);
-  if (!team) return target.connectedAccountSelection ?? target.selection;
+  if (!team) return target.selection;
   const { kind: _kind, ...route } = team;
   return { source: 'team_resource', ...route };
 }
@@ -1242,7 +1244,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const requiresConnectedAccountRestart = connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection;
     // Reopening in place keeps the account endpoint and model of the launch, so
     // the Agent's own model needs the same full start as another account's model.
-    const leavesConnectedAccountForNative = activeTarget.providerBinding?.source?.kind === 'connected_account'
+    const leavesConnectedAccountForNative = (activeTarget.providerBinding?.source?.kind === 'connected_account'
+        || activeTarget.connectedAccountSelection !== undefined)
       && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
       && proposal.selection.providerConnectionId === null
       && !sameSelection(activeTarget.selection, proposal.selection);

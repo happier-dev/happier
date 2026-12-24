@@ -97,6 +97,7 @@ import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProvi
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
 import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
+import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type SendAcp = ExecutionRunTranscriptPublisher;
@@ -199,7 +200,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
       source: run.launch.selectionSource,
       modelId: run.launch.modelId,
       modelSelection: run.launch.modelSelection,
-      teamCredentialModel: run.launch.teamCredentialModel,
+      ...readChosenTeamCredentialModel(run.launch),
       connectedServices: run.launch.connectedServicesSelection,
     }) } : {}),
   };

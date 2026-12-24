@@ -49,6 +49,8 @@ import {
     SessionTeamCredentialLaunchUnavailableError, type NormalizedSessionTeamCredentialLaunch } from '@/session/services/sessionTeamCredentialLaunch';
 import type { TeamCredentialLaunchFailureCode, TeamCredentialLaunchFailurePhase } from '@/session/services/sessionTeamCredentialLaunchError';
 import { prepareSessionTeamCredentialLaunch } from './prepareSessionTeamCredentialLaunch';
+import { preparePoolTeamCredentialLaunch, readPoolActiveTeamCredential } from '@/session/services/poolTeamCredentialLaunch';
+import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from '../sessions/writeSessionPoolTeamAccount';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { resolveTerminalRequestFromSpawnOptions } from '@/terminal/runtime/terminalConfig';
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
@@ -885,12 +887,18 @@ export async function executeSpawnSessionRequest(
             }
             let teamModelRow: NormalizedSessionTeamCredentialLaunch['teamModelRow'] = null;
             const retainedTeamBinding = sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding;
+            // With a pool saved as the model source, the Home's record only says what paid for the last start.
+            // The step below decides it anew; a record the person set by picking an account keeps the path here.
+            const poolIsModelSource = !scopedSession && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account';
+            if (poolIsModelSource && options.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')) {
+                options = { ...options, teamCredentialBindings: options.teamCredentialBindings.filter(binding => binding.slot.kind !== 'provider_model') };
+            }
             const hasTeamSelection = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
                 || options.teamCredentialBindings?.some(binding => (
                     binding.resourceId !== null
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
-                || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
+                || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
             // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
             // grants; a Team model selection still needs the Home to act for the member here, which this Machine cannot.
             if (scopedSession && ((modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
@@ -956,6 +964,37 @@ export async function executeSpawnSessionRequest(
                 modelSelection = preparedProviderRestart.modelSelection;
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
+            // Only the pool's owner decides which of its accounts pays. Another person's start in this Session
+            // runs on what the owner's last start recorded and reads nothing of the pool.
+            const requesterOwnsPool = requesterAccountId === credentialAccountId;
+            const poolConnectedServices = ConnectedServiceBindingsV2Schema.safeParse(options.connectedServices).data ?? null;
+            let poolTeamLaunch: Awaited<ReturnType<typeof preparePoolTeamCredentialLaunch>> | null = null;
+            if (poolIsModelSource && !preparedProviderRestart && modelSelection?.v === 2 && modelSelection.ref.source === 'connected_account') {
+                const poolRef = modelSelection.ref;
+                try {
+                    const active = requesterOwnsPool ? await readPoolActiveTeamCredential({ token: params.credentials.token,
+                        contributes: appliedPluginRuntimeLease.registry.contributes, ref: poolRef, connectedServices: poolConnectedServices, signal: params.signal })
+                        : retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null && retainedTeamBinding.teamId
+                            ? { teamId: retainedTeamBinding.teamId, resourceId: retainedTeamBinding.resourceId } : null;
+                    if (active) poolTeamLaunch = await preparePoolTeamCredentialLaunch({ active, ref: poolRef,
+                        connectedServices: poolConnectedServices, lease: appliedPluginRuntimeLease,
+                        homeDomainAction: createAccountServerActionDeps({ token: params.credentials.token,
+                            credentials: params.credentials }).homeDomainAction,
+                        directory, agentId: catalogAgentId, agentTargetKey: buildBackendTargetKeyV2(effectiveBackendTargetV2),
+                        executionMachineId: options.machineId, signal: params.signal });
+                } catch (error) {
+                    if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+                    recordPreparationPhase('team_credential', error);
+                    return await refuseSpawn(projectSessionRunnerLaunchAdmissionFailure({
+                        kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+                    })!);
+                }
+                // The Home records it with the new Session. An existing Session is written once this start is admitted.
+                if (poolTeamLaunch && !normalizedExistingSessionId) options = { ...options,
+                    teamCredentialBindings: [...options.teamCredentialBindings ?? [], poolTeamLaunch.binding] };
+            }
+            const providerModelSelection = poolTeamLaunch?.modelSelection ?? modelSelection;
+            const providerTeamModelRow = poolTeamLaunch?.teamModelRow ?? teamModelRow;
             launchPhase = 'provider_authorization';
             const daemonProviderLaunch = await prepareDaemonProviderLaunch({
                 ...(preparedProviderRestart ? { preparedManagedPurpose: preparedProviderRestart.purpose } : {}),
@@ -982,8 +1021,8 @@ export async function executeSpawnSessionRequest(
                 options,
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
-                ...(modelSelection ? { modelSelection } : {}),
-                ...(!preparedProviderRestart && teamModelRow ? { teamModelRow } : {}),
+                ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
+                ...(!preparedProviderRestart && providerTeamModelRow ? { teamModelRow: providerTeamModelRow } : {}),
                 profileEnvironmentVariables: profileLaunchEnvironment,
                 launchProfileArtifacts: readProfileFacts().artifactsById,
                 admittedPresetEnvironment: profileResolution.admittedEnvironment,
@@ -1408,6 +1447,14 @@ export async function executeSpawnSessionRequest(
             }
 
             recordPreparationPhase('session_commit');
+            if (poolIsModelSource && requesterOwnsPool && launchExistingSessionId && launchSessionAttachPayload && modelSelection?.v === 2
+                && !isSessionPoolTeamAccountCurrent(launchSessionAttachPayload.snapshot?.acceptedTeamCredentialBinding, poolTeamLaunch?.binding ?? null)) {
+                const recorded = await writeSessionPoolTeamAccount({ credentials: params.credentials, sessionId: launchExistingSessionId,
+                    choice: modelSelection, binding: poolTeamLaunch?.binding ?? null, attach: launchSessionAttachPayload, signal: params.signal });
+                launchSessionAttachPayload = recorded.attach;
+                modelSelection = recorded.choice;
+                launchOptions = { ...launchOptions, modelSelection };
+            }
             const retainedRecipe = launchSessionAttachPayload?.snapshot?.ownerMetadata?.system
                 ?.sessionCreationCorrespondenceV1?.recipe;
             const inPlaceWorkspace = retainedRecipe?.inPlaceWorkspace
@@ -1495,7 +1542,7 @@ export async function executeSpawnSessionRequest(
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: transitionLaunch?.accountAdmission,
-                managedPurpose: daemonProviderLaunch.managedPurpose,
+                managedPurpose: daemonProviderLaunch.managedPurpose ?? (poolTeamLaunch ?? undefined),
                 providerMaterialization: daemonProviderLaunch.attempt?.authorization.sessionBindingMetadata.materialization,
                 profileEnvironmentVariables: profileLaunchEnvironment,
                 normalizedExistingSessionId: launchExistingSessionId,
@@ -1839,6 +1886,7 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
+                ...(poolTeamLaunch && poolConnectedServices ? { retainedConnectedServices: poolConnectedServices } : {}),
                 managedTarget: controllerWorkspace ? undefined : sessionTarget?.target,
                 providerAgentTargetKey,
                 providerDiagnosticRedactionLease,
