@@ -1,5 +1,6 @@
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/agentStartRefusalCodesV1';
+import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { refuseExternalActionPhase } from '@/daemon/externalActions/externalActionPhase';
 
 const isAgentStartRefusalCode = (code: string | undefined): code is typeof AGENT_START_REFUSAL_CODES_V1[number] =>
@@ -37,6 +38,12 @@ export function projectSessionActionIssuerRefusal(refusal: ExternalActionIssuerR
       ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
       details: { reason: failureCause.errorCode }, failureCause };
   }
+  // Home admitted the read and found no collector: the owner's answer and its way to set one up, not an access refusal.
+  if (isDeploymentTelemetryNotSetUpV1(refusal.code, refusal.details)) return {
+    ok: false, errorCode: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, error: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1,
+    ...(refusal.requestId === undefined ? {} : { requestId: refusal.requestId }),
+    details: refusal.details, failureCause,
+  };
   // Home's Machine admission named the Manage requirement. Reconnecting cannot
   // grant Manage, so the reason and remedy follow that typed cause; the remedy
   // is the Machine availability diagnostic's existing Manage remedy.

@@ -65,7 +65,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1,
-    TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_PRODUCTION_FINDING_SETUP_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -2368,6 +2368,108 @@ describe('current Source deployment authority', () => {
         });
         const viewerResult = await inTx(tx => readDeploymentReadAuthorizationInTx(tx, makeBinding(viewer.id), admission));
         expect(viewerResult).toEqual({ ok: false, code: 'source_access_denied' });
+    });
+
+    it('answers that telemetry is not set up only to someone who may read the Environment', async () => {
+        const [owner, viewer, outsider, guest] = await Promise.all([0, 1, 2, 3].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Telemetry readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner!.id, role: 'owner' },
+            { teamId: team.id, accountId: viewer!.id, role: 'member' },
+        ] });
+        const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest!.id, role: 'guest' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Guests' } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: guestMembership.id, nativeContribution: true } });
+        const createSource = async (accountId: string, audience: Parameters<typeof createProjectSourceInTx>[2]['audience']) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId, requestKey: crypto.randomUUID(), name: 'Telemetry Source', audience }));
+            if (!source.ok) throw new Error(source.error);
+            return source.source.id;
+        };
+        const sourceId = await createSource(owner!.id, [{ principal: { kind: 'team', teamId: team.id }, level: 'view' },
+            { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }]);
+        const outsiderSourceId = await createSource(outsider!.id, []);
+        const createMachine = () => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner!.id, active: true, installationId: crypto.randomUUID(),
+            installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const [controller, otherMachine] = [await createMachine(), await createMachine()];
+        const createEnvironment = async (projectSourceId: string, creatorId: string, telemetry: { telemetryMachineId?: string; telemetryEventsEnabled?: true }) => {
+            const artifact = await createArtifact({ actorUserId: creatorId, artifactId: crypto.randomUUID(),
+                kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Telemetry env' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return (await db.deploymentEnvironment.create({ data: {
+                projectSourceId, createdByAccountId: creatorId, controllerMachineId: controller.id, ...telemetry,
+                protection: 'nonProduction', purpose: 'standard', dataAgentAccess: 'read',
+                deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
+                contentHeaderVersion: 1, contentBodyVersion: 1,
+            } })).id;
+        };
+        const notSetUp = await createEnvironment(sourceId, owner!.id, {});
+        const elsewhere = await createEnvironment(sourceId, owner!.id, { telemetryMachineId: otherMachine.id });
+        const hosted = await createEnvironment(sourceId, owner!.id, { telemetryEventsEnabled: true });
+        const foreign = await createEnvironment(outsiderSourceId, outsider!.id, {});
+        const read = (accountId: string, environmentIds: string[], action: string = TELEMETRY_METRICS_READ_ACTION_ID_V1,
+            principal: object = { authentication: { kind: 'account', tokenEpoch: 0 } }) =>
+            inTx(tx => readDeploymentReadAuthorizationInTx(tx, {
+                accountId, custodianAccountId: owner!.id, serverIdentityId: serverId,
+                machineId: controller.id, installationId: controller.installationId!,
+                actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: crypto.randomUUID(),
+                requestEnvelopeDigest: 'C'.repeat(43), target: { kind: 'machine', machineId: controller.id },
+                accountEncryptionMode: 'plain', ...principal,
+            } as Parameters<typeof readDeploymentReadAuthorizationInTx>[1], { actionId: ACTION_INVOKE_ACTION_ID_V1,
+                action: parseQualifiedPluginActionId(action)!, telemetryCollector: { serverId, environmentIds } }));
+        const answer = { ok: false, placement: { details: { reason: 'telemetry_not_set_up', requiredFact: 'telemetryMachineId',
+            actionIds: ['deployments.environments.telemetry.set'] } } };
+        expect.soft(await read(owner!.id, [notSetUp])).toMatchObject(answer);
+        expect.soft(await read(viewer!.id, [notSetUp])).toMatchObject(answer);
+        expect.soft(await read(guest!.id, [notSetUp])).toMatchObject(answer);
+        // Without access every state of an Environment, and none at all, give the same refusal.
+        for (const environmentId of [notSetUp, elsewhere, hosted, 'missing']) {
+            expect.soft(await read(outsider!.id, [environmentId]), environmentId).toBeNull();
+        }
+        // One unreadable Environment decides the whole read before any collector is looked at.
+        expect.soft(await read(owner!.id, [notSetUp, foreign])).toBeNull();
+        // Another Machine's collector and hosted analytics are not "not set up".
+        expect.soft(await read(owner!.id, [elsewhere])).toBeNull();
+        expect.soft(await read(owner!.id, [hosted])).toBeNull();
+        // An API token's own grant is decided later in the mint, so it keeps the plain refusal.
+        expect.soft(await read(owner!.id, [notSetUp], TELEMETRY_METRICS_READ_ACTION_ID_V1, { principalId: 'principal' })).toBeNull();
+        // Comparing releases, clearing and saving a funnel need more than reading.
+        const denied = { ok: false, code: 'source_access_denied' };
+        expect.soft(await read(guest!.id, [notSetUp], TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)).toBeNull();
+        for (const action of [TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1]) {
+            expect.soft(await read(owner!.id, [notSetUp], action), action).toMatchObject(answer);
+            expect.soft(await read(viewer!.id, [notSetUp], action), action).toEqual(denied);
+            expect.soft(await read(owner!.id, [elsewhere], action), action).toEqual(denied);
+        }
+
+        // The Home's refusal carries the answer to the caller.
+        const ownerToken = await auth.createToken(owner!.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const requestId = crypto.randomUUID();
+        const target = { kind: 'machine' as const, machineId: controller.id };
+        const envelope = sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+            input: { action: parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1), input: { serverId, environmentIds: [notSetUp] } },
+            randomBytes: nacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            binding: { accountId: owner!.id, serverIdentityId: serverId, actionId: ACTION_INVOKE_ACTION_ID_V1, target,
+                requestId, authentication: { kind: 'account', tokenEpoch: 0 } },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
+        }, async app => {
+            const refused = await app.inject({ method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { v: 1, machineId: controller.id, envelope: { ...envelope, telemetryCollectorCodec: true } } });
+            expect.soft([refused.statusCode, refused.json()]).toMatchObject([403, { error: 'credential_scope_denied', requestId,
+                details: answer.placement.details, failureCause: { errorCode: 'telemetry_not_set_up' } }]);
+        }, { authentication: 'real' });
     });
 
     it('admits funnel save for an Environment manager, authorizes its content-only update, and refuses a reader or widened patch', async () => {

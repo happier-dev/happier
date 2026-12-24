@@ -27,7 +27,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
@@ -233,13 +233,17 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             if (admission.telemetryCollector.serverId !== binding.serverIdentityId) return null;
             const { environmentIds } = admission.telemetryCollector;
             const actionId = formatQualifiedPluginActionId(admission.action);
+            // Asked only after access. The mint decides an API token's own grant later, so a token keeps the plain refusal.
+            const lacksTelemetryCollector = (row: Readonly<{ telemetryMachineId: string | null; telemetryEventsEnabled: boolean }>) =>
+                'authentication' in binding && row.telemetryMachineId === null && !row.telemetryEventsEnabled;
             if (isTelemetryCollectorDestructiveActionV1(actionId)) {
                 const [environmentId] = environmentIds;
                 if (!environmentId || environmentIds.length !== 1) return null;
                 const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication);
-                if (!loaded.ok || loaded.row.deletedAt || loaded.row.telemetryMachineId !== binding.machineId
-                    || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
+                if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
                 const row = loaded.row;
+                if (lacksTelemetryCollector(row)) return { ok: false, placement: projectDeploymentTelemetryNotSetUpFailure() };
+                if (row.telemetryMachineId !== binding.machineId) return { ok: false, code: 'source_access_denied' };
                 const policy = await readDeploymentDatabasePolicyInTx(tx, row);
                 const agentLevel = DatabaseAgentLevelV1Schema.safeParse(policy?.dataAgentAccess);
                 if (!policy || !agentLevel.success || (row.purpose !== 'preview' && row.purpose !== 'standard')) {
@@ -257,9 +261,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 const [environmentId] = environmentIds;
                 if (!environmentId || environmentIds.length !== 1) return null;
                 const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId, environmentId, authentication);
-                if (!loaded.ok || loaded.row.deletedAt || loaded.row.telemetryMachineId !== binding.machineId
-                    || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
+                if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage) return { ok: false, code: 'source_access_denied' };
                 const row = loaded.row;
+                if (lacksTelemetryCollector(row)) return { ok: false, placement: projectDeploymentTelemetryNotSetUpFailure() };
+                if (row.telemetryMachineId !== binding.machineId) return { ok: false, code: 'source_access_denied' };
                 return { ok: true, artifactIds: [], deploymentTelemetryRead: [{
                     environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     environmentContent: { contentArtifactId: row.contentArtifactId, contentHeaderVersion: row.contentHeaderVersion,
@@ -270,14 +275,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1;
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
-                & { projectSourceId: string; revision: number; telemetryTokenHash?: string | null;
+                & { projectSourceId: string; revision: number; telemetryMachineId: string | null; telemetryTokenHash?: string | null;
                     telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
                     runtimeTargetLink?: { activeDeploymentId: string | null } | null }
                 & Partial<DeploymentContentReference>>();
-            for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
-                    where: { id: { in: [...ids] }, telemetryMachineId: binding.machineId, deletedAt: null },
-                    select: { id: true, projectSourceId: true, revision: true,
+                    where: { id: { in: [...ids] }, deletedAt: null },
+                    select: { id: true, projectSourceId: true, revision: true, telemetryMachineId: true,
                         ...deploymentTelemetryCapabilitiesSelect, telemetryTokenHash: includeAssignment,
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
@@ -304,7 +309,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string'
                         && row.telemetryPendingTokenHash === null && row.telemetryPendingTargetLinkId === null } : {}) };
             });
-            return facts.every(fact => fact !== null) ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
+            if (!facts.every(fact => fact !== null)) return null;
+            if ([...rows.values()].some(lacksTelemetryCollector)) return { ok: false, placement: projectDeploymentTelemetryNotSetUpFailure() };
+            return [...rows.values()].every(row => row.telemetryMachineId === binding.machineId)
+                ? { ok: true, artifactIds: [], deploymentTelemetryRead: facts } : null;
         }
         if ('databaseEnvironment' in admission) {
             if (admission.databaseEnvironment.serverId !== binding.serverIdentityId) return null;

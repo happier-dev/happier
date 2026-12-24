@@ -21,6 +21,7 @@ import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
@@ -315,6 +316,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
+    if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');
     const moveStorage = describeDeploymentMoveStorageFailure(code, record.details);
     if (moveStorage) return moveStorage;
     const stalePluginViewMessage = typeof code === 'string' ? resolvePluginSurfaceStaleReasonMessage(code) : null;

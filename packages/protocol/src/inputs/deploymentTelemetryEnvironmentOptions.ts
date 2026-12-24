@@ -4,6 +4,7 @@ import type {
   ActionExecutorDeps,
 } from '../actions/executor/types.js';
 import { DeploymentEnvironmentListResultV1Schema } from '../deployments/deploymentActionsV1.js';
+import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 } from '../deployments/deploymentTelemetryV1.js';
 import type { InputOption } from './inputFields.js';
 import { readNonEmptyString, readRecord, readRecordListProperty } from './inputRecords.js';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '../actions/actionIdsDatabaseV1.js';
@@ -107,7 +108,7 @@ export async function resolveDeploymentTelemetryRouteOptionsV1(
   // The collector Machine answers the read, as every Environment telemetry read is targeted.
   const collectorMachineId = readNonEmptyString(readRecordListProperty(listed.result, 'items')
     .find(item => item.id === environmentId)?.telemetryMachineId);
-  if (!collectorMachineId) return { ok: false, errorCode: 'telemetry_not_set_up', error: 'telemetry_not_set_up' };
+  if (!collectorMachineId) return { ok: false, errorCode: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, error: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 };
   const until = Date.now();
   const window = { since: Math.max(0, until - ROUTE_WINDOW_MS), until };
   const options = new Map<string, InputOption>();

@@ -132,6 +132,15 @@ it('retains HTTP refusal cause and correlation through the Session issuer projec
   }
 });
 
+it('says that telemetry is not set up, not to reconnect, when the Environment has no collector', () => {
+  const failureCause = { phase: 'deployment.telemetry.collector', errorClass: 'Error', errorCode: 'telemetry_not_set_up', httpStatus: null } as const;
+  const details = { reason: 'telemetry_not_set_up', requiredFact: 'telemetryMachineId',
+    remedy: 'Choose a Machine to keep this Environment’s telemetry.', actionIds: ['deployments.environments.telemetry.set'] };
+  expect(projectSessionActionIssuerRefusal({ ok: false, phase: 'mint', requiredFact: 'home_minted_authorization',
+    code: 'credential_scope_denied', requestId: 'mint-request', details, failureCause }))
+    .toEqual({ ok: false, errorCode: 'telemetry_not_set_up', error: 'telemetry_not_set_up', requestId: 'mint-request', details, failureCause });
+});
+
 it('names Manage on the Machine, not a reconnect, when Home refused the Machine admission for it', () => {
   // Home's Machine admission owner refused a Use grantee an Action that needs Manage.
   const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } as const;

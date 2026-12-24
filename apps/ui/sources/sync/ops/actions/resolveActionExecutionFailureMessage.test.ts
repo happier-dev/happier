@@ -367,6 +367,14 @@ describe('Action failure presentation', () => {
         expect(presentActionExecutionFailure(bare).reason).toBe(t('errors.permissionDenied'));
     });
 
+    it('says how to set up telemetry when the Environment has none', () => {
+        const details = { reason: 'telemetry_not_set_up', requiredFact: 'telemetryMachineId', remedy: 'English remedy' };
+        for (const errorCode of ['credential_scope_denied', 'telemetry_not_set_up']) {
+            expect(presentActionExecutionFailure({ ok: false, errorCode, error: errorCode, details }).reason)
+                .toBe(t('deploymentTelemetry.sheet.refused.collector_required'));
+        }
+    });
+
     it('preserves an existing reason when only recipient Technical details are narrowed', () => {
         const result = { ok: false as const, errorCode: 'action_failed', error: 'Private transport diagnostic',
             message: 'Private remedy from the producing Machine' };

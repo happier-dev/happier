@@ -119,6 +119,14 @@ describe('CLI Action failure presentation', () => {
     expect(projectCliActionFailure(normalized)).toMatchObject({ code: refusal.errorCode, message: details.remedy, details });
   });
 
+  it.each(['credential_scope_denied', 'telemetry_not_set_up'])('says how to set up telemetry for a %s refusal without a collector', errorCode => {
+    const details = { reason: 'telemetry_not_set_up', requiredFact: 'telemetryMachineId',
+      remedy: 'Choose a Machine to keep this Environment’s telemetry.', actionIds: ['deployments.environments.telemetry.set'] };
+    const normalized = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode, details });
+    if (normalized.ok) throw new Error('Expected refusal');
+    expect(projectCliActionFailure(normalized)).toMatchObject({ code: errorCode, message: details.remedy, details });
+  });
+
   it('directs a paired Machine Remove refusal to the signed-in App’s Machine Details', () => {
     const { failure } = normalizeCliActionThrownError(createActionExecuteFailureError({
       ok: false, errorCode: 'present_user_required', error: 'present_user_required',

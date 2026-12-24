@@ -3,7 +3,8 @@ import type { z } from 'zod/mini';
 import { DeploymentActionFailureV1Schema } from '@happier-dev/protocol';
 import type { DeploymentMachinePlacementDiagnosticV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
@@ -62,9 +63,9 @@ export function deploymentFailure<TError extends Extract<DeploymentActionFailure
 
 /** One placement refusal shape: credential_scope_denied carrying the deciding owner's next Action. */
 function projectDeploymentPlacementRefusal(details: Readonly<{ reason: string; requiredFact: string; remedy: string; machineId?: string; actionIds?: readonly string[] }>,
-    phase: string): ActionExecuteFailure {
+    phase: string, causeCode = 'credential_scope_denied'): ActionExecuteFailure {
     return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details,
-        failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null }) };
+        failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: causeCode, httpStatus: null }) };
 }
 /** The root ran on another Machine than the Environment's recorded controller; callers never select a replacement. */
 export function projectDeploymentControllerPlacementFailure(controllerMachineId: string | null): ActionExecuteFailure {
@@ -80,6 +81,12 @@ export function projectDeploymentRuntimeInstallationReplacedFailure(member: Read
         remedy: 'This Machine was reinstalled. Keep this Environment: link its runtime target to the Machine\'s current installation, save its secrets again, then deploy.',
         actionIds: DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 },
     'deployment.runtime.machine_installation');
+}
+/** The requester may read this Environment, and it has no telemetry collector to read. */
+export function projectDeploymentTelemetryNotSetUpFailure(): ActionExecuteFailure {
+    return projectDeploymentPlacementRefusal({ reason: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, requiredFact: 'telemetryMachineId',
+        remedy: 'Choose a Machine to keep this Environment’s telemetry.', actionIds: [DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1] },
+    'deployment.telemetry.collector', DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1);
 }
 /** The Source owner principal cannot use the selected Machine (admitDeploymentMachinesInTx); other Machine failures stay bare. */
 export function projectDeploymentSourceMachinePlacementFailure(failure: DeploymentFailure): ActionExecuteFailure | undefined {

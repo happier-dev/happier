@@ -140,6 +140,14 @@ export function isDeploymentTelemetrySetRefusalV1(code: unknown): code is Deploy
     return typeof code === 'string' && (DEPLOYMENT_TELEMETRY_SET_REFUSALS_V1 as readonly string[]).includes(code);
 }
 
+/** The Environment has no collector. Home says so only to someone it already admitted to the read. */
+export const DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 = 'telemetry_not_set_up';
+/** Home's HTTP refusal keeps its released scope code and names this answer in its details. */
+export function isDeploymentTelemetryNotSetUpV1(errorCode: unknown, details: unknown): boolean {
+    return errorCode === DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 || errorCode === 'credential_scope_denied'
+        && typeof details === 'object' && details !== null && 'reason' in details && details.reason === DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1;
+}
+
 export const DeploymentTelemetryTokenHashV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
 export const DeploymentTelemetryAssignmentsInputV1Schema = lazyZodSchema(() => z.strictObject({}));
 export const DeploymentTelemetryAssignmentsV1Schema = lazyZodSchema(() => z.strictObject({

@@ -10,6 +10,7 @@ import {
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
+import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -134,6 +135,8 @@ export function resolveActionFailureMessage(
   if (errorCode === 'artifact_encryption_material_unavailable' && (!message || message === errorCode)) {
     return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
   }
+  if (isDeploymentTelemetryNotSetUpV1(errorCode, details) && (!message || message === errorCode)
+    && typeof details === 'object' && details !== null && 'remedy' in details && typeof details.remedy === 'string') return details.remedy;
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }
