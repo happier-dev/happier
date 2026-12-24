@@ -691,7 +691,9 @@ describe('execution run start transcript custody', () => {
     const budgetRegistry = new ExecutionBudgetRegistry();
     // Agent execution and durable transcript I/O are the external boundaries.
     const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
-    const sendAcp = vi.fn(async (): Promise<void> => { throw new Error('execution_run_transcript_custody_unavailable'); });
+    const sendAcp = vi.fn(async (): Promise<void> => {
+      throw Object.assign(new Error('execution_run_transcript_custody_unavailable'), { code: 'execution_run_transcript_custody_unavailable' });
+    });
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
     const terminalMarkerWritePromises = new Map<string, Promise<void>>();
     const enqueueMarkerWrite = async (_runId: string, write: () => Promise<void>) => { await write(); };
