@@ -19613,6 +19613,7 @@ settingsSession: {
       insufficientCount: ({ count }: { count: string | number }) => `Wymaga więcej dowodów: ${count}`,
       firstUseTitle: "Za mało pracy, by coś sprawdzić",
       firstUseReason: "Coach czyta Twoje sesje. Sprawdzenia zaczną się, gdy agenci wykonają pracę w tym okresie.",
+      workedReason: "W tym okresie jest już praca, ale jeszcze za mało, by sprawdzenia Coacha mogły coś powiedzieć.",
       firstUseAction: "Rozpocznij sesję",
       clearCount: ({ count }: { count: string | number }) => `Bez uwag: ${count}`,
       emptyTitle: "Nic nie wymaga teraz Twojej uwagi",

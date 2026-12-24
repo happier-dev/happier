@@ -20119,6 +20119,7 @@ settingsSession: {
             insufficientCount: ({ count }: { count: string | number }) => `${count} 件は根拠不足`,
             firstUseTitle: "まだチェックできる作業がありません",
             firstUseReason: "Coach はセッションを読み取ります。この期間にエージェントが作業すると、チェックが始まります。",
+            workedReason: "この期間に作業はありますが、Coach のチェックが何かを示すにはまだ足りません。",
             firstUseAction: "セッションを開始",
             clearCount: ({ count }: { count: string | number }) => `${count} 件は問題なし`,
             emptyTitle: "今は対応が必要なものはありません",

@@ -15970,6 +15970,10 @@ settingsSession: {
             coverageReason_unknown_token_categories: '部分 token 類別不明',
         }, coach: {
             summarySessions: "教練讀取的工作階段",
+            firstUseTitle: "可檢查的工作還不夠",
+            firstUseReason: "教練會讀取你的工作階段。代理在此期間完成一些工作後，檢查就會開始。",
+            workedReason: "此期間已有工作，但還不足以讓教練的檢查得出結論。",
+            firstUseAction: "開始工作階段",
             digestTitle: "定期摘要",
             why: "為什麼？",
             methodTitle: "方法",

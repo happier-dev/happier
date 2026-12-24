@@ -19936,6 +19936,7 @@ settingsSession: {
             insufficientCount: ({ count }: { count: string | number }) => `${count} precisam de mais evidência`,
             firstUseTitle: "Ainda não há trabalho suficiente para verificar",
             firstUseReason: "O Coach lê suas sessões. As verificações começam quando os agentes trabalharem neste período.",
+            workedReason: "Há trabalho neste período, mas ainda não o suficiente para que as verificações do Coach digam algo.",
             firstUseAction: "Iniciar uma sessão",
             clearCount: ({ count }: { count: string | number }) => `${count} sem problemas`,
             emptyTitle: "Nada precisa de você agora",

@@ -466,7 +466,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
             testID={`${props.testID}.empty`}
             replacesContent={false}
             title={t('usage.board.coach.firstUseTitle')}
-            {...(glance ? {} : { reason: t('usage.board.coach.firstUseReason'),
+            {...(glance ? {} : { reason: t(coach.sessionCoverage?.selected ? 'usage.board.coach.workedReason' : 'usage.board.coach.firstUseReason'),
               action: { label: t('usage.board.coach.firstUseAction'), onPress: () => openNewSession() } })}
           /> :
           <SurfaceStateCard

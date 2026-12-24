@@ -22362,6 +22362,7 @@ const enUsage = {
       insufficientCount: ({ count }: { count: string | number }) => `${count} need more evidence`,
       firstUseTitle: "Not enough work to check yet",
       firstUseReason: "The Coach reads your sessions. Its checks start once agents have done some work in this period.",
+      workedReason: "There's work in this period, but not enough yet for the Coach's checks to say anything.",
       firstUseAction: "Start a session",
       clearCount: ({ count }: { count: string | number }) => `${count} clear`,
       emptyTitle: "Nothing needs you right now",

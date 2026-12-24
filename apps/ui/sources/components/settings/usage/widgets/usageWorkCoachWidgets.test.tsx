@@ -1347,6 +1347,15 @@ describe('Work and Coach widget bodies', () => {
     expect(words).not.toContain(t('usage.board.coach.emptyTitle'));
     expect(words).toContain(t('usage.board.coach.firstUseTitle'));
     expect(words).toContain(t('usage.board.coach.firstUseAction'));
+    expect(words).toContain(t('usage.board.coach.firstUseReason'));
+    // Finished turns are work: the checks need more of it, they are not waiting for the first.
+    const worked = resolveUsagePageAggregation({ queries: [query],
+      accounting: [{ query, status: 'available', value: slice.accounting! }],
+      howYouWork: [{ query, asOfMs: 1000, detail: { status: 'available', facts: [] },
+        coachSessionCoverage: { selected: 1, admitted: 1, notRead: 0 } }], nowMs: 1000 }, bundledUsageModelPriceCatalog).results[0]!;
+    await screen.update(<UsageCoachWidget {...props} slice={worked} id="usage_coach" testID="new-coach" />);
+    expect(screen.getTextContent()).toContain(t('usage.board.coach.workedReason'));
+    expect(screen.getTextContent()).not.toContain(t('usage.board.coach.firstUseReason'));
   });
   it('says a Coach whose evidence read failed was not read, never that there is not enough work (USAGE-DESIGN-R4-1208)', async () => {
     const failed = resolveUsagePageAggregation({ queries: [query],

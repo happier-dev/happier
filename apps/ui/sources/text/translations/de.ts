@@ -20016,6 +20016,7 @@ settingsSession: {
             insufficientCount: ({ count }: { count: string | number }) => `${count} brauchen mehr Belege`,
             firstUseTitle: "Noch nicht genug Arbeit zum Prüfen",
             firstUseReason: "Der Coach liest deine Sessions. Seine Prüfungen beginnen, sobald Agenten in diesem Zeitraum gearbeitet haben.",
+            workedReason: "In diesem Zeitraum gibt es Arbeit, aber noch nicht genug, damit die Prüfungen des Coachs etwas sagen können.",
             firstUseAction: "Session starten",
             clearCount: ({ count }: { count: string | number }) => `${count} unauffällig`,
             emptyTitle: "Gerade gibt es nichts zu tun",

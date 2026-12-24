@@ -19485,6 +19485,7 @@ settingsSession: {
             insufficientCount: ({ count }: { count: string | number }) => `${count} 项需要更多证据`,
             firstUseTitle: "还没有足够的工作可供检查",
             firstUseReason: "Coach 会读取你的会话。代理在本期间完成一些工作后，检查就会开始。",
+            workedReason: "本期间已有工作，但还不足以让 Coach 的检查得出结论。",
             firstUseAction: "开始会话",
             clearCount: ({ count }: { count: string | number }) => `${count} 项无问题`,
             emptyTitle: "目前没有需要你处理的事项",

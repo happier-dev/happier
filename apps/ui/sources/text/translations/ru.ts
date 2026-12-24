@@ -19778,6 +19778,7 @@ settingsSession: {
             insufficientCount: ({ count }: { count: string | number }) => `${count} требуют больше данных`,
             firstUseTitle: "Пока недостаточно работы для проверки",
             firstUseReason: "Coach читает ваши сессии. Проверки начнутся, когда агенты поработают в этом периоде.",
+            workedReason: "В этом периоде уже есть работа, но её пока мало, чтобы проверки Coach что-то показали.",
             firstUseAction: "Начать сессию",
             clearCount: ({ count }: { count: string | number }) => `${count} в порядке`,
             emptyTitle: "Сейчас ничего не требует внимания",
