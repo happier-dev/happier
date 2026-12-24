@@ -1543,6 +1543,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             if (recovery) return;
             const allowRecovery = runtimeEndedDuringTurn;
             const fail = () => {
+                // The same holds when the turn's failure was still being stored as the process ended.
+                if (recovery) return;
                 emitRunEvent({ kind: 'run-failed',
                     diagnostic: event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' } }, allowRecovery);
                 // A recovered turn keeps its controller. A definitive end also

@@ -1412,6 +1412,55 @@ it.each(['unsupported', 'supported', 'pending-custody'] as const)('preserves an 
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
 });
 
+it('goes on after a usage limit when the Agent process ends while the failed turn is still being stored', async () => {
+    let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+    const sent: string[] = [];
+    const openRun = vi.fn(async (): Promise<AgentExecutionRunConversationRuntimeV1> => ({
+        watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'limited-native' });
+            return { dispose() { if (listener === next) listener = undefined; } }; },
+        async send(input) {
+            sent.push(input.input.text);
+            const turnId = input.delivery.turnId;
+            listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+            listener?.(sent.length === 1
+                ? { kind: 'turn-failed', turnId, diagnostic: { code: 'provider_usage_exhausted', severity: 'error' } }
+                : { kind: 'turn-complete', turnId });
+            return { status: 'admitted' };
+        },
+        async dispose() {},
+    }));
+    const recovery = vi.fn<NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>>(async () => ({
+        status: 'continue', input: 'go on', async prepareResume() { return undefined; },
+    }));
+    const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default',
+        localAgentId: 'default', occurrenceId: 'limit-exit', isCurrent: () => true };
+    const start = { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } as const;
+    let stored!: () => void;
+    // Durable host persistence is an external boundary; hold its acknowledgement.
+    const custody = new Promise<void>(resolve => { stored = resolve; });
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime: { sessions: { open: createFixtureConversationOpener(openRun) } }, openRun, lease, supportsResume: true,
+        createExecutionRunContext: Object.assign(createNativeAgentExecutionRunContextLeaseFactory({ lease, runId: 'detached-limit',
+            controllerOccurrenceId: 'limit-controller', callId: 'limit-call', sidechainId: 'limit-sidechain', runtimeRegistry: null,
+            directory: '/repo', machineId: 'limit-machine', accountSettings: null, permissionMode: 'read_only', start,
+        }), { onTurnTerminal: () => custody }),
+        options: { cwd: '/repo', runId: 'detached-limit', scope: 'detached', backendId: 'acme.detached/default', permissionMode: 'read_only',
+            start, prepareRuntimeFailureRecovery: recovery },
+    });
+    try {
+        await host.provisionRuntime({ initialPrompt: 'first' });
+        const turn = host.waitForTurnCompletion?.();
+        void turn?.catch(() => undefined);
+        listener?.({ kind: 'runtime-ended', cause: 'processExited', retryable: true,
+            diagnostic: { code: 'native_process_exited', severity: 'error' } });
+        stored();
+        await expect(turn).resolves.toBeUndefined();
+        expect(recovery).toHaveBeenCalledOnce();
+        expect(sent).toEqual(['first', 'go on']);
+    } finally { await host.dispose(); }
+});
+
 it.each([
     { operation: 'the custodian’s admission', accountId: 'owner', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: true },
     { operation: 'a guest’s admission', accountId: 'guest', machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' }, custodian: false },
