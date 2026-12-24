@@ -997,6 +997,12 @@ describe('Project Open RPC', () => {
       expect(reconnect).toHaveBeenCalledOnce();
       expect(await getServerProfile(profileId)).toMatchObject({ homeConnectionDescriptor: features.homeConnectionDescriptor,
         homeConnectionDescriptorAuthority: 'exact' });
+      // The saved plain http Home is now asked who it is before a sign-in is sent there.
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        expect(new URL(String(url)).pathname).toBe('/v1/features');
+        expect(new Headers(init?.headers).get('Authorization')).toBeNull();
+        return Response.json(features);
+      }));
       // Consume the real machine composition, not a hand-supplied Project runtime.
       const client = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata: null,
         metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -1047,8 +1053,10 @@ describe('Project Open RPC', () => {
       expect(await sourceHandler(copy)).toEqual({ kind: 'refused', code: 'machine_admission_unavailable' });
       expect(await handler(folder, { ...context, callerAuthority: 'account_automation' }))
         .toMatchObject({ kind: 'refused', code: 'requester_authority_unavailable' });
-      expect(await sourceHandler(copy, { ...context, callerAuthority: 'account_automation' }))
-        .toEqual({ kind: 'refused', code: 'requester_authority_unavailable' });
+      // The person's own other computer may ask with its sign-in; another person's may not.
+      expect(await sourceHandler(copy, { ...context, callerAuthority: 'account_automation',
+        machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other' } }))
+        .toEqual({ kind: 'refused', code: 'requester_account_unavailable' });
       expect(read).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
       read.mockResolvedValue({ status: 404, data: { ok: false, error: 'source_unavailable' } });
       const { checkout: _checkout, ...cloneSource } = captured.source;
