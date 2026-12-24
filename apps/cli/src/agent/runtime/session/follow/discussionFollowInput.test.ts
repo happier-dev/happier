@@ -119,7 +119,8 @@ it.each(['agent_session', 'workflow', 'public_share_guest'] as const)('measures 
       content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } },
       ...(seq === 3 ? ancestorKind === 'agent_session'
         ? { producerV1: { v: 1, kind: 'agent', sessionId: 'prior-agent-session' } }
-        : ancestorKind === 'public_share_guest' ? { authorAccountId: null, accountActor: null, producerV1: guestProducer }
+        : ancestorKind === 'public_share_guest' ? { authorAccountId: null, accountActor: null, producerV1: guestProducer,
+          content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }], publicReview: { name: 'Marta' } } } }
         : { producerV1: workflowProducer, content: { t: 'plain', v: projectWorkflowDiscussionResultContentV1(workflow) } } : {}),
       addressingV1: { ...message.addressingV1, throughSeq: seq },
       ...(parent === null ? {} : { replyTarget: { kind: 'message', messageId: `history-${parent}` } satisfies DiscussionReplyTargetV1 }) };
@@ -194,7 +195,7 @@ it.each(['agent_session', 'workflow', 'public_share_guest'] as const)('measures 
     expect(JSON.parse(entries[2].text)).toEqual({ messageRef: { kind: 'discussion',
       discussion: { serverId: session.getServerBinding().serverId, discussionId: addressing.discussionId },
       messageId: 'history-3' }, authorAccountId: ancestorKind === 'workflow' ? 'owner' : null,
-      producerV1: ancestorKind === 'workflow' ? workflowProducer : guestProducer, text: texts.third });
+      ...(ancestorKind === 'workflow' ? { producerV1: workflowProducer } : { producerV1: guestProducer, guestName: 'Marta' }), text: texts.third });
   }
   expect(text.match(/<\/happier_discussion_context>/g)).toHaveLength(1);
   expect({ requests: http.request.mock.calls.length + http.get.mock.calls.length + http.post.mock.calls.length,

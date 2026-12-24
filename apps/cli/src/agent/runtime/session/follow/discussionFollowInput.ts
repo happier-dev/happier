@@ -162,7 +162,9 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           // Workflow output or a public link guest is neither a signed-in person nor a Session.
           // Keep its admitted producer facts in the existing metadata arm.
           discussionContext.push({ kind: 'host_reference_metadata', text: JSON.stringify({
-            messageRef: root.messageRef, authorAccountId: root.authorAccountId, producerV1: author, text,
+            messageRef: root.messageRef, authorAccountId: root.authorAccountId, producerV1: author,
+            // The name a guest typed on the link; it proves nothing about who they are.
+            ...('publicReview' in root.content && root.content.publicReview ? { guestName: root.content.publicReview.name } : {}), text,
           }) });
         } else {
           const displayName = !author && root.accountActor
