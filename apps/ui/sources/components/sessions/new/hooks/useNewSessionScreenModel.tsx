@@ -2332,6 +2332,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendNewSessionOptionStateByTargetKey,
         resolvedBackendEntries,
         offersCloudPlacement,
+        startsOnNewComputer: managedMachineSelection !== null || managedPlacementPreset !== null,
         selectedBackendEntry,
         setBackendTarget,
         machines,

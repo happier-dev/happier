@@ -195,9 +195,9 @@ describe('machine launch readiness', () => {
             selectedBackendEntry: null, setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],
             offersCloudPlacement: (entry: typeof entries[number]) => entry.agentCatalogEntry.cloudSession === true,
         };
-        const hook = await renderHook(() => useNewSessionAvailabilityState({
-            ...options, machineAgents: { ...machineAgents, refresh: async () => {} },
-        }));
+        const hook = await renderHook(({ startsOnNewComputer }: { startsOnNewComputer: boolean }) => useNewSessionAvailabilityState({
+            ...options, startsOnNewComputer, machineAgents: { ...machineAgents, refresh: async () => {} },
+        }), { initialProps: { startsOnNewComputer: false } });
         try {
             const availability = hook.getCurrent();
             const selectable = entries.filter(availability.isBackendEntrySelectable).map(entry => entry.agentId);
@@ -266,6 +266,15 @@ describe('machine launch readiness', () => {
             expect(hook.getCurrent().getBackendEntryPlacementAvailability(claude!).preferred).toBe('machine');
 
             const cursor = entries.find(entry => entry.agentId === 'cursor')!;
+            const codex = entries.find(entry => entry.agentId === 'codex')!;
+            const placement = (entry: typeof cursor) => hook.getCurrent().getBackendEntryPlacementAvailability(entry).preferred;
+            // Codex Cloud starts through an installed Codex, so an unanswered question never sends the person there.
+            expect(placement(codex)).toBe('machine');
+            // A new computer is a chosen place: no Agent moves the Session away from it.
+            await hook.rerender({ startsOnNewComputer: true });
+            expect([placement(cursor), placement(codex)]).toEqual(['machine', 'machine']);
+            await hook.rerender({ startsOnNewComputer: false });
+
             inventory.publish(machine.id, { status: 'ready', items: [{ ...items.find(item => item.agentId === cursor.agentId)!, installed: true }],
                 installedAgentIds: [cursor.agentId], installedAgentsCheckedAt: Date.now(), lastCheckedAt: Date.now() });
             machineAgents = inventory.read(machine.id);

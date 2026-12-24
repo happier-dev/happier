@@ -85,6 +85,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     backendNewSessionOptionStateByTargetKey: Readonly<BackendNewSessionOptionStateByTargetKey>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
     offersCloudPlacement?: (entry: ResolvedBackendCatalogEntry) => boolean;
+    /** The person chose a new computer. The start installs the Agent there. */
+    startsOnNewComputer?: boolean;
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     machines: ReadonlyArray<Machine>;
@@ -221,9 +223,11 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         // Cloud stands in for a missing Agent only when it could start with what the person already connected.
         // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
         const knownMissing = machineAgent && !machineAgent.installed && (!machineAgent.stale || selectedMachineStartsOnSend) && !machineAgent.unavailableReason;
-        const connectedForCloud = machineAgent?.signIn.connectedServices.some(service => service.connected) === true
-            && resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind !== 'native';
-        const startsInCloud = !knownMissing || connectedForCloud;
+        // A Cloud that runs through the Agent on a Machine starts nothing without that Agent.
+        const needsLocalAgent = resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind === 'native';
+        const connectedForCloud = !needsLocalAgent && machineAgent?.signIn.connectedServices.some(service => service.connected) === true;
+        const startsInCloud = !params.startsOnNewComputer
+            && (needsLocalAgent ? machineAgent?.installed === true : !knownMissing || connectedForCloud);
         const cloudPlacementAllowed = startsInCloud && params.offersCloudPlacement?.(entry)
             && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
         if (cloudPlacementAllowed) {
@@ -237,7 +241,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         }
         if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
         return { preferred: null, reason: machineRefusal } as const;
-    }, [selectedMachineStartsOnSend, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.selectedMachineId]);
+    }, [selectedMachineStartsOnSend, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.startsOnNewComputer, params.selectedMachineId]);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
