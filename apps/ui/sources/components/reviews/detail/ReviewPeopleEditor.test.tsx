@@ -20,7 +20,7 @@ it('says who can be asked when the person knows nobody yet', async () => {
       if (path === '/v1/teams/list') return Response.json({ items: [], nextCursor: null });
       return Response.json({}, { status: 404 });
     } });
-  const screen = await fixture.render(<ReviewPeopleEditor scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} roundOrdinal={1} initialReviewers={[]} names={null}
+  const screen = await fixture.render(<ReviewPeopleEditor scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} initialReviewers={[]} names={null}
     onSubmit={async () => ({ ok: true })} onCancel={() => {}} />);
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('shareSheet.noConnectedPeople')), { timeout: 4000 });

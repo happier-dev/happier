@@ -135,7 +135,7 @@ export type ReviewDetailViewProps = Readonly<{
   onSelectRound: (ordinal: number) => void;
   /** The Submit your review panel, when it is open (it replaces the header primary while open). */
   submit?: React.ReactNode;
-  /** The open reviewer draft remains available with every tab. */
+  /** The open draft of who is asked: it stands in the round's People group, in place of who is listed there. */
   editor?: React.ReactNode;
   /** The Changes tab retains its comparison and controls after its first visit. */
   changes?: React.ReactNode;
@@ -209,12 +209,12 @@ export function ReviewDetailView(
             round={round}
             rounds={props.rounds}
             onSelectRound={props.onSelectRound}
+            peopleEditor={props.editor}
           />
         ) : null}
         <>
           {props.submit ?? null}
           <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
-          {props.editor ?? null}
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
               never the wrapped code's content height; the page's heading can still scroll above it. */}
           <RetainedPanelSurface isActive={props.activeTab === 'changes'} mode="content" hiddenMode="activity">
@@ -396,6 +396,7 @@ function ReviewDetailRoundSection(props: Readonly<{
     round: ReviewDetailRound;
     rounds: readonly ReviewDetailRound[];
     onSelectRound: (ordinal: number) => void;
+    peopleEditor?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     const roundTabs = React.useMemo((): readonly SegmentedTab<string>[] => props.rounds.map(item => ({
@@ -420,14 +421,15 @@ function ReviewDetailRoundSection(props: Readonly<{
         // Untitled, a single round stands with the verdict above it: its leading space is the page column's gap,
         // not a section's (J5 N4, lab verdict → steps).
         <ItemGroup testID="review-detail:round" title={title} header={title ? undefined : 'none'}>
-            {props.round.groups.map(group => (
-                <Item
+            {props.round.groups.flatMap(group => {
+                const editor = group.id === 'people' ? props.peopleEditor ?? null : null;
+                const row = <Item
                     key={group.id}
                     testID={`review-detail:group:${group.id}`}
                     title={group.title}
                     icon={<Icon name={GROUP_STATUS_ICON[group.status]} size={ICON_SIZE.sm}
                         color={group.status === 'failed' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />}
-                    rightElement={group.action ?? (group.detail ? (
+                    rightElement={editor ? undefined : group.action ?? (group.detail ? (
                         <Text variant="meta" style={[styles.groupDetail, toneStyle(group.detailTone ?? null, theme)]} numberOfLines={1}>
                             {group.detail}
                         </Text>
@@ -435,7 +437,7 @@ function ReviewDetailRoundSection(props: Readonly<{
                     bottomElementInset="text"
                     // A group with nobody to name (reviewer ids without labels) draws no empty second line; a pending
                     // group holds that line, and People with nobody asked says so on it.
-                    bottomElement={group.pending ? (
+                    bottomElement={editor ? undefined : group.pending ? (
                         <View testID={`review-detail:group:${group.id}:pending`} style={styles.participantPending}>
                             <SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" />
                         </View>
@@ -462,8 +464,9 @@ function ReviewDetailRoundSection(props: Readonly<{
                             ))}
                         </View>
                     )}
-                />
-            ))}
+                />;
+                return editor ? [row, <React.Fragment key={`${group.id}:editor`}>{editor}</React.Fragment>] : [row];
+            })}
         </ItemGroup>
     );
 }

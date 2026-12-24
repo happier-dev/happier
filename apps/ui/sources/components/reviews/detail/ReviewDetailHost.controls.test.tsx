@@ -597,6 +597,8 @@ it.each([
       await act(async () => { edit().onSelect(); });
     }
     await vi.waitFor(() => expect(screen.findHostByTestId(control)).not.toBeNull());
+    // The draft opens in the round's People block, where the people it changes are listed.
+    expect(screen.findHostByTestId('review-detail:round')!.findAllByProps({ testID: control })).not.toHaveLength(0);
     await screen.pressByTestIdAsync(control);
     await screen.pressByTestIdAsync('review-detail:tab:findings');
     expect(screen.findHostByTestId(control)?.props.accessibilityState.checked).toBe(false);

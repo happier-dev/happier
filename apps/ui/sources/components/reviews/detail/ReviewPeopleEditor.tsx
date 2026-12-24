@@ -11,11 +11,9 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ReviewPersonRequirementControl } from '../ReviewPersonRequirementControl';
 import { SelectionList, createDefaultDynamicSectionCache, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import type { ReviewSubmitResult } from './ReviewSubmitPanel';
@@ -23,10 +21,12 @@ import type { ReviewSubmitResult } from './ReviewSubmitPanel';
 const NO_TEAMS: readonly SessionAccessDirectoryTeamContext[] = Object.freeze([]);
 const NO_OPERATIONS: Readonly<Record<string, SessionAccessGrantOperationModel>> = Object.freeze({});
 
-/** Requested people are a round draft; saving never grants access to the Review. */
+/**
+ * Requested people are a round draft; saving never grants access to the Review. It has no heading of its own: it stands
+ * under the People heading of the place that opens it.
+ */
 export function ReviewPeopleEditor(props: Readonly<{
     scope: ServerAccountScope;
-    roundOrdinal: number;
     initialReviewers: readonly ReviewRequestedReviewerInputV1[];
     names: ReadonlyMap<string, string> | null;
     onSubmit: (reviewers: readonly ReviewRequestedReviewerInputV1[]) => Promise<ReviewSubmitResult>;
@@ -55,7 +55,7 @@ export function ReviewPeopleEditor(props: Readonly<{
                         onPress={() => setDraft(current => current.filter(item => sharePrincipalKey(item.principal) !== key))} />
                 </View> };
         });
-        const result: SelectionListSectionDescriptor[] = [{ kind: 'static', id: 'requested', title: t('reviewWalkthrough.detail.people'), options: current }];
+        const result: SelectionListSectionDescriptor[] = [{ kind: 'static', id: 'requested', options: current }];
         for (const source of directory.sections) {
             result.push(buildDirectorySelectionSection({ loadingLabel: t('common.loading'),
                 incompleteLabel: t('shareSheet.searchIncomplete'), source, id: `people:${source.kind}`,
@@ -93,8 +93,7 @@ export function ReviewPeopleEditor(props: Readonly<{
             if (!result.ok) setFailure(result.message);
         } finally { setBusy(false); }
     };
-    return <ItemGroup testID="review-people" title={t('reviewWalkthrough.detail.people')}
-        titleAccessory={<Text variant="meta">{t('reviewWalkthrough.detail.round', { round: props.roundOrdinal })}</Text>}>
+    return <View testID="review-people">
         <SelectionList testID="review-people:directory" currentUiContextCommandScope="review.people" surface="none"
             rootStep={{ id: 'review-people', inputPlaceholder: t('shareSheet.addPlaceholder'), disableInputFilter: true, sections,
                 emptyStateForQuery: typed => ({ label: t('shareSheet.noMatchingPeople', { query: typed }) }) }}
@@ -106,7 +105,7 @@ export function ReviewPeopleEditor(props: Readonly<{
             <RoundButton testID="review-people:save" title={t('common.save')} size="small" loading={busy} disabled={busy}
                 onPress={() => { void submit(); }} />
         </View>
-    </ItemGroup>;
+    </View>;
 }
 
 const styles = StyleSheet.create(theme => ({

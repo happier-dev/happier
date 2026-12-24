@@ -897,7 +897,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const canEditPeople = canEdit && human?.roundOrdinal === selectedRound && setReviewers !== undefined;
   const peopleEditor = canEditPeople && peopleOpen && scope && human
     ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope}
-        roundOrdinal={selectedRound} names={names} initialReviewers={human.requests
+        names={names} initialReviewers={human.requests
           .filter(request => request.roundOrdinal === selectedRound)
           .map(request => ({ principal: request.principal, required: request.required }))}
         onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null;
@@ -1086,7 +1086,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {homeNotice}
       {requiredGroupNotice}
       {peopleApprovalNotice}
-      {peopleEditor}
+      {peopleEditor ? <ItemGroup testID="review-detail:people-editor" title={t('reviewWalkthrough.detail.people')}
+        titleAccessory={<Text variant="meta">{t('reviewWalkthrough.detail.round', { round: selectedRound })}</Text>}>
+        {peopleEditor}</ItemGroup> : null}
       {newRoundNotice}
       {newRound.available && props.renderNewRoundOffer ? props.renderNewRoundOffer({
         reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.starting,
