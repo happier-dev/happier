@@ -3119,6 +3119,24 @@ describe('person-saved deployment trigger consent', () => {
     expect(rerouted.set.context).not.toHaveProperty('actionApprovals');
   });
 
+  it('keeps the saved proof when the sent project is the saved one, and retires it when the project changes', async () => {
+    const f = fixture(deploymentWorkflowDefinition());
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
+    const caller: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'save-same-project' };
+    const saved = await actions.add({ workflow, project, trigger: deploymentEventTrigger, deployment: {},
+      actionApproval: 'automatic' }, caller);
+    const proof = saved.set.context?.actionApprovals;
+    expect(proof).toHaveLength(1);
+    const same = await actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
+      patch: { enabled: true, project: saved.set.project } }, caller);
+    expect(same.set.context?.actionApprovals).toEqual(proof);
+    const moved = await actions.update({ automationId: saved.set.automationId, expectedRevision: same.set.revision,
+      patch: { enabled: true, project: { ...project, directory: '/another/project' } } }, caller);
+    expect(moved.set.context).not.toHaveProperty('actionApprovals');
+  });
+
   it('retires only disabled siblings when another trigger resumes a paused container', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const actions = createWorkflowTriggerActions({ ...f.deps,

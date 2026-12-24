@@ -2229,7 +2229,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (context.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1(resultingTriggers)) {
         refuseInput('post_summary_source_unsupported');
       }
-      if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || nextProject || deployment !== undefined) withoutTriggerApprovals(context);
+      const projectChanged = nextProject !== undefined && (reviewedProject === undefined
+        || createCanonicalJsonSigningInput(reviewedProject) !== createCanonicalJsonSigningInput(targetProject));
+      if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || projectChanged || deployment !== undefined) withoutTriggerApprovals(context);
       const previousTrigger = row.triggers.find(item => item.id === input.triggerId);
       if (trigger !== undefined && (trigger.kind === 'schedule' || previousTrigger?.kind === 'schedule')
         && !(trigger.kind === 'schedule' && previousTrigger?.kind === 'schedule'
@@ -2267,8 +2269,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return writeResult(await reconcile(row, context, target, targetProject, { triggers: savedTriggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),
         ...(cloudGrowth === undefined ? {} : { cloudGrowth }),
         ...arming },
-        setEnabled, cloudGrowth !== undefined || nextProject === undefined || (reviewedProject !== undefined
-          && createCanonicalJsonSigningInput(reviewedProject) === createCanonicalJsonSigningInput(targetProject)), current.storedContext, caller), input.triggerId, false, prepared);
+        setEnabled, cloudGrowth !== undefined || !projectChanged, current.storedContext, caller), input.triggerId, false, prepared);
     },
     remove: async (raw: WorkflowTriggerRemoveRequestV1 & { triggerId: string }, sessionId?: string, caller?: Caller) => {
       const input = WorkflowTriggerRemoveRequestV1Schema.parse(raw);
