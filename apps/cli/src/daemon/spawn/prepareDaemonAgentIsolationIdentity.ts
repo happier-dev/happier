@@ -48,6 +48,7 @@ export async function prepareDaemonAgentIsolationIdentity(input: Readonly<{
             if (!root) return { ok: false, result: projectSessionRunnerLaunchAdmissionFailure({
                 kind: 'launch_error', code: 'agent_isolation_unavailable',
                 message: 'Choose an accepted Workspace or path for this Session',
+                agentIsolationRefusal: { reason: 'workspace_not_ready', phase: 'native_execution_preparation' },
             })! };
             payloadPlacement = { root, agentUid: nativeIdentity.agentUid };
         }
