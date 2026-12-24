@@ -133,7 +133,9 @@ export function startAutomationWorker(params: {
     ? Object.freeze(RequesterWorkAttributionV1Schema.parse(params.requesterWorkAttributionV1)) : { kind: 'unknown' as const };
   const claimClient = createAutomationClaimClient({ token: params.token });
   const requesterWakes = new Map<string, { key: string; nextClaimAt: number; failedClaims?: number } & (
-    { scope: RequesterScope; runId?: string; teamArmed?: never } | { teamArmed: true; runId: string }
+    { scope: RequesterScope; runId?: string; teamArmed?: never;
+      /** Home may have saved a last renewal whose answer was lost, so the first claim can still find the Run held. */
+      mayStillBeHeld?: true } | { teamArmed: true; runId: string }
   )>();
 
   let stopped = false;
@@ -569,6 +571,9 @@ export function startAutomationWorker(params: {
     }
   };
 
+  const logCustodyRecoveryFailure = (error: unknown, runId: string) =>
+    logAutomationWarn('Workflow custody recovery failed; pending custody retained', error, { machineId: params.machineId, runId });
+
   const recoverWorkflowCustody = (runId: string, scope?: RequesterScope) => {
     void (async () => {
       const retainedRun = scope ? await acquireRequester({ kind: 'exact', id: runId },
@@ -588,12 +593,7 @@ export function startAutomationWorker(params: {
       } : undefined;
       try { await params.recoverWorkflowRuns?.(runId, requester ? { ...requester, machineAdmission } : undefined, workerCancellation.signal); }
       finally { await requester?.release(); }
-    })().catch((error) => {
-      logAutomationWarn('Workflow custody recovery failed; pending custody retained', error, {
-        machineId: params.machineId,
-        runId,
-      });
-    });
+    })().catch(error => logCustodyRecoveryFailure(error, runId));
   };
 
   let managedTargetBackfillDecided = false;
@@ -887,7 +887,11 @@ export function startAutomationWorker(params: {
       if (!claimed) {
         emptyClaim = !requesterWake;
         if (requesterWake) {
-          consumeRequesterWake(requesterWake);
+          // Home doesn't tell the installed Account how long another person's Run is held. A full lease later it is free.
+          if (requesterWake.mayStillBeHeld) {
+            requesterWake.mayStillBeHeld = undefined;
+            requesterWake.nextClaimAt = Date.now() + scheduler.leaseDurationMs;
+          } else consumeRequesterWake(requesterWake);
           return;
         }
         pendingKnownQueuedRunIds.clear();
@@ -1028,7 +1032,8 @@ export function startAutomationWorker(params: {
           if (admittedRequester && !custodySettled) {
             // The installed Account is never told about another person's Run. Its unsettled
             // lease wakes a claim with that person's own sign-in.
-            requesterWakes.set(claimed.run.id, { key: claimed.run.id, scope: claimedScope, runId: claimed.run.id, nextClaimAt: leaseExpiresAt });
+            requesterWakes.set(claimed.run.id, { key: claimed.run.id, scope: claimedScope, runId: claimed.run.id,
+              nextClaimAt: leaseExpiresAt, mayStillBeHeld: true });
           }
           if (claimed.run.automationId !== null) {
             const { automationId, cause } = claimed.run;
@@ -1080,6 +1085,8 @@ export function startAutomationWorker(params: {
                 releasedRequester = true;
                 try { await params.recoverWorkflowRuns?.(claimed.run.id,
                   { ...admittedRequester, machineAdmission: claimed.run.machineAdmission }, workerCancellation.signal); }
+                // Recovery needs Home too. While it is away, the wake kept above still has to be scheduled below.
+                catch (error) { logCustodyRecoveryFailure(error, claimed.run.id); }
                 finally { await releaseRequester(releaseClaimedScope, claimed.run.id); }
               } else recoverWorkflowCustody(claimed.run.id);
             }

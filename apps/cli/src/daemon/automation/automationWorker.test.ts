@@ -2227,6 +2227,92 @@ describe('automationWorker', () => {
     } finally { worker.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    { whose: 'guest', renewalReachedHome: false },
+    { whose: 'guest', renewalReachedHome: true },
+    { whose: 'own', renewalReachedHome: false },
+    { whose: 'own', renewalReachedHome: true },
+  ] as const)('goes on with a running Run whose lease ran out while Home was unavailable ($whose, last renewal reached Home: $renewalReachedHome)', async ({ whose, renewalReachedHome }) => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-unavailable-lease-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const runId = '00000000-0000-4000-8000-000000000065';
+    const bearer = whose === 'guest' ? 'Bearer guest-token' : 'Bearer custodian-token';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    if (whose === 'guest') await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: runId,
+      attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    let homeUnavailable = false;
+    let attempt = 0;
+    let claims = 0;
+    const answer = <T,>(value: T): T => {
+      if (homeUnavailable) throw { response: { status: 503 } };
+      return value;
+    };
+    heartbeatBoundary.leaseExpiresAt = 0;
+    mockGet.mockImplementation(async (url: string) => answer({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS,
+        directRunClaimDeadlines: whose === 'own' && attempt > 0 ? [{ runId, nextClaimAt: heartbeatBoundary.leaseExpiresAt }] : [] } }));
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      answer(null);
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      claims += 1;
+      if (options.headers.Authorization !== bearer || Date.now() < heartbeatBoundary.leaseExpiresAt) {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      attempt += 1;
+      heartbeatBoundary.leaseExpiresAt = Date.now() + 30_000;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt: heartbeatBoundary.leaseExpiresAt, attempt, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    // A guest's sign-in is read from disk, so real time has to pass too.
+    const pass = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      for (let turn = 0; turn < 5; turn += 1) { await pauseForHttp(10); await vi.advanceTimersByTimeAsync(0); }
+    };
+    const attempts: number[] = [];
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home',
+      // Recovery asks Home for the Run's saved state first.
+      recoverWorkflowRuns: async () => { answer(null); },
+      coordinateWorkflowRun: async claim => {
+        attempts.push(claim.attempt);
+        return await new Promise((_, reject) => claim.signal?.addEventListener('abort', () => reject(claim.signal?.reason), { once: true }));
+      } });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      worker.handleServerUpdate({ id: 'unavailable-lease', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: null,
+        ...(whose === 'guest' ? { requesterScope: { kind: 'workflow_trigger', id: runId } } : {}),
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await pass(0);
+      expect(attempts).toEqual([1]);
+      homeUnavailable = true;
+      heartbeatBoundary.stalled = true;
+      await pass(29_000);
+      // Home saved the last renewal, but its answer never came back.
+      if (renewalReachedHome) heartbeatBoundary.leaseExpiresAt = Date.now() + 30_000;
+      await pass(1_000);
+      if (!renewalReachedHome) await pass(240_000);
+      expect(attempts).toEqual([1]);
+      // The connection never closed and no push follows.
+      homeUnavailable = false;
+      heartbeatBoundary.stalled = false;
+      for (let waited = 0; waited < 120_000 && attempts.length === 1; waited += 1_000) await pass(1_000);
+      expect(attempts).toEqual([1, 2]);
+      expect(claims).toBeLessThanOrEqual(12);
+    } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
+  }, 60_000);
+
   it('claims a guest Run that became due while every place was taken, once a place is free', async () => {
     mockPost.mockClear();
     const now = Date.now();
