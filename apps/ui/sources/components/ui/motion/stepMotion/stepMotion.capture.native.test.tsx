@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { act } from 'react';
-import { Animated, type GestureResponderEvent, type View } from 'react-native';
+import { Animated, Dimensions, type GestureResponderEvent, type View } from 'react-native';
 import type { SkImage } from '@shopify/react-native-skia';
 import { expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { StepRowBackButton } from '@/components/onboarding/unauthShell/stepBack';
 
@@ -190,5 +191,80 @@ it('paints a returning step through the one opacity its view already holds', asy
     } finally {
         standardCleanup();
         timing.mockRestore();
+    }
+});
+
+/** Mounts the real stage over plain layers: Fabric's measurable view is the boundary, as above. */
+async function renderNativeStage() {
+    const current = { stage: null as ReturnType<typeof useStepMotionStage> };
+    function StageProbe() {
+        current.stage = useStepMotionStage();
+        return null;
+    }
+    await renderScreen(<StepMotionStage><StageProbe /></StepMotionStage>);
+    const { stage } = current;
+    if (!stage) throw new Error('The root must mount its motion stage');
+    const view = { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 800 }) } as unknown as View;
+    const layer = (key: string, focus: StepMotionLayerHandle['focus'] = () => {}): StepMotionLayerHandle => ({
+        key, compact: true, warmOnMount: true, webElement: () => null, nativeElement: () => view,
+        focal: () => null, focus, paintOpacity: () => () => {}, fadeIn: () => () => {},
+    });
+    const touch = (pageY: number, id?: string) => ({
+        target: { id }, currentTarget: view, nativeEvent: { pageX: 100, pageY },
+    }) as unknown as GestureResponderEvent;
+    return { stage, layer, touch };
+}
+
+it.each([
+    { interruption: 'resize', moment: 'during', returns: true },
+    { interruption: 'resize', moment: 'before', returns: true },
+    { interruption: 'touch', moment: 'during', returns: false },
+    { interruption: 'touch', moment: 'before', returns: false },
+] as const)('Back interrupted by a $interruption $moment its fade returns focus: $returns', async ({ interruption, moment, returns }) => {
+    setReducedMotionPreferenceOverride(true);
+    const resizes = new Set<() => void>();
+    const listen = vi.spyOn(Dimensions, 'addEventListener').mockImplementation((_event, receive) => {
+        const notify = () => receive({ window: Dimensions.get('window'), screen: Dimensions.get('screen') });
+        resizes.add(notify);
+        return { remove: () => { resizes.delete(notify); } } as ReturnType<typeof Dimensions.addEventListener>;
+    });
+    try {
+        const { stage, layer, touch } = await renderNativeStage();
+        const focus = vi.fn();
+        const welcome = layer('workflow');
+        const approve = layer('workflow');
+        const returned = layer('workflow', focus);
+        const show = (next: StepMotionLayerHandle, detach?: () => void) => {
+            detach?.();
+            const leave = stage.attach(next);
+            stage.commit(next);
+            return leave;
+        };
+        const interrupt = () => {
+            if (interruption === 'touch') stage.nativeTouch(touch(300, 'another-control'), welcome.nativeElement() ?? undefined);
+            else for (const notify of [...resizes]) notify();
+        };
+        await act(async () => {
+            let detach = show(welcome);
+            stage.nativeTouch(touch(200, 'open-approve'), welcome.nativeElement() ?? undefined);
+            runStepMove({ kind: 'step', layer: 'workflow', commit: () => { detach = show(approve, detach); } });
+            stage.laidOut(approve);
+            // A route can commit after the press that asked for it.
+            runStepMove({ kind: 'back', layer: 'workflow', commit: () => {} });
+            if (moment === 'before') interrupt();
+            show(returned, detach);
+            stage.laidOut(returned);
+        });
+        if (moment === 'during') {
+            expect(focus).not.toHaveBeenCalled();
+            await act(async () => interrupt());
+        }
+        expect(focus.mock.calls.map(([testID]) => testID)).toEqual(returns ? ['open-approve'] : []);
+        await act(async () => stage.settle());
+        expect(focus).toHaveBeenCalledTimes(returns ? 1 : 0);
+    } finally {
+        standardCleanup();
+        listen.mockRestore();
+        setReducedMotionPreferenceOverride(null);
     }
 });

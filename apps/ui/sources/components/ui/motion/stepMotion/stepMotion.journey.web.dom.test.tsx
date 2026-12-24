@@ -777,7 +777,7 @@ it.each([
     }
 });
 
-it('moves between retained standalone routes and restores the opener through the same stage', async () => {
+it.each([true, false])('moves between retained standalone routes and restores the opener through the same stage (window focused: %s)', async (windowFocused) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });
     setReducedMotionPreferenceOverride(true);
@@ -802,13 +802,15 @@ it('moves between retained standalone routes and restores the opener through the
     }
     try {
         await act(async () => root.render(<Routes />));
+        // A desktop window can take the press before it reports the keyboard.
+        if (!windowFocused) await act(async () => { desktopEvents.get('tauri://blur')?.(); });
         const opener = container.querySelector<HTMLButtonElement>('[data-testid="restore-manual"]')!;
         await act(async () => { pointerDown(opener, 1); click(opener, 1); });
         expect(document.activeElement).toBe(container.querySelector('h1'));
         await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="restore-manual-back"]')!.click());
         expect(document.activeElement).toBe(opener);
     } finally {
-        await act(async () => root.unmount());
+        await act(async () => { desktopEvents.get('tauri://focus')?.(); root.unmount(); });
         container.remove();
         setReducedMotionPreferenceOverride(null);
         vi.unstubAllGlobals();

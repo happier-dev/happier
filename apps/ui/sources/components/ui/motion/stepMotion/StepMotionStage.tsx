@@ -107,6 +107,8 @@ function createStepMotionStage(
     let pressed: StepAnchor | null = null;
     let pressedChrome: { layer: string; regions: readonly StepWebLeaf[] } | undefined;
     let pending: PendingMove | null = null;
+    /** Where a step or Back still owes focus. Losing the motion keeps it; anything the person does next ends it. */
+    let focusDue: Readonly<{ layer: string; kind: 'step' | 'back'; testID?: string }> | undefined;
     let active: {
         layer: string;
         animation?: StepAnimation;
@@ -179,6 +181,12 @@ function createStepMotionStage(
         cancelPending();
         active?.stop();
         syncPresentation();
+    }
+
+    /** The person did something else: the move ends, and focus is theirs. */
+    function supersede() {
+        focusDue = undefined;
+        settle();
     }
 
     function skip(focusLayer?: string) {
@@ -518,7 +526,7 @@ function createStepMotionStage(
     function webInput(target: EventTarget | null, settleExisting = true) {
         const control = findPressedWebControl(target);
         if (isBackControl(control?.dataset.testid)) return;
-        if (settleExisting) settle();
+        if (settleExisting) supersede();
         const layer = layerFor(target);
         const element = layer?.webElement();
         const chrome = layer?.webChrome?.();
@@ -580,14 +588,14 @@ function createStepMotionStage(
         const key = (event: KeyboardEvent) => {
             if (event.key === 'Escape' || (event.key === 'Tab' && active?.openingInput)) return;
             if (event.key === 'Enter' || event.key === ' ') webInput(document.activeElement);
-            else { settle(); pressed = null; }
+            else { supersede(); pressed = null; }
         };
         document.addEventListener('pointerdown', pointer, true);
         document.addEventListener('pointercancel', cancelPointer, true);
         document.addEventListener('mousedown', mouseDown, true);
         document.addEventListener('click', click, true);
         document.addEventListener('keydown', key, true);
-        document.addEventListener('beforeinput', settle, true);
+        document.addEventListener('beforeinput', supersede, true);
         // A window opened hidden has no size until it is shown, and WebKitGTK reports that size after the build has
         // already read it. Only a size that changes under the build moves anything on screen.
         let { innerWidth, innerHeight } = window;
@@ -604,7 +612,7 @@ function createStepMotionStage(
             document.removeEventListener('mousedown', mouseDown, true);
             document.removeEventListener('click', click, true);
             document.removeEventListener('keydown', key, true);
-            document.removeEventListener('beforeinput', settle, true);
+            document.removeEventListener('beforeinput', supersede, true);
             unwatchHost();
             window.removeEventListener('resize', resize);
         };
@@ -646,21 +654,23 @@ function createStepMotionStage(
                 active.retargetOpening(layer);
                 return;
             }
+            const due = focusDue?.layer === layer.key ? focusDue : undefined;
+            const giveFocus = () => {
+                if (!due || focusDue !== due || !layers.has(layer)) return;
+                focusDue = undefined;
+                layer.focus(due.testID, due.kind === 'step');
+            };
+            // A phone's screen reader passes over a view that is still transparent: return focus once the step stands.
+            if (Platform.OS === 'web' || due?.kind === 'step') giveFocus();
             if (pending?.destination !== layer.key) {
                 if (alreadyCommitted && !reactivated && layer.warmOnMount && !pending) {
                     settle();
-                    showIncoming(layer, true);
-                }
+                    showIncoming(layer, true, giveFocus);
+                } else giveFocus();
                 return;
             }
-            const { kind, complete, returnTo } = pending;
-            if (Platform.OS !== 'web' && kind === 'back') {
-                // A phone's screen reader passes over a view that is still transparent: return focus once the step stands.
-                pending.complete = outcome => {
-                    complete?.(outcome);
-                    if (outcome === 'settled' && layers.has(layer)) layer.focus(returnTo?.testID);
-                };
-            } else if (kind === 'step' || kind === 'back') layer.focus(returnTo?.testID, kind === 'step');
+            const { complete } = pending;
+            pending.complete = outcome => { complete?.(outcome); giveFocus(); };
             if (pending.freeze?.webBackdrop) {
                 const move = pending;
                 afterDestinationPaint(move, () => {
@@ -696,17 +706,17 @@ function createStepMotionStage(
             return true;
         },
         nativeTouch(event: NativePressEvent, layer?: View) {
-            if (!layer && !pending && !active) return;
+            if (!layer && !pending && !active && !focusDue) return;
             // The closest layer handles the press first, before it bubbles to app chrome.
             if (handledNativeTouches.has(event.nativeEvent)) return;
             handledNativeTouches.add(event.nativeEvent);
             const anchor = readNativeStepAnchor(event, layer ?? event.currentTarget);
             if (isBackControl(anchor.testID)) return;
-            if (!active?.openingInput) settle();
+            if (!active?.openingInput) supersede();
             pressed = layer ? anchor : null;
         },
         nativeTyping() {
-            if (active || pending) settle();
+            if (active || pending || focusDue) supersede();
             pressed = null;
         },
         glyphReadiness,
@@ -772,7 +782,8 @@ function createStepMotionStage(
             const anchor = outgoingFocal ? { rect: outgoingFocal } : pressed ?? undefined;
             const chrome = pressedChrome?.layer === move.layer ? pressedChrome.regions : undefined;
             pressed = null;
-            settle();
+            if (move.kind === 'notice') settle();
+            else supersede();
             if (move.kind === 'home') anchors.clear();
             if (!outgoing) {
                 const result = move.commit();
@@ -785,6 +796,7 @@ function createStepMotionStage(
                 stack.push(anchor);
                 anchors.set(move.layer, stack);
             }
+            if (move.kind === 'step' || move.kind === 'back') focusDue = { layer: move.layer, kind: move.kind, testID: returnTo?.testID };
             if (!readHostActivelyFocused()) {
                 const result = move.commit();
                 move.onSettled?.('skipped');
@@ -820,7 +832,7 @@ function createStepMotionStage(
             try {
                 return move.commit();
             } catch (error) {
-                settle();
+                supersede();
                 throw error;
             }
         },
