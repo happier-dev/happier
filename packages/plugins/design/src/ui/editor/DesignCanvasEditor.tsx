@@ -3227,6 +3227,7 @@ function Canvas(props: CanvasProps) {
       if (selectAll) node.ownerDocument.getSelection()?.selectAllChildren(node);
       const detach = () => {
         node.removeEventListener('blur', finish);
+        node.removeEventListener('keydown', onKey);
         node.removeAttribute('contenteditable');
         editing.current = null;
         inlineEdit = undefined;
@@ -3239,8 +3240,17 @@ function Canvas(props: CanvasProps) {
           { op: 'set_text', nodeId: layer.children[0]!, text },
         ]);
       };
+      // Escape ends typing and keeps the text; the next Escape clears the selection.
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key !== 'Escape' || event.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        finish();
+        node.blur();
+      };
       inlineEdit = { detach, finish };
       node.addEventListener('blur', finish);
+      node.addEventListener('keydown', onKey);
       return true;
     };
     // A Text press asks for an edit before its layer is drawn: it starts on the first paint that has the layer.

@@ -336,6 +336,24 @@ describe('DesignCanvasEditor', () => {
     expect(editor.onEdit).toHaveBeenCalledTimes(0);
   });
 
+  it('saves the typed text when Escape ends typing on the Canvas', async () => {
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'studio' });
+    const viewport = editor.container.querySelector('[aria-label="Design canvas"]')!;
+    const layerId = layerIdByName(work, 'pricing-page', 'Start a Team');
+    const node = [...viewport.querySelectorAll('[data-dce-placement]')]
+      .map(host => host.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`)).find(Boolean)!;
+    node.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    node.textContent = 'Start today';
+    await act(async () => {
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+    });
+    expect(node.hasAttribute('contenteditable')).toBe(false);
+    expect(editor.onEdit).toHaveBeenCalledTimes(1);
+    expect(editor.onEdit).toHaveBeenCalledWith('pricing-page', [expect.objectContaining({ op: 'set_text', text: 'Start today' })]);
+    await editor.unmount();
+  });
+
   it('draws the host Machine chip in the Studio band and opens the host picker at its rect, and in phone More', async () => {
     const open = vi.fn();
     const pageMachine = { label: 'Studio Mac', note: 'Auto', open };
