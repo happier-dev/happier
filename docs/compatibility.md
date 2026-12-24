@@ -952,6 +952,15 @@ reason such as `unknown_field`. The current reader verifies Run and Automation
 correspondence before reporting it. Older envelope readers still open the
 private detail string and omit the unfamiliar reason.
 
+## The current round's Run in the Reviews list (unreleased 0.3)
+
+An item of `reviews.list` in a later round carries the optional
+`currentRoundWorkflowRunId`, read from the existing round links. `workflowRunId`
+stays the Run that created the Review. The App marks a running Review as waiting
+when that Run waits for the person; with an older Home a later round reads as
+running. Earlier strict development readers refuse the new field, so load
+matching 0.3 Home, daemon and App builds. No stored data changes.
+
 ## Saved Review decoder discovery (unreleased 0.3)
 
 The saved Review picker sends `requireNativeStartReadiness: false` on

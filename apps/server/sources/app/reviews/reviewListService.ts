@@ -246,10 +246,16 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     const currentRequests = parsed.scope === 'myWork' ? new Map<string, boolean>(sharedIds.map(id => [id, true])) : undefined;
     const reviewIdsOnPage = page.map(row => row.reviewId);
     const byId = await readAdmittedReviewCountsInTx(tx, reviewIdsOnPage);
-    const firstWorkflowRuns = new Map((await tx.reviewWorkflowRun.findMany({
-        where: { ...FIRST_REVIEW_WORKFLOW_RUN, reviewId: { in: reviewIdsOnPage } },
-        select: { reviewId: true, runId: true },
-    })).map(link => [link.reviewId, link.runId]));
+    const firstWorkflowRuns = new Map<string, string>();
+    const laterRoundWorkflowRuns = new Map<string, string>();
+    for (const link of await tx.reviewWorkflowRun.findMany({
+        where: { OR: [{ ...FIRST_REVIEW_WORKFLOW_RUN, reviewId: { in: reviewIdsOnPage } },
+            ...page.flatMap(({ reviewId, currentRoundOrdinal: roundOrdinal }) =>
+                roundOrdinal > FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? [{ reviewId, roundOrdinal }] : [])] },
+        select: { reviewId: true, roundOrdinal: true, runId: true },
+    })) {
+        (link.roundOrdinal === FIRST_REVIEW_WORKFLOW_RUN.roundOrdinal ? firstWorkflowRuns : laterRoundWorkflowRuns).set(link.reviewId, link.runId);
+    }
     const sharedCapabilities = sharedIds.length === 0
         ? new Map<string, Awaited<ReturnType<typeof resolveArtifactAccessBatchInTx>> extends ReadonlyMap<string, infer T> ? T : never>()
         : await resolveArtifactAccessBatchInTx(tx, { actorAccountId, artifactIds: sharedIds });
@@ -269,10 +275,12 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     return { items: page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
         if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
+        const currentRoundWorkflowRunId = laterRoundWorkflowRuns.get(row.reviewId);
         return [{
             projectSourceId: row.projectSourceId,
             workflowId: row.workflowId,
             workflowRunId: firstWorkflowRuns.get(row.reviewId) ?? null,
+            ...(currentRoundWorkflowRunId === undefined ? {} : { currentRoundWorkflowRunId }),
             sourceSessionId: row.sourceSessionId,
             sourceSessionSeq: row.sourceSessionSeq,
             subjectKind: row.subjectKind as ReviewListItemV1['subjectKind'],

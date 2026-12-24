@@ -47,7 +47,11 @@ export const ReviewListItemV1Schema = z.strictObject({
 });
 export type ReviewListItemV1 = z.infer<typeof ReviewListItemV1Schema>;
 export const ReviewListResponseV1Schema = z.strictObject({
-  items: z.array(z.strictObject({ ...ReviewListItemV1Schema.shape, needsYou: ReviewNeedsYouV1Schema })),
+  items: z.array(z.strictObject({
+    ...ReviewListItemV1Schema.shape, needsYou: ReviewNeedsYouV1Schema,
+    /** A later round's own Workflow run; `workflowRunId` stays the one that created the Review. */
+    currentRoundWorkflowRunId: z.optional(id),
+  })),
   cursor: z.nullable(id),
 });
 export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;

@@ -269,6 +269,9 @@ describe('durable Review lifecycle metadata', () => {
         expect(byRun.items.map(item => [item.reviewId, item.sourceSessionSeq]).sort()).toEqual([[artifactId, 12], [directId, 7]].sort());
         const byLaterRun = await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'run-2', limit: 5 }));
         expect(byLaterRun.items.map(item => [item.reviewId, item.workflowRunId, item.sourceSessionSeq])).toEqual([[artifactId, 'run-1', 12]]);
+        // A Review in a later round also names that round's Run; one in its first round has nothing to add.
+        expect(byLaterRun.items[0]?.currentRoundWorkflowRunId).toBe('run-2');
+        expect(byRun.items.find(item => item.reviewId === directId)).not.toHaveProperty('currentRoundWorkflowRunId');
         expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, sourceSessionId: session.id, limit: 5 })))
             .items.map(item => item.reviewId).sort()).toEqual([artifactId, directId].sort());
 

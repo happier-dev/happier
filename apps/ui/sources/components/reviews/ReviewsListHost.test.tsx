@@ -654,6 +654,11 @@ describe('/reviews live host', () => {
                 { reviewId: 'review-running', projectSourceId: null, workflowId: null, workflowRunId: 'run-waiting', subjectKind: 'repository', sourceKind: 'direct',
                     state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                     needsYou: { reviewId: 'review-running', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                { reviewId: 'review-later-round', projectSourceId: null, workflowId: null, workflowRunId: 'run-first', currentRoundWorkflowRunId: 'run-later',
+                    subjectKind: 'repository', sourceKind: 'direct',
+                    state: 'running', currentRoundOrdinal: 2, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+                    needsYou: { reviewId: 'review-later-round', roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
                         requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
         } });
         const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={active}>
@@ -676,8 +681,14 @@ describe('/reviews live host', () => {
             const running = () => screen.findHostByTestId('reviews:row:review-running')?.props.accessibilityLabel as string;
             expect(running()).toContain(t('reviewWalkthrough.collection.stateRunning'));
             await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
-                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting'], nextCursor: null } } })));
+                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting', 'run-first'], nextCursor: null } } })));
             expect(running()).toContain(t('inbox.needsYou'));
+            // In a later round only that round's Run counts, not the one the Review began with.
+            const laterRound = () => screen.findHostByTestId('reviews:row:review-later-round')?.props.accessibilityLabel as string;
+            expect(laterRound()).toContain(t('reviewWalkthrough.collection.stateRunning'));
+            await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
+                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting', 'run-later'], nextCursor: null } } })));
+            expect(laterRound()).toContain(t('inbox.needsYou'));
             expect(running()).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
             expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).toBeNull();
             expect(homes.requests).toHaveLength(beforeAttention);
