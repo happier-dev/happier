@@ -23,7 +23,7 @@ export function DeploymentPushTriggerSetup(props: Readonly<{
   const [approval, setApproval] = React.useState<'automatic' | 'ask' | undefined>();
   const [branch, setBranch] = React.useState('');
   const eventSeed = props.eventSeed ?? buildDeploymentPushEventSeed(props.config);
-  const displayedApproval = approval ?? (props.config.protection === 'production' ? 'ask' : 'automatic');
+  const displayedApproval = approval ?? 'automatic';
   return <TriggerPopover
     testID="deployment-push-trigger-setup"
     anchorRef={props.anchorRef}

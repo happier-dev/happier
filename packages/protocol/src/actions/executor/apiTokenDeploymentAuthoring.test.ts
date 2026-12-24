@@ -105,15 +105,20 @@ describe('token Automatic authoring', () => {
       .rejects.toMatchObject({ code: 'credential_scope_denied' });
   });
 
-  it('consumes the initial default while matching approval against the original omitted-mode input', async () => {
+  it('creates a deploy token on Automatic for a person who names no mode, and leaves an update and an agent request on Ask', async () => {
     const value = { tokenId: '11111111-1111-4111-8111-111111111111', deployment: { serverId: 'home', environmentId: 'staging' } };
     const artifactId = 'approved-default';
     const context: ActionExecutorContext = { ...person, authority: 'account_automation', actionCaller: { kind: 'agent' },
       approvedActionReplay: { artifactId }, presentUserApproval: { artifactId, actionId: 'account.apiTokens.update', requestId: 'save',
         decidingAccountId: 'person', inputDigest: computeActionInputApprovalDigestV1('account.apiTokens.update', value) } };
-    const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value, context,
-      host: { initialDeployApproval: 'automatic' } });
-    expect(prepared.body).toMatchObject({ deployment: { deployApproval: 'automatic' } });
+    const labels = { ...host, privateLabelPrepare: async () => [storedLabel] };
+    const created = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.create',
+      value: { ...value, label: 'CI', grant }, context: person, host: labels });
+    expect(created.body).toMatchObject({ grant: { deployApproval: 'automatic' }, deployment: { deployApproval: 'automatic' } });
+    const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value, context: person, host });
+    expect(prepared.body).toMatchObject({ deployment: { deployApproval: 'ask' } });
+    const proposed = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value, context });
+    expect(proposed.body).toMatchObject({ deployment: { deployApproval: 'ask' } });
     expect(prepared.body.grant).toBeUndefined();
   });
 });

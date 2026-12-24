@@ -378,7 +378,6 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             environment: { serverId, environmentId: 'staging', projectSourceId: 'source' },
             targetLinkId: 'runtime',
             project: { machineId: WATCHER_MACHINE_ID, directory: '~' },
-            protection: 'nonProduction',
             repository: 'acme/widgets',
         });
 

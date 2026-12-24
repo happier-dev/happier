@@ -3,6 +3,7 @@ import {
   AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema, accountApiTokenLabelBindingV1,
 } from '../../auth/accountApiTokens.js';
 import { resolveApiTokenDeploymentGrantV1 } from '../../auth/apiTokenGrant.js';
+import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
@@ -12,8 +13,6 @@ import { projectNativeJsonValueForTransport, StrictJsonValueSchema } from '../..
 export type ApiTokenDeploymentAuthoringHost = Readonly<{
   nativeAccount?: WorkflowApprovedOperationNativeAccountV1;
   privateLabelPrepare?: ActionExecutorDeps['privateLabelPrepare'];
-  /** Chosen once by the shared initial-authoring default owner, never a saved-consent recheck. */
-  initialDeployApproval?: 'automatic' | 'ask';
 }>;
 
 export type PreparedApiTokenDeploymentAuthoring = Readonly<{
@@ -42,7 +41,9 @@ export async function prepareApiTokenDeploymentAuthoring(input: AuthoringInput):
   const schema = input.actionId === 'account.apiTokens.create'
     ? AccountApiTokensCreateHttpInputV1Schema : AccountApiTokensUpdateHttpInputV1Schema;
   const deployment = authored.deployment && authored.deployment.deployApproval === undefined
-    ? { ...authored.deployment, deployApproval: authored.grant?.deployApproval ?? input.host?.initialDeployApproval }
+    ? { ...authored.deployment, deployApproval: authored.grant?.deployApproval
+      // A saved Ask is stored as no mode, so an update that names none keeps Ask.
+      ?? (input.actionId === 'account.apiTokens.create' ? resolveInitialDeploymentApprovalV1(input.context) : 'ask') }
     : authored.deployment;
   const grant = authored.grant === undefined ? undefined : resolveApiTokenDeploymentGrantV1(authored.grant, deployment);
   if (grant?.deployApproval === 'automatic' || deployment?.deployApproval === 'automatic') {

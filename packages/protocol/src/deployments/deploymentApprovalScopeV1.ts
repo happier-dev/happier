@@ -69,15 +69,9 @@ async function readApprovalEnvironment(input: EnvironmentApprovalRead & Readonly
 }
 
 /** Initial authoring choice only; saved consent and its readers never call this. */
-export async function resolveInitialDeploymentApprovalV1(input: Omit<EnvironmentApprovalRead, 'read'> & Readonly<{
-  mode?: 'automatic' | 'ask';
-  read?: EnvironmentApprovalRead['read'];
-}>): Promise<Readonly<{ ok: true; mode: 'automatic' | 'ask' }> | ActionExecuteFailure> {
-  if (input.mode !== undefined) return { ok: true, mode: input.mode };
-  if (artifactSavedByFromActionContextV1(input.context)?.kind !== 'person') return { ok: true, mode: 'ask' };
-  if (!input.read) return failure('target_unavailable');
-  const current = await readApprovalEnvironment({ ...input, read: input.read });
-  return current.ok ? { ok: true, mode: current.environment.protection === 'production' ? 'ask' : 'automatic' } : current;
+export function resolveInitialDeploymentApprovalV1(context: ActionExecutorContext): 'automatic' | 'ask' {
+  // A person who sets up the deploy has said yes to it, whichever Environment it names.
+  return artifactSavedByFromActionContextV1(context)?.kind === 'person' ? 'automatic' : 'ask';
 }
 
 /** The same exact admitted metadata read serves CLI, daemon and UI policy preparation. */

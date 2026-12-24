@@ -29,7 +29,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { t } from '@/text';
 
 export type DeploymentCiInput = Readonly<{
-  environmentId: string; name: string; protection: 'production' | 'nonProduction';
+  environmentId: string; name: string;
   serverIdentityId: string; serverApiUrl: string; scope: ServerAccountScope; lifetime: ServerAccountScopeLifetime;
 }>;
 
@@ -47,7 +47,7 @@ export function showDeploymentCiTokenSheet(input: DeploymentCiInput): void {
     grant: resolveApiTokenDeploymentGrantV1({ ...API_TOKEN_FULL_GRANT_V1,
       actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
       targets: { sessions: [], machines: [], environments: [input.environmentId] },
-    }, { environmentId: input.environmentId, deployApproval: input.protection === 'production' ? 'ask' : 'automatic' }) });
+    }, { environmentId: input.environmentId, deployApproval: 'automatic' }) });
   Modal.show({ component: DeploymentCiSheet, props: { input, controller }, closeOnBackdrop: true,
     ...createApiTokenModalLifecycle(controller, Modal, controller.retire) });
 }

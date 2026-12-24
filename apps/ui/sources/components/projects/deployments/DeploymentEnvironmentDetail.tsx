@@ -777,7 +777,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const railpack = detail.content.definition.kind === 'repository' ? detail.content.definition.railpack : undefined;
     const ciHome = getServerProfileById(props.serverId);
     const ciInput = detail.content.definition.kind === 'repository' && detail.environment.capabilities.deploy && props.lifetime && ciHome
-      ? { environmentId: detail.environment.id, name: detail.content.name, protection: detail.environment.protection,
+      ? { environmentId: detail.environment.id, name: detail.content.name,
           serverIdentityId: detail.environment.serverId, serverApiUrl: ciHome.canonicalServerUrl ?? ciHome.serverUrl,
           scope: props.lifetime.scope, lifetime: props.lifetime } satisfies DeploymentCiInput : null;
     const platformName = platform?.title ?? null;
@@ -1939,7 +1939,6 @@ export const DeploymentEnvironmentDetail = React.memo(
                       environmentId: detail.environment.id },
                     targetLinkId: detail.environment.runtimeTargetLinkId,
                     project: { machineId: controllerMachineId, directory: '~' },
-                    protection: detail.environment.protection,
                     ...(sourceRepository?.provider.kind === 'github' || sourceRepository?.provider.kind === 'gitlab'
                       ? { repository: sourceRepository.repository.nameWithOwner } : {}),
                     ...(sourceRepository?.provider.kind === 'gitlab'

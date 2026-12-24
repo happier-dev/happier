@@ -101,7 +101,6 @@ import { readActionAutomationExecutionMachineV1 } from './actionSettlement.js';
 import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActions.js';
 import type { WorkflowDefinitionSavedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
-import type { DeploymentDeploySemanticInputV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
 import { DeploymentEnvironmentGetInputV1Schema } from '../../deployments/deploymentActionsV1.js';
@@ -204,7 +203,6 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
     placement?: WorkflowProjectTargetV1) =>
     readonly ActionDefinitionSummaryV1[] | Promise<readonly ActionDefinitionSummaryV1[]>;
   nativeAccount?: WorkflowApprovedOperationNativeAccountV1;
-  deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Existing Home-bound Session-list transport; the shared resolver owns current led access. */
   sessionList?: ActionExecutorDeps['sessionList'];
   sessionRead?: ActionExecutorDeps['sessionRead'];
@@ -1131,12 +1129,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const step = steps[0];
       // Preserve the predecessor's one-deployment default, not a new aggregate policy.
       if (steps.length !== 1 || step?.actionId !== 'deployments.deploy' || step.binding?.kind !== 'deployment_sha') return;
-      // The materializer already admitted this input through the strict SHA-binding schema.
-      const authored = step.input as DeploymentDeploySemanticInputV1;
-      const initial = await resolveInitialDeploymentApprovalV1({ serverId: authored.serverId,
-        environmentId: authored.environmentId, context: input.caller, read: deps.deploymentAction });
-      if (!initial.ok) refuse(initial.errorCode, initial.details);
-      mode = initial.mode;
+      mode = resolveInitialDeploymentApprovalV1(input.caller);
     }
     if (mode !== 'automatic') return;
     if (steps.length === 0) refuse('approval_required');

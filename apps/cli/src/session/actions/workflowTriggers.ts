@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
   createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
@@ -177,7 +177,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
   resolveMaterializer?: WorkflowTriggerActionsDependencies['resolveMaterializer'];
   pullRequests?: WorkflowTriggerActionsDependencies['pullRequests'];
   nativeAccount?: WorkflowTriggerActionsDependencies['nativeAccount'];
-  deploymentAction?: WorkflowTriggerActionsDependencies['deploymentAction'];
+  deploymentAction?: ActionExecutorDeps['deploymentAction'];
   listContributedActionDefinitions?: WorkflowTriggerActionsDependencies['listContributedActionDefinitions'];
 }>) {
   const onServer = <T>(operation: () => Promise<T>): Promise<T> => params.serverHttpBaseUrl

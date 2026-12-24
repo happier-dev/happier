@@ -15,7 +15,6 @@ export { DeploymentShaApprovalInputV1Schema, WorkflowApprovedOperationStepV1Sche
   matchesApprovedOperationStepV1 } from '../approvedOperationV1.js';
 import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerConsent.js';
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
-export { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
 import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';

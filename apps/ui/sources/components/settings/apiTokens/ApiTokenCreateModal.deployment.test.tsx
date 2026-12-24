@@ -70,7 +70,7 @@ it('says before creating a token that CI cannot deploy for an encrypted Account'
     const lifecycle = createApiTokenModalLifecycle(controller, Modal, controller.retire);
     const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
     const screen = await renderScreen(<DeploymentCiSheet controller={controller} onClose={lifecycle.onHostUnmount} setChrome={setChrome}
-        input={{ environmentId: 'env-production', name: 'Production', protection: 'production',
+        input={{ environmentId: 'env-production', name: 'Production',
             serverIdentityId: scope.serverId, serverApiUrl: 'https://home.example.test', scope, lifetime }} />);
     await React.act(async () => {
         await waitForTestEvent(controller.subscribe, controller.getState, state =>
@@ -102,7 +102,7 @@ it('reopens an existing Environment token as its nonsecret summary and CI step',
     if (!lifetime) throw new Error('Missing fixture Account lifetime');
     const { DeploymentCiSheet } = await import('@/components/projects/deployments/DeploymentCiToken');
     const screen = await renderScreen(<DeploymentCiSheet controller={controller} onClose={() => {}}
-        input={{ environmentId: 'env-staging', name: 'Staging', protection: 'nonProduction',
+        input={{ environmentId: 'env-staging', name: 'Staging',
             serverIdentityId: scope.serverId, serverApiUrl: 'https://home.example.test', scope, lifetime }} />);
     await waitForTestEvent(screen.subscribe, () => {
         expect(screen.findByTestId(`settings-api-tokens-row:${revealed.apiToken.tokenId}`)).not.toBeNull();

@@ -6,7 +6,6 @@ import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-githu
 import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AutomationDeploymentTriggerV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AutomationPluginEventDefinitionTrigger, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -17,7 +16,6 @@ export type DeploymentPushSetupConfig = Readonly<{
   environment: DeploymentEnvironmentRefV1;
   targetLinkId: string;
   project: WorkflowProjectTargetV1;
-  protection: DeploymentEnvironmentHeaderV1['protection'];
   /** Repository and GitLab instance inputs already known from the Environment's Source. */
   repository?: string;
   provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }>;
@@ -65,7 +63,7 @@ export function readDeploymentPushManagedRepositoryId(trigger: DeploymentPushSou
 
 /** Fixed destination operands only. The trigger owner binds SHA/requestKey from its admitted occurrence. */
 export function buildDeploymentPushRequest(
-  config: Omit<DeploymentPushSetupConfig, 'protection'>,
+  config: DeploymentPushSetupConfig,
   trigger: AutomationTriggerDefinitionInput,
   actionApproval?: 'automatic' | 'ask',
   branch?: string,

@@ -90,7 +90,7 @@ import type { WorkflowAccountRunActionDeps } from './workflowRunActions.js';
 import { isConfirmedActionWriteRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { DeploymentEnvironmentGetResultV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
-import type { ActionExecutorContext } from './types.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import {
   createSavedHealthTransitionSourceInstanceIdV1,
@@ -167,7 +167,8 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   resolveRetainedSession?: (sessionId: string) => Promise<AutomationTemplateRetainedSessionV1 | null>;
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'deploymentAction' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+  deploymentAction?: ActionExecutorDeps['deploymentAction'];
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1371,7 +1372,6 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
-    ...(params.deploymentAction ? { deploymentAction: params.deploymentAction } : {}),
     ...(params.sessionList ? { sessionList: params.sessionList } : {}),
     ...(params.sessionRead ? { sessionRead: params.sessionRead } : {}),
     ...(params.resolveAgentStartContext ? { resolveAgentStartContext: params.resolveAgentStartContext } : {}),

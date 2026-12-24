@@ -27,16 +27,15 @@ function environment(id: string, preview = false) {
 }
 
 describe('initial deployment approval', () => {
-  it('defaults non-person authoring to Ask without reading an Environment', async () => {
-    let reads = 0;
-    const initial = { serverId: 'home', environmentId: 'staging',
-      read: async () => { reads++; return { ok: true as const, environment: environment('staging'), targetLinks: [] }; } };
-    expect(await resolveInitialDeploymentApprovalV1({ ...initial,
-      context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner' } })).toEqual({ ok: true, mode: 'ask' });
-    expect(reads).toBe(0);
-    expect(await resolveInitialDeploymentApprovalV1({ ...initial, mode: 'automatic',
-      context: { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'owner' } })).toEqual({ ok: true, mode: 'automatic' });
-    expect(reads).toBe(0);
+  it('takes a person setting it up as the yes and leaves an agent on Ask', () => {
+    expect(resolveInitialDeploymentApprovalV1({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner' })).toBe('automatic');
+    for (const context of [
+      { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: 'owner' },
+      { surface: 'cli' as const, authority: 'present_user' as const, runtimeAccountId: 'owner',
+        actionCaller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } },
+      { surface: 'ui' as const, authority: 'present_user' as const },
+    ]) expect(resolveInitialDeploymentApprovalV1(context)).toBe('ask');
   });
 });
 

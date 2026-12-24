@@ -63,7 +63,7 @@ describe('Environment push setup', () => {
   });
   it.each([['acme/widgets', { repository: 'acme/widgets' }], [undefined, {}]] as const)(
     'seeds the GitHub source with the Environment repository %s and names the setup in deploy terms', (repository, setupInput) => {
-      const seed = buildDeploymentPushEventSeed({ ...config, protection: 'nonProduction', ...(repository ? { repository } : {}) });
+      const seed = buildDeploymentPushEventSeed({ ...config, ...(repository ? { repository } : {}) });
       expect(seed).toMatchObject({
         eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
         setupInput,
@@ -73,7 +73,7 @@ describe('Environment push setup', () => {
     });
   it('uses the self-managed GitLab source and preserves its durable delivery on save', () => {
     const sourceConfig = {
-      ...config, protection: 'nonProduction' as const, repository: 'group/nested/widgets',
+      ...config, repository: 'group/nested/widgets',
       provider: { kind: 'gitlab' as const, baseUrl: 'https://git.example.test/code' },
     };
     const seed = buildDeploymentPushEventSeed(sourceConfig);

@@ -499,7 +499,7 @@ describe('Plugin Event Automation setup orchestration', () => {
                     profile: { ...origin.machineTarget.profile, id: serverId, serverUrl: HOME_URL } } }),
                 resolveConnectedAccountOptions: undefined,
                 initialSetupSeed: buildDeploymentPushEventSeed({ environment: { serverId, projectSourceId: 'team-source', environmentId: 'team-env' },
-                    targetLinkId: 'runtime-target', project: { machineId: MACHINE_ID, directory: '~' }, protection: 'nonProduction',
+                    targetLinkId: 'runtime-target', project: { machineId: MACHINE_ID, directory: '~' },
                     repository: 'acme/other-members-repo' }),
                 present,
             });

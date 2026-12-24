@@ -20,7 +20,7 @@ export { DeploymentInvalidV1Schema, type DeploymentInvalidV1 } from './deploymen
 export * from './deployments/deploymentChildRpcV1.js';
 export * from './deployments/deploymentChildRoutingV1.js';
 export * from './deployments/deploymentArchiveRpcV1.js';
-export { createDeploymentApprovalScopeResolverV1, resolveInitialDeploymentApprovalV1 } from './deployments/deploymentApprovalScopeV1.js';
+export { createDeploymentApprovalScopeResolverV1 } from './deployments/deploymentApprovalScopeV1.js';
 export * from './deployments/storedAppInputV1.js';
 export * from './deployments/deploymentBindingSelectionNarrowing.js';
 export * from './deployments/deploymentBindingPatchV1.js';

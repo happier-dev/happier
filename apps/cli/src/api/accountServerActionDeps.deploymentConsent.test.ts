@@ -16,21 +16,24 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('token deployment authoring through the native Account HTTP owner', () => {
-  it.each(['production', 'nonProduction'] as const)('preselects omitted mode from one admitted Environment header (%s)', async protection => {
+  it('saves Automatic for a person who names no mode, without reading the Environment', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const detail = createDeploymentEnvironmentDetailV1();
-    detail.environment.protection = protection;
+    detail.environment.protection = 'production';
     const requests: string[] = [];
     let mutation: unknown;
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       const path = new URL(String(request.url)).pathname;
       requests.push(path);
-      if (path === `/v1/deployments/environments/${detail.environment.id}`) return { status: 200,
-        data: { ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } };
       mutation = request.data;
       return { status: 403, data: { error: 'present_user_required' } };
     });
-    vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('Initial choice cannot open private content'); });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      // The stored token label needs the Account mode; the Environment stays unread.
+      if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      throw new Error('Initial choice cannot open private content');
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: 200, data: { contentEncryptionMode: 'plain', recipients: [] } }));
     const deps = createAccountServerActionDeps({ token, credentials: { token, encryption: null }, serverId: 'home',
       serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://token.test', isCredentialCurrent: async () => true });
     await deps.accountApiTokensCreateAction!({ input: { tokenId: '11111111-1111-4111-8111-111111111111', label: 'CI',
@@ -39,8 +42,8 @@ describe('token deployment authoring through the native Account HTTP owner', () 
       deployment: { serverId: 'home', environmentId: detail.environment.id } },
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         runtimeAccountId: 'account-owner', serverId: 'home', actionRequestId: 'initial-save' } });
-    expect(requests).toEqual([`/v1/deployments/environments/${detail.environment.id}`, '/v1/auth/api-tokens/create']);
-    expect(mutation).toMatchObject({ deployment: { serverId: 'srv_home', deployApproval: protection === 'production' ? 'ask' : 'automatic' } });
+    expect(requests).toEqual(['/v1/auth/api-tokens/create']);
+    expect(mutation).toMatchObject({ deployment: { serverId: 'srv_home', deployApproval: 'automatic' } });
   });
   it('retains E2EE token custody for admitted content when a redundant token-self read would fail', async () => {
     const accountId = 'account-owner';

@@ -3141,38 +3141,21 @@ describe('person-saved deployment trigger consent', () => {
       input: { serverId: 'home', environmentId: 'staging', whenBusy: 'supersede' }, binding: { kind: 'deployment_sha' } }]);
   });
 
-  it('prepares initial deployment defaults once and retains saved Automatic after Production becomes the new default', async () => {
+  it('saves a deploy trigger set up by a person as Automatic without a choice and keeps it when another one asks', async () => {
     const f = fixture(deploymentWorkflowDefinition());
-    const header = DeploymentEnvironmentHeaderV1Schema.parse({ v: 1, id: 'staging', serverId: 'home', projectSourceId: 'source', revision: 1,
-      owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-      dataEditorMode: 'managers', dataAgentAccess: 'none',
-      controllerMachineId: project.machineId, runtimeTargetLinkId: 'runtime', contentArtifactId: 'environment-content',
-      contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
-      capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true } });
-    const reads: unknown[] = [];
-    const actions = createWorkflowTriggerActions(Object.assign({}, f.deps, {
-      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true },
-      // Authenticated Environment metadata transport is the only boundary.
-      deploymentAction: async (actionId: string, input: unknown) => {
-        reads.push({ actionId, input });
-        return { ok: true, environment: structuredClone(header), targetLinks: [] };
-      },
-    }));
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
     const caller: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'save-initial-default' };
     const request = { workflow, project, trigger: deploymentEventTrigger, deployment: {} };
     const automatic = await actions.add(request, caller);
     const approval = automatic.set.context?.actionApprovals?.find(row => row.triggerId === automatic.triggerId);
-    if (!approval || !automatic.triggerId) throw new Error('Non-production default must save Automatic');
-    expect(reads).toEqual([{ actionId: 'deployments.environments.get', input: { serverId: 'home', environmentId: 'staging' } }]);
-    header.protection = 'production';
-    const ask = await actions.add(request, caller);
+    if (!approval || !automatic.triggerId) throw new Error('A person setting up the deploy must save Automatic');
+    const ask = await actions.add({ ...request, actionApproval: 'ask' }, caller);
     expect(ask.set.context?.actionApprovals?.some(row => row.triggerId === ask.triggerId)).not.toBe(true);
-    expect(reads).toHaveLength(2);
     expect(ask.set.context?.actionApprovals?.find(row => row.triggerId === automatic.triggerId)).toEqual(approval);
     const explicit = await actions.add({ ...request, actionApproval: 'automatic' }, caller);
     expect(explicit.set.context?.actionApprovals?.some(row => row.triggerId === explicit.triggerId)).toBe(true);
-    expect(reads).toHaveLength(2);
   });
 
   it('reconciles an Automatic-to-Ask deployment edit with the full editor patch', async () => {

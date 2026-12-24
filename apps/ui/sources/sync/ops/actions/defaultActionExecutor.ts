@@ -1748,22 +1748,11 @@ function deferActionPort<T>(create: () => T): () => T {
     return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction) : undefined;
   });
   const privateLabelPrepare = accountContext ? createPrivateLabelActionPreparer(accountContext) : undefined;
-  const prepareApiTokenAuthoringHost = async (deployment: AccountApiTokenDeploymentInputV1 | null | undefined,
-    grantDeployApproval: 'automatic' | undefined, context: ActionExecutorContext): Promise<ApiTokenDeploymentAuthoringHost> => {
+  const prepareApiTokenAuthoringHost = (deployment: AccountApiTokenDeploymentInputV1 | null | undefined): ApiTokenDeploymentAuthoringHost => {
     if (deployment && accountContext && !areServerProfileIdentifiersEquivalent(deployment.serverId, accountContext.serverId)) {
       throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
     }
-    let initialDeployApproval: 'automatic' | 'ask' | undefined;
-    if (deployment && deployment.deployApproval === undefined && grantDeployApproval === undefined) {
-      const deploymentActionDeps = readDeploymentActionDeps?.();
-      if (!deploymentActionDeps?.deploymentAction) throw Object.assign(new Error('client_required'), { code: 'client_required' });
-      const { resolveInitialDeploymentApprovalV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
-      const initial = await resolveInitialDeploymentApprovalV1({ serverId: deployment.serverId, environmentId: deployment.environmentId,
-        context, read: deploymentActionDeps.deploymentAction });
-      if (!initial.ok) throw Object.assign(new Error(initial.errorCode), { code: initial.errorCode });
-      initialDeployApproval = initial.mode;
-    }
-    return { ...(initialDeployApproval ? { initialDeployApproval } : {}), privateLabelPrepare, ...(accountContext ? { nativeAccount: {
+    return { privateLabelPrepare, ...(accountContext ? { nativeAccount: {
       accountId: accountContext.accountId, serverId: accountContext.serverId,
       isCurrent: async () => accountContext.credentialAuthorityKind === 'account' && accountContext.accountLifetime.isCurrent(),
     } } : {}) };
@@ -3417,7 +3406,7 @@ function deferActionPort<T>(create: () => T): () => T {
     accountApiTokensCreateAction: async ({ input, signal, context }) => {
       const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.create', value: input, context,
-        host: await prepareApiTokenAuthoringHost(input.deployment, input.grant?.deployApproval, context) });
+        host: prepareApiTokenAuthoringHost(input.deployment) });
       const body = prepared.body.deployment && accountContext?.serverIdentityId
         ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
       return await createCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });
@@ -3442,7 +3431,7 @@ function deferActionPort<T>(create: () => T): () => T {
     accountApiTokensUpdateAction: async ({ input, signal, context }) => {
       const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const prepared = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value: input, context,
-        host: await prepareApiTokenAuthoringHost(input.deployment, input.grant?.deployApproval, context) });
+        host: prepareApiTokenAuthoringHost(input.deployment) });
       const body = prepared.body.deployment && accountContext?.serverIdentityId
         ? { ...prepared.body, deployment: { ...prepared.body.deployment, serverId: accountContext.serverIdentityId } } : prepared.body;
       return await updateCurrentAccountApiToken(body, { ...(signal ? { signal } : {}), ...(accountContext ? { accountContext } : {}) });

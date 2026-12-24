@@ -571,30 +571,10 @@ export function createAccountServerActionDeps(input: Readonly<{
           throw Object.assign(new Error(mismatch.error), { code: mismatch.errorCode });
         }
       }
-      const { prepareApiTokenDeploymentAuthoring, resolveInitialDeploymentApprovalV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
-      let initialDeployApproval: 'automatic' | 'ask' | undefined;
-      if (authored.deployment && authored.deployment.deployApproval === undefined && authored.grant?.deployApproval === undefined) {
-        const { createCliDeploymentActionDeps } = await import('@/deployments/createCliDeploymentActionDeps');
-        const reads = createCliDeploymentActionDeps({ serverHttpBaseUrl,
-          admitAccount: async requestedServerId => {
-            await assertCurrent();
-            return requestedServerId && !await accountOperandMatchesHome(requestedServerId, context) ? homeMismatch() : null;
-          },
-          resolveRequestHeaders: (readContext, readActionId, request) => {
-            const authorization = resolveRequestHeaders({ context: readContext,
-              effectActionId: readContext.externalActionExecutionAuthorization?.binding.actionId ?? readActionId, ...request });
-            return requireExternalActionHeaders(authorization);
-          },
-          dispatchReceipt: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }),
-        });
-        const initial = await resolveInitialDeploymentApprovalV1({ serverId: authored.deployment.serverId,
-          environmentId: authored.deployment.environmentId, context, read: reads.deploymentAction! });
-        if (!initial.ok) throw Object.assign(new Error(initial.errorCode), { code: initial.errorCode });
-        initialDeployApproval = initial.mode;
-      }
+      const { prepareApiTokenDeploymentAuthoring } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
       const accountId = input.credentials?.token === input.token ? readAccountIdFromToken(input.token) : null;
       const prepared = await prepareApiTokenDeploymentAuthoring({ actionId, value: authored, context,
-        host: { ...(initialDeployApproval ? { initialDeployApproval } : {}), privateLabelPrepare: deps.privateLabelPrepare,
+        host: { privateLabelPrepare: deps.privateLabelPrepare,
           ...(accountId ? { nativeAccount: { accountId, serverId,
             isCurrent: async () => { await assertCurrent(); return true; } } } : {}) } });
       const body = prepared.body.deployment && serverIdentityId
