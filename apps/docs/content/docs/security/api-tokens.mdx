@@ -71,7 +71,8 @@ by Actions keeps Account-wide scope, so its allowed Actions can read that data.
 In 0.3 development builds, a token limited to a computer can use the computer
 form of a write Action that supports both Account and computer placement.
 Choosing the Account form returns `credential_scope_denied` with reason
-`target_not_granted`. Crews belong to the whole Account, so a token
+`target_not_granted`. Such a token also can't start a Session or a Workflow on another
+computer or on a new one made from a preset. Crews belong to the whole Account, so a token
 limited to a computer or a Session can't use the Crew Actions (`crews.*`).
 
 If a token's grant names specific Environments, Usage queries, accounting exports
@@ -95,8 +96,8 @@ those you started in the app. It doesn't see background Runs other people starte
 on that computer. On someone else's computer, a token can't use background Runs.
 Happier checks that the token is still valid right before each of these calls.
 Revoking the token stops later calls; work that has already started finishes.
-On an encrypted account, background Runs also work with a token that was created with
-encryption access, used through the Happier SDK. Other calls listed here return
+On an encrypted account, background Runs and Workflows also work with a token that was
+created with encryption access, used through the Happier SDK. Other calls listed here return
 `credential_scope_denied` with reason `encrypted_account_not_supported`.
 
 A Session you start this way on your own computer can use the connected accounts
@@ -137,7 +138,8 @@ Runs: that rule doesn't cover them.
 
 A limited token whose Actions allow it can start the Workflows you saved, also when a
 step starts an Agent. The steps are yours, so they aren't held to the token's model and
-permission limits. To allow only some Workflows, name them in the token. The
+permission limits. To allow only some Workflows, name them in the token. That limits
+`workflow.trigger.run_now`; leave out `workflow.run.start`, which can start any of them. The
 token can fill in the fields you declared. If it sends steps or role changes of its own
 and a step starts an Agent, the start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
@@ -171,8 +173,8 @@ approvals work as before.
 - Your Home could deliver one of the token's calls again, without a time limit.
 - An Agent in a Session the token started works with your own access on that computer.
 - The token can't start a Session under a managing Session or in a discussion.
-- A token that names saved Workflows starts exactly those on your computer. It can't
-  run a Workflow whose steps it sends itself.
+- The token can start Workflows you saved. It can't run a Workflow whose steps it sends
+  itself.
 - Reviews and Embeds that start Sessions aren't included yet.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts

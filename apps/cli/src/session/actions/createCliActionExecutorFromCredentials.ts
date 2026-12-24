@@ -2622,7 +2622,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           };
         }
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
-        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
+        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input,
+          rawContext?.externalActionExecutionAuthorization);
         if (credentialRefusal) return { kind: 'settled' as const, result: credentialRefusal };
         if (rawContext?.signal?.aborted || invocationSignal?.aborted) {
           return { kind: 'settled' as const, result: actionFailure('cancelled') };
@@ -2717,7 +2718,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         // Every reader below takes the keys this call was admitted with.
         const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
-        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input);
+        const credentialRefusal = readRequesterActionCredentialRefusal(credentials, actionId, input,
+          rawContext?.externalActionExecutionAuthorization);
         if (credentialRefusal) return credentialRefusal;
         // A contributed child of another Account's Session root cannot run as this
         // executor's Account. Its requester's Session executor re-admits it under

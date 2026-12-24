@@ -65,6 +65,7 @@ import { registerAccountProfileRoute } from '../../../../server/sources/app/api/
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
+import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
@@ -94,6 +95,7 @@ import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdo
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
@@ -291,6 +293,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     for (const register of [sessionRoutes, sessionPendingRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
       registerAccountSettingsRoutes, registerAutomationV3Routes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
       registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute, registerProjectAccountRowRoutes]) register(typed);
+    registerWorkflowRunStorageRoutes(typed);
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true }, workflows: { enabled: true } },
@@ -393,7 +396,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
         privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
       resolveEncryption,
-      resolveTarget: async request => sessionInputMounted || reviewWorkspace
+      resolveTarget: async request => sessionInputMounted || reviewWorkspace || request.target?.kind === 'machine' && request.target.project
         ? resolveTarget(request)
         : { kind: 'machine', machineId },
       approvalAcknowledgement,
@@ -571,6 +574,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return changed.profile;
       }),
       readyToStart: async () => {
+        await ensureLocalMachineId({ accountId: account.id, initialMachineId: machineId });
         const signInId = (await auth.verifyToken(installed.token))!.signIn!.id;
         await db.machine.update({ where: { id: machineId }, data: { signInId,
           contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: account.id, machineId, installationId, installation, signInId,
@@ -592,6 +596,13 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         });
         registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: Reflect.get(machineClient, 'rpcHandlerManager') as RpcHandlerManager });
         if (options?.acceptInput) Reflect.set(machineClient, 'socket', daemon);
+        // A full token's start checks this computer through Home. Only that hop is replaced; it uses the computer's own sign-in.
+        vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async ({ credentials, machineId: calledMachineId, method, request }) => {
+          if (credentials.token !== installed.token || calledMachineId !== machineId) throw new Error(`Unexpected Machine call: ${method}`);
+          // Home admits the owner's own sign-in to their own computer.
+          return await machineClient.invokeLocalMachineAction(method, request, { rpcContext: { verifyMachineAdmissionCurrent: async () => true,
+            machineAdmission: { machineId, installationId, actorAccountId: account.id, custodianAccountId: account.id, role: 'manage', encryptionMode: 'e2ee' } } });
+        });
       },
       recordBackgroundRuns: () => {
         const runs: unknown[] = [];
@@ -1076,6 +1087,51 @@ it('lets a limited token start exactly the Workflow it names', async () => {
     }
   });
 }, 90_000);
+
+it('lets a token start the Workflow its person saved on an encrypted Account, and no steps of its own', async () => {
+  await withRemoteAssistantHome(async ({ accountId, own, permittedSdk, sdk, machineId, mountSessionRunner, readyToStart }) => {
+    await mountSessionRunner({ acceptInput: true });
+    await readyToStart();
+    const directory = await mkdtemp(join(tmpdir(), 'token-workflow-start-'));
+    await writeFile(join(directory, 'claude'), '#!/bin/sh\necho 2.1.0\n', { mode: 0o700 });
+    vi.stubEnv('HAPPIER_CLAUDE_PATH', join(directory, 'claude'));
+    const definition = { version: 1, defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Look around', references: [], attachments: [] } }] };
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    const saved = await own('workflow.definition.create', { definitionId: randomUUID(), definition, metadata: { title: 'Look around' } });
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+    const { definitionId, revision } = (saved as unknown as { result: { definitionId: string; revision: object } }).result;
+    const grant: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['workflow.run.start'], families: [] },
+      targets: { sessions: [], machines: [machineId] } };
+    const [limited, full] = [await permittedSdk({ grant }), await sdk('encrypted')];
+    const start = (client: typeof full, source: object, placement = {}) => client.actions.execute('workflow.run.start', { runId: randomUUID(), source,
+      executionTarget: { kind: 'session' } } as never, { target: { kind: 'machine', machineId, project: { machineId, directory, ...placement } } })
+      .then(value => JSON.stringify(value), error => `${String(error)} ${JSON.stringify(error)}`);
+    const runs = () => db.automationRun.count({ where: { accountId } });
+    const chosen = { kind: 'saved', definitionId, revision };
+    try {
+      for (const [index, client] of [full, limited].entries()) {
+        const answer = await start(client, chosen);
+        expect(answer).toContain('"admission":"created"');
+        expect(answer).not.toContain('Look around');
+        expect(await runs()).toBe(index + 1);
+      }
+      expect(await start(limited, { kind: 'inline', definition })).toContain('client_required');
+      // Its person limited it to this computer, so it can't have the Run made on a new one.
+      expect(await start(limited, chosen, { sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'cloud' } })).toContain('target_not_granted');
+      // Home's row now allows what the person never signed.
+      const { id: tokenId } = await db.accountApiToken.findFirstOrThrow({ where: { accountId }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+      await db.accountApiToken.update({ where: { id: tokenId }, data: { accessGrant: { ...grant, permissionModes: ['read-only'] } } });
+      expect(await start(limited, chosen)).toContain('Open the token in Happier and save it again');
+      expect(await runs()).toBe(2);
+    } finally {
+      await Promise.all([limited.close(), full.close()]);
+      await plugins.dispose();
+      vi.unstubAllEnvs();
+      await rm(directory, { recursive: true });
+    }
+  }, { startsSessions: true });
+}, 120_000);
 
 it('starts a background Run for a limited token within the rules its person signed', async () => {
   await withRemoteAssistantHome(async ({ accountId, permittedSdk, machineId, recordBackgroundRuns }) => {

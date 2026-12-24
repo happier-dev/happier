@@ -28,7 +28,7 @@ import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
 import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from '@/machines/setup/composeMachineSetup';
-import { readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isProvenStartOfSavedWorkflow, readRequesterAccountEncryptionMaterialSnapshot, readRequesterDeploymentArtifactStore, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1095,8 +1095,22 @@ export function createCliActionDeps(params: CliActionDepsParams,
     roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId,
   };
   const workflowFamily = createCliWorkflowFamily(params, workflowFamilyHost, workflowRunStorageHost);
-  const { workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+  const { workflowTriggers, prepareSessionInitialAutomations, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction,
     startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations } = workflowFamily;
+  // A limited token has no Account keys. When its call is proven, this computer's own sign-in opens the Workflow its
+  // person saved and seals the Run. Steps the token sends itself stay without them.
+  const workflowStartFamily = ({ actionId, input, context }: Readonly<{ actionId: string; input: unknown; context: ActionExecutorContext }>) => {
+    const credentials = params.installedCredentials;
+    if (!credentials || !isProvenStartOfSavedWorkflow(context.externalActionExecutionAuthorization, actionId, input)) return workflowFamily;
+    return createCliWorkflowFamily({ ...params, credentials, savedSecretOperationContext: undefined },
+      { ...workflowFamilyHost, readRoleSources: undefined, sealsWithOwnSignIn: true,
+        roleArtifactStore: createCredentialedAccountArtifactStore(credentials,
+          params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+      }, workflowRunStorageHost);
+  };
+  const workflowActionPort: typeof workflowFamily.workflowActionPort = Object.assign(
+    (args: Parameters<typeof workflowFamily.workflowActionPort>[0]) => workflowStartFamily(args).workflowActionPort(args),
+    workflowFamily.workflowActionPort);
   params.registerWorkflowTriggerList?.(async (input, context) => {
     const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
     if (context?.externalActionExecutionAuthorization && !requester) {
@@ -1684,7 +1698,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         },
       });
       if (wake) return wake;
-      const workflow = await prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
+      const workflow = await workflowStartFamily(request).prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
       if (workflow) {
         if ('ok' in workflow || !request.context.requesterReviewRequired || !params.requesterWorkflowStart) return workflow;
         return { ...workflow, executeAdmittedAction: params.requesterWorkflowStart.execute };

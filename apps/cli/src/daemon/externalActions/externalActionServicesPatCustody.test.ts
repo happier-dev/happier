@@ -14,6 +14,7 @@ import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionI
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, wrapApiTokenEncryptionAccessV1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { executeExternalAction } from './executeExternalAction';
+import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { createCliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import { projectInstalledCredentialsForCall, readRequesterActionCredentialRefusal } from '../sessionEncryption/requesterAccountActionProjection';
 
@@ -32,7 +33,12 @@ describe('External Action PAT custody', () => {
   };
   const installationIdentity = tweetnacl.sign.keyPair();
   const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(17) };
-  const publicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey);
+  const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
+  const publicKey = encodeBase64(contentPublicKey);
+  // A full token proves its call by sealing it with the keys this computer's own sign-in holds.
+  const resolveOwnEncryption = async () => ({ serverIdentityId,
+    ...projectInstalledAccountEncryption({ token: 'installed', encryption: { ...material, publicKey: contentPublicKey } })!,
+    resolveAuthenticatedOwnAccountId: async () => principal.accountId });
   const wrappingSecret = new Uint8Array(32).fill(19);
   const access = wrapApiTokenEncryptionAccessV1({
     context: { serverIdentityId, accountId: principal.accountId, tokenId: credentialId, contentPublicKey: publicKey },
@@ -216,7 +222,7 @@ describe('External Action PAT custody', () => {
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
-          resolveEncryption: async () => ({ serverIdentityId, material }),
+          resolveEncryption: resolveOwnEncryption,
           resolveTarget: async () => target,
           executor,
           actionId,
@@ -238,7 +244,7 @@ describe('External Action PAT custody', () => {
   );
 
   it.each(cases)(
-    'fails closed with project_requester_authority_unavailable for no-content E2EE PAT on %s',
+    'gives a no-content E2EE PAT nothing on another Account’s Machine, and refuses it unproven on its own, for %s',
     async (actionId, input) => {
       const requestId = `req-no-content-${actionId}`;
       const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -263,7 +269,7 @@ describe('External Action PAT custody', () => {
       });
 
       try {
-        const result = await executeExternalAction({
+        const run = (custodianAccountId?: string) => executeExternalAction({
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
@@ -275,8 +281,9 @@ describe('External Action PAT custody', () => {
           principal,
           currentMachineId: machineId,
           currentInstallationId: 'machine-installation-1',
-          executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee'),
+          executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee', target, custodianAccountId),
         });
+        const result = await run('machine-owner');
         expect(result.kind).toBe('response');
         expect(executed).toHaveBeenCalledTimes(1);
         expect(sawProjection).toBe(false);
@@ -289,6 +296,12 @@ describe('External Action PAT custody', () => {
             nativeErrorReason: 'signed_root_projection',
           },
         });
+        const unproven = await run();
+        if (unproven.kind !== 'response') throw new Error(`Unexpected dispatch result: ${unproven.kind}`);
+        expect(openExternalActionResponseV2({ envelope: unproven.prepared.response, request: envelope, material,
+          binding: { serverIdentityId, accountId: principal.accountId, credentialId, actionId, requestId, target } }))
+          .toMatchObject({ ok: false, errorCode: 'client_required', details: { requiredFact: 'api_token_encryption_access' } });
+        expect(executed).toHaveBeenCalledTimes(1);
         expect(network).not.toHaveBeenCalled();
       } finally {
         executed.mockRestore();
@@ -321,7 +334,10 @@ describe('External Action PAT custody', () => {
         executionAuthorization: makeAuthorization(actionId, envelope, 'e2ee', target, custodianAccountId),
         verifyExecutionAuthorization: async () => true,
         externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
-        resolveEncryption: async () => ({ serverIdentityId, material: machineMaterial }),
+        resolveEncryption: async () => ({ serverIdentityId,
+          ...projectInstalledAccountEncryption({ token: 'installed', encryption: { ...machineMaterial,
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineMaterial.machineKey).publicKey } })!,
+          resolveAuthenticatedOwnAccountId: async () => custodianAccountId }),
         resolveTarget: async () => target,
         // The same two owners the credentialed CLI executor asks before it dispatches an Action.
         executor: { execute: async (id, data, context) => {
@@ -340,7 +356,8 @@ describe('External Action PAT custody', () => {
       expect(home).not.toHaveBeenCalled();
       expect(reads).not.toHaveBeenCalled();
       await invoke(principal.accountId);
-      expect(home).toHaveBeenCalledTimes(1);
+      // On its own Account's Machine the proven call opens content without a copy of the key from Home.
+      expect(home).not.toHaveBeenCalled();
       expect(reads).toHaveBeenCalledTimes(1);
     } finally { home.mockRestore(); }
   });
@@ -390,7 +407,7 @@ describe('External Action PAT custody', () => {
           currentServerId: serverIdentityId,
           verifyExecutionAuthorization: async () => true,
           externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
-          resolveEncryption: async () => ({ serverIdentityId, material }),
+          resolveEncryption: resolveOwnEncryption,
           resolveTarget: async () => target,
           executor,
           actionId,

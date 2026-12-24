@@ -117,7 +117,10 @@ export type CliWorkflowFamilyHost = Readonly<{
   deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
   executeFilesystem: NonNullable<ActionExecutorDeps['filesystemActionExecute']>;
   roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
-  readRoleSources: RoleSourceReader;
+  /** Absent: the materializer reads Roles with the family's own sign-in. */
+  readRoleSources?: RoleSourceReader;
+  /** The family runs a proven limited token's start with this computer's own sign-in, so that sign-in seals the Run. */
+  sealsWithOwnSignIn?: true;
   projectHomeId: string;
   actionHomeId: string;
   callMachineAction: CliMachineActionCall;
@@ -260,7 +263,7 @@ export function createCliWorkflowFamily(
 
   const resolveWorkflowMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1> | null = params.credentials && workflowDefinitions
     ? createCredentialedWorkflowMaterializationHostV1({
-      credentials: params.credentials, readRoleSources,
+      credentials: params.credentials, ...(readRoleSources ? { readRoleSources } : {}),
       serverId: projectHomeId, serverIdentityId: params.serverIdentityId,
       externalActionMachineInstallationId: params.externalActionMachineInstallationId,
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
@@ -456,7 +459,7 @@ export function createCliWorkflowFamily(
           ...(currentnessSignal ? { signal: currentnessSignal } : {}) };
         return readAccountEncryptionCurrentnessForRead({ ...scope, credentials });
       },
-      resolveAccountEncryptionMaterial: async () => requesterHttp
+      resolveAccountEncryptionMaterial: async () => requesterHttp && !host.sealsWithOwnSignIn
         ? readRequesterAccountEncryptionMaterialSnapshot(authorization)
         : createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
     }), credentials.heldWorkflowRun);

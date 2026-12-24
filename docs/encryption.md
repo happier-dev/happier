@@ -248,9 +248,15 @@ A token that names Workflows starts exactly those (`workflow.trigger.run_now`). 
 statement carries their ids, so a Workflow the Home adds to its own copy is refused.
 The computer then runs the Workflow as it runs any other of its owner's.
 
-The call then runs without the Account's keys. Only creating a new Session, proving a
-message so that it can wake a stopped Session, and a background Run without a Session
-use the computer's own sign-in. The token's model and permission limits apply to that
+`workflow.run.start` works for a saved, bundled or repository Workflow, and the ids
+above don't limit it. The computer opens the Workflow and seals the Run with its own
+sign-in. A definition the token sends itself is refused. The steps of an accepted Run
+need no further proof, also for a full-access token: the computer opens only Runs that
+were made with the Account's keys.
+
+The call then runs without the Account's keys. Only creating a new Session, starting
+such a Workflow, proving a message so that it can wake a stopped Session, and a
+background Run without a Session use the computer's own sign-in. The token's model and permission limits apply to that
 Run too. A Session its person stopped stays stopped, and the caller is told so. A start
 that names a managing Session or a discussion is
 refused, because those bring in documents only the Account's keys open. A creation key
@@ -273,8 +279,8 @@ Not covered:
   for [key envelopes](#key-ownership).
 - After the person replaces the recovery key, every statement ends. Create new
   limited tokens.
-- Reviews, Workflow Runs started with `workflow.run.start`, deploys, Embeds that start
-  Sessions and child tokens keep their earlier refusal.
+- Reviews, deploys, Embeds that start Sessions and child tokens keep their earlier
+  refusal.
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 

@@ -1551,7 +1551,7 @@ describe('workflow detached Execution Run step executor', () => {
     { name: 'a valid token', home: { status: 200, data: { ok: true } }, rejoin: false, outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
     { name: 'a valid limited token', home: { status: 200, data: { ok: true } }, rejoin: false, limited: true, outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
     { name: 'a valid token of an encrypted Account', home: { status: 200, data: { ok: true } }, rejoin: false, mode: 'e2ee',
-      outcome: { kind: 'failed', code: 'credential_scope_denied', message: "API tokens can't work on an encrypted Account yet. Use Happier while signed in." }, asked: 0, calls: 'none' },
+      outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
     { name: 'a token revoked before the step', home: { status: 401, data: { error: 'invalid_token' } }, rejoin: false,
       outcome: { kind: 'failed', code: 'credential_scope_denied', message: 'This API token is no longer valid.' }, asked: 1, calls: 'none' },
     { name: 'a token revoked after its Run started', home: { status: 401, data: { error: 'invalid_token' } }, rejoin: true,

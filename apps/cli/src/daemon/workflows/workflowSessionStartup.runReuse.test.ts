@@ -5,7 +5,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { ConnectedAccountCatalogRowReadResponseV1Schema, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import {
@@ -30,7 +30,7 @@ import * as cliActionDeps from '@/session/actions/createCliActionDeps';
 import * as accountSettingsBootstrap from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
 import * as invocationRecoveryObserver from './invocationRecoveryObserver';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -313,16 +313,31 @@ function countAuthenticatedFeaturesCalls(spy: ReturnType<typeof vi.spyOn>): numb
 
 describe('a Run step started with an API token', () => {
   const machine = { machineId: 'machine-1', installationId: 'installation-1' };
-  const credentials: persistence.StoredCredentials = { token: makeToken('person-1'), encryption: null, credentialProvenance: 'stored_session' };
+  const plainCredentials: persistence.StoredCredentials = { token: makeToken('person-1'), encryption: null, credentialProvenance: 'stored_session' };
   const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start', 'session.spawn_new'] }, approve: false };
 
   async function startStep(options: Readonly<{ grant?: unknown; custodianAccountId?: string; encrypted?: boolean; home: () => unknown }>) {
+    // An encrypted Account's own computer holds its keys. This one has saved nothing yet.
+    const credentials: persistence.StoredCredentials = options.encrypted
+      ? { ...plainCredentials, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } } : plainCredentials;
     const boundary = installHomeAndMachineBoundaries(credentials);
     const asked: string[] = [];
     if (options.encrypted) {
       const get = vi.mocked(axios.get).getMockImplementation()!;
-      vi.mocked(axios.get).mockImplementation(async (url, ...rest) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
-        ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) } : await get(url, ...rest));
+      const current = await createAccountEncryptionCurrentnessRequestFixture(credentials)();
+      const saved: Record<string, unknown> = {
+        '/v1/account/encryption': { mode: 'e2ee', updatedAt: 1 },
+        '/v1/account/encryption/currentness': current.data,
+        '/v2/account/settings': { version: 0, content: null },
+        '/v1/account/entity-rows/connected-accounts/purposes': ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+          content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret: new Uint8Array(32).fill(7) }, record: { key: 'purposes', value: { v: 1, bindings: [] } } }) }),
+        [PROMPT_LIBRARY_ROWS_ROUTE_V1]: { status: 'listed', rows: [] },
+      };
+      vi.mocked(axios.get).mockImplementation(async (url, ...rest) => {
+        const data = saved[new URL(String(url)).pathname];
+        return data ? { status: 200, data } : await get(url, ...rest);
+      });
     }
     const post = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, ...rest) => {
@@ -365,8 +380,11 @@ describe('a Run step started with an API token', () => {
     expect(await startStep(options)).toMatchObject({ started: 0, result: { code } });
   });
 
-  it('starts nothing for an encrypted Account yet', async () => {
-    expect(await startStep({ home: valid, encrypted: true })).toMatchObject({ started: 0, asked: [], result: { code: 'credential_scope_denied' } });
+  it('starts it on an encrypted Account too, because only its keys could make the accepted Run', async () => {
+    const step = await startStep({ home: valid, encrypted: true });
+    expect(step).toMatchObject({ result: { sessionId: 'workflow-session-1' }, started: 1,
+      asked: ['/v1/actions/workflow.run.start/execution-authorization/verify'] });
+    expect(step.sent).not.toContain('signed-token-run-root');
   });
 
   it('starts it for a limited token too, because the Run was accepted with these steps', async () => {

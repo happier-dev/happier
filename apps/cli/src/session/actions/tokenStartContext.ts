@@ -39,7 +39,8 @@ function withoutToken(context: ActionExecutorContext): ActionExecutorContext {
  * full rights stands for the person, so on that person's own computer the computer's own sign-in carries the start,
  * as it does for a start in their CLI. Home is asked once, right before each start, whether the token is still valid.
  * An encrypted Account is refused: this computer holds its keys, and a valid token doesn't prove that its owner asks.
- * Only a token's own call for a background Run can bring that proof, sealed in the call.
+ * A token's own call for a background Run can bring that proof, sealed in the call. A Workflow step needs none: this
+ * computer opens only accepted Runs that were made with the Account's keys.
  * A limited token keeps its signed request, because the computer's own sign-in would let the new Agent do more than
  * the token may. Its own call for a background Run is the exception: its rules were checked for that call, and its model
  * and permission limits go to the Run. Rules that tie new Sessions to one Agent can't say that for a Run, so they stay out.
@@ -61,7 +62,7 @@ export async function resolveTokenStartContext(
       && (host.workflowStep || host.directBackgroundRun && binding.grant.create === null))) return { ok: true, context };
   if (host.started) return { ok: true, context: withoutToken(context) };
   const { signal, serverHttpBaseUrl, credentials } = host;
-  const proven = host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
+  const proven = host.workflowStep || host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
     && (readProvenLimitedApiToken(root) !== undefined || hasAdmittedRequesterApiTokenContentCustody(root));
   if (!proven && await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
     ...(signal ? { signal } : {}) }) !== 'plain') {

@@ -3,6 +3,7 @@ import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCus
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -22,7 +23,7 @@ import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/art
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -323,9 +324,18 @@ export function requireAccountKeysForClientActions({ encryptionUnavailable }: St
     : execute;
 }
 
+/** A limited token's proven call for a Workflow its person saved, not for steps it sends itself. This computer
+ * opens that Workflow and seals its Run with its own sign-in, so the call needs no Account keys. */
+export function isProvenStartOfSavedWorkflow(authorization: ExternalActionExecutionAuthorizationV1 | undefined, actionId: string, input: unknown): boolean {
+  if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !readProvenLimitedApiToken(authorization)) return false;
+  const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+  return start.success && start.data.source.kind !== 'inline';
+}
+
 /** Approval can authorize an effect. It cannot change the requester's Account key custody. */
-export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown) {
-  if (!encryptionUnavailable) return undefined;
+export function readRequesterActionCredentialRefusal({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown,
+  authorization?: ExternalActionExecutionAuthorizationV1) {
+  if (!encryptionUnavailable || isProvenStartOfSavedWorkflow(authorization, actionId, input)) return undefined;
   // Saved Secret content effects and external link delivery need requester keys.
   if (personalSavedSecretMutationRequiresAccountContentV1(actionId) || EXTERNAL_LINK_ACTION_IDS.some(id => id === actionId)) {
     return encryptionUnavailable;

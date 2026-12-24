@@ -35,6 +35,24 @@ const spawn = {
 const grant = (patch: Partial<ApiTokenGrantV1> = {}): ApiTokenGrantV1 => ApiTokenGrantV1Schema.parse({ ...full, ...patch });
 
 describe('API token grant admission', () => {
+  it('keeps a token for one computer there, also when a placement would move the work', () => {
+    const project = (sessionPlacement?: unknown) => ({ ...machine, project: { machineId: 'm1', directory: '/repo', ...(sessionPlacement ? { sessionPlacement } : {}) } }) as never;
+    const on = (machineId: string) => ({ kind: 'machine', target: { serverId: 'home', machineId } });
+    const preset = { kind: 'preset', homeId: 'home', presetId: 'cloud' };
+    const bound = grant({ targets: { sessions: [], machines: ['m1'] } });
+    const run = (value: ApiTokenGrantV1, placement?: unknown) => evaluate({ grant: value, actionId: 'workflow.run.start', target: project(placement) });
+    const start = (value: ApiTokenGrantV1, sessionPlacement?: unknown) => evaluate({ grant: value, actionId: 'session.spawn_new', target: machine, spawnInput: { ...spawn, sessionPlacement } });
+    for (const check of [run, start]) {
+      expect(check(bound)).toEqual({ ok: true });
+      expect(check(bound, on('m1'))).toEqual({ ok: true });
+      for (const elsewhere of [on('m2'), preset, { kind: 'managed' }]) {
+        expect(check(bound, elsewhere)).toEqual({ ok: false, reason: 'target_not_granted' });
+        expect(check(grant(), elsewhere)).toEqual({ ok: true });
+      }
+    }
+    expect(start(grant({ targets: { sessions: [], machines: ['m1'] }, create }), preset)).toEqual({ ok: false, reason: 'target_not_granted' });
+  });
+
   it('refuses a matched target until its Action catalog has loaded', () => {
     const grantEntry = new URL('./apiTokenGrant.ts', import.meta.url).href;
     const catalogEntry = new URL('../actions/actionSpecs.ts', import.meta.url).href;

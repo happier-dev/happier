@@ -214,11 +214,19 @@ export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type ApiTokenGrantV1 = z.infer<typeof ApiTokenGrantReadV1Schema>;
 
+/** A placement can move work off its target: to a computer it names, or to one made for it, which no grant can name yet. */
+export function isApiTokenPlacementWithinTargetsV1(targets: ApiTokenGrantV1['targets'], placement: unknown): boolean {
+  if (targets === null || !placement || typeof placement !== 'object' || !('kind' in placement)) return true;
+  if (placement.kind !== 'machine') return placement.kind !== 'preset' && placement.kind !== 'managed';
+  const target = 'target' in placement ? placement.target : undefined;
+  return targets.machines.some(id => !!target && typeof target === 'object' && 'machineId' in target && target.machineId === id);
+}
+
 export function isApiTokenGrantTargetMemberV1(grant: Pick<ApiTokenGrantV1, 'targets'>, target?: ExternalActionTargetV1 | null, targetMachineId?: string | null): boolean {
   if (grant.targets === null) return true;
   if (!target) return false;
   return target.kind === 'machine'
-    ? grant.targets.machines.includes(target.machineId)
+    ? grant.targets.machines.includes(target.machineId) && isApiTokenPlacementWithinTargetsV1(grant.targets, target.project?.sessionPlacement)
     : grant.targets.sessions.includes(target.sessionId) || (!!targetMachineId && grant.targets.machines.includes(targetMachineId));
 }
 

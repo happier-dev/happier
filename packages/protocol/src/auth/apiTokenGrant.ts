@@ -1,7 +1,7 @@
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   ApiTokenGrantOriginV1Schema, readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
-  isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
+  isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
@@ -311,6 +311,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     && !resolveApiTokenSessionCapabilityCeilingV1(grant).has('submitAgentInput')) {
     return { ok: false, reason: 'action_not_granted', deniedActionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 };
   }
+  if (creation && typeof creation === 'object' && 'sessionPlacement' in creation
+    && !isApiTokenPlacementWithinTargetsV1(grant.targets, creation.sessionPlacement)) return { ok: false, reason: 'target_not_granted' };
   if (actionId === 'session.spawn_new' && grant.create !== null) {
     const binding = grant.create;
     if (target?.kind !== 'machine' || target.machineId !== binding.machineId || !isApiTokenGrantCreationMachineCoveredV1(grant)) {

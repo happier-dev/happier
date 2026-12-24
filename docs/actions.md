@@ -4615,7 +4615,9 @@ start and then uses its own sign-in. An encrypted Account
 (`credential_not_current`) get `credential_scope_denied`. A limited token keeps
 its signed request, except for its own calls for background Runs: its rules were
 checked for that call, and its model and permission limits bind the Run it starts or
-continues. On an encrypted Account such a call must also be proven by the token.
+continues. On an encrypted Account such a call must also be proven by the token. An
+Agent step of an accepted Workflow Run needs no such proof, because the computer opens
+only Runs that were made with the Account's keys.
 A token whose rules tie new Sessions to one Agent (`create`) and a remote assistant's
 connection are refused with `run_agent_start_not_granted`.
 
