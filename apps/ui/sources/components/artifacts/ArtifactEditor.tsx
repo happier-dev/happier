@@ -8,6 +8,7 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
@@ -64,6 +65,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
     const agentEditRef = React.useRef(agentEdit);
     agentEditRef.current = agentEdit;
     const draftId = React.useId();
+    const sideChat = useSideChat();
     const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
     const contextLabel = title.trim() || t('artifacts.untitled');
     // The command objects stay the same across agent edits, so the ids an agent holds keep working.
@@ -197,8 +199,14 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             }
             ignoreRef.current = true;
             isDirtyRef.current = false;
-            if (mode === 'new') router.replace(artifactViewRoute(outcome.value.artifactId) as never);
-            else safeRouterBack({ router, fallbackHref: '/artifacts' });
+            if (mode === 'new') {
+                // The draft a Side Chat was opened for is this document from now on.
+                for (const chat of sideChat?.presentation?.read() ?? []) {
+                    if (chat.recordRef?.kind !== 'artifact-draft' || chat.recordRef.id !== draftId) continue;
+                    void sideChat!.open(chat.address, { kind: 'artifact', id: outcome.value.artifactId });
+                }
+                router.replace(artifactViewRoute(outcome.value.artifactId) as never);
+            } else safeRouterBack({ router, fallbackHref: '/artifacts' });
             return true;
         } catch (failure) {
             await Modal.alert(resolveActionExecutionFailureTitle(failure, t('common.error')),
@@ -207,7 +215,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
         } finally {
             setSaving(false);
         }
-    }, [opening, draftChanged, client, mode, router, saving, scope, title]);
+    }, [opening, draftChanged, draftId, client, mode, router, saving, scope, sideChat, title]);
 
     const leave = React.useCallback(() => {
         safeRouterBack({ router, fallbackHref: '/artifacts' });

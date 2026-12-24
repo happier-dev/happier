@@ -230,6 +230,37 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
+    it('keeps the Side Chat of a new document on it once the document is saved', async () => {
+        const serverId = await restoreEditorHome('https://artifact-editor-side-chat-save.test');
+        const persisted = homes.artifacts(serverId);
+        navigation.pathname = '/artifacts/new';
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const presentation = createSideChatPresentation(serverId, true);
+        const chat = { serverId, sessionId: 'side-chat-a' };
+        const sideChat: NonNullable<React.ContextType<typeof SideChatContext>> = {
+            serverId, presentation, openDraft: () => false, toggleSwitcher: () => {},
+            // The host's own open; reading the Session and writing its metadata are the Home boundary.
+            open: (target, record) => presentation.openExisting(target, record, {
+                isCurrent: () => true, resolve: async () => null, claim: async () => ({ status: 'applied' }) }),
+        };
+        const screen = await renderMountedCurrentUiContext(<SideChatContext.Provider value={sideChat}>
+            <ReadContext /><ArtifactEditor artifact={null} mode="new" /></SideChatContext.Provider>);
+        const draft = (reader as ReturnType<typeof useOptionalCurrentUiContextReader>)?.readCurrentRecordRef?.() ?? undefined;
+        expect(draft).toMatchObject({ kind: 'artifact-draft' });
+        await act(async () => { presentation.open(chat, draft); });
+        await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Talked about'); });
+        await screen.pressByTestIdAsync('artifact-editor:save');
+        const stored = persisted.list()[0];
+        expect(stored).toBeDefined();
+        expect(presentation.read()).toEqual([expect.objectContaining({ address: chat, recordRef: { kind: 'artifact', id: stored!.id } })]);
+        await screen.unmount();
+    });
+
     it('keeps an agent edit\'s Redo after a refusal and takes Undo away while it waits for approval', async () => {
         await restoreEditorHome('https://artifact-editor-agent-edit-outcomes.test');
         navigation.pathname = '/artifacts/new';
