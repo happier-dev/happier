@@ -89,5 +89,14 @@ it('gives Agents a first Design work they can save as it is', async () => {
         const { starterWork } = await kit.invokeAction(ids.guide, {}, context) as { starterWork: DesignWorkV1 };
         await kit.invokeAction(ids.create, { title: 'Kettle shop', work: starterWork }, context);
         expect(saved).toEqual(starterWork);
+
+        // A mistake inside a layer has to say which layer, or an Agent can only guess again.
+        const mistaken = structuredClone(starterWork);
+        const heading = mistaken.frames.page?.layerTree.nodes.heading;
+        if (heading?.kind !== 'element') throw new Error('Expected the starter heading');
+        heading.styles = { fontSize: '32px' };
+        await expect(kit.invokeAction(ids.create, { title: 'Kettle shop', work: mistaken }, context)).rejects.toMatchObject({
+            code: 'design_invalid_edit', message: expect.stringContaining('work.frames.page.layerTree.nodes.heading.styles'),
+        });
     } finally { await kit.dispose(); }
 });

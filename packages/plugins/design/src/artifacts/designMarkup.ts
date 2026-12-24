@@ -88,7 +88,7 @@ const isDesignCssDeclaration = ([property, value]: [string, string]) =>
     isDesignCssProperty(property) && isDesignCssValue(value);
 
 export const DesignStylesV1Schema = z.record(z.string(), z.string()).refine(styles =>
-    Object.entries(styles).every(isDesignCssDeclaration));
+    Object.entries(styles).every(isDesignCssDeclaration), 'Use CSS property names such as font-size with a supported value.');
 export type DesignStylesV1 = z.infer<typeof DesignStylesV1Schema>;
 
 export function parseDesignStylesheet(source: string, report?: (line: number, message: string) => void) {

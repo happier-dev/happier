@@ -460,6 +460,14 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
     });
 }
 
+/** The mistake furthest inside the input: a union reports its own place, which says nothing about the layer or field to correct. */
+function deepestIssue(issues: readonly z.core.$ZodIssue[]): Readonly<{ path: readonly PropertyKey[]; message: string }> | undefined {
+    return issues.map((issue) => {
+        const nested = issue.code === 'invalid_union' ? deepestIssue(issue.errors.flat()) : undefined;
+        return nested ? { path: [...issue.path, ...nested.path], message: nested.message } : issue;
+    }).reduce<ReturnType<typeof deepestIssue>>((deepest, issue) => deepest && deepest.path.length >= issue.path.length ? deepest : issue, undefined);
+}
+
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
 export const designAccountActionSurfaces = [...userAndAgentSurfaces, 'plugin'] as const;
@@ -471,6 +479,8 @@ type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { targe
 export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localId: string, title: PluginActionDeclaration['title'], input: Schema, write: boolean,
     run: (input: z.output<Schema>, context: PluginAccountActionContext) => JsonValue | Promise<JsonValue>,
     options: {
+        /** What an Agent reads when it looks for the Action to use. */
+        description?: string;
         invokingUi?: true;
         settings?: boolean;
         returnsContent?: DesignAccountAction['returnsContent'];
@@ -485,6 +495,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...designAccountActionSurfaces]);
     return {
         title,
+        ...(options.description ? { description: options.description } : {}),
         execution: options.invokingUi ? { ...accountExecution, invokingUi: true } : accountExecution,
         scopes: ['global'], readOnly: !write,
         dangerLevel: write ? 'writesRemote' : 'safe',
@@ -504,7 +515,12 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         inputSchema: designActionJsonSchema(input),
         run(value: JsonValue, context: PluginAccountActionContext) {
             const parsed = z.safeParse(input, value);
-            if (!parsed.success) fail('design_invalid_edit', 'The Design Action input is invalid.');
+            if (!parsed.success) {
+                const issue = deepestIssue(parsed.error.issues);
+                fail('design_invalid_edit', issue?.path.length
+                    ? `The Design Action input is invalid at ${issue.path.map(String).join('.')}: ${issue.message}`
+                    : 'The Design Action input is invalid.');
+            }
             return run(parsed.data, context);
         },
     };
@@ -698,7 +714,8 @@ export const designActions = {
             })();
             return { artifactId: artifact.artifactId, revision: input.revision ?? artifact.revision, header: artifact.header, work,
                 breakpoints: mergedBreakpoints, breakpointProjection, ...(renderTarget ? { renderTarget } : {}) };
-        }, { invokingUi: true, settings: true, returnsContent: 'files' }),
+        }, { invokingUi: true, settings: true, returnsContent: 'files',
+            description: 'Start here to look at or change a Design. Pass ref { kind: "artifact", serverId, artifactId }. Returns the revision and, in work.frames, each frame’s id, frameRevision and layers.' }),
         resultSchema: { type: 'object' } satisfies PluginJsonSchema,
     },
     [ids.update]: action(ids.update, { key: 'plugins.design.actions.work.update', fallback: 'Update Design work' }, z.strictObject({
@@ -886,7 +903,10 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { invokingUi: true, confirmUnlock: true }),
+    }, { invokingUi: true, confirmUnlock: true,
+        description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
+            + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
+            + 'A null parentId is the top level of the frame, and mutationId is any new id.' }),
     [ids.selection]: action(ids.selection, { key: 'plugins.design.actions.selection.read', fallback: 'Read selected layers' }, z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
