@@ -82,7 +82,8 @@ it.each([
     resolveWorkflow: async ref => {
       const source = await resolveWorkflowDefinitionRefV1(ref, {
         // The authorized Artifact read is the persistent boundary.
-        readArtifact: async id => id === selected.workflowId ? { definition } : null,
+        readArtifact: async id => id === selected.workflowId
+          ? { definition, owner: { kind: 'account', accountId: selected.ownerAccountId } } : null,
       });
       if (!source) throw new Error('Missing shared Workflow');
       return source;
@@ -197,7 +198,8 @@ it.each([
     nativeAccount: { accountId: 'actor', serverId: 'home', isCurrent: async () => true },
     resolveWorkflow: async ref => {
       const source = await resolveWorkflowDefinitionRefV1(ref, {
-        readArtifact: async id => id === selected.workflowId ? { definition } : null,
+        readArtifact: async id => id === selected.workflowId
+          ? { definition, owner: { kind: 'account', accountId: selected.ownerAccountId } } : null,
       });
       if (!source) throw new Error('Missing shared Workflow');
       return source;

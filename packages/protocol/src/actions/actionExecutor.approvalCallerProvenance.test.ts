@@ -1,3 +1,4 @@
+import { NO_TEAM_MEMBERSHIP_CAPABILITIES_V1, TeamMembershipV1Schema } from '../teams/membership.js';
 import { ActionIdSchema } from './actionIds.js';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -823,7 +824,14 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     const verifiedTargets: ExternalActionTargetV1[] = [];
     // Artifact persistence and the Home request are process boundaries. The
     // real executor owns capture, strict parsing, decision and replay context.
-    const homeDomainAction = vi.fn(async () => ({ status: 'removed', membershipId: 'membership-1' }));
+    const homeDomainAction = vi.fn(async ({ actionId }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) =>
+      actionId === 'teams.members.get' ? TeamMembershipV1Schema.parse({ v: 1, id: 'membership-1', teamId: 'team-1',
+        accountId: 'leaving', role: 'member', status: 'active', joinedAt: 1,
+        account: { firstName: 'Ada', lastName: null, username: null, avatarUrl: null }, historyAccess: 'all_existing',
+        management: { kind: 'native' }, capabilities: NO_TEAM_MEMBERSHIP_CAPABILITIES_V1 })
+        : { status: 'removed', membershipId: 'membership-1' });
+    // The review reads what the removal would lock; only the removal itself is an effect.
+    const effects = () => homeDomainAction.mock.calls.filter(([request]) => request.actionId !== 'teams.members.get');
     const executor = createActionExecutor({
       approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
         storedRequest = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
@@ -906,7 +914,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
         errorCode: 'approval_origin_unavailable',
       });
       expect(storedRequest).toBeNull();
-      expect(homeDomainAction).not.toHaveBeenCalled();
+      expect(effects()).toEqual([]);
       return;
     }
     expect(created).toMatchObject({
@@ -915,7 +923,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
         ? { artifactId: 'pat-membership-approval' }
         : { kind: 'approval_request_created' },
     });
-    expect(homeDomainAction).not.toHaveBeenCalled();
+    expect(effects()).toEqual([]);
     expect(storedRequest).toMatchObject({
       actionId: 'teams.members.remove',
       actionArgs: targetInput,
@@ -946,7 +954,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       };
       expect(replay).toMatchObject({ ok: true, result: { status: 'failed', execution } });
       expect(storedRequest).toMatchObject({ status: 'failed', execution });
-      expect(homeDomainAction).not.toHaveBeenCalled();
+      expect(effects()).toEqual([]);
       if (scenario === 'changed resolved target') {
         expect(verifiedTargets).toEqual([{ kind: 'session', sessionId: 'session-substituted' }]);
       }
