@@ -51,6 +51,8 @@ export type PresentMachineAddSheetInput = Readonly<{
   purpose?: MachineAddSheetProps['purpose'];
   /** The Home the machine joins; absent, the active one. */
   serverId?: string;
+  /** The way the sheet opens on where this device offers it; the others stay one press away. */
+  initialPath?: MachineAddSheetProps['initialPath'];
   /** A machine joined and the person chose Use: the sheet closes first, then this runs. */
   onUseMachine: MachineAddSheetProps['onUseMachine'];
   /** Create one runs the shared one-off flow inside this sheet: its draft returns to an opener that uses it, or it creates. */
@@ -70,6 +72,7 @@ export function presentMachineAddSheet(
     props: {
       purpose: input.purpose ?? 'machine',
       serverId: input.serverId,
+      initialPath: input.initialPath,
       onUseMachine: input.onUseMachine,
       createConfiguration: input.createConfiguration,
     },

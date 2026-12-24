@@ -283,6 +283,11 @@ describe('Environment draft Machine Home', () => {
       expect(screen.findByTestId('project-deployments.draft.machinesUnavailable')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.draft.noMachine.create')).toBeNull();
       await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, []));
+      // An empty list starts on connecting a server; a Machine of one's own still offers to create one.
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+      const places = screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
+      expect(places?.props.value).toBe('connect-server');
+      await act(async () => places!.props.onChange('own-server'));
       expect(screen.findByTestId('project-deployments.draft.noMachine.create')).not.toBeNull();
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }

@@ -791,7 +791,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     // a pick unless there's only one place. A stored Compose file, image or folder doesn't wait for repository platforms.
     const platformsPending = props.platformAvailable === true && platforms.state.status !== 'ready' && !storedDefinition;
     const soleOfferedTarget = !platformsPending && offeredTargetIds.length === 1 ? offeredTargetIds[0] ?? null : null;
-    const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
+    const startingTarget = lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
+    // "A machine you have" can't be answered by a person who has none: connecting a server is the choice that continues.
+    const startsWithoutMachine = stepped && startingTarget === OWN_SERVER_TARGET && props.lifetime !== null
+      && allMachines != null && machines.length === 0 && machineId === null;
+    const targetKey = pickedTargetKey ?? (startsWithoutMachine ? CONNECT_SERVER_TARGET : startingTarget);
     const connectServerSelected = targetKey === CONNECT_SERVER_TARGET;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
     const hostedNewProject = !sourceId && (!attachProjectSourceId || openingProject?.repository) ? pastedNewProject : null;
@@ -1487,6 +1491,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       presentMachineAddSheet({
         purpose: 'machine',
         serverId: props.lifetime.scope.serverId,
+        // A server is reached over SSH; the computer in front of the person is one press away.
+        initialPath: 'ssh',
         onUseMachine: ({ machineId: arrivedMachineId }) => {
           setMachineId(arrivedMachineId);
           if (connectServerSelected) setTargetKey(OWN_SERVER_TARGET);
@@ -1989,7 +1995,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const noMachine = machines.length === 0 && machineId === null;
     const createMachineRow = (
       <Item testID="project-deployments.draft.noMachine.create" title={t('managedMachines.add.createPath')}
-        subtitle={t('projects.deployments.noMachineBody')} onPress={() => setCreatingMachine(true)} disabled={!props.lifetime} />
+        subtitle={t('managedMachines.add.createPathSubtitle')} onPress={() => setCreatingMachine(true)} disabled={!props.lifetime} />
     );
     const machineEmpty = noMachine ? (
       <DeploymentMachinesEmpty serverId={props.lifetime?.scope.serverId ?? ''} testID="project-deployments.draft" empty={

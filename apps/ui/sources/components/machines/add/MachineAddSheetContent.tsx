@@ -10,12 +10,14 @@ import {
   MachineAddFlowSheet,
   type MachineAddSheetPurpose,
 } from './MachineAddFlowSheet';
+import type { MachineAddPathId } from './machineAddPaths';
 import { useMachineAddFlow } from './useMachineAddFlow';
 
 export type MachineAddSheetProps = CustomModalInjectedProps &
   Readonly<{
     purpose: MachineAddSheetPurpose;
     serverId?: string;
+    initialPath?: MachineAddPathId;
     onUseMachine: (
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
@@ -26,6 +28,7 @@ export type MachineAddSheetProps = CustomModalInjectedProps &
 export function MachineAddSheetContent(props: MachineAddSheetProps) {
   const flow = useMachineAddFlow({
     serverId: props.serverId,
+    initialPath: props.initialPath,
     initialCreating: false,
     startedFrom: props.purpose === 'session' ? 'picker' : 'machines',
   });

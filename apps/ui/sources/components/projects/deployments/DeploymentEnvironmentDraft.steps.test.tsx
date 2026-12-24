@@ -704,13 +704,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const choices = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
       expect(choices()?.props.options.map((option: { id: string }) => option.id)).toContain('connect-server');
-      await act(async () => choices()!.props.onChange('connect-server'));
-      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
+      // With no Machine on this Home, the way to connect a server is the choice Where starts on, and Continue works.
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(choices()?.props.value).toBe('connect-server');
+        expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
       await act(async () => frames[frames.length - 1]!.press());
       expect(modalShow).toHaveBeenCalledTimes(1);
-      const modalConfig = modalShow.mock.calls[0]![0] as { chrome?: { testID?: string }; props?: { purpose?: string; serverId?: string; onCreate?: unknown; onUseMachine?: (m: { serverId: string; machineId: string }) => void } };
+      const modalConfig = modalShow.mock.calls[0]![0] as { chrome?: { testID?: string }; props?: { purpose?: string; serverId?: string; initialPath?: string; onCreate?: unknown; onUseMachine?: (m: { serverId: string; machineId: string }) => void } };
       expect(modalConfig.chrome?.testID).toBe('machine-add-sheet');
       expect(modalConfig.props?.purpose).toBe('machine');
+      expect(modalConfig.props?.initialPath).toBe('ssh');
       expect(modalConfig.props?.serverId).toBe(account.accountLifetime.scope.serverId);
       expect(modalConfig.props?.onCreate).toBeUndefined();
       await act(async () => publishMachineInventoryForTest(account.accountLifetime.scope, [
@@ -1554,8 +1556,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         await act(async () => {});
         expect(frames.length).toBeGreaterThan(0);
       });
-      // No Machine answers: Where cannot continue, and says so through its own state.
-      expect(frames[frames.length - 1]!.primary.disabled).toBe(true);
+      // Continue leads to connecting a server; Back still belongs to the host.
+      expect(frames[frames.length - 1]!.primary.disabled).toBe(false);
       await act(async () => frames[frames.length - 1]!.back());
       expect(onExit).toHaveBeenCalledOnce();
       await screen.unmount();
