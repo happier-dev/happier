@@ -337,7 +337,7 @@ it.each([
   // Direct receivers must not need Workflow's adapter to retain the receiving
   // Home when their already-admitted profile supplies its exact identity.
   const prepare = ingress === 'workflow' ? prepareWorkflowSessionRequester : prepareRequesterSessionBootstrap;
-  const prepared = await prepare({ credentials, attribution: birth,
+  const prepared = await prepare({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution: birth,
     boundary: ingress === 'direct' ? { serverId: boundary.serverId,
       serverHttpBaseUrl: boundary.serverHttpBaseUrl, happyHomeDir: boundary.happyHomeDir } : boundary,
     machineAdmission: { actorAccountId: birth.accountId, custodianAccountId }, verifyMachineAdmissionCurrent: current });
@@ -698,7 +698,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
 }
 
 describe('requester Session lifecycle custody', () => {
-  it('refuses a stale recovery-secret bootstrap at the registered Session RPC', async () => {
+  it('refuses Account key material in a bootstrap at the registered Session RPC', async () => {
     const host = await home({ encryptionSecret: new Uint8Array(32).fill(23) });
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'e2ee',
       encryptionKey: new Uint8Array(32).fill(8), encryptionVariant: 'dataKey', logger: () => {},
@@ -721,12 +721,14 @@ describe('requester Session lifecycle custody', () => {
     }, { rpcContext: { machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
       installationId: 'installation', role: 'use', encryptionMode: 'e2ee' }, verifyMachineAdmissionCurrent: async () => true } });
     const key = Buffer.alloc(32, 8).toString('base64');
-    await invoke({ encryption: { publicKey: key, machineKey: key } });
+    await invoke({});
     expect(host.requests.some(({ path }) => path === '/v1/account/profile')).toBe(true);
-    host.requests.length = 0;
-    expect({ response: await invoke({ secret: key }), homeReads: host.requests.map(({ path }) => path) }).toEqual({
-      response: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, homeReads: [],
-    });
+    for (const material of [{ secret: key }, { encryption: { publicKey: key, machineKey: key } }]) {
+      host.requests.length = 0;
+      expect({ response: await invoke(material), homeReads: host.requests.map(({ path }) => path) }).toEqual({
+        response: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, homeReads: [],
+      });
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('retires %s requester custody only after definite non-admission at Resume', async mode => {
@@ -1537,7 +1539,7 @@ describe('requester Session lifecycle custody', () => {
       }
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
-        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), accountProofKeys: resolveAccountProofKeys(requesterCredentials),
+        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), ...(mode === 'e2ee' ? { transportMaterial: material } : {}),
         installationPublicKey: tweetnacl.sign.keyPair().publicKey, randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
@@ -2202,9 +2204,9 @@ describe('requester Session lifecycle custody', () => {
     host.setAccountMode('e2ee');
     const stale = await captureRequesterCurrentnessRefusal(recover);
     await stale.value?.dispose();
-    expect({ recovered: stale.value !== null, cause: stale.branch }).toEqual({
-      recovered: false, cause: 'requester_session_custody_record_read_failed',
-    });
+    // Another person's encrypted Account continues here with its Settings withheld, never opened with a kept key.
+    expect(stale.branch).toBeUndefined();
+    expect(stale.value).toMatchObject({ accountEncryptionMode: 'e2ee', settingsWithheld: true });
   });
 
   it.each(['protected', 'legacy'] as const)('preserves a retryable Home read failure during %s requester recovery and admits only after recovery', async kind => {
@@ -3157,6 +3159,8 @@ describe('requester Session lifecycle custody', () => {
       prepared.admitted.bindRuntimeMachineAdmissionCurrentness(current);
       expect(await prepared.admitted.bindSession('session', host.correspondence.sessionCreationTag)).not.toBeNull();
       const recovered = await resolveRequesterSessionBootstrap({ happyHomeDir: directory!, sessionId: 'session', attribution,
+        // The daemon of this computer is signed in to its custodian's Account.
+        readInstalledAccountCredentials: async () => custodianAccountId === 'bob' ? credentials : null,
         serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary });
       expect(recovered?.allowNativeAccountCredentials).toBe(custodianAccountId === 'bob');
       await recovered?.dispose();
@@ -3438,7 +3442,8 @@ describe('requester Session lifecycle custody', () => {
       expect(child.encryption).toEqual(e2ee.encryption);
       expect(child.requesterSessionCredentialScope).toEqual({ serverId: childAttribution.serverId,
         serverHttpBaseUrl: 'http://127.0.0.1:48186',
-        requesterSession: { sessionId: binding.sessionId, attribution: childAttribution } });
+        requesterSession: { sessionId: binding.sessionId, attribution: childAttribution,
+          machineAdmission: { custodianAccountId: childAttribution.accountId } } });
       expect(JSON.stringify(child)).not.toContain('requesterSessionCredentialScope');
       expect(decryptSecretStringWithKeysV1(encrypted, deriveSettingsSecretsReadKeysForCredentials(child))).toBe('bob-private-secret');
       await replacePrivateBearerFile({ path: custody.path, contents: JSON.stringify({ ...e2eeStored,
@@ -3711,10 +3716,12 @@ describe('requester Session lifecycle custody', () => {
     host.setSessionRole('owner');
     await createRequesterSessionCredentialCustody({ ...binding, credentials, homeServerIdentityId: 'srv_original_home' });
     host.setAccountMode('e2ee');
-    // This fixture has no live socket. Changed Home encryption is enforced by
-    // independent recovery, not a new HTTP probe from an admitted reader.
-    expect(await resolveRequesterSessionBootstrap({ ...binding, serverHttpBaseUrl: origin,
-      machineAdmissionBoundary: host.boundary })).toBeNull();
+    // This fixture has no live socket. Independent recovery reads the changed Home encryption
+    // and continues on this other person's computer without the Account's key or its Settings.
+    const encrypted = await resolveRequesterSessionBootstrap({ ...binding, serverHttpBaseUrl: origin,
+      machineAdmissionBoundary: host.boundary });
+    onTestFinished(async () => { await encrypted?.dispose(); });
+    expect(encrypted).toMatchObject({ accountEncryptionMode: 'e2ee', settingsWithheld: true, credentials: { encryption: null } });
     await recovered?.dispose();
     host.setAccountMode('plain'); host.setAccess(false);
     expect(await recovered?.savedSecretOperationContext.isCurrent()).toBe(false);

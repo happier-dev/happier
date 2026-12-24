@@ -1101,7 +1101,9 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     expect(await retainedOwner.waitForInputTurn(retained.runId, 'retained-followup')).toMatchObject({ turn: { state: 'completed' } });
     expect(await readFile(join(home, 'native-inputs.jsonl'), 'utf8')).toContain('retained-snapshot-turn-2');
     expect(retainedOwner.getPublic(retained.runId)).toMatchObject({ status: 'running', turnInFlight: false });
-    const nativeChildPids = (await readFile(join(home, 'native-child-pids.jsonl'), 'utf8')).trim().split('\n').map(Number);
+    // The child writes its process id once it is up, which the finished turn doesn't wait for.
+    const nativeChildPids = await vi.waitFor(async () =>
+      (await readFile(join(home, 'native-child-pids.jsonl'), 'utf8')).trim().split('\n').map(Number), { timeout: 10_000 });
     expect(nativeChildPids.length).toBeGreaterThan(0);
     for (const pid of nativeChildPids) expect(() => process.kill(pid, 0)).not.toThrow();
     if (retirement === 'planned_refresh_then_stop') {

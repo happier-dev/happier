@@ -22,6 +22,7 @@ vi.mock('node:fs', async (importOriginal) => {
 import { projectBundledPluginCatalogEntries } from '@/plugins/projection/catalog/installed';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/paths';
@@ -60,8 +61,11 @@ describe('current daemon bundled plugin catalog', () => {
   it('retains an attributable bundled diagnostic in the one current catalog', async () => {
     // Discord targets Channels. Selecting only Claude makes the real target
     // unavailable; the admission owner, rather than a fake registry, diagnoses it.
+    // Every bundled declaration stays known; only the running selection leaves Channels out.
+    await withTempDir('happier-current-bundled-target-', async (happyHomeDir) => {
     const fixture = await createAdmittedPluginRuntimeFixture({
-      runtimeOptions: { pluginIds: ['happier.agent.claude'] },
+      happyHomeDir,
+      runtimeOptions: { pluginIds: ['happier.agent.claude'], contributes: await resolveMergedContributionRegistry({ happyHomeDir }) },
     });
     try {
       const snapshot = await readCurrentDaemonPluginCatalogSnapshot({
@@ -84,6 +88,7 @@ describe('current daemon bundled plugin catalog', () => {
     } finally {
       await fixture.dispose();
     }
+    });
   });
 
   it('projects installed catalog identity without also adding its bundled catalog twin', async () => {
