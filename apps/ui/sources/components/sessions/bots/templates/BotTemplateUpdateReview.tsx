@@ -222,11 +222,11 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                     <SectionContentRow><EditedPreview source={preview} edited={edited} control={editor} disabled={busy} /></SectionContentRow>
                 </Disclosure>
             </ItemGroup>
-            {preset.fields.some(field => field.choice === 'offered') ? <ItemGroup title={preset.name}>
+            {preset.fields.some(field => field.choice === 'offered' || field.choice === 'conflict') ? <ItemGroup title={preset.name}>
                 <StartFieldChanges fields={preset.fields} />
-                <SegmentedChoiceItem title={t('common.update')} value={takePreset ? 'theirs' : 'mine'}
+                {preset.fields.some(field => field.choice === 'offered') ? <SegmentedChoiceItem title={t('common.update')} value={takePreset ? 'theirs' : 'mine'}
                     options={textOptions(false)} disabled={busy} testIDPrefix="bot-template-update:preset"
-                    onChange={next => setTakePreset(next === 'theirs')} />
+                    onChange={next => setTakePreset(next === 'theirs')} /> : null}
             </ItemGroup> : null}
             {review.skills.length > 0 ? <ItemGroup title={t('botTemplateRecipient.skills')}>
                 {review.skills.map(skill => <UpdateSkill key={skill.key} skill={skill} selection={reviewedSkills[skill.key]!} disabled={busy}

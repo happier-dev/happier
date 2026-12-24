@@ -125,6 +125,12 @@ describe('template update review', () => {
         expect(renamed.findByTestId('bot-template-update:preset:theirs')).toBeNull();
         expect(renamed.getTextContent()).not.toContain('Garden (2)');
         await renamed.unmount();
+        // Both changed it: the owner's stays, and the review still says so.
+        const both = await renderScreen(<BotTemplateUpdateForm review={{ ...unchangedReview, startsAs: { ...unchangedReview.startsAs,
+            preset: { ...unchangedReview.startsAs.preset, fields: [{ field: 'model', choice: 'conflict' }] } } }} ready update={update} />);
+        expect(both.getTextContent()).toContain('Garden Preset');
+        expect(both.findByTestId('bot-template-update:preset:theirs')).toBeNull();
+        await both.unmount();
         const removed = await renderScreen(<BotTemplateUpdateForm
             review={{ ...fixture, acceptedSuggestions }} ready update={update} />);
         expect(removed.getTextContent()).toContain('Sort the harvest');
