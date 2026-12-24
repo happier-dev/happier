@@ -359,35 +359,15 @@ const connectedServiceMaterializationIdentity = {
     createdAt: 111,
 } as const;
 
-const runtimeAuthRefreshSelection = {
-    kind: 'profile',
-    serviceId: 'openai-codex',
-    profileId: 'fixture-profile',
-} as const;
-
-function registerRuntimeAuthRefreshTarget(
-    registry: ConnectedServiceRuntimeRegistry,
-    sessionId: string,
-): void {
-    registry.registerTarget({
-        pid: 777,
-        agentId: 'codex',
-        sessionId,
-        connectedServiceSelectionsEnv: {
-            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                ...runtimeAuthRefreshSelection,
-                credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
-            }]),
-        },
-    });
+// The Home of a plain Account; every other read keeps its real transport.
+function answerPlainAccountCurrentness() {
+    const readHome = axios.get.bind(axios);
+    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, options) =>
+        new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+            ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+            : await readHome(url, options));
+    onTestFinished(() => { home.mockRestore(); });
 }
-
-const runtimeAuthRefreshRequest = {
-    sessionId: 'sess_fixture',
-    refreshAttemptId: 'refresh-attempt-1',
-    selection: runtimeAuthRefreshSelection,
-    expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
-} as const;
 
 it('commits the accepted hot-apply target before stale bootstrap state can supersede its exact report', async () => {
     const serviceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.codex', localId: 'openai-codex' });
@@ -18110,6 +18090,7 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('keeps quota coordinator proof applies deduplicated while awaiting passive replay acknowledgement', async () => {
+        answerPlainAccountCurrentness();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
@@ -18148,7 +18129,7 @@ describe('startDaemonSessionControlRuntime', () => {
             machineId: 'machine-quota-switch',
             credentials: {
                 token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+                encryption: null,
             },
             api: {
                 listConnectedServiceProfiles: vi.fn(async () => ({ serviceId: 'openai-codex', profiles: [] })),
@@ -18185,7 +18166,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect.objectContaining({
                 request: expect.objectContaining({
                     sessionId: 'sess-quota-switch',
-                    expectedGroupGenerationByServiceId: { 'openai-codex': 6 },
+                    expectedGroupGenerationByServiceId: { [CODEX_QUALIFIED_SERVICE_KEY]: 6 },
                 }),
             }),
         );
@@ -19990,347 +19971,65 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('routes session runtime-auth refresh through the exact catalog service hook', async () => {
+    it("renews a live Session's exact Codex or Claude sign-in through the daemon's refresh owner", async () => {
         vi.mocked(startDaemonControlServer).mockClear();
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-        registerRuntimeAuthRefreshTarget(runtimeRegistry, runtimeAuthRefreshRequest.sessionId);
-        const unsupportedSelection = {
-            kind: 'profile',
-            serviceId: 'openai',
-            profileId: 'unsupported-profile',
-        } as const;
-        runtimeRegistry.registerTarget({
-            pid: 778,
-            agentId: 'codex',
-            sessionId: 'sess-unsupported-catalog-service',
-            connectedServiceSelectionsEnv: {
-                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    ...unsupportedSelection,
-                    credentialRevision: runtimeAuthRefreshRequest.expectedCredentialRevision,
-                }]),
-            },
+        const expectedCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const sessions = [
+            { pid: 778, agentId: 'codex', sessionId: 'sess-codex-refresh', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+            { pid: 779, agentId: 'claude', sessionId: 'sess-claude-refresh', service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' } },
+        ].map((session) => {
+            const serviceId = buildQualifiedPluginContributionKey(session.service);
+            return { ...session, serviceId, selection: { kind: 'profile' as const, serviceId, profileId: `${session.agentId}-profile` } };
         });
-        const catalogRefresh = vi.fn(async (input: Readonly<{
-            serviceId: string;
-            request: Readonly<Record<string, unknown>>;
-        }>) => ({
-            status: 'refreshed' as const,
-            result: {
-                source: 'catalog',
-                serviceId: input.serviceId,
-                selection: input.request.selection,
-            },
+        for (const { pid, agentId, sessionId, selection } of sessions) runtimeRegistry.registerTarget({ pid, agentId, sessionId,
+            connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ ...selection, credentialRevision: expectedCredentialRevision }]) } });
+        const refreshConnectedServiceCredentialForRuntimeAuthBridge = vi.fn(async (input: Readonly<{ profileId: string }>) => ({
+            status: 'refreshed' as const, result: { accessToken: `${input.profileId}-access`, credentialRevision: expectedCredentialRevision },
         }));
-        const catalogBridgeForService = vi.fn(async (serviceId?: string) => (
-            serviceId === 'openai-codex' ? catalogRefresh : null
-        ));
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
-            registry: {
-                contributes: createResolvedContributionRegistry({
-                    agents: [],
-                catalogEntries: [{
-                    id: 'fixture-agent',
-                    cliSubcommand: 'fixture-agent',
-                    vendorResumeSupport: 'unsupported',
-                    connectedServiceIds: ['openai-codex', 'openai'],
-                    getConnectedServiceDaemonAuthBridgeRefresh: catalogBridgeForService,
-                }, {
-                    id: 'other-agent',
-                    cliSubcommand: 'other-agent',
-                    vendorResumeSupport: 'unsupported',
-                    connectedServiceIds: ['claude-subscription'],
-                    getConnectedServiceDaemonAuthBridgeRefresh: async () => {
-                        throw new Error('the resolver must not invoke a different service hook');
-                    },
-                }],
-                }),
-            },
-            source: 'active',
-            release: vi.fn(async () => {}),
-        }));
+        const start = async (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>) => {
+            const runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine-1',
+                credentials: { token: 'token-daemon', encryption: null },
+                api: {} as never,
+                connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+                getConnectedServiceRefreshCoordinator: () => ({ refreshConnectedServiceCredentialForRuntimeAuthBridge }) as never,
+                getConnectedServiceQuotasCoordinator: () => null,
+                connectedServiceRuntimeRegistry: runtimeRegistry,
+                trackedSessionsByKey,
+                spawnAwaiterByKey: new Map(),
+                spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => null,
+                spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(),
+                beforeShutdown: vi.fn(),
+                onHappySessionWebhook: vi.fn(),
+                requestShutdown: vi.fn(),
+                processEnv: {},
+            });
+            onTestFinished(() => runtime.stopControlServer());
+            const refresh = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].handleSessionConnectedServiceRuntimeAuthRefresh;
+            if (!refresh) throw new Error('Missing daemon sign-in renewal');
+            return refresh;
+        };
+        const request = ({ sessionId, selection }: (typeof sessions)[number]) => ({ sessionId, refreshAttemptId: `${sessionId}-attempt`, selection, expectedCredentialRevision });
 
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => ({ marker: 'refresh-coordinator' }) as never,
-            getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: runtimeRegistry,
-            trackedSessionsByKey: new Map(),
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
+        const ended = await start(new Map());
+        for (const session of sessions) await expect(ended(request(session))).resolves.toEqual({
+            ok: false, errorCode: 'connected_service_session_refresh_forbidden' });
+        expect(refreshConnectedServiceCredentialForRuntimeAuthBridge).not.toHaveBeenCalled();
 
-        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.(
-            runtimeAuthRefreshRequest,
-        )).resolves.toEqual({
-            ok: true,
-            result: {
-                status: 'refreshed',
-                result: {
-                    source: 'catalog',
-                    serviceId: 'openai-codex',
-                    selection: runtimeAuthRefreshSelection,
-                },
-            },
-        });
-        expect(catalogRefresh).toHaveBeenCalledWith(expect.objectContaining({
-            serviceId: 'openai-codex',
-            request: expect.objectContaining({
-                sessionId: runtimeAuthRefreshRequest.sessionId,
-                selection: runtimeAuthRefreshSelection,
-                expectedCredentialRevision: runtimeAuthRefreshRequest.expectedCredentialRevision,
-                forceRefresh: true,
-            }),
-        }));
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.({
-            sessionId: 'sess-unsupported-catalog-service',
-            refreshAttemptId: 'unsupported-catalog-refresh-attempt',
-            selection: unsupportedSelection,
-            expectedCredentialRevision: runtimeAuthRefreshRequest.expectedCredentialRevision,
-        })).resolves.toEqual({
-            ok: false,
-            errorCode: 'connected_service_daemon_auth_bridge_unavailable',
-        });
-        expect(catalogBridgeForService).toHaveBeenNthCalledWith(1, 'openai-codex');
-        expect(catalogBridgeForService).toHaveBeenNthCalledWith(2, 'openai');
-    });
-
-    it('routes the real Codex and Claude daemon-auth refresh hooks from the active catalog', async () => {
-        vi.mocked(startDaemonControlServer).mockClear();
-        const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-        const codexSessionId = 'sess-codex-catalog-refresh';
-        const claudeSessionId = 'sess-claude-catalog-refresh';
-        const codexSelection = {
-            kind: 'profile',
-            serviceId: 'openai-codex',
-            profileId: 'codex-profile',
-        } as const;
-        const claudeSelection = {
-            kind: 'profile',
-            serviceId: 'claude-subscription',
-            profileId: 'claude-profile',
-        } as const;
-        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-        runtimeRegistry.registerTarget({
-            pid: 778,
-            agentId: 'codex',
-            sessionId: codexSessionId,
-            connectedServiceSelectionsEnv: {
-                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    ...codexSelection,
-                    credentialRevision,
-                }]),
-            },
-        });
-        runtimeRegistry.registerTarget({
-            pid: 779,
-            agentId: 'claude',
-            sessionId: claudeSessionId,
-            connectedServiceSelectionsEnv: {
-                [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
-                    ...claudeSelection,
-                    credentialRevision,
-                }]),
-            },
-        });
-        const refreshOpenAiCodexChatGptTokensForBridge = vi.fn(async () => ({
-            accessToken: 'codex-access',
-            chatgptAccountId: 'codex-account',
-            chatgptPlanType: 'plus',
-            credentialRevision,
-        }));
-        const refreshClaudeSubscriptionTokensForBridge = vi.fn(async () => ({
-            accessToken: 'claude-access',
-            anthropicAccountId: 'claude-account',
-            expiresAt: null,
-        }));
-        const release = vi.fn(async () => {});
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
-            registry: { contributes: getResolvedContributionRegistry() },
-            source: 'active',
-            release,
-        }));
-
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => ({
-                refreshOpenAiCodexChatGptTokensForBridge,
-                refreshClaudeSubscriptionTokensForBridge,
-            }) as never,
-            getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: runtimeRegistry,
-            trackedSessionsByKey: new Map(),
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
-
-        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.({
-            sessionId: codexSessionId,
-            refreshAttemptId: 'codex-catalog-refresh-attempt',
-            selection: codexSelection,
-            expectedCredentialRevision: credentialRevision,
-        })).resolves.toEqual({
-            ok: true,
-            result: {
-                status: 'refreshed',
-                result: {
-                    accessToken: 'codex-access',
-                    chatgptAccountId: 'codex-account',
-                    chatgptPlanType: 'plus',
-                    credentialRevision,
-                },
-            },
-        });
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.({
-            sessionId: claudeSessionId,
-            refreshAttemptId: 'claude-catalog-refresh-attempt',
-            selection: claudeSelection,
-            expectedCredentialRevision: credentialRevision,
-        })).resolves.toEqual({
-            ok: true,
-            result: {
-                status: 'refreshed',
-                result: {
-                    accessToken: 'claude-access',
-                    anthropicAccountId: 'claude-account',
-                    expiresAt: null,
-                },
-            },
-        });
-        expect(refreshOpenAiCodexChatGptTokensForBridge).toHaveBeenCalledWith(expect.objectContaining({
-            selection: codexSelection,
-            forceRefresh: true,
-            expectedCredentialRevision: credentialRevision,
-        }));
-        expect(refreshClaudeSubscriptionTokensForBridge).toHaveBeenCalledWith(expect.objectContaining({
-            selection: claudeSelection,
-            forceRefresh: true,
-            expectedCredentialRevision: credentialRevision,
-        }));
-        expect(release).toHaveBeenCalledTimes(2);
-    });
-
-    it('resolves daemon auth bridges from the current plugin runtime registry on each lookup', async () => {
-        vi.mocked(startDaemonControlServer).mockClear();
-        const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-        registerRuntimeAuthRefreshTarget(runtimeRegistry, runtimeAuthRefreshRequest.sessionId);
-        const firstRefresh = vi.fn(async () => ({
-            status: 'refreshed' as const,
-            result: { accessToken: 'first-access' },
-        }));
-        const secondRefresh = vi.fn(async () => ({
-            status: 'refreshed' as const,
-            result: { accessToken: 'second-access' },
-        }));
-        const releaseFirst = vi.fn(async () => {});
-        const releaseSecond = vi.fn(async () => {});
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => ({ marker: 'refresh-coordinator' }) as never,
-            getConnectedServiceQuotasCoordinator: () => null,
-            connectedServiceRuntimeRegistry: runtimeRegistry,
-            trackedSessionsByKey: new Map(),
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
-
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock
-            .mockImplementationOnce(async () => ({
-                registry: {
-                    contributes: createResolvedContributionRegistry({
-                        agents: [],
-                        catalogEntries: [{
-                            id: 'codex.first',
-                            cliSubcommand: 'codex.first',
-                            vendorResumeSupport: 'unsupported',
-                            connectedServiceIds: ['openai-codex'],
-                            getConnectedServiceDaemonAuthBridgeRefresh: async () => firstRefresh,
-                        }],
-                    }),
-                },
-                source: 'active',
-                release: releaseFirst,
-            }))
-            .mockImplementationOnce(async () => ({
-                registry: {
-                    contributes: createResolvedContributionRegistry({
-                        agents: [],
-                        catalogEntries: [{
-                            id: 'codex.second',
-                            cliSubcommand: 'codex.second',
-                            vendorResumeSupport: 'unsupported',
-                            connectedServiceIds: ['openai-codex'],
-                            getConnectedServiceDaemonAuthBridgeRefresh: async () => secondRefresh,
-                        }],
-                    }),
-                },
-                source: 'active',
-                release: releaseSecond,
-            }));
-
-        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.({
-            ...runtimeAuthRefreshRequest,
-            refreshAttemptId: 'refresh-attempt-first',
-        })).resolves.toEqual({
-            ok: true,
-            result: { status: 'refreshed', result: { accessToken: 'first-access' } },
-        });
-        await expect(controlServerInput?.handleSessionConnectedServiceRuntimeAuthRefresh?.({
-            ...runtimeAuthRefreshRequest,
-            refreshAttemptId: 'refresh-attempt-second',
-        })).resolves.toEqual({
-            ok: true,
-            result: { status: 'refreshed', result: { accessToken: 'second-access' } },
-        });
-        expect(releaseFirst).toHaveBeenCalledTimes(1);
-        expect(releaseSecond).toHaveBeenCalledTimes(1);
+        const live = await start(new Map(sessions.map(({ pid, sessionId }) => [legacyPidSessionTrackingKey(pid),
+            { trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon', pid, happySessionId: sessionId }])));
+        for (const session of sessions) {
+            await expect(live(request(session))).resolves.toEqual({ ok: true, result: { status: 'refreshed',
+                result: { accessToken: `${session.selection.profileId}-access`, credentialRevision: expectedCredentialRevision } } });
+            expect(refreshConnectedServiceCredentialForRuntimeAuthBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+                serviceId: session.serviceId, profileId: session.selection.profileId, expectedCredentialRevision,
+                target: expect.objectContaining({ sessionId: session.sessionId }) }));
+        }
     });
 
     it('retains predecessor no-turn lifecycle as downstream-only compatibility', async () => {
@@ -21641,6 +21340,7 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('wires connected-service runtime-auth and quota handlers into the control server', async () => {
+        answerPlainAccountCurrentness();
         handleConnectedServiceRuntimeAuthFailureForSessionMock.mockClear();
         let admitRuntimeAuthRecoveryTranscriptEvents!: () => void;
         const runtimeAuthRecoveryTranscriptAdmission = new Promise<Readonly<{
@@ -21887,7 +21587,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     data: expect.objectContaining({
                         type: 'connected-service-runtime-auth-recovery',
                         status: 'retry_scheduled',
-                        serviceId: 'openai-codex',
+                        serviceId: CODEX_QUALIFIED_SERVICE_KEY,
                         profileId: 'primary',
                         groupId: 'codex-main',
                         diagnostic: expect.objectContaining({
@@ -21945,7 +21645,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         expect(quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout).toHaveBeenCalledWith(expect.objectContaining({
             sourceSessionId: 'sess-runtime-inactive',
-            serviceId: 'openai-codex',
+            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             groupId: 'codex-main',
             exhaustedProfileId: 'primary',
             sourceProviderAccountId: 'acct-source',
@@ -21956,7 +21656,7 @@ describe('startDaemonSessionControlRuntime', () => {
             committedGeneration: expect.objectContaining({
                 provenance: 'hard_limit',
                 decisionCommittedTarget: {
-                    serviceId: 'openai-codex',
+                    serviceId: CODEX_QUALIFIED_SERVICE_KEY,
                     groupId: 'codex-main',
                     profileId: 'authoritative-profile',
                     generation: 43,
@@ -21999,12 +21699,12 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(runtimeHandlerInput?.resolveInactiveSession).toEqual(expect.any(Function));
         await expect(runtimeHandlerInput!.resolveInactiveSession!({
             sessionId: 'sess-runtime-inactive',
-        })).resolves.toEqual({
+        })).resolves.toMatchObject({
             agentId: 'codex',
             connectedServices: {
-                v: 1,
+                v: 2,
                 bindingsByServiceId: {
-                    'openai-codex': {
+                    [CODEX_QUALIFIED_SERVICE_KEY]: {
                         source: 'connected',
                         selection: 'group',
                         groupId: 'codex-main',
