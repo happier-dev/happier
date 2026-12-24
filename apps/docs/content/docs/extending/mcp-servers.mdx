@@ -428,6 +428,29 @@ The development CLI rejects unknown fields such as `{"servers":[]}` and values
 that are not objects, instead of silently selecting defaults. Run
 `happier session create --help` to see the accepted fields in your installed CLI.
 
+### Add persistent memory with Claude-Mem
+
+To add opt-in cross-session recall (`search`, `timeline`, `get_observations`) with [Claude-Mem](https://github.com/thedotmack/claude-mem) and zero API key required for local SQLite/FTS5 reads, register its local `stdio` server from the CLI (on a machine with Node `20.19+` or `22.12+` and Bun `>=1.2.16`):
+
+```bash
+happier mcp servers add --name claude-mem --transport stdio --command npx --arg -y --arg claude-mem@17.18.1 --arg mcp
+happier mcp servers bind --mcp-server claude-mem --all-machines
+happier mcp servers test --mcp-server claude-mem
+```
+
+Or paste the snippet into **Settings → MCP servers** under **Add server → Import JSON** and scope it to **Applies to → One machine** (or **All machines**):
+
+```json
+{
+  "mcpServers": {
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem@17.18.1", "mcp"]
+    }
+  }
+}
+```
+
 ## Troubleshooting
 
 ### “The server is saved, but it does not appear in my session”
