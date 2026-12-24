@@ -2,12 +2,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
+import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
@@ -37,7 +39,7 @@ afterEach(() => {
     launches.mockClear();
 });
 
-it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
+it.each(['custodian', 'foreign-requester', 'gives-up', 'guest-gives-up'] as const)('checks the retained startup failure under %s Account custody before respawn', async (account) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-startup-failure-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -54,6 +56,18 @@ it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the ret
     };
     const waitingMessage = { requestId: 'waiting-message', requestedAt: 1050 };
     const { installationId } = readOrCreateInstallationIdentitySync();
+    const messageAccountId = account === 'guest-gives-up' ? 'guest-account' : 'custodian-account';
+    if (account === 'guest-gives-up') {
+        // Another person's Session without their sign-in here: this Machine holds only the start their Home signed.
+        const target = { serverIdentityId: 'home-startup-failure', accountId: messageAccountId, machineId: 'machine-startup-failure', installationId };
+        tracked.scopedSessionRequester = { homeServerIdentityId: target.serverIdentityId, sessionKeyDigest: 'c'.repeat(64),
+            attribution: { serverId: target.serverIdentityId, accountId: target.accountId, machineId: target.machineId, installationId },
+            start: { v: 1, token: 'signed-start', binding: { ...target, actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+                accountEncryptionMode: 'plain', custodianAccountId: 'custodian-account', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+                restrictedTarget: true, target: { kind: 'machine', machineId: target.machineId } } } };
+        await writeSessionMarker({ trackingKey: tracked.trackingKey, pid, processStartTimeMs: 1000, happySessionId: sessionId,
+            respawn: { version: 1, directory: home }, scopedSessionRequester: tracked.scopedSessionRequester });
+    }
     const trackedSessions = new Map([[legacyPidSessionTrackingKey(pid), tracked]]);
     const sessionResponse = V2SessionByIdResponseSchema.parse({ session: {
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000,
@@ -64,13 +78,13 @@ it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the ret
             failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'EACCES',
                 providerErrorMessage: 'PRIVATE_RETAINED_STARTUP_RESPONSE' },
         },
-        ...(account === 'gives-up' ? { pendingCount: 1, pendingVersion: 1, pendingActivationAuthorization: { ...waitingMessage, status: 'waiting',
-            admittedTarget: { homeId: 'home-startup-failure', accountId: 'custodian-account', sessionId,
+        ...(account.endsWith('gives-up') ? { pendingCount: 1, pendingVersion: 1, pendingActivationAuthorization: { ...waitingMessage, status: 'waiting',
+            admittedTarget: { homeId: 'home-startup-failure', accountId: messageAccountId, sessionId,
                 machineId: 'machine-startup-failure', installationId } } } : {}),
-    } });
+    }, ...(account === 'guest-gives-up' ? { accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } : {}) });
     let exited = false;
-    const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
-        if (String(url).endsWith('/v1/account/encryption/currentness')) {
+    const homeReads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+        if (String(url, options).endsWith('/v1/account/encryption/currentness')) {
             return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
                 contentKeyFingerprint: null, updatedAt: 1 } };
         }
@@ -78,6 +92,9 @@ it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the ret
         if (exited && account === 'gives-up' && !warnings.mock.calls.some(([message]) => String(message).includes('max_restarts_exceeded'))) {
             throw new Error('Home out of reach');
         }
+        // The Home shows another person's Session only beside the start it signed.
+        const signed = EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER in (options?.headers ?? {});
+        if (account === 'guest-gives-up' && !signed) return { status: 404, data: { error: 'Session not found' } };
         if (String(url).endsWith('/v2/sessions/' + sessionId)) return { status: 200, data: sessionResponse };
         throw new Error('Unexpected Home read: ' + String(url));
     });
@@ -123,7 +140,7 @@ it.each(['custodian', 'foreign-requester', 'gives-up'] as const)('checks the ret
                 String(url).endsWith('/v2/sessions/' + sessionId)
                 && options?.headers?.Authorization === 'Bearer fixture-custodian'
             ))).toBe(true);
-        } else if (account === 'gives-up') {
+        } else if (account.endsWith('gives-up')) {
             // The message nobody took reads why, and can be sent again.
             await vi.waitFor(() => expect(reports.mock.calls.filter(([url]) => String(url).endsWith('/v2/sessions/' + sessionId + '/pending/activation/fail'))
                 .map(([, body]) => body)).toEqual([{ ...waitingMessage, failureCode: 'runtime_start_failed' }]));

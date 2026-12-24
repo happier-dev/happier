@@ -1,5 +1,6 @@
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 
 import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -14,12 +15,14 @@ import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSe
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
-type ScopedReopenHost = Readonly<{
+type ScopedSessionHost = Readonly<{
   token: string;
   /** The Home this Machine is connected to, and this Machine there. */
   serverId: string;
   machineId: string;
   serverHttpBaseUrl: string;
+}>;
+type ScopedReopenHost = ScopedSessionHost & Readonly<{
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   spawnSession: PendingSessionResumePort;
   /** Settles once this Machine's endpoint is acknowledged; a start refused before that is tried once more. */
@@ -60,11 +63,38 @@ export async function reopenWaitingScopedSessions(host: ScopedReopenHost): Promi
   }
 }
 
+/** This Machine starts the Session no more: a message that still waits for its start says so, and can be sent again. */
+export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessionId: string): Promise<void> {
+  const stopped = await readKeptScopedSession(sessionId);
+  if (stopped?.scopedSessionRequester.attribution.machineId !== host.machineId) return;
+  await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
+    const signed = await readScopedSessionHomeAuthority(host, stopped.scopedSessionRequester);
+    if (!signed) return;
+    const { authority } = signed;
+    const request = await readWaitingRequest(host, stopped, () => readDetailProof(authority, sessionId));
+    if (request) await reportFailedStart(host, authority, sessionId, request, { reason: 'ineligible' });
+  });
+}
+
+type ScopedSessionAuthority = NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>['authority'];
+
+const readDetailProof = (authority: ScopedSessionAuthority, sessionId: string) =>
+  authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` });
+
+/** The person reads the reason beside their waiting message. */
+async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string, request: ScopedReopenRequest,
+  failureDetails: PendingActivationFailureDetailsV1): Promise<void> {
+  const headers = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
+  if (!headers) return;
+  await reportPendingSessionActivationFailure({ token: host.token, authorizationHeaders: headers, sessionId,
+    requestId: request.requestId, requestedAt: request.requestedAt, failureCode: 'runtime_start_failed', failureDetails });
+}
+
 /**
  * Reads the request that waits at the Home. Without access nothing runs, but the owner can let the person in again, so
  * only a Session that is gone is forgotten.
  */
-async function readWaitingRequest(host: ScopedReopenHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
+async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
   const { sessionId } = stopped;
   const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
     reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof }).catch((error: unknown) => {
@@ -103,7 +133,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const signed = await readScopedSessionHomeAuthority(host, requester);
   if (!signed) return;
   const { authorization, authority } = signed;
-  const detailProof = () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` });
+  const detailProof = () => readDetailProof(authority, sessionId);
   const request = await readRequest(detailProof);
   if (!request) return;
 
@@ -133,10 +163,5 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   if (outcome.status !== 'rejected') return;
   // The Home may have refused because the person's access or the Session ended meanwhile.
   await readWaitingRequest(host, stopped, detailProof);
-  // The person reads the reason beside their waiting message.
-  const headers = await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
-  if (!headers) return;
-  await reportPendingSessionActivationFailure({ token: host.token, authorizationHeaders: headers, sessionId,
-    requestId: request.requestId, requestedAt: request.requestedAt, failureCode: 'runtime_start_failed',
-    failureDetails: outcome.failureDetails });
+  await reportFailedStart(host, authority, sessionId, request, outcome.failureDetails);
 }

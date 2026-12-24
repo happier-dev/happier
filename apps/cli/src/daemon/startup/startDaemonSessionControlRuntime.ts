@@ -118,6 +118,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
 import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
@@ -5963,6 +5964,9 @@ export async function startDaemonSessionControlRuntime(
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
   const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | undefined): Promise<void> => {
+    // Without the person's sign-in only the start their Home signed can read and answer the message.
+    if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
+      machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId);
     const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
     await withSessionProcessContext(sessionId, async context => {
       const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
