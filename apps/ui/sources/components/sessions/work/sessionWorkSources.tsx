@@ -309,20 +309,24 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
         };
     }, [effectiveHomeKeys, enabled, params.sessionId, targetsActiveServer]);
-    const lead = useStorage(useShallow((state) => {
-        const input = enabled ? readSessionRelationRecord(state.sessions, params.sessionId, params.serverId, state.sessionListRowsByServerId) : undefined;
+    const readLead = (state: ReturnType<ReturnType<typeof getStorage>["getState"]>) => enabled
+        ? readSessionRelationRecord(state.sessions, params.sessionId, params.serverId, state.sessionListRowsByServerId) : undefined;
+    const leadLocation = useStorage((state) => {
+        const input = readLead(state);
         if (!input) return null;
         const display = readSessionPresentationInputDisplay(input);
-        return { record: readSessionPresentationRecord(input), baseSession: 'record' in input ? input.baseSession : undefined,
-            location: getSessionWorkContextParts(display, display.serverId).locationLabel };
+        return getSessionWorkContextParts(display, display.serverId).locationLabel;
+    }, leadSessionScope);
+    // The status itself is selected, not the Session record it is read from: usage and other facts change that
+    // record many times a turn, and this value feeds a context the whole Session page reads.
+    const leadStatus = useStorage(useShallow((state) => {
+        const input = readLead(state);
+        if (!input) return null;
+        const record = readSessionPresentationRecord(input);
+        return resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(record, Date.now(),
+            readSessionPresentationInputSource({ record, baseSession: 'record' in input ? input.baseSession : undefined, serverId: params.serverId ?? undefined })),
+        });
     }), leadSessionScope);
-    const leadLocation = lead?.location ?? null;
-    const leadRecord = lead?.record;
-    const leadBase = lead?.baseSession;
-    const leadStatus = React.useMemo(() => leadRecord ? resolveWorkStatusTone({ kind: 'session',
-        facts: readSessionWorkStatusFacts(leadRecord, Date.now(),
-            readSessionPresentationInputSource({ record: leadRecord, baseSession: leadBase, serverId: params.serverId ?? undefined })),
-    }) : null, [leadRecord, leadBase, params.serverId]);
     const transcriptScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && params.sessionId ? { sessions: [params.sessionId] as const, sessionMessages: [params.sessionId] as const } : EMPTY_STORAGE_SCOPE),
         [enabled, params.sessionId],

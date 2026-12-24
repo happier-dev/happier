@@ -3,21 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
-import {
-    createMachineFixture,
-    createRootLayoutFeaturesResponse,
-    createSessionFixture,
-    renderScreen,
-    standardCleanup,
-} from '@/dev/testkit';
-import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import {
-    listServerProfiles,
-    resetServerProfilesRuntimeForTests,
-    type ServerProfile,
-} from '@/sync/domains/server/serverProfiles';
-import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,8 +11,20 @@ import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 installSessionSubagentCommonModuleMocks({
     storage: () => vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage'),
 });
-installDisconnectedServerSocketBoundary();
 
+// The storage mock above is chosen when its module first loads, so everything that reaches the store loads after it.
+const {
+    createMachineFixture,
+    createRootLayoutFeaturesResponse,
+    createSessionFixture,
+    renderScreen,
+    standardCleanup,
+} = await import('@/dev/testkit');
+const { seedPersistedHomeProfilesForTests } = await import('@/dev/testkit/fixtures/persistedHomeProfiles');
+const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+installDisconnectedServerSocketBoundary();
 const {
     primeServerFeaturesSnapshot,
     resetServerFeaturesClientForTests,
