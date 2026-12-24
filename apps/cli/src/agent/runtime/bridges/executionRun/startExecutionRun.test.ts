@@ -868,6 +868,40 @@ describe('startExecutionRun', () => {
     }
   });
 
+  it.each([
+    { name: 'the Session’s, when it takes the Session’s model', params: {}, effort: 'low' },
+    { name: 'its own, when the start names one', params: { sessionConfigOptionOverrides: {
+      v: 1 as const, updatedAt: 2, overrides: { reasoning_effort: { updatedAt: 2, value: 'high' } } } }, effort: 'high' },
+    { name: 'none, when the start names a model', params: { modelId: 'other-model' }, effort: undefined },
+  ])('starts and keeps an attached Run on this effort: $name', async ({ params, effort }) => {
+    const backendTarget = { kind: 'builtInAgent' as const, agentId: 'claude' };
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const createRuntime = vi.fn((_options: Parameters<Parameters<typeof startExecutionRun>[0]['createRuntime']>[0]) => createProvisioningRuntime());
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    try {
+      const started = await startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget, ...params,
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+        childSelectionContext: { lifecycle: 'attached', readAppliedParentSelection: () => ({
+          status: 'applied', backendTarget, modelId: 'parent-model', connectedServices: null,
+          reasoningEffort: { optionId: 'reasoning_effort', value: 'low' },
+        }) },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      expect(started.requestedConfiguration?.reasoningEffort).toBe(effort);
+      expect(createRuntime.mock.calls.at(-1)?.[0].sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe(effort);
+      const retained = projectRetainedExecutionRunState(runs.get(started.runId)!);
+      expect(retained.launch?.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe(effort);
+    } finally {
+      await Promise.all([...controllers.values()].flatMap(controller => controller.kind === 'backend' ? [controller.backend.dispose()] : []));
+      await voiceAgentManager.dispose();
+    }
+  });
+
   it('starts an Account-default child without asking its parent for credential custody', async () => {
     const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
     const accountDefault = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'account-default' };

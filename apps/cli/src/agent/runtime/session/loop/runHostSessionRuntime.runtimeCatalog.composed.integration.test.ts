@@ -3851,7 +3851,10 @@ describe('runHostSessionRuntime', () => {
             modelSelection: { ...harness.opts.modelSelection!.ref, modelId: parentModelId } });
         };
         await delegate();
+        await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, sessionConfigOptionOverridesV1: {
+          v: 1, updatedAt: 2, overrides: { reasoning_effort: { updatedAt: 2, value: 'low' } } } }));
         const initial = await startChild();
+        expect(initial.requestedConfiguration).toEqual({ modelId: parentModelId, reasoningEffort: 'low' });
         expect(initial.resolvedSelection).toMatchObject({ source: 'inherited', modelId: parentModelId,
           modelSelection: { ...harness.opts.modelSelection!.ref, modelId: parentModelId } });
         accountSettings = accountSettingsParse({ ...accountSettings, providerDefaultModelSelectionsByAgentTargetKeyV1: {

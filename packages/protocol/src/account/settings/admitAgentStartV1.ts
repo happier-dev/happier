@@ -78,6 +78,8 @@ export type AgentStartBaselineV1 = Readonly<{
   configuration?: AgentStartConfigurationV1;
   /** Applied Team source for Workflow leaves. Attached launches open their own custody. */
   appliedTeamModelSelection?: z.infer<typeof TeamResourceSessionModelSelectionV2Schema>;
+  /** The effort the caller's Session was given, as its Agent names the option. A Run on the Session's model takes it. */
+  appliedReasoningEffort?: Readonly<{ optionId: string; value: string }>;
   /** The applied reader proved direct custody without disclosing a binding. */
   directParentCustody?: true;
 }>;

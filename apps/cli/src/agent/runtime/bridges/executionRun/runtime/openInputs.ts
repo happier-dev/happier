@@ -14,6 +14,7 @@ import type {
 
 import { executionRunPermissionIntentV1 as permissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import type { SessionReasoningEffortChoice } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
 import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
@@ -37,6 +38,8 @@ export type ExecutionRunAppliedParentSelection = Readonly<
         modelSelection?: PersonalSessionModelRef;
         teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
         connectedServices: ConnectedServiceBindingsV2 | null;
+        /** The effort the Session was given, as its Agent names the option. */
+        reasoningEffort?: SessionReasoningEffortChoice;
     }
 >;
 
@@ -49,6 +52,8 @@ export type ResolvedExecutionRunChildSelection = Readonly<{
     modelSelection?: PersonalSessionModelRef;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    /** Only with the Session's own model on its own Agent. */
+    reasoningEffort?: SessionReasoningEffortChoice;
     selectionSource: 'explicit' | 'inherited' | 'independent' | 'retained';
     /** Transient model intent; lifecycle provenance remains independent. */
     modelSelectionSource?: 'explicit' | 'inherited';
@@ -234,6 +239,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             parent?.failureCause);
     }
     const sameAgent = areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget);
+    const inheritedEffort = sameAgent && !modelId && parent.reasoningEffort ? { reasoningEffort: parent.reasoningEffort } : {};
     // Explicit native/account choices replace the parent's credential route.
     if (hasExplicitCredentialRoute) {
         if (!sameAgent && !modelId) {
@@ -244,6 +250,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         return {
             ...explicit,
             ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
+            ...inheritedEffort,
         };
     }
     if (parent.modelSelection && parent.teamCredentialModel) {
@@ -302,6 +309,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             modelSelection: { ...(inheritedModel ?? { providerConnectionId: null }), agentTargetKey, modelId: resolvedModelId },
         } : {}),
         connectedServices,
+        ...inheritedEffort,
         selectionSource: modelId ? 'explicit' : 'inherited',
         inheritedFromDifferentAgent: !sameAgent,
     };

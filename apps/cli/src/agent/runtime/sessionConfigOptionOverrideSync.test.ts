@@ -7,7 +7,7 @@ import { PluginAgentContributionV2Schema, ProviderConnectionIdSchema } from '@ha
 import type { Metadata } from '@/api/types';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
-import { createSessionConfigOptionOverrideSynchronizer, resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot, resolveSessionConfigOptionOverridesFromMetadataSnapshot } from './sessionConfigOptionOverrideSync';
+import { createSessionConfigOptionOverrideSynchronizer, readSessionReasoningEffortChoice, resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot, resolveSessionConfigOptionOverridesFromMetadataSnapshot } from './sessionConfigOptionOverrideSync';
 import { createNativeAgentSessionInteractionOperations } from './registry/engineRegistry/nativeAgentSession';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
@@ -121,6 +121,34 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
       modelOverrideV1: undefined, modelSelectionIntentV2: { v: 2, updatedAt: 4,
         ref: { source: 'native', agentTargetKey: 'backend:claude', modelId: 'claude-haiku-4-5' } },
     } })).toEqual([{ configId: 'telemetry', valueId: true, updatedAt: 3 }]);
+  });
+
+  it('names the effort a Session was given, and drops one its model does not offer', () => {
+    const levels = [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }];
+    const metadata = createTestMetadata({
+      flavor: 'claude',
+      sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 2, currentModelId: 'thinks', availableModels: [
+        { id: 'thinks', name: 'Thinks', modelOptions: [
+          { id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high', options: levels }] },
+        { id: 'one-level', name: 'One level', modelOptions: [
+          { id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high', options: levels.slice(1) }] },
+        { id: 'plain', name: 'Plain' },
+      ] },
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt: 3, overrides: { reasoning_effort: { updatedAt: 3, value: 'low' } } },
+    });
+    const forModel = (modelId: string) => readSessionReasoningEffortChoice({ metadata,
+      modelSelection: { modelId, providerConnectionId: null } });
+    expect(forModel('thinks')).toEqual({ optionId: 'reasoning_effort', value: 'low' });
+    expect(forModel('one-level')).toBeUndefined();
+    expect(forModel('plain')).toBeUndefined();
+    expect(readSessionReasoningEffortChoice({ metadata: { ...metadata, sessionConfigOptionOverridesV1: undefined } })).toBeUndefined();
+    // An Agent that names its own option marks it as the thought level.
+    expect(readSessionReasoningEffortChoice({ metadata: createTestMetadata({
+      flavor: 'opencode',
+      sessionConfigOptionsV1: { v: 1, agentId: 'opencode', updatedAt: 2, configOptions: [
+        { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: levels }] },
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt: 3, overrides: { effort: { updatedAt: 3, value: 'low' } } },
+    }) })).toEqual({ optionId: 'effort', value: 'low' });
   });
 
   it.each([

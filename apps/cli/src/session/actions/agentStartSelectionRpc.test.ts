@@ -58,6 +58,9 @@ it('publishes the live Session applied selection after its proposal turn complet
     readSelection = async () => teamSelection;
     await expect(read('selection-turn')).resolves.toEqual({ sessionId, turnId: 'selection-turn', selection: teamSelection });
     expect(nativeReads).toBe(7);
+    const withEffort = { ...selection, reasoningEffort: { optionId: 'reasoning_effort', value: 'low' } };
+    readSelection = async () => withEffort;
+    await expect(read('selection-turn')).resolves.toEqual({ sessionId, turnId: 'selection-turn', selection: withEffort });
     readSelection = async () => ({ status: 'unavailable', reason: 'direct_custody' });
     await expect(read('selection-turn')).resolves.toEqual({
       sessionId, turnId: 'selection-turn', selection: { status: 'unavailable', reason: 'direct_custody' },
@@ -72,7 +75,7 @@ it('publishes the live Session applied selection after its proposal turn complet
     turnId = 'successor-turn';
     release();
     await expect(pending).resolves.toMatchObject({ selection });
-    expect(nativeReads).toBe(9);
+    expect(nativeReads).toBe(10);
     const qualifiedSelection = {
       ...selection,
       backendTarget: teamSelection.backendTarget,
@@ -87,7 +90,7 @@ it('publishes the live Session applied selection after its proposal turn complet
     registration.dispose();
     turnId = 'selection-turn';
     await expect(read('selection-turn')).resolves.toMatchObject({ selection: { status: 'unavailable' } });
-    expect(nativeReads).toBe(10);
+    expect(nativeReads).toBe(11);
   } finally { registration.dispose(); }
 });
 

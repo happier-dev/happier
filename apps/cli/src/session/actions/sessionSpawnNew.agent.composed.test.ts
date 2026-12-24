@@ -180,7 +180,7 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
     const selection = resolveExecutionRunChildSelection({
       ...input, lifecycle: 'attached', parent: appliedSelection, backendTarget,
     });
-    expect(selection.connectedServices).toBeUndefined();
+    if (input.childSelection === 'agentDefault') expect(selection.connectedServices).toBeUndefined();
     return { runId: 'native-admission', callId: 'call', sidechainId: 'sidechain' };
   });
   const executor = createActionExecutor({ executionRunStart, resolveAgentStartContext: deps.resolveAgentStartContext,
@@ -205,6 +205,20 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
   const control = await invoke({ childSelection: 'agentDefault' });
   expect(control, JSON.stringify(control.ok ? null : { errorCode: control.errorCode, details: control.details })).toMatchObject(accepted);
   expect(roles.readAppliedChildSelection).not.toHaveBeenCalled();
+  executionRunStart.mockClear();
+  // A Role with no model of its own runs on the Session's model, so it takes the Session's level too.
+  appliedSelection = { ...appliedSelection, reasoningEffort: { optionId: 'reasoning_effort', value: 'low' } };
+  const effortOf = async (selection: Record<string, unknown>) => {
+    executionRunStart.mockClear();
+    const started = await invoke({ connectedServices: null, roleId: 'planner', intent: 'plan', ...selection });
+    expect(started, JSON.stringify(started)).toMatchObject(accepted);
+    const run = executionRunStart.mock.calls[0]![1];
+    const { reasoningEffort } = resolveExecutionRunChildSelection({ ...run, lifecycle: 'attached', parent: appliedSelection, backendTarget });
+    return { modelId: run.modelId, effort: run.sessionConfigOptionOverrides?.overrides.reasoning_effort?.value ?? reasoningEffort?.value };
+  };
+  expect(await effortOf({})).toEqual({ modelId: 'applied-model', effort: 'low' });
+  expect(await effortOf({ configOptions: { reasoning_effort: 'high' } })).toEqual({ modelId: 'applied-model', effort: 'high' });
+  expect(await effortOf({ modelId: 'other-model' })).toEqual({ modelId: 'other-model', effort: undefined });
   executionRunStart.mockClear();
   // Exact projection emitted by the current daemon for a direct Team route.
   appliedSelection = { status: 'unavailable' };

@@ -745,7 +745,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
         next = update ? lost : settled;
         await writeRetainedExecutionRunRecord(next, false, false, true, update ?? undefined, await getStorage());
         const run = next.state;
-        const { resolvedSelection } = projectExecutionRunPublicState(run);
+        const { requestedConfiguration, resolvedSelection } = projectExecutionRunPublicState(run);
         await writeExecutionRunMarker({
           pid: record.ownerPid, happySessionId: run.sessionId, runId: run.runId, callId: run.callId,
           ...(next.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: next.requesterWorkAttributionV1 } : {}),
@@ -753,6 +753,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
           permissionMode: run.permissionMode, approvalProfileId: run.approvalProfileId ?? null,
           retentionPolicy: run.retentionPolicy, runClass: run.runClass,
           ioMode: run.ioMode, status: run.status, startedAtMs: run.startedAtMs,
+          ...(requestedConfiguration ? { requestedConfiguration } : {}),
           ...(resolvedSelection ? { resolvedSelection } : {}),
           updatedAtMs: params.nowMs, finishedAtMs: params.nowMs, errorCode: 'execution_run_host_lost',
         });

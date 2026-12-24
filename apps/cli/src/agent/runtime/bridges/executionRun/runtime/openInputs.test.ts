@@ -183,6 +183,18 @@ describe('resolveExecutionRunChildSelection', () => {
         }).connectedServices?.bindingsByServiceId['happier.agent.codex/openai-codex']).not.toHaveProperty('profileId');
     });
 
+    it('takes the Session’s effort only with the Session’s model on the same Agent', () => {
+        const parent = { ...appliedParent, connectedServices: null, reasoningEffort: { optionId: 'reasoning_effort', value: 'low' } };
+        const attached = { lifecycle: 'attached' as const, parent };
+        expect(resolveExecutionRunChildSelection({ ...attached, backendTarget: codexTarget }))
+            .toHaveProperty('reasoningEffort', parent.reasoningEffort);
+        expect(resolveExecutionRunChildSelection({ ...attached, backendTarget: codexTarget, connectedServices: null }))
+            .toHaveProperty('reasoningEffort', parent.reasoningEffort);
+        expect(resolveExecutionRunChildSelection({ ...attached, backendTarget: codexTarget, modelId: 'override-model' }))
+            .not.toHaveProperty('reasoningEffort');
+        expect(resolveExecutionRunChildSelection({ ...attached, backendTarget: claudeTarget })).not.toHaveProperty('reasoningEffort');
+    });
+
     it('completes a partial explicit model using the applied source', () => {
         expect(resolveExecutionRunChildSelection({
             backendTarget: codexTarget, lifecycle: 'attached', parent: appliedParent, modelId: 'override-model',

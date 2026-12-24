@@ -16,6 +16,7 @@ import {
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
@@ -273,6 +274,28 @@ export function resolveApplicableSessionConfigOptionOverridesFromMetadataSnapsho
 }>): ConfigOptionOverrideCandidate[] {
   const candidates = resolveSessionConfigOptionOverridesFromMetadataSnapshot(opts);
   return resolveApplicableSessionConfigOptionOverrides(opts, candidates);
+}
+
+export type SessionReasoningEffortChoice = Readonly<{ optionId: string; value: string }>;
+
+/** The effort this Session was given, under its Agent's own option name; none when its model does not offer it. */
+export function readSessionReasoningEffortChoice(opts: Readonly<{
+  metadata: Readonly<Record<string, unknown>> | null | undefined;
+  modelSelection?: ConfigurationModelSelection;
+}>): SessionReasoningEffortChoice | undefined {
+  const catalog = readSessionModelsMetadata<SessionOwnerCompatibilityViewV1['sessionModelsV1']>(opts.metadata);
+  const modelId = opts.modelSelection?.modelId ?? catalog?.currentModelId;
+  const model = [...(catalog?.currentModel ? [catalog.currentModel] : []), ...(catalog?.availableModels ?? [])]
+    .find(candidate => candidate.id === modelId || candidate.extendedContextModelId === modelId);
+  const sessionOptions = readMetadataAliasValue<SessionOwnerCompatibilityViewV1['sessionConfigOptionsV1']>(opts.metadata,
+    SESSION_CONFIG_OPTIONS_STATE_KEY, LEGACY_ACP_CONFIG_OPTIONS_STATE_KEY);
+  const option = findReasoningEffortOption([...(model?.modelOptions ?? []), ...(sessionOptions?.configOptions ?? [])]);
+  const optionId = option?.id ?? PROVIDER_REASONING_EFFORT_OPTION_ID;
+  const value = resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot(opts)
+    .find(candidate => candidate.configId === optionId)?.valueId;
+  if (typeof value !== 'string' || !value) return undefined;
+  const offered = [...(option?.options ?? []), ...(option?.groups ?? []).flatMap(group => group.options)];
+  return offered.length === 0 || offered.some(candidate => candidate.value === value) ? { optionId, value } : undefined;
 }
 
 /**

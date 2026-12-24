@@ -13,6 +13,7 @@ import { logger } from '@/ui/logger';
 
 export {
   projectAgentSessionConfigurationFromMetadataSnapshot,
+  readSessionReasoningEffortChoice,
   resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot,
   resolveSessionConfigOptionOverridesFromMetadataSnapshot,
 } from '@happier-dev/agent-session-host/nativeSessionConfiguration';

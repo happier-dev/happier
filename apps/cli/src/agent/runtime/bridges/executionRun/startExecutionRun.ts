@@ -23,6 +23,7 @@ import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/
 import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV2, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -496,10 +497,6 @@ async function startAdmittedExecutionRunInWorkspace(
     if (!authority.ok) throw markExecutionRunStartFailure(Object.assign(new Error(authority.error), { code: authority.errorCode }), 'noRunCreated');
     args = { ...args, params: { ...args.params, causalPermissionAuthority: authority.causalPermissionAuthority } };
   }
-  const requestedConfiguration = projectExecutionRunRequestedConfiguration({
-    modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,
-    sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides,
-  });
   const ingress = args.params.projectLaunchContext?.ingress;
   const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? ingress?.callerInputAuthorization;
   try {
@@ -685,8 +682,18 @@ async function startAdmittedExecutionRunInWorkspace(
         parent,
       });
     }
+    const chosenOptions = originalParams.sessionConfigOptionOverrides;
+    const inheritedEffort = childSelection.reasoningEffort;
     args = { ...args, params: {
       ...originalParams,
+      // An effort named at the start stays; the admitted options keep the inherited one for a later resume.
+      ...(inheritedEffort && !chosenOptions?.overrides[inheritedEffort.optionId]
+        && !chosenOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID] ? {
+        sessionConfigOptionOverrides: { v: 1, updatedAt: chosenOptions?.updatedAt ?? args.getNowMs(), overrides: {
+          ...chosenOptions?.overrides,
+          [inheritedEffort.optionId]: { updatedAt: args.getNowMs(), value: inheritedEffort.value },
+        } },
+      } : {}),
       modelId: childSelection.modelId,
       modelSelection: childSelection.modelSelection,
       teamCredentialModel: childSelection.teamCredentialModel,
@@ -757,6 +764,10 @@ async function startAdmittedExecutionRunInWorkspace(
   const controllerOccurrenceId = randomUUID();
   const callId = formatExecutionRunTranscriptCallId(args.params.intent, randomUUID());
   const sidechainId = callId;
+  const requestedConfiguration = projectExecutionRunRequestedConfiguration({
+    modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,
+    sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides,
+  });
   const resolvedSelection = projectExecutionRunResolvedSelection({
     source: childSelection.selectionSource,
     modelId: childSelection.modelId,

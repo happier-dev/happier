@@ -72,6 +72,7 @@ import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
 import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { readSessionReasoningEffortChoice } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -4438,6 +4439,10 @@ async function runHostedSessionRuntime(
     if (connected.status !== 'applied') return unavailable('connected_services_unavailable', undefined, connected);
     const unknownNativeModel = !teamCredentialModel && modelSelection.modelId === 'default'
       && !isSessionModelRefSourceBound(modelSelection);
+    const reasoningEffort = readSessionReasoningEffortChoice({
+      metadata: currentLifecycleSession.getMetadataSnapshot(),
+      ...(unknownNativeModel ? {} : { modelSelection }),
+    });
     return {
       status: 'applied',
       backendTarget: runtimeOpts.backendTarget ?? { kind: 'backend', backendId: policyAgentId },
@@ -4447,6 +4452,7 @@ async function runHostedSessionRuntime(
         bindings: connected.connectedServices,
         suppressConnectedServiceIds: appliedTarget.runtimeBindingBasis?.agentSupport.authIsolation.suppressConnectedServiceIds ?? [],
       }).bindings,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
     };
   }
   if (nativeRuntime) {

@@ -144,6 +144,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     baseline: { machineId: input.machineId, directory: input.directory,
       ...(input.directParentCustody && !workflowRun ? { directParentCustody: true } : {}),
       ...(appliedTeamModelSelection ? { appliedTeamModelSelection } : {}),
+      ...(applied?.reasoningEffort ? { appliedReasoningEffort: applied.reasoningEffort } : {}),
       ...(configuration ? { configuration } : {}) },
     ledSubtreeSessionIds: [], roles, crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
     availableAgentTargetKeys: input.availableAgentTargetKeys,

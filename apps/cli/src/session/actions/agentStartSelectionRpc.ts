@@ -23,7 +23,8 @@ const selectionSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied'), backendTarget: backendTargetSchema,
     modelId: z.nullable(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
     teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
-    connectedServices: z.nullable(ConnectedServiceBindingsV2Schema) }),
+    connectedServices: z.nullable(ConnectedServiceBindingsV2Schema),
+    reasoningEffort: z.optional(z.strictObject({ optionId: z.string(), value: z.string() })) }),
 ]);
 
 export const SessionAgentStartSelectionRequestV1Schema = z.strictObject({ turnId: turnIdSchema });

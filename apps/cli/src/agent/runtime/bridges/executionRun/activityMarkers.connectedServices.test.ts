@@ -81,7 +81,8 @@ describe('writeExecutionRunActivityMarker marker privacy', () => {
       ioMode: 'request_response',
       launch: { connectedServicesRegistration: registration, selectionSource: 'inherited', modelId: 'applied-model',
         modelSelection: ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'parent-provider', modelId: 'applied-model' }),
-        connectedServicesSelection: null },
+        connectedServicesSelection: null,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { updatedAt: 1, value: 'low' } } } },
       status: 'running',
       startedAtMs: 10,
       summary: 'raw model output must not enter the marker',
@@ -123,6 +124,7 @@ describe('writeExecutionRunActivityMarker marker privacy', () => {
     await reconcileRetainedExecutionRunRecords({ nowMs: 30, isPidAlive: () => false });
     expect((await listExecutionRunMarkers()).find((item) => item.runId === run.runId))
       .toMatchObject({ status: 'failed', errorCode: 'execution_run_host_lost',
+        requestedConfiguration: { modelId: 'applied-model', reasoningEffort: 'low' },
         resolvedSelection: projectExecutionRunPublicState(run).resolvedSelection });
   });
 

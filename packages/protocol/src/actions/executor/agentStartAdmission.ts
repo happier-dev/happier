@@ -1120,6 +1120,15 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
         throw error;
     }
 }
+/** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */
+function takesCallerModel(input: Readonly<Record<string, unknown>>, engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
+    const caller = baseline.configuration;
+    const callerModel = baseline.appliedTeamModelSelection?.ref.modelId
+        ?? (caller?.modelSelection && ('ref' in caller.modelSelection ? caller.modelSelection.ref : caller.modelSelection).modelId);
+    return input.modelId === undefined && input.modelSelection === undefined && input.teamCredentialModel === undefined
+        && input.childSelection === undefined && engine.modelId !== undefined && engine.modelId === callerModel
+        && caller?.agentTarget !== undefined && engine.agentTargetKey === buildBackendTargetKeyV2(caller.agentTarget);
+}
 export function projectAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, selection: Readonly<{
     engine: RoleEngineV1;
     profileId?: string;
@@ -1185,6 +1194,15 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
             const overrides = AcpConfigOptionOverridesV1Schema.safeParse(input.sessionConfigOptionOverrides);
             result.sessionConfigOptionOverrides = { v: 1, updatedAt: 0, overrides: { ...(overrides.success ? overrides.data.overrides : {}), [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: stamped.engine.effort, updatedAt: 0 } } };
         }
+    }
+    else if (kind === 'execution_run' && baseline.appliedReasoningEffort && !modelSelection && takesCallerModel(input, stamped.engine, baseline)) {
+        // The model is named from here on, so the Run could no longer tell that it is the Session's.
+        const { optionId, value } = baseline.appliedReasoningEffort;
+        const canonical = AcpConfigOptionOverridesV1Schema.safeParse(input.sessionConfigOptionOverrides);
+        const overrides = canonical.success ? canonical.data.overrides : {};
+        const named = { ...overrides, ...(input.configOptions && typeof input.configOptions === 'object' ? input.configOptions : {}) };
+        if (!(optionId in named) && !(PROVIDER_REASONING_EFFORT_OPTION_ID in named))
+            result.sessionConfigOptionOverrides = { v: 1, updatedAt: 0, overrides: { ...overrides, [optionId]: { value, updatedAt: 0 } } };
     }
     return result;
 }
