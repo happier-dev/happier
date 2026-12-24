@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, editItemShareV1, ItemSharesUnreadableError, nameShownItemRecipientsV1, restoreItemSharesV1, type ItemSharesV1 } from './itemShareRecordV1.js';
+import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, editItemShareV1, isItemSharedWithTeamV1, ItemSharesUnreadableError, nameShownItemRecipientsV1, restoreItemSharesV1, type ItemSharesV1 } from './itemShareRecordV1.js';
 
 const audience = (accountIds: string[] = [], teamIds: string[] = [], groupIds: string[] = []) => ({ accountIds, teamIds, groupIds });
 const record = (items: ItemSharesV1['items']): ItemSharesV1 => ({ v: 1, kind: 'item_shares', itemKind: 'saved_secret', items });
@@ -41,6 +41,15 @@ describe('the record of shared items', () => {
     expect(['ada', 'bob'].filter(admitItemRecipientsV1(shares, 'lost'))).toEqual([]);
     expect(['ada', 'bob', 'zoe'].filter(admitSharedFolderRecipientsV1(shares, 'parent'))).toEqual(['bob', 'zoe']);
     expect(admitSharedFolderRecipientsV1(null, 'parent')('zoe')).toBe(false);
+  });
+
+  it('tells which Team an item is shared with, for itself or through a folder, but no Team from a Group', () => {
+    const shares: ItemSharesV1 = { ...record([{ id: 'own', audience: audience([], ['team-a']) }, { id: 'placed', folderId: 'child', audience: audience(['ada']) },
+      { id: 'group', audience: audience([], [], ['team-a']) }]), itemKind: 'artifact', folders: [
+      { id: 'child', parentId: 'parent', audience: audience() }, { id: 'parent', audience: audience([], ['team-b']) }] };
+    const teams = (id: string) => ['team-a', 'team-b'].filter(teamId => isItemSharedWithTeamV1(shares, id, teamId));
+    expect([teams('own'), teams('placed'), teams('group'), teams('unlisted')]).toEqual([['team-a'], ['team-b'], [], []]);
+    expect(isItemSharedWithTeamV1(null, 'own', 'team-a')).toBe(false);
   });
 
   it('admits the people a placement showed, and forgets them when the item leaves the folder', () => {

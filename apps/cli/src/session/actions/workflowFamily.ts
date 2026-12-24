@@ -685,6 +685,7 @@ export function createCliWorkflowFamily(
           const owner = createWorkflowRunActionOwner({
           ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
           ...(combinedRun ? { readCombinedRunHost } : {}),
+          ...(roleArtifactStore ? { isWorkflowSharedWithTeam: roleArtifactStore.isSharedWithTeam } : {}),
           approveRepositoryReview: async (review, context) => {
             const approval = context.presentUserApproval;
             if (!review.trust || approval?.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return;

@@ -87,14 +87,15 @@ describe('Workflow run key lifecycle', () => {
     const recipients: WorkflowRunRecipientCensusResponseV1['recipients'] = [{ recipientAccountId: 'listed',
       contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, signedXWingRecipient: listed, recipientEd25519Pk: listed.binding.ed25519Pk,
       contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(listed.binding).bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }];
-    const listing = await prepareWorkflowRunDataKeyV1({ accountId: 'guest', encryption: held, census: { ...census, recipients }, homeId, randomBytes });
+    const listing = await prepareWorkflowRunDataKeyV1({ accountId: 'guest', encryption: held, census: { ...census, visibleTeamId: 'team', recipients },
+      visibleTeamId: 'team', homeId, randomBytes });
     expect.soft(listing.recipientKeyEnvelopes.map(({ recipientAccountId }) => recipientAccountId)).toEqual(['guest']);
     const reopened = await resolveWorkflowRunDataKeyV1({ encryption: held, census: stored });
     if (reopened.kind !== 'available') throw new Error('Missing the held Run key');
     for (const runCrypto of [listing.runCrypto, reopened.encryption.runCrypto]) {
       const sent: string[] = [];
       await runWorkflowRecipientKeyPreparationV1({ runId: 'run', readActor: () => ({ accountId: 'guest' }), runCrypto, openedDataEncryptionKey: dataEncryptionKey, homeId, randomBytes,
-        readCensus: async () => ({ ...stored, recipients }), commit: async ({ recipientKeyEnvelopes }) => {
+        readSealedTeamId: () => 'team', readCensus: async () => ({ ...stored, visibleTeamId: 'team', recipients }), commit: async ({ recipientKeyEnvelopes }) => {
           sent.push(...recipientKeyEnvelopes.map(({ recipientAccountId }) => recipientAccountId));
           return { appliedRecipientAccountIds: sent, skippedRecipientAccountIds: [] };
         } });
@@ -199,7 +200,7 @@ describe('Workflow run key lifecycle', () => {
     const peerRecipient = projectVerifiedOtherResourceRecipientV1(peerEnrollment.binding);
     let delivered: string | undefined;
     await runWorkflowRecipientKeyPreparationV1({ runId: 'run-0', readActor: () => ({ accountId: 'owner' }), runCrypto: single.encryption.runCrypto, openedDataEncryptionKey: envelopes[0]!,
-      randomBytes, homeId,
+      randomBytes, homeId, readSealedTeamId: () => 'team',
       readCensus: async () => ({ ...census(0), recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
         signedXWingRecipient: peerEnrollment, recipientEd25519Pk: peerEnrollment.binding.ed25519Pk,
         contentPublicKeyFingerprint: peerRecipient.bindingFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] }),
@@ -252,7 +253,7 @@ describe('Workflow run key lifecycle', () => {
     let failure: unknown;
     try {
       await runWorkflowRecipientKeyPreparationV1({ runId: 'run', readActor: () => ({ accountId: 'owner' }), runCrypto: prepared.runCrypto, openedDataEncryptionKey: ownerKey,
-        randomBytes, readCensus: async () => peerCensus,
+        randomBytes, readSealedTeamId: () => 'team', readCensus: async () => peerCensus,
         commit: async input => {
           committed.push(...input.recipientKeyEnvelopes.map(envelope => envelope.encryptedDataKey));
           return { appliedRecipientAccountIds: ['peer'], skippedRecipientAccountIds: [] };
@@ -279,7 +280,7 @@ describe('Workflow run key lifecycle', () => {
     const ownerEnvelope = key().envelope;
     let committed = false;
     await expect(runWorkflowRecipientKeyPreparationV1({ runId: 'run', readActor: () => ({ accountId: 'owner' }), runCrypto: { mode: 'e2ee', runDataKey: previous.dataKey },
-      openedDataEncryptionKey: previous.envelope, randomBytes,
+      openedDataEncryptionKey: previous.envelope, randomBytes, readSealedTeamId: () => undefined,
       readCensus: async () => ({ runId: 'run', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', visibleTeamId: null,
         ownerAccountCurrentness: encryption.witness,
         dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [] }),

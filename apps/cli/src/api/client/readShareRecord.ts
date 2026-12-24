@@ -48,11 +48,16 @@ export async function openItemShareRecordForPress(input: Parameters<typeof openS
   return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
 }
 
-/** One read for a whole delivery pass. A record this computer can't read admits nobody, so another device delivers. */
-export async function readItemShareAdmissions(input: Home, itemKind: ItemShareKindV1): Promise<(id: string) => ItemRecipientAdmissionV1> {
-  const document = await openShareRecordForRead(input, buildItemSharesKvKeyV1(itemKind))
+/** Whom the person chose for their items of one kind. Null when this computer can't read it. */
+export async function readItemShares(input: Home, itemKind: ItemShareKindV1): Promise<ItemSharesV1 | null> {
+  return await openShareRecordForRead(input, buildItemSharesKvKeyV1(itemKind))
     .then(async record => record.mode === 'e2ee' ? await createItemShareStoreV1(itemKind, record.transport).read() : null)
     .catch(() => null);
+}
+
+/** One read for a whole delivery pass. A record this computer can't read admits nobody, so another device delivers. */
+export async function readItemShareAdmissions(input: Home, itemKind: ItemShareKindV1): Promise<(id: string) => ItemRecipientAdmissionV1> {
+  const document = await readItemShares(input, itemKind);
   return id => admitItemRecipientsV1(document, id);
 }
 

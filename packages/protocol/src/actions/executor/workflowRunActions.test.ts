@@ -25,7 +25,7 @@ import { parseWorkflowDocumentYamlIngressV1 } from '../../workflows/workflowDocu
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
-import { projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { sealWorkflowRunAcceptedEnvelopesV1, projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -1397,7 +1397,7 @@ definition:
     const peer = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
       homeId: runFixtureHomeId, accountId: 'peer', recoverySecret: randomBytes(32), randomBytes,
     });
-    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census,
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census, visibleTeamId: 'team-a',
       dataEncryptionKey: key.recipientKeyEnvelopes[0]!.encryptedDataKey,
       callerDataEncryptionKey: key.recipientKeyEnvelopes[0]!.encryptedDataKey,
       recipients: [{ recipientAccountId: 'peer', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
@@ -1408,7 +1408,7 @@ definition:
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, visibleTeamId: 'team-a' },
     }));
     const writes: string[] = [];
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -1444,7 +1444,7 @@ definition:
     const runDataKey = randomBytes(32);
     const copy = await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes,
       recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(own.binding) } });
-    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census, access: 'view',
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ ...census, access: 'view', visibleTeamId: 'team-a',
       dataEncryptionKey: retainedRunKeyFixture(encryption).encryptedDataKey, callerDataEncryptionKey: copy.encryptedDataKey,
       recipients: [{ recipientAccountId: 'member', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
         signedXWingRecipient: named, recipientEd25519Pk: named.binding.ed25519Pk,
@@ -1454,7 +1454,7 @@ definition:
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'e2ee', runDataKey, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
-      acceptedSnapshot: acceptedSnapshotResult.snapshot,
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, visibleTeamId: 'team-a' },
     }));
     const sent: string[] = [];
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -4528,6 +4528,149 @@ definition:
         source: { kind: 'inline', sourceArtifactId: 'def-1' }, authoredDefinition: reviewed,
       } });
   });
+  /** Somebody the Home lists for a Run, without a key yet. */
+  async function waitingMember() {
+    const { binding, ...proof } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId: runFixtureHomeId, accountId: 'member', recoverySecret: randomBytes(32), randomBytes });
+    return { recipientAccountId: 'member', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+      signedXWingRecipient: { ...proof, binding }, recipientEd25519Pk: binding.ed25519Pk, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+      contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(binding).bindingFingerprint };
+  }
+
+  it.each([
+    ['named by the start', 'team-a', async () => false, true],
+    ["known from the Workflow's own share", undefined, async (workflowId: string, teamId: string) => workflowId === 'def-1' && teamId === 'team-a', true],
+    ['that nobody on this device chose', undefined, async () => false, false],
+    ['whose share could not be read', undefined, async () => { throw new Error('home_unreachable'); }, false],
+    ['on a device that cannot read shares', undefined, undefined, false],
+    ['other than the one the start names', 'team-b', async () => true, false],
+  ] as const)('starts an encrypted Run the Home shows to a Team %s', async (_name, named, isWorkflowSharedWithTeam, shared) => {
+    const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
+    const census = { ...accountCensus, visibleTeamId: 'team-a', recipients: [await waitingMember()] };
+    let admitted: Readonly<Record<string, unknown>> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') return { run: null, keyCensus: census };
+      if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+      admitted = operation;
+      return { kind: 'created', run: { ...runSnapshot().run, sourceArtifactId: 'def-1', visibleTeamId: 'team-a' } };
+    } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes,
+      ...(isWorkflowSharedWithTeam ? { isWorkflowSharedWithTeam } : {}),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 }, ...(named === undefined ? {} : { visibleTeamId: named }) } }),
+      context: { callerPermissionMode: 'default', externalActionTarget: { kind: 'machine', machineId: 'machine-a',
+        project: { machineId: 'machine-a', directory: '/repo' } } } })).resolves.toMatchObject({ admission: 'created' });
+    const envelopes = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted?.recipientKeyEnvelopes);
+    expect(envelopes.map(row => row.recipientAccountId)).toEqual(shared ? ['account-1', 'member'] : ['account-1']);
+    const key = await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census,
+      dataEncryptionKey: envelopes[0]!.encryptedDataKey, callerDataEncryptionKey: envelopes[0]!.encryptedDataKey } });
+    if (key.kind !== 'available') throw new Error('run_key_fixture_failed');
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(String(admitted?.acceptedEnvelope)) });
+    expect(opened.kind === 'available' && opened.content.visibleTeamId).toBe(shared ? 'team-a' : undefined);
+  });
+
+  it("keeps the source Run's Team when somebody runs again from a step with the saved version", async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { snapshot } = acceptedSnapshotResult;
+    const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
+    const source = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
+    const sourceKey = source.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    const sourceCensus = { ...accountCensus, visibleTeamId: 'team-a', ownerWriteRecipient: undefined,
+      dataEncryptionKey: sourceKey, callerDataEncryptionKey: sourceKey };
+    const { acceptedEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...source.runCrypto, randomBytes, accountId: 'account-1', runId,
+      acceptedSnapshot: { ...snapshot, visibleTeamId: 'team-a' } });
+    const root = storedRootInvocation(runSnapshot());
+    const fromOccurrencePath = { scope: [], blockId: snapshot.authoredDefinition.blocks[0]!.id };
+    const attempt = WorkflowRunInvocationIndexV1Schema.parse({ ...root.index, id: 'work-attempt', parentRecordId: root.index.id,
+      sequence: '1', lifecycle: 'failed' });
+    const rows = [root, { index: attempt, progress: WorkflowProgressEnvelopeV1Schema.parse({ ...root.progress, blockKind: 'step',
+      invocationPath: fromOccurrencePath, logicalInvocationRecordId: attempt.id }) }].map(({ index, progress }) => ({ index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...source.runCrypto, randomBytes, progress,
+        binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: index.id, sequence: index.sequence,
+          parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt } })) }));
+    const nextRunId = '99999999-9999-4999-8999-999999999999';
+    const targetRevision = { headerVersion: 2, bodyVersion: 2 };
+    let admitted: Readonly<Record<string, unknown>> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        if (operation.runId === runId) return { ...runSnapshot(), acceptedEnvelope, keyCensus: sourceCensus,
+          run: { ...runSnapshot().run, state: 'failed', sourceArtifactId: 'def-1', visibleTeamId: 'team-a' } };
+        return { run: null, keyCensus: { ...accountCensus, runId: nextRunId, visibleTeamId: 'team-a', recipients: [await waitingMember()] } };
+      }
+      if (operation.operation === 'invocations.list') return { invocations: rows.map(row => row.index), parentRevision: 0, keyCensus: sourceCensus,
+        progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.contentEnvelope])) };
+      if (operation.operation === 'invocations.get') return { keyCensus: sourceCensus,
+        invocation: { ...rows.find(row => row.index.id === operation.invocationId)!, parentRevision: 0 } };
+      if (operation.operation !== 'admit') throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      admitted = operation;
+      return { kind: 'created', run: { ...runSnapshot().run, id: nextRunId, sourceArtifactId: 'def-1', visibleTeamId: 'team-a' } };
+    } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes,
+      definitions: { get: async () => ({ definitionId: 'def-1', revision: targetRevision, definition, metadata: { title: 'Work' } }) },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: snapshot.workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId,
+      source: { kind: 'inline', sourceArtifactId: 'def-1', definition, replay: { runId, intent: 'from_occurrence', fromOccurrencePath,
+        sourceAttemptId: attempt.id, targetRevision } } }),
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', externalActionTarget: { kind: 'machine',
+        machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } })).resolves.toMatchObject({ admission: 'created' });
+    expect(WorkflowRunRecipientKeyEnvelopesV1Schema.parse(admitted?.recipientKeyEnvelopes).map(row => row.recipientAccountId))
+      .toEqual(['account-1', 'member']);
+  });
+
+  it.each([
+    ['the Team its start chose', 'team-a', 'team-a', true],
+    ['another Team', 'team-a', 'team-b', false],
+    ['a Team, while an earlier Run names none', undefined, 'team-a', false],
+  ] as const)("gives a Run's key to a later member when the Home names %s", async (_name, sealedTeamId, visibleTeamId, delivered) => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId: 'account-1', encryption, census: accountCensus, randomBytes });
+    const ownKey = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    const member = await waitingMember();
+    const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({ ...prepared.runCrypto, randomBytes, accountId: 'account-1', runId,
+      acceptedSnapshot: { ...acceptedSnapshotResult.snapshot, ...(sealedTeamId ? { visibleTeamId: sealedTeamId } : {}) } });
+    const { index, progress } = storedRootInvocation(runSnapshot());
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...prepared.runCrypto, randomBytes,
+      binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: index.id, sequence: '0', parentRecordId: null,
+        memberOrdinal: '0', attempt: '0' }, progress }));
+    const operations: string[] = [], sent: string[] = [];
+    let waiting = true;
+    const census = () => WorkflowRunRecipientCensusResponseV1Schema.parse({ ...accountCensus, visibleTeamId, ownerWriteRecipient: undefined,
+      dataEncryptionKey: ownKey, callerDataEncryptionKey: ownKey, recipients: waiting ? [member] : [] });
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      operations.push(operation.operation);
+      const run = { ...runSnapshot().run, visibleTeamId };
+      if (operation.operation === 'get') return { ...runSnapshot(), run, acceptedEnvelope, keyCensus: census() };
+      if (operation.operation === 'list') return { runs: [run], keyCensusByRunId: { [runId]: census() },
+        acceptedEnvelopesByRunId: {}, displayEnvelopesByRunId: { [runId]: displayEnvelope } };
+      if (operation.operation === 'invocations.list') return { invocations: [index], parentRevision: 0, keyCensus: census(),
+        progressEnvelopesByInvocationId: { [index.id]: contentEnvelope } };
+      if (operation.operation === 'run-key.census') return census();
+      if (operation.operation === 'run-key.commit') {
+        sent.push(...operation.recipientKeyEnvelopes.map(row => row.recipientAccountId));
+        return { appliedRecipientAccountIds: ['member'], skippedRecipientAccountIds: [] };
+      }
+      throw new Error(`unexpected_storage_operation:${operation.operation}`);
+    } }), resolveEncryption: async () => encryption, resolveSubjectServerId: async () => runFixtureHomeId, randomBytes });
+    for (const [actionId, input, reads] of [['workflow.run.get', { runId }, 1], ['workflow.run.list', {}, 0], ['workflow.run.invocations.list', { runId, includeContent: true }, 1]] as const) {
+      operations.length = 0; sent.length = 0; waiting = true;
+      await owner.execute({ actionId, input, context: {} });
+      expect.soft(sent, actionId).toEqual(delivered ? ['member'] : []);
+      expect.soft(operations.filter(operation => operation === 'get').length, actionId).toBe(reads);
+      if (actionId !== 'workflow.run.invocations.list') continue;
+      // The Run is only read for its Team when somebody waits.
+      operations.length = 0; waiting = false;
+      await owner.execute({ actionId, input, context: {} });
+      expect.soft(operations).toEqual(['invocations.list']);
+    }
+  });
+
   it('refuses invalid typed Workflow input before workspace preparation or Run admission', async () => {
     const inputType = { pluginId: 'com.acme.inputs', localId: 'repository' };
     const prepareWorkspace = vi.fn(async () => ({ ok: true as const, workspaceTarget: {

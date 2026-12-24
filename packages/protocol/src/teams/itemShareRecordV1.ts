@@ -58,12 +58,19 @@ function folderAudiences(document: ItemSharesV1 | null, folderId: string | undef
   return audiences;
 }
 
+function itemAudiences(document: ItemSharesV1 | null, id: string): ItemShareAudienceV1[] {
+  const item = document?.items.find(entry => entry.id === id);
+  return item ? [item.audience, shownWith(item.shown), ...folderAudiences(document, item.folderId)] : [];
+}
+
 /** The one decision: a person named the Account, or a Team or Group whose roster the Home owns, for the item or for a
  * folder they placed it in. No entry admits nobody. */
-export function admitItemRecipientsV1(document: ItemSharesV1 | null, id: string): ItemRecipientAdmissionV1 {
-  const item = document?.items.find(entry => entry.id === id);
-  return admitAudiences(item ? [item.audience, shownWith(item.shown), ...folderAudiences(document, item.folderId)] : []);
-}
+export const admitItemRecipientsV1 = (document: ItemSharesV1 | null, id: string): ItemRecipientAdmissionV1 =>
+  admitAudiences(itemAudiences(document, id));
+
+/** Whether the person named exactly this Team for the item or for a folder that holds it. A Group names no Team. */
+export const isItemSharedWithTeamV1 = (document: ItemSharesV1 | null, id: string, teamId: string): boolean =>
+  itemAudiences(document, id).some(audience => audience.teamIds.includes(teamId));
 
 /** The same decision for a folder itself, for somebody else's item that the folder holds. */
 export const admitSharedFolderRecipientsV1 = (document: ItemSharesV1 | null, folderId: string): ItemRecipientAdmissionV1 =>

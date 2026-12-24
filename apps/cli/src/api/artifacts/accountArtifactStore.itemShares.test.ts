@@ -4,15 +4,26 @@ import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/arti
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
-import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, getRandomBytes } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { editItemShares } from '@/api/client/readShareRecord';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { createAccountArtifactStore } from './accountArtifactStore';
-import { createEnrolledArtifactReader, createKeepingArtifactHome } from './accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, createEnrolledArtifactReader, createKeepingArtifactHome } from './accountArtifactStore.testkit';
 
 const carol = { kind: 'account' as const, accountId: 'carol' };
 const homeId = 'srv_artifact_item_shares';
@@ -226,5 +237,71 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     for (const store of [f.store, f.storeOf(f.carol.credentials as typeof credentials)])
       expect(await actionsOf(store).get({ definitionId })).toMatchObject({ revision, metadata: { title: 'Nightly' }, definition: { blocks: [{ id: 'review' }] } });
     await expect(workflows.update({ definitionId, definition, metadata: { title: 'Weekly' }, expectedRevision: revision }, undefined, person)).resolves.toMatchObject({ revision: { headerVersion: revision.headerVersion + 1, bodyVersion: 2 } });
+  });
+
+  it.each([
+    ["the Team in the owner's record", 'mine', 'team-1', 'team-1', true],
+    ['another Team than the record names', 'mine', 'team-1', 'team-2', false],
+    ['the Team that owns the Workflow', 'team', undefined, 'team-1', true],
+    ['another Team than the one that owns it', 'team', undefined, 'team-2', false],
+    ['a Team nobody chose', 'mine', undefined, 'team-1', false],
+    ["the Team in the owner's record, while the trigger keeps its Runs private", 'private', 'team-1', 'team-1', false],
+  ] as const)('starts a triggered Run the Home shows to %s', async (_name, ownedBy, recordedTeamId, visibleTeamId, shared) => {
+    const f = await fixture();
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const { definitionId } = await createWorkflowDefinitionActions({ artifactStore: f.store })
+      .create({ definitionId: '11111111-1111-4111-8111-111111111111', ...(ownedBy === 'team' ? { owner: { kind: 'team' as const, teamId: 'team-1' } } : {}), metadata: { title: 'Nightly' }, definition: { version: 1,
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } },
+      undefined, { surface: 'ui', authority: 'present_user' });
+    if (recordedTeamId) await f.record(document => shareArtifactWithV1(document, definitionId, { kind: 'team', teamId: recordedTeamId }));
+    const { secret } = credentials.encryption;
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const encryption = { kind: 'available' as const, material, writePolicy, witness: { mode: 'e2ee' as const, version: 1,
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } };
+    const { signedXWingRecipient } = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'owner', accountSecret: secret });
+    const recipient = projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding);
+    const census = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+      visibleTeamId, ownerAccountCurrentness: encryption.witness, dataEncryptionKey: null, callerDataEncryptionKey: null,
+      ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey), bindingFingerprint: recipient.bindingFingerprint },
+      recipients: [{ ...f.carol.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] });
+    const captured = new Error('accepted_snapshot_captured');
+    let admitted: Readonly<{ acceptedEnvelope: string; recipientKeyEnvelopes: readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string }>[] }> | undefined;
+    // The Home's Run storage and this computer's availability are the boundaries; admission, keys and the Workflow read stay real.
+    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId: 'owner', machineId: 'machine-1',
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => encryption, isAcceptedAuthorizationCurrent: async () => true, onCommittedTransition: vi.fn(),
+      execution: { credentials, serverId: 'server-1', serverIdentityId: homeId,
+        machineAdmissionTransport: async () => ({ status: 'accepted' as const, localId: 'local-1' }),
+        resolveExistingSessionConversation: async ({ sessionId }) => ({ sessionId, machineId: 'machine-1', directory: '/repo' }),
+        detachedRun: { actionExecutor: { execute: vi.fn() } as never, buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) } },
+      resolveMaterializationHost: async ({ runId, workDepth, directory }) => ({ effects: { resolveTargetAvailability: async () => true },
+        admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, {
+          caller: { kind: 'originless', runId, runDepth: workDepth }, baseline: { machineId: 'machine-1', directory }, ledSubtreeSessionIds: [],
+          roles: {}, workDepthLimit: 4, callerPermissionCeiling: facts.permissionCeiling }) }),
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      storage: { observeChanges: () => ({ dispose: async () => {} }), execute: async operation => {
+        if (operation.operation === 'run-key.census') return census;
+        if (operation.operation !== 'accepted-snapshot.resolve') throw new Error(`Unexpected storage operation: ${operation.operation}`);
+        admitted = operation as never;
+        throw captured;
+      } },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', causeWorkDepth: 0,
+      accountCurrentness: encryption.witness, workflowDefinitionId: definitionId, automationCause: { kind: 'manual', invokedAt: 1 },
+      definitionEnvelope: JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writePolicy,
+        material: material.material, randomBytes: getRandomBytes, payload: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+          ...(ownedBy === 'private' ? { visibleTeamId: null } : {}), workflowTarget: { workflowDefinitionId: definitionId, owner: ownedBy !== 'team' ? { kind: 'account', accountId: 'owner' } : { kind: 'team', teamId: 'team-1' } } } }) }),
+    })).rejects.toBe(captured);
+    expect(admitted!.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(shared ? ['owner', 'carol'] : ['owner']);
+    const ownKey = admitted!.recipientKeyEnvelopes[0]!.encryptedDataKey;
+    const key = await resolveWorkflowRunDataKeyV1({ encryption, census: { ...census, dataEncryptionKey: ownKey, callerDataEncryptionKey: ownKey } });
+    if (key.kind !== 'available') throw new Error(key.reason);
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId }, envelope: parseWorkflowStoredContentEnvelopeV1(admitted!.acceptedEnvelope) });
+    expect(opened.kind === 'available' && opened.content.visibleTeamId).toBe(shared ? visibleTeamId : undefined);
   });
 });

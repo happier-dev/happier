@@ -1546,7 +1546,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 expect(await opening({ type: 'dataKey', machineKey: viewer.retiredContent.secretKey })).toBe(privacyKit.encodeBase64(priorWrap));
                 await expect(runWorkflowRecipientKeyPreparationV1({
                     runId: f.runId, readActor: () => ({ accountId: owner.accountId }), runCrypto: { mode: 'e2ee', runDataKey }, openedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
-                    homeId, randomBytes, readCensus: () => readCensus(owner.accountId),
+                    homeId, randomBytes, readSealedTeamId: () => f.team.id, readCensus: () => readCensus(owner.accountId),
                     commit: async fields => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await execute(owner.accountId, 'run-key.commit', fields)),
                 })).resolves.toEqual({ appliedRecipientAccountIds: [viewer.accountId], skippedRecipientAccountIds: [] });
                 const current = await opening({ type: 'legacy', secret: new Uint8Array(32), contentRoot: viewer.rotatedRoot });

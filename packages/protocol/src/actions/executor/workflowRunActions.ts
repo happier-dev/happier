@@ -37,7 +37,7 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, Workflo
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
 import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
@@ -58,7 +58,7 @@ import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipie
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
+import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
@@ -649,6 +649,9 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   definitions: DefinitionReader;
   /** What a contributed Action declares, read by the Machine that has the plugin. */
   listContributedActionDefinitions?: WorkflowTriggerActionsDependencies['listContributedActionDefinitions'];
+  /** Whether this device knows that its Account or the Workflow's own sealed content shares the Workflow with this Team.
+   * Without it, a start that names no Team opens for the person who started it. */
+  isWorkflowSharedWithTeam?: (workflowId: string, teamId: string, signal?: AbortSignal) => Promise<boolean>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   resolveEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   /** Server-admitted list sidecars need caller key material, never an exact Account cursor. */
@@ -1156,10 +1159,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     runId: string,
     enc: WorkflowRunEncryptionV1,
     census: WorkflowRunRecipientCensusResponseV1,
+    readSealedTeamId: () => string | undefined | Promise<string | undefined>,
     signal?: AbortSignal,
     readSubjectServerId?: () => Promise<string | undefined>,
   ) =>
-    await runWorkflowRecipientKeyPreparationV1({ runId, runCrypto: enc.runCrypto,
+    await runWorkflowRecipientKeyPreparationV1({ runId, runCrypto: enc.runCrypto, readSealedTeamId,
       readActor: async () => ({ accountId: await deps.resolveAccountId(signal), readXWingPublicKey: async () => {
         const current = await readEncryption(signal);
         const contentRoot = 'material' in current ? current.material?.material.contentRoot : undefined;
@@ -1174,6 +1178,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),
       ...(signal ? { signal } : {}),
     });
+  /** For reads that carry a Run's key but not its accepted content. Only this key opens it, never a second answer's. */
+  const readSealedTeamId = async (runId: string, enc: WorkflowRunEncryptionV1, accountId: string, signal?: AbortSignal) =>
+    openWorkflowRunSealedTeamIdV1({ runCrypto: enc.runCrypto, accountId, runId,
+      acceptedEnvelope: (await getSnapshot(runId, signal)).acceptedEnvelope });
   const readAcceptedContent = async (
     runId: string,
     signal?: AbortSignal,
@@ -1203,7 +1211,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
   const openAccepted: typeof readAccepted = async (...args) => {
     const opened = await readAccepted(...args);
-    await prepareRunRecipients(args[0], opened.enc, opened.snapshot.keyCensus, args[1]);
+    await prepareRunRecipients(args[0], opened.enc, opened.snapshot.keyCensus, () => opened.accepted.visibleTeamId, args[1]);
     return opened;
   };
 
@@ -1695,7 +1703,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing' });
       return { snapshot: existing.accepted, execute: async (context: ActionExecutorContext) => {
         context.signal?.throwIfAborted();
-        if (!executionAdmission) await prepareRunRecipients(input.runId, existing.enc, existing.snapshot.keyCensus, context.signal);
+        if (!executionAdmission) await prepareRunRecipients(input.runId, existing.enc, existing.snapshot.keyCensus,
+          () => existing.accepted.visibleTeamId, context.signal);
         return result;
       } };
     };
@@ -2245,7 +2254,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const missing = await missingAgents?.install(context.signal);
       if (missing) throw workflowError('target_unavailable', missing);
       if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
-        replaySource.snapshot.keyCensus, context.signal);
+        replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.
@@ -2278,7 +2287,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
           ...(executionAdmission ? { executionAdmission } : {}) }, args.context.signal ? { signal: args.context.signal } : {}))
         : undefined;
+      // A repeated Run stays with the Team its source names. That Team and the caller's own choice are this device's knowledge.
+      const confirmedTeamId = await confirmWorkflowRunTeamV1({ census, workflowId: sourceArtifactId, signal: args.context.signal,
+        named: testStep ? null : occurrenceReplay ? previous?.accepted.visibleTeamId : inputSource.kind === 'saved' || inputSource.kind === 'inline' && inputSource.visibleTeamId !== undefined
+          ? inputSource.visibleTeamId : previous?.accepted.visibleTeamId,
+        ...(deps.isWorkflowSharedWithTeam ? { isSharedWithTeam: deps.isWorkflowSharedWithTeam } : {}) });
+      if (confirmedTeamId) accepted = { ...accepted, visibleTeamId: confirmedTeamId };
       const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}),
+        ...(confirmedTeamId ? { visibleTeamId: confirmedTeamId } : {}),
         homeId: context.serverIdentityId ?? await resolveCensusHome(census, args.context.signal), randomBytes: deps.randomBytes });
       const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
@@ -3863,7 +3879,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       assertRunResourceRestriction({ externalActionTarget: { kind: 'machine', machineId: project.machineId, project } },
         { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
       if (args.actionId === 'workflow.run.wait') {
-        await prepareRunRecipients(combinedPlacement.receiverRunId, enc, snapshot.keyCensus, args.context.signal);
+        await prepareRunRecipients(combinedPlacement.receiverRunId, enc, snapshot.keyCensus, () => accepted.visibleTeamId, args.context.signal);
       }
     } else if (!automaticCheck && target !== undefined && typeof restrictedRunId === 'string'
       && args.actionId !== 'workflow.run.list'
@@ -3989,7 +4005,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 if (!readEncryption) throw workflowError('content_unavailable');
                 const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census, openOwnerKey });
                 if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-                await prepareRunRecipients(run.id, resolved.encryption, census, args.context.signal, readPageSubjectServerId);
                 ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns } = openRootProgress(run.id,
                   rootProgressByRunId[run.id], resolved.encryption, census.ownerAccountId));
                 const rawEnvelope = acceptedEnvelopesByRunId[run.id];
@@ -4045,6 +4060,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                   accepted = summary.content;
                   stepNames = summary.content.stepNames;
                 }
+                await prepareRunRecipients(run.id, resolved.encryption, census, () => accepted.visibleTeamId, args.context.signal, readPageSubjectServerId);
                 let program: WorkflowRunAcceptedContentV1 | undefined;
                 const openProgram = () => {
                   if (program) return program;
@@ -4246,7 +4262,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) },
       );
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
-      await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, args.context.signal);
+      await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, () => accepted.visibleTeamId, args.context.signal);
       let checkpoint = null;
       if (snapshot.checkpointEnvelope) {
         const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
@@ -4473,7 +4489,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census,
         ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
       if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-      await prepareRunRecipients(args.input.runId, resolved.encryption, census, args.context.signal);
+      await prepareRunRecipients(args.input.runId, resolved.encryption, census,
+        () => readSealedTeamId(args.input.runId, resolved.encryption, census.ownerAccountId, args.context.signal), args.context.signal);
       const envelope = parseWorkflowStoredContentEnvelopeV1(raw.resultEnvelope);
       const opened = envelope && openWorkflowFinalResultStoredEnvelopeV1({ ...openMode(resolved.encryption), binding: { v: 1, purpose: 'final_result', accountId: census.ownerAccountId, runId: args.input.runId }, envelope });
       if (!opened) throw workflowError('content_unavailable');
@@ -4508,7 +4525,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(args.context.signal), census,
           ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
         if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-        await prepareRunRecipients(input.runId, resolved.encryption, census, args.context.signal);
+        await prepareRunRecipients(input.runId, resolved.encryption, census,
+          () => readSealedTeamId(input.runId, resolved.encryption, census.ownerAccountId, args.context.signal), args.context.signal);
         const envelopes = record(page.progressEnvelopesByInvocationId);
         // `result` and every opened `progress` were already schema-validated at
         // the storage/decrypt trust boundaries above; avoid re-parsing the page.

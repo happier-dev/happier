@@ -1,7 +1,7 @@
 import tweetnacl from 'tweetnacl';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { AccountRecipientKeyUnavailableError, listOwedResourceRecipientsV1, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type OwnAccountSealActorV1, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../teams/itemShareRecordV1.js';
+import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AvailableE2eeAutomationAccountEncryptionV1, type AutomationAccountCurrentnessWitnessV1, type ValidatedAutomationAccountEncryptionV1 } from '../automations/automationAccountCurrentnessV1.js';
 import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
@@ -240,10 +240,40 @@ async function sealWorkflowRunKeyWithContentRoot(input: Readonly<{
       contentRoot, dataKey, randomBytes })) };
 }
 
+/** The owner reads their own Run. Everybody else needs the Team this Run was started for; the Home owns that Team's roster. */
+const admitWorkflowRunRecipientsV1 = (census: WorkflowRunRecipientCensusResponseV1, visibleTeamId: string | undefined): ItemRecipientAdmissionV1 =>
+  accountId => accountId === census.ownerAccountId || !!visibleTeamId && visibleTeamId === census.visibleTeamId;
+
+/**
+ * The Team a new Run is for, as this device knows it: the start names it, or this device can tell that its Workflow
+ * is shared with the Team the Home reports. Otherwise the Run still starts and opens for its owner alone.
+ */
+export async function confirmWorkflowRunTeamV1(params: Readonly<{
+  census: WorkflowRunRecipientCensusResponseV1 | undefined;
+  /** Null when the start asks for a private Run. */
+  named: string | null | undefined;
+  workflowId: string | null | undefined;
+  isSharedWithTeam?: (workflowId: string, teamId: string, signal?: AbortSignal) => Promise<boolean>;
+  signal?: AbortSignal;
+}>): Promise<string | undefined> {
+  const teamId = params.census?.visibleTeamId;
+  if (!teamId || params.named === null) return undefined;
+  if (params.named !== undefined) return params.named === teamId ? teamId : undefined;
+  if (!params.workflowId || !params.isSharedWithTeam) return undefined;
+  try {
+    return await params.isSharedWithTeam(params.workflowId, teamId, params.signal) ? teamId : undefined;
+  } catch {
+    params.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
 /** Admission and Account transition both allocate one independent key per Run. */
 export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
   accountId: string;
   census?: WorkflowRunRecipientCensusResponseV1;
+  /** The Team this Run was started for, sealed in its content. Without it only the owner gets the key. */
+  visibleTeamId?: string;
   existingRunCrypto?: Extract<WorkflowRunDataKeyV1, { mode: 'e2ee' }>;
   homeId?: string;
   randomBytes: (length: number) => Uint8Array;
@@ -276,9 +306,10 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
     : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: accountEncryption!.material,
         census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
   if (heldRun) return { runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true }, recipientKeyEnvelopes: [owner] };
-  const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+  const recipients = params.census ? await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
+    admits: admitWorkflowRunRecipientsV1(params.census, params.visibleTeamId),
     actor: { accountId: params.accountId }, homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
-    recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId) });
+    recipients: params.census.recipients.filter(item => item.recipientAccountId !== params.accountId) }) : [];
   return { runCrypto: { mode: 'e2ee', runDataKey }, recipientKeyEnvelopes: [owner, ...recipients] };
 }
 
@@ -326,6 +357,8 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
   runId: string;
   /** Read only when somebody is owed the key. */
   readActor: () => OwnAccountSealActorV1 | Promise<OwnAccountSealActorV1>;
+  /** The Team sealed in this Run's content, opened with the key that would go out. Also read only when somebody is owed it. */
+  readSealedTeamId: () => string | undefined | Promise<string | undefined>;
   runCrypto: WorkflowRunDataKeyV1;
   openedDataEncryptionKey: string | null;
   randomBytes: (length: number) => Uint8Array;
@@ -348,7 +381,8 @@ export async function runWorkflowRecipientKeyPreparationV1(params: Readonly<{
   }
   const recipients = listOwedResourceRecipientsV1(census);
   if (!recipients.length) return empty;
-  const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+  const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: params.runCrypto.runDataKey,
+    admits: admitWorkflowRunRecipientsV1(census, await params.readSealedTeamId()),
     recipients, actor: await params.readActor(), homeId: params.homeId, randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();

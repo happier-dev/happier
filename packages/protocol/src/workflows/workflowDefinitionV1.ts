@@ -289,12 +289,16 @@ export const WorkflowRunExecutionSeedV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeedV1Schema>;
 
+/** On an encrypted Account, the Team the starting device knows this Run is for. Only its members get the Run's key. */
+const workflowRunSealedTeam = () => z.optional(z.string().check(z.minLength(1)));
+
 const workflowMaterializationFields = () => ({
   triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   approvedOperation: z.optional(WorkflowApprovedOperationV1Schema),
   targetSessionIds: WorkflowAcceptedTargetSessionIdsV1Schema,
   requiresMachineStartCapacity: z.optional(z.boolean()),
   startedBy: WorkflowRunStartedByV1Schema,
+  visibleTeamId: workflowRunSealedTeam(),
   workDepth: z.number().check(z.int(), z.nonnegative(), z.int()),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   authoredDefinition: WorkflowDefinitionV1Schema,
@@ -615,6 +619,7 @@ export type WorkflowRunAcceptedContentV1 = z.infer<typeof WorkflowRunAcceptedCon
 export const WorkflowAcceptedSnapshotListingV1Schema = lazyZodSchema(() => z.object({
   targetSessionIds: WorkflowAcceptedTargetSessionIdsV1Schema,
   startedBy: WorkflowRunStartedByV1Schema,
+  visibleTeamId: workflowRunSealedTeam(),
   authoredDefinition: z.pipe(z.object({
     inputs: WorkflowDefinitionBaseSchema.shape.inputs,
     blocks: z.unknown(),
@@ -640,6 +645,7 @@ export type WorkflowAcceptedSnapshotListingV1 = z.infer<typeof WorkflowAcceptedS
 export const WorkflowRunDisplaySummaryV1Schema = lazyZodSchema(() => z.strictObject({
   targetSessionIds: z.array(preservedBoundedNfcString(191, 'Session ids')),
   startedBy: WorkflowRunStartedByV1Schema,
+  visibleTeamId: workflowRunSealedTeam(),
   authoredDefinition: z.strictObject({
     inputs: WorkflowDefinitionBaseSchema.shape.inputs,
     displayTitle: z.nullable(z.string()),

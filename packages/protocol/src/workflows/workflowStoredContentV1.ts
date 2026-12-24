@@ -341,6 +341,18 @@ export function openWorkflowAcceptedSnapshotListingStoredEnvelopeV1(params: Read
     : { kind: 'contentInvalid' as const };
 }
 
+/** The Team a Run's own content names, opened with the key that would go to its members. Undefined when it names none or this key doesn't open it. */
+export function openWorkflowRunSealedTeamIdV1(params: Readonly<{
+  runCrypto: Readonly<{ mode: 'plain' | 'e2ee'; runDataKey?: Uint8Array }>; accountId: string; runId: string; acceptedEnvelope: unknown;
+}>): string | undefined {
+  const { accountId, runId, acceptedEnvelope } = params;
+  const opened = typeof acceptedEnvelope === 'string' ? openWorkflowAcceptedSnapshotListingStoredEnvelopeV1({
+    mode: params.runCrypto.mode, runDataKey: params.runCrypto.runDataKey,
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+  }) : null;
+  return opened?.kind === 'available' ? opened.content.visibleTeamId : undefined;
+}
+
 /** The row facts a Run list shows, derived once from the admitted snapshot. */
 /** Every named step and lane the frozen program can hold, keyed as `authoredContext` resolves an invocation path. */
 function projectWorkflowRunStepNamesV1(snapshot: WorkflowRunAcceptedContentV1): NonNullable<WorkflowRunDisplaySummaryV1['stepNames']> {
@@ -373,6 +385,7 @@ export function projectWorkflowRunDisplaySummaryV1(snapshot: WorkflowRunAccepted
     startedBy: listed.startedBy, authoredDefinition: listed.authoredDefinition, metadata: listed.metadata,
     source: listed.source, machineId: listed.machineId, workspaceTarget: listed.workspaceTarget,
     ...(listed.origin ? { origin: listed.origin } : {}),
+    ...(listed.visibleTeamId ? { visibleTeamId: listed.visibleTeamId } : {}),
   });
 }
 

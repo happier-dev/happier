@@ -28,20 +28,23 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
   if (!source || source.keyCensus.runId !== params.run.runId || source.keyCensus.ownerAccountId !== params.accountId) throw unavailable();
   const resolved = await resolveWorkflowRunDataKeyV1({ encryption: params.sourceEncryption, census: source.keyCensus });
   if (resolved.kind !== 'available') throw unavailable();
-  const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, homeId: params.homeId,
-    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient, targetContentRoot: params.targetContentRoot }
-      : { encryption: params.targetEncryption }),
-    census: source.keyCensus, randomBytes: params.randomBytes });
   const openMode = resolved.encryption.runCrypto;
-  const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
-    : { ...prepared.runCrypto, randomBytes: params.randomBytes };
   const binding = { v: 1 as const, accountId: params.accountId, runId: params.run.runId };
   const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...openMode,
     binding: { ...binding, purpose: 'accepted_snapshot' },
     envelope: parseWorkflowStoredContentEnvelopeV1(source.acceptedSnapshotEnvelope) });
   if (accepted.kind !== 'available') throw unavailable();
+  // The Home could read a Plain Run until now, so it still names the Team. An encrypted Run names its own.
+  const visibleTeamId = openMode.mode === 'plain' ? source.keyCensus.visibleTeamId ?? undefined : accepted.content.visibleTeamId;
+  const prepared = await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, homeId: params.homeId,
+    ...(params.targetAccountRecipient ? { targetAccountRecipient: params.targetAccountRecipient, targetContentRoot: params.targetContentRoot }
+      : { encryption: params.targetEncryption }),
+    census: source.keyCensus, visibleTeamId, randomBytes: params.randomBytes });
+  const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
+    : { ...prepared.runCrypto, randomBytes: params.randomBytes };
   const acceptedSnapshotEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-    ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: accepted.content,
+    ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' },
+    acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}) },
   }));
   let checkpointEnvelope: string | null = null;
   if (source.checkpointEnvelope !== null) {

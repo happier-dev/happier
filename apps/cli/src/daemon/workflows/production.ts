@@ -65,7 +65,7 @@ import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
@@ -2139,6 +2139,12 @@ function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): Workf
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
 }
 
+const openTriggerArtifactStore = (credentials: StoredCredentials, encryption: WorkflowRunAccountEncryptionV1) => createAccountArtifactStore({
+  credentials,
+  resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }),
+  getAccountEncryptionMode: async () => encryption.witness.mode,
+});
+
 /** Resolves current source bytes through the existing Artifact/definition owner; E7 owns materialization. */
 export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   target: TriggerTargetV1;
@@ -2150,11 +2156,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
 }>): Promise<WorkflowTriggerClaimSource | null> {
   params.signal?.throwIfAborted();
   if (params.target.kind === 'inline') return { kind: 'inline', definition: params.target.definition };
-  const artifactStore = createAccountArtifactStore({
-    credentials: params.credentials,
-    resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }),
-    getAccountEncryptionMode: async () => params.encryption.witness.mode,
-  });
+  const artifactStore = openTriggerArtifactStore(params.credentials, params.encryption);
   const definitions = createWorkflowDefinitionActions({
     artifactStore: {
       ...artifactStore,
@@ -2460,6 +2462,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : undefined
       );
       if (!claimWorkspace) return refuse('definition_payload', 'source_unavailable');
+      const confirmTeam = async (census: WorkflowRunRecipientCensusResponseV1 | undefined, workflowId: string | null) => {
+        const visibleTeamId = await confirmWorkflowRunTeamV1({ census, workflowId, named: storedDefinition.data.visibleTeamId,
+          ...(accountEncryption ? { isSharedWithTeam: openTriggerArtifactStore(params.execution.credentials, accountEncryption).isSharedWithTeam } : {}),
+          ...(claim.signal ? { signal: claim.signal } : {}) });
+        return visibleTeamId ? { visibleTeamId } : {};
+      };
       const evidenceContent = openedContent.triggerEvidence;
       const pluginEvent = claim.automationCause.kind === 'trigger' && claim.automationCause.triggerKind === 'pluginEvent'
         ? AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(evidenceContent) : undefined;
@@ -2562,7 +2570,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             try {
               prepared = restricted && privateKey ? { runCrypto: privateKey, recipientKeyEnvelopes: restricted.recipientKeyEnvelopes }
                 : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-                  ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
+                  ...(census ? { census } : {}), ...await confirmTeam(census, claim.workflowDefinitionId ?? null),
+                  homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
             } catch (error) {
               claim.signal?.throwIfAborted();
               if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
@@ -3096,13 +3105,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : undefined;
       if (keyCensus && 'admission' in keyCensus) return keyCensus;
       const census = keyCensus;
+      const confirmedTeam = restricted ? {} : await confirmTeam(census, sourceArtifactId);
+      created = { ...created, snapshot: { ...created.snapshot, ...confirmedTeam } };
       let prepared;
       try {
         prepared = restricted ? {
           runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
           recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
         } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-          ...(census ? { census } : {}),
+          ...(census ? { census } : {}), ...confirmedTeam,
           ...(approvedRunCrypto?.mode === 'e2ee' ? { existingRunCrypto: approvedRunCrypto } : {}),
           homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
       } catch (error) {
@@ -3204,7 +3215,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // reclaim begins a new claim and reads a fresh census automatically.
     const prepareRecipients = async (signal?: AbortSignal, census?: WorkflowRunRecipientCensusResponseV1) => await runWorkflowRecipientKeyPreparationV1({
       runId: claim.runId, runCrypto: encryption.runCrypto, openedDataEncryptionKey: initial.keyCensus.callerDataEncryptionKey,
-      readActor: () => ({ accountId: params.accountId }),
+      readActor: () => ({ accountId: params.accountId }), readSealedTeamId: () => accepted.visibleTeamId,
       homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes,
       readCensus: async () => census ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, signal ? { signal } : {})),
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),

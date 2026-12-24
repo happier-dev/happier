@@ -241,7 +241,7 @@ describe('Workflow receipts after Account erasure', () => {
             // Every client read prepares keys for other members. A kept receipt accepts none, so nobody is waiting for one.
             await expect(runWorkflowRecipientKeyPreparationV1({ runId, readActor: () => ({ accountId: survivor.accountId }), runCrypto: { mode: 'e2ee', runDataKey },
                 openedDataEncryptionKey: reopened.census.callerDataEncryptionKey, randomBytes: tweetnacl.randomBytes,
-                readCensus: async () => reopened.census, commit: async () => { throw new Error('Unexpected key commit'); },
+                readSealedTeamId: () => team.id, readCensus: async () => reopened.census, commit: async () => { throw new Error('Unexpected key commit'); },
             })).resolves.toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [] });
             expect(await open(lateMember)).toMatchObject({ census: { callerDataEncryptionKey: null },
                 opened: { kind: 'unavailable', reason: 'history_not_readable' } });

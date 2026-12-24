@@ -381,6 +381,17 @@ Account mode conversion uses the already admitted target owner recipient while
 the Account is still Plain. Existing Team recipients can open retained classical
 Run envelopes, and rolling back the writer switch preserves reads of both formats.
 
+An encrypted Run carries its Team (`visibleTeamId`) in the accepted content and
+in the row summary. The starting device writes it only when it knows the Team:
+the start or the saved trigger names it, a repeated Run takes it from its source
+Run, or the Workflow's sealed header or its owner's share record names the Team
+that Home reports (`confirmWorkflowRunTeamV1`). Every later delivery compares
+the sealed Team with the one Home reports. Without a match the key goes to the
+Run's owner alone and the Run still starts. If you start a Workflow somebody
+else shared with your Team and don't name the Team, only you can open the
+encrypted Run. A Group in the share record names no Team. A Run started
+before this field existed opens for everybody who already has its key.
+
 A saved Workflow's Action-check definition (including its Only-when filter) uses
 the Workflow Artifact's associated-content codec and existing recipient keys.
 The stored trigger carries a `workflow` envelope containing that resource's
