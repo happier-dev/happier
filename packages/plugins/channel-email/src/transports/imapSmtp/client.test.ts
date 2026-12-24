@@ -737,10 +737,8 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
       };
       const receipt = new Date();
       imap.control.addMessage('INBOX', { raw: mime('first', 'FIRST'), internaldate: receipt });
-      await expect(journey.poll()).rejects.toMatchObject({
-        name: 'PluginError', code: 'plugin_action_execution_failed',
-        message: expect.not.stringContaining('Lost ingress obligation commit'),
-      });
+      // The first message is captured inside its dispatch, so its lost commit leaves the mail for the next poll.
+      expect(await journey.poll()).toEqual({ kind: 'retry' });
       const first = polls.at(-1);
       expect(spawns).toBe(1);
       expect(admitted).toHaveLength(0);
