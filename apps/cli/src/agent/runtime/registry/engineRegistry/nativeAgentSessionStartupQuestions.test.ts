@@ -223,7 +223,7 @@ describe('native startup question permission composition', () => {
                     requestId: `unadmitted-${toolName}`, toolName,
                     source: CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
                     input: { happierDialog: { dialogId: 'trust_folder' } },
-                })).resolves.toEqual({ decision: 'denied' });
+                })).resolves.toMatchObject({ decision: 'denied' });
             }
         } finally {
             fixture.occurrence.abort();
@@ -421,7 +421,7 @@ describe('native startup question permission composition', () => {
                     source: CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
                     input: { happierDialog: { dialogId: 'trust_folder' } },
                 }))
-                    .resolves.toEqual({ decision: 'denied' });
+                    .resolves.toMatchObject({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
             }
             fixture.setWitness({ inputId: 'input-1', turnId: 'turn-1', userMessageSeq: 1, userMessageSeqs: [1],
                 causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },

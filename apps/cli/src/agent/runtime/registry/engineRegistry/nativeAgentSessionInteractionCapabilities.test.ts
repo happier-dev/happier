@@ -73,9 +73,13 @@ describe('native Agent Session interaction capability ownership', () => {
     }, session);
     expect(operations.readSessionCompactionCapability?.()).toEqual({ events: true, idle: { mode: 'host', defaultEnabled: false } });
     expect(operations.compactContext).toBeUndefined();
-    const signal = new AbortController().signal;
-    await operations.compact?.({ compactionId: 'idle-admission', trigger: 'idle' }, { signal });
-    expect(session.compact).toHaveBeenCalledWith({ compactionId: 'idle-admission', trigger: 'idle' }, { signal });
+    const caller = new AbortController();
+    await operations.compact?.({ compactionId: 'idle-admission', trigger: 'idle' }, { signal: caller.signal });
+    expect(session.compact).toHaveBeenCalledWith({ compactionId: 'idle-admission', trigger: 'idle' }, { signal: expect.any(AbortSignal) });
+    const received = vi.mocked(session.compact!).mock.calls[0]![1]!.signal!;
+    expect(received.aborted).toBe(false);
+    caller.abort();
+    expect(received.aborted).toBe(true);
   });
   it('uses the live Session runtime fact for dialect-dependent manual compaction', () => {
     expect('compactContext' in createOperations({

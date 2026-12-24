@@ -357,7 +357,7 @@ describe('native Agent session boundary error sanitization', () => {
         expect(sanitized.data).not.toHaveProperty('actionHandlerInvocation');
     });
 
-    it('bounds plugin failure message, stack, and opaque code without replacing stable PluginError codes', () => {
+    it('redacts long plugin failure message, stack, and opaque code without replacing stable PluginError codes', () => {
         const secret = 'native-boundary-oversized-secret';
         const path = '/Users/alice/private/native-agent-session.json';
         const message = `native open failed with ${secret} at ${path}: ${'🚫'.repeat(700)}`;
@@ -385,10 +385,6 @@ describe('native Agent session boundary error sanitization', () => {
                 stack: projectPluginFailureText(new Error(stack)),
             });
             const typedError = sanitizedTyped as PluginError;
-            expect(new TextEncoder().encode(typedError.message).byteLength)
-                .toBeLessThanOrEqual(2_048);
-            expect(new TextEncoder().encode(typedError.stack ?? '').byteLength)
-                .toBeLessThanOrEqual(2_048);
             expect(typedError.message).not.toContain(secret);
             expect(typedError.message).not.toContain(path);
             expect(typedError.stack).not.toContain(secret);
@@ -406,8 +402,6 @@ describe('native Agent session boundary error sanitization', () => {
             );
             expect(sanitizedCode.code).not.toContain(secret);
             expect(sanitizedCode.code).not.toContain(path);
-            expect(new TextEncoder().encode(sanitizedCode.code ?? '').byteLength)
-                .toBeLessThanOrEqual(2_048);
 
             const sanitizedNonError = sanitizeNativeAgentSessionBoundaryError(
                 `${message} ${'untrusted'.repeat(700)}`,

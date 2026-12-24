@@ -36,9 +36,19 @@ describe('callBuiltInHappierTool plugin tools', () => {
   afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
     vi.clearAllMocks();
-    // Home HTTP is the boundary; retain real policy bootstrap's documented
-    // unavailable-service cache/default behavior instead of mocking policy.
-    vi.spyOn(axios, 'get').mockRejectedValue(new Error('fixture_home_unavailable'));
+    // Home HTTP is the boundary. It answers the saved settings, because a change
+    // is refused while they can't be read; everything else stays unavailable.
+    const answers: Readonly<Record<string, unknown>> = {
+      '/v1/account/encryption': { mode: 'plain', updatedAt: 1 },
+      '/v1/account/encryption/currentness': { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+      '/v2/account/settings': { content: { t: 'plain', v: {} }, version: 1 },
+    };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const data = answers[new URL(url).pathname];
+      if (data === undefined) throw new Error('fixture_home_unavailable');
+      return { status: 200, data };
+    });
     const inputSchema = {
       type: 'object',
       properties: { scope: { type: 'string' } },
@@ -76,10 +86,8 @@ describe('callBuiltInHappierTool plugin tools', () => {
     const result = await callBuiltInHappierTool({
       credentials: {
         token: 'token',
-        encryption: {
-          type: 'legacy',
-          secret: new Uint8Array(32).fill(1),
-        },
+        encryption: null,
+        credentialProvenance: 'stored_session',
       },
       sessionId: 'sess-1',
       toolName: 'acme_review_start',

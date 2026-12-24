@@ -4,6 +4,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpBridge } from '@/agent/runtime/createHappierMcpBridge';
 import { createHappierMcpToolNamingResolver } from '@/mcp/runtime/projectMcpToolNames';
+import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { resolveAgentSessionMcpLaunchConfigs } from './nativeAgentSession';
 
 const daemonCatalogBoundary = vi.hoisted(() => ({
@@ -71,9 +72,11 @@ describe('native Agent MCP preflight for the Session-owned Happier server', () =
         expect(resolved?.happier?.enabledTools).toEqual(['action_spec_get']);
         expect(resolved?.happier?.command).toBe(happier.command);
 
-        // Peer admission is unchanged: without the host owner, a host-spawned probe is still refused.
+        // Peer admission is unchanged: outside the Agent tree, a caller without the relay's bearer is refused.
+        const { [SESSION_MCP_BEARER_ENV]: bearer, ...env } = happier.env ?? {};
+        expect(bearer).toEqual(expect.any(String));
         await expect(
-          resolveAgentSessionMcpLaunchConfigs(bridge.mcpServers, policy),
+          resolveAgentSessionMcpLaunchConfigs({ happier: { ...happier, env } }, policy),
         ).rejects.toMatchObject({
           name: 'McpServerProbeError',
           code: 'mcp_tool_catalog_unavailable',

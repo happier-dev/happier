@@ -176,7 +176,7 @@ describe('callBuiltInHappierTool', () => {
     expect(execute).toHaveBeenCalledWith(
       'subagents.plan.start',
       { backendTargetKeys: ['agent:codex'], instructions: 'Plan this change.', sessionId: 'sess-1' },
-      { defaultSessionId: 'sess-1', surface: 'cli', actionsSettings: { v: 1, actions: {} } },
+      { defaultSessionId: 'sess-1', defaultSessionProjectIds: [], surface: 'cli', actionsSettings: { v: 1, actions: {} } },
     );
   });
 
