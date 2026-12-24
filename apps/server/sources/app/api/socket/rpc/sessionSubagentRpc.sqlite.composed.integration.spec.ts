@@ -10,6 +10,10 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+  SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1,
+} from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import {
   SOCKET_RPC_EVENTS,
   type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol/socketRpc';
@@ -24,10 +28,10 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import {
   createAuthenticatedFakeSocket,
+  createFakeSocket,
   triggerSocketHandler,
 } from '../../testkit/socketHarness';
 import { registerSocketRpcHandlers } from './registerSocketRpcHandlers';
-import { buildRpcMethodRoom } from './rpcMethodRoom';
 import { authorizeMachineRpcRequest } from '../../../../../../cli/src/api/machine/machineRpcAuthorization';
 
 const accountStoredContentCompatibility =
@@ -151,9 +155,10 @@ describe('sessions.subagents machine RPC Session admission', () => {
         return { ok: true };
       },
     );
-    const target = {
-      id: randomUUID(),
-      connected: true,
+    const io = new Server();
+    const targetId = randomUUID();
+    const target = createFakeSocket({
+      id: targetId,
       data: {
         clientType: 'machine-scoped',
         machineId: machine.id,
@@ -161,9 +166,17 @@ describe('sessions.subagents machine RPC Session admission', () => {
         accountStoredContentCompatibility,
       },
       timeout: () => ({ emitWithAck }),
-    };
-    const io = new Server();
-    io.sockets.sockets.set(target.id, target as unknown as Socket);
+      join: (rooms: string | string[]) => {
+        for (const room of [rooms].flat())
+          io.sockets.adapter.rooms.set(room, new Set([targetId]));
+      },
+    });
+    io.sockets.sockets.set(targetId, target as unknown as Socket);
+    registerSocketRpcHandlers({
+      userId: custodian.id,
+      socket: target as unknown as Socket,
+      io,
+    });
     const caller = createAuthenticatedFakeSocket({
       id: randomUUID(),
       data: { clientType: 'user-scoped', accountStoredContentCompatibility },
@@ -180,10 +193,10 @@ describe('sessions.subagents machine RPC Session admission', () => {
     ) => {
       decodedInput = input;
       const method = `${machine.id}:${rpcMethod}`;
-      io.sockets.adapter.rooms.set(
-        buildRpcMethodRoom({ userId: custodian.id, method }),
-        new Set([target.id]),
-      );
+      await triggerSocketHandler(target, SOCKET_RPC_EVENTS.REGISTER, { method });
+      expect(target.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, {
+        method,
+      });
       const callback = vi.fn();
       await triggerSocketHandler(
         caller,
@@ -320,6 +333,36 @@ describe('sessions.subagents machine RPC Session admission', () => {
         expect(effects).toEqual(
           role === 'owner' ? writes.map(([method]) => method) : [],
         );
+      } finally {
+        close();
+      }
+    },
+  );
+
+  // Bringing a Session's file changes back: only its owner may read the copy, review the changes or write them.
+  it.each([
+    { role: 'owner', captures: true, returns: true },
+    { role: 'sharedReader', captures: false, returns: false },
+    { role: 'useOnly', captures: false, returns: false },
+  ] as const)(
+    'returns the files of a Session copy only for its owner ($role)',
+    async ({ role, captures, returns }) => {
+      const { session, effects, invoke, close } = await fixture(role);
+      const capture = SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1;
+      try {
+        for (const method of SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1)
+          await invoke(method, { sessionId: session.id }, {
+            kind: 'session.write',
+            sessionId: session.id,
+          });
+        await invoke(capture, { sessionId: session.id }, {
+          kind: 'session.read',
+          sessionId: session.id,
+        });
+        expect(effects).toEqual([
+          ...(returns ? SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1 : []),
+          ...(captures ? [capture] : []),
+        ]);
       } finally {
         close();
       }

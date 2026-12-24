@@ -665,7 +665,8 @@ export function createCliMachineActionTransport(
       effectActionId: input.effectActionId, method: input.method,
       reviewedChild: readHostAdmittedReviewedChildV1(input.context) ?? undefined });
     const credentials = childFamily === 'creation' || childFamily === 'setup_plan' || childFamily === 'readiness'
-      || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source' || childFamily === 'fleet_vitals'
+      || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source' || childFamily === 'session_workspace_return_capture'
+      || childFamily === 'fleet_vitals'
       ? transportRequester?.credentials : params.credentials;
     if (!credentials) throw new RpcError('An authenticated Machine transport is required.', 'not_authenticated');
     const context = input.context;

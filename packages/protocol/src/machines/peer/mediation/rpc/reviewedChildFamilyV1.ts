@@ -8,6 +8,8 @@ import { computeActionInputApprovalDigestV1 } from '../../../../actions/actionIn
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
 import { MachineVitalsGetInputV1Schema } from '../../../vitals/machineVitalsRpcV1.js';
 import { readProjectSetupSetChildRpcEffectV1 } from '../../../../actions/projectActionIdsV1.js';
+import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1,
+  SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { isSessionStopChildRootV1 } from '../../../../actions/sessionFolderArchive.js';
 import {
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -40,6 +42,7 @@ export type ReviewedMachineRpcChildFamilyV1 =
   | 'service_move'
   | 'project_setup_set'
   | 'session_project_files_source'
+  | 'session_workspace_return_capture'
   | 'deployment'
   | 'fleet_vitals';
 
@@ -97,6 +100,9 @@ export function readReviewedMachineRpcChildFamilyV1(input: Readonly<{
   if (root === 'projects.service.relocate' && fits(readProjectServiceMoveChildEffectV1(method))) return 'service_move';
   if (fits(readProjectSetupSetChildRpcEffectV1(root, method))) return 'project_setup_set';
   if (fits(readSessionProjectFilesSourceOpenChildRpcEffectV1(binding, method, reviewedChild))) return 'session_project_files_source';
+  if (root === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 && method === SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1
+    && reviewedChild?.actionId === SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.action
+    && reviewedChild.role === SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.role && fits(method)) return 'session_workspace_return_capture';
   if (isFleetVitalsSummaryChildRootV1(binding) && method === RPC_METHODS.MACHINES_VITALS_GET
     && fits(MACHINE_VITALS_GET_ACTION_ID_V1)) return 'fleet_vitals';
   if (binding.deploymentChildRoot === true && method === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
@@ -131,6 +137,25 @@ export function isBackupReceiverSetupChildOperandV1(
     operand.machineId === receiver &&
     computeActionInputApprovalDigestV1(child.action, input.params) === reviewed.inputDigest
   );
+}
+
+/**
+ * Operand of the capture step of a reviewed return: exactly the reviewed input, on the Machine it
+ * names. A layer that holds the opened root passes it, and the step reads only that root's Session.
+ */
+export function isSessionWorkspaceReturnCaptureChildOperandV1(input: Readonly<{
+  reviewedChild: ReviewedActionChildHttpProofV1 | undefined;
+  machineId: string;
+  params: unknown;
+  rootInput?: unknown;
+}>): boolean {
+  const operand = readRecord(input.params);
+  return operand.machineId === input.machineId
+    && typeof operand.sessionId === 'string'
+    && input.reviewedChild?.actionId === SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.action
+    && input.reviewedChild.role === SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.role
+    && computeActionInputApprovalDigestV1(SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, input.params) === input.reviewedChild.inputDigest
+    && (input.rootInput === undefined || readRecord(input.rootInput).sessionId === operand.sessionId);
 }
 
 export function isFleetVitalsSummaryChildRootV1(binding: RootBinding): boolean {

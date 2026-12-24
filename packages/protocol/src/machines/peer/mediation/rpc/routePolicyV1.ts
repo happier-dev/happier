@@ -1,6 +1,8 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
+import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1,
+  SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
 import { PET_IMPORT_ACTION_ID_V1 } from '../../../../actions/actionIdsPetsV1.js';
 import { PET_DAEMON_RPC_METHODS } from '../../../../pets/daemonRpc.js';
@@ -47,6 +49,7 @@ export type MachineRpcMethod =
   | typeof CREW_UPDATE_ACTION_ID_V1
   | (typeof LOCAL_HISTORY_READ_ACTION_IDS)[number]
   | (typeof LOCAL_HISTORY_WRITE_ACTION_IDS)[number]
+  | typeof SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[number]
   | (typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1)[keyof typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1]
   | (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS]
@@ -269,6 +272,10 @@ const EXTERNAL_ACTION_DAEMON_DISPATCH_ROUTE_POLICY: MachineRpcRoutePolicyV1 = Ob
 });
 
 const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
+  ...SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1.map(method => actionSpecServerRequired(method,
+    'durable_session_write', 'Reviewed Project file return uses the Session owner and original controller.', method, 'use')),
+  actionSpecServerRequired(SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, 'auth',
+    'The admitted Session read exports its retained project into requester private transfer staging.', SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, 'use'),
   serverRequired(RPC_METHODS.DAEMON_SERVICE_HEALTH_DELIVER, 'auth',
     'Deliver one exact private C1 opening at its current controller under current same-Account Machine admission.', 'custodian_only') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINE_ADMIN_ACCESS_INSPECT, 'Exact-Machine unprivileged administrator-power observation.', 'use'),
@@ -1177,6 +1184,7 @@ function collectRegisteredMachineRpcMethods(): readonly string[] {
   return Object.freeze([
     ...LOCAL_HISTORY_READ_ACTION_IDS,
     ...LOCAL_HISTORY_WRITE_ACTION_IDS,
+    ...SESSION_WORKSPACE_RETURN_ACTION_IDS_V1,
     ...Object.values(PROJECT_DEFINITION_ACTION_RPC_METHODS_V1),
     ...Object.values(RPC_METHODS),
     ...Object.values(SESSION_RPC_METHODS),

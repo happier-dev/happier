@@ -32,7 +32,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { isMachineSetupPlanOrApplyActionIdV1, MACHINE_SETUP_PLAN_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedAccountNativeControlInvocationV1, managedAccountNativeReadEffectActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1, SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readReviewedMachineRpcChildFamilyV1,
+import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1,
   type ReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema } from '@happier-dev/protocol/daemon/agentInstallJobs';
 import { buildMachineAgentsDetectRequest, MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -742,6 +742,11 @@ export async function isReviewedMachineRpcChild(family: ReviewedMachineRpcChildF
     case 'backup_receiver_setup': return isReviewedBackupReceiverSetupChild({ ...base, ...(reviewedChild ? { reviewedChild } : {}) });
     case 'project_setup_set': return isReviewedProjectSetupSetChild(base);
     case 'session_project_files_source': return isReviewedSessionProjectFilesSourceChild({ ...base, ...(reviewedChild ? { reviewedChild } : {}) });
+    case 'session_workspace_return_capture': {
+      const rootInput = await readReviewedExternalActionInput(base);
+      return rootInput !== null && isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild,
+        machineId: base.machineId, params: base.params, rootInput });
+    }
     case 'stop': return isReviewedSessionStopChild({ ...base, target });
     case 'fleet_vitals': return isFleetVitalsSummaryChildOperandV1({ binding: base.authorization.binding,
       machineId: base.machineId, params: base.params });

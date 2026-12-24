@@ -957,7 +957,8 @@ export async function callExactMachineRpc(params: Readonly<{
               ...(custodian ? { destinationCustodianAccountId: custodian.accountId } : {}),
               ...(externalAction?.invocation ? { invocation: externalAction.invocation } : {}),
               purpose: { kind: 'machine_rpc', method: params.method, params: request,
-                ...((deploymentChild || creationChild || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source') && reviewedChild ? { reviewedChild } : {}),
+                ...((deploymentChild || creationChild || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source'
+                  || childFamily === 'session_workspace_return_capture') && reviewedChild ? { reviewedChild } : {}),
                 ...(moveChild && !readinessChild ? { recipient: { machineId, installationId: machineTarget.installationId } } : {}) }, installationPublicKey: publicKey });
             if (!sealed || !sealed.requesterAccountContext) throw new Error('Requester Account custody unavailable');
             foreignCustodian = Boolean(requester && custodian && custodian.accountId !== sealed.binding.accountId);

@@ -14,6 +14,7 @@ import { readOriginalActionEnvelopeMachineRpcKindV1 } from '../../../../rpc/sock
 import { RPC_METHODS } from '../../../../rpc/methods.js';
 import {
   isBackupReceiverSetupChildOperandV1,
+  isSessionWorkspaceReturnCaptureChildOperandV1,
   readReviewedMachineRpcChildFamilyV1,
 } from './reviewedChildFamilyV1.js';
 import { computeActionInputApprovalDigestV1 } from '../../../../actions/decisionAuthority.js';
@@ -24,6 +25,12 @@ import {
 } from '../../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { isReviewedChildRecipientPurposeV1 } from '../../../../sessions/creation/sessionRequesterBootstrapV1.js';
 import { SessionSpawnNewInputV2Schema } from '../../../../sessions/creation/sessionSpawnNewInputV2.js';
+
+import {
+  SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+  SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1,
+  SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1,
+} from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 
 const homeId = 'srv_backup_home';
 const rootInput = {
@@ -299,6 +306,51 @@ describe('cross-Machine reviewed child owner', () => {
         method: RPC_METHODS.MACHINE_SETUP_PLAN,
       }),
     ).toBeNull();
+  });
+
+  it('admits the capture of a reviewed return only for the Session and computer that return names', () => {
+    const returnTarget = { kind: 'machine' as const, machineId: 'source' };
+    const returnRoot = { sessionId: 'copied', machineId: 'copy-machine' };
+    const captureChild = (input: unknown): ReviewedActionChildHttpProofV1 => ({
+      actionId: SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.action,
+      role: SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1.role,
+      inputDigest: computeActionInputApprovalDigestV1(SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, input),
+    });
+    const returnAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...authorization,
+      binding: { ...authorization.binding, actionId: SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, target: returnTarget,
+        environmentId: undefined, deploymentNativeAdmission: undefined },
+    });
+    const family = (actionId: string, reviewedChild: ReviewedActionChildHttpProofV1 | undefined) => readReviewedMachineRpcChildFamilyV1({
+      binding: { ...returnAuth.binding, actionId }, effectActionId: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+      method: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+      target: { machineId: 'copy-machine', installationId: 'copy-installation' }, reviewedChild });
+    expect(family(SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, captureChild(returnRoot))).toBe('session_workspace_return_capture');
+    expect(family(SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, { ...captureChild(returnRoot), role: 'session_workspace_return_apply' })).toBeNull();
+    expect(family(SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1, undefined)).toBeNull();
+    expect(family('sessions.get', captureChild(returnRoot))).toBeNull();
+
+    const admitted = (params: unknown) => readOriginalActionEnvelopeMachineRpcKindV1({
+      machineId: 'copy-machine', method: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+      envelope: { v: 1, requestId: 'backup-request', target: returnTarget, input: returnRoot },
+      execution: { v: 1, authorization: returnAuth, effectActionId: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1, target: returnTarget,
+        installationId: 'source-installation', machineSignature: 'fixture', reviewedChild: captureChild(params) },
+      params });
+    expect(admitted(returnRoot)).toBe('child');
+    // Its own digest does not carry another Session or another computer.
+    expect(admitted({ ...returnRoot, sessionId: 'another' })).toBeNull();
+    expect(admitted({ ...returnRoot, machineId: 'elsewhere' })).toBeNull();
+    expect(isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild: captureChild(returnRoot), machineId: 'copy-machine',
+      params: { ...returnRoot, sessionId: 'another' } })).toBe(false);
+
+    // The requester's sealed context goes only to the computer the reviewed step names.
+    const sealedFor = (machineId: string, params: unknown = returnRoot, reviewedChild = captureChild(returnRoot)) =>
+      isReviewedChildRecipientPurposeV1(returnAuth, { kind: 'machine_rpc', method: SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1,
+        params, recipient: { machineId, installationId: 'copy-installation' }, reviewedChild });
+    expect(sealedFor('copy-machine')).toBe(true);
+    expect(sealedFor('elsewhere')).toBe(false);
+    expect(sealedFor('copy-machine', { ...returnRoot, sessionId: 'another' })).toBe(false);
+    expect(sealedFor('copy-machine', returnRoot, { ...captureChild(returnRoot), role: 'session_workspace_return_apply' })).toBe(false);
   });
 
   it('admits session_project_files_source only for the exact reviewed source-attach operand on the root source Machine', () => {

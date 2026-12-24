@@ -13,6 +13,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { createExternalActionSourceMachineRpcExecution, isReviewedMachineRpcChild, projectExternalActionRequesterHttpAuthorization } from './externalActionExecutionAuthorization';
 
 // The receiver opens forwarded custody after the seal owner admitted the recipient;
@@ -47,6 +48,26 @@ it.each(['deployments.backups.configure', 'projects.setup.set'] as const)(
       serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.invalid', target, installationId: 'receiver-installation',
       privateKey: tweetnacl.sign.keyPair().secretKey, isCurrent: async () => true })).toBeNull();
   });
+
+async function admitPerson(authorization: Parameters<typeof admitRequesterAccountActionContext>[0]['authorization']) {
+  const homeId = 'srv_home';
+  const currentness = await createRequesterCurrentnessSocketHarness();
+  onTestFinished(async () => { vi.restoreAllMocks(); await currentness.close(); });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url === 'https://home.invalid/v1/account/profile') return { status: 200, data: { id: 'person' } };
+    if (url === 'https://home.invalid/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+  });
+  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+  const admitted = await admitRequesterAccountActionContext({
+    authorization, serverIdentityId: homeId, serverId: homeId,
+    credentials: { token: 'person-private', encryption: null },
+    serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true,
+  });
+  if (!admitted) throw new Error('Requester custody was not established');
+  onTestFinished(() => admitted.dispose());
+  return admitted;
+}
 
 it('scopes forwarded session_project_files_source custody to exact source attach and refuses unauthorized paths or tampered operands', async () => {
   const homeId = 'srv_home';
@@ -125,21 +146,7 @@ it('scopes forwarded session_project_files_source custody to exact source attach
     method: `boat:${RPC_METHODS.PROJECTS_OPEN}`, requestId: 'req-1', params: transportSourceOpenInput, privateKey: key,
   })).toBeNull();
 
-  const currentness = await createRequesterCurrentnessSocketHarness();
-  onTestFinished(async () => { vi.restoreAllMocks(); await currentness.close(); });
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (url === 'https://home.invalid/v1/account/profile') return { status: 200, data: { id: 'person' } };
-    if (url === 'https://home.invalid/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-    return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-  });
-  vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
-  const admitted = await admitRequesterAccountActionContext({
-    authorization, serverIdentityId: homeId, serverId: homeId,
-    credentials: { token: 'person-private', encryption: null },
-    serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true,
-  });
-  if (!admitted) throw new Error('Requester custody was not established');
-  onTestFinished(() => admitted.dispose());
+  const admitted = await admitPerson(authorization);
   expect(await isReviewedMachineRpcChild('session_project_files_source', {
     authorization: admitted.authorization, envelope, actionId: 'projects.open', machineId: 'boat', params: transportSourceOpenInput,
     method: RPC_METHODS.PROJECTS_OPEN, reviewedChild,
@@ -154,4 +161,27 @@ it('scopes forwarded session_project_files_source custody to exact source attach
     params: projectNativeJsonValueForTransport({ ...sourceOpenInput, machineId: 'elsewhere' }),
     method: RPC_METHODS.PROJECTS_OPEN, reviewedChild,
   })).toBe(false);
+});
+
+it('lets a reviewed return read only its own Session, on the computer it names', async () => {
+  const homeId = 'srv_home';
+  const target = { kind: 'machine' as const, machineId: 'original' };
+  const input = { sessionId: 'copied', machineId: 'copy-computer' };
+  const envelope = { v: 1 as const, requestId: 'return-request', target, input };
+  const admitted = await admitPerson(ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'home-root', binding: {
+      accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', serverIdentityId: homeId, machineId: 'original',
+      installationId: 'original-installation', actionId: 'session.workspace.return.prepare', requestId: 'return-request',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+    },
+  }));
+  const { action, role } = SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1;
+  const reads = (params: typeof input, machineId = params.machineId) => isReviewedMachineRpcChild('session_workspace_return_capture', {
+    authorization: admitted.authorization, envelope, actionId: action, method: action, machineId, params,
+    reviewedChild: { actionId: action, role, inputDigest: computeActionInputApprovalDigestV1(action, params) },
+  });
+  expect(await reads(input)).toBe(true);
+  expect(await reads(input, 'elsewhere')).toBe(false);
+  expect(await reads({ ...input, sessionId: 'another' })).toBe(false);
 });

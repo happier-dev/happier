@@ -70,7 +70,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectWorkspaceSyncOpenActionV
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '../actions/operations/methodsV1.js';
 import { readDeploymentArchiveRpcEffectV1 } from '../deployments/deploymentArchiveRpcV1.js';
 import { MachineSetupPlanInputV1Schema, readMachineSetupPlanChildInputV1 } from '../machines/managed/actionsV1.js';
-import { isBackupReceiverSetupChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
+import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { isSessionProjectFilesSourceOpenChildInputV1, isSessionProjectFilesSourceOpenChildRecipientOperandV1, readManagedWorkflowProjectFilesPlacementV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 
 /** Shared retained-root transport grammar, not signature or operand admission.
@@ -125,6 +125,9 @@ export function readOriginalActionEnvelopeMachineRpcKindV1(input: Readonly<{
           : isSessionProjectFilesSourceOpenChildRecipientOperandV1({
             reviewedChild: execution.reviewedChild, machineId, params,
           })) ? 'child' : null;
+    case 'session_workspace_return_capture':
+      return typeof params === 'string' || isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild: execution.reviewedChild,
+        machineId, params, ...(envelope.v === 1 ? { rootInput: envelope.input } : {}) }) ? 'child' : null;
     case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals': return 'child';
     case null: break;
   }

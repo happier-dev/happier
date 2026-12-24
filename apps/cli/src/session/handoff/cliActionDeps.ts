@@ -1,6 +1,7 @@
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
@@ -51,6 +52,9 @@ export function createCliSessionHandoffActionDeps(
     sessionWorkspaceReturn: ({ actionId, input, context }) => callMachineAction({
       machineId: input.machineId, method: actionId, request: input, context,
       effectActionId: actionId, exactMachine: true,
+      // The Home admits the capture as a read of exactly this Session.
+      ...(actionId === SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1
+        ? { authorization: { kind: 'session.read' as const, sessionId: input.sessionId } } : {}),
       ...(context.serverId ? { serverId: context.serverId } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }),

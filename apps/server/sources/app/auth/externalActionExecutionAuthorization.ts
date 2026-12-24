@@ -220,7 +220,7 @@ import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendi
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
 import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readBackupReceiverMachineIdV1,
+import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readBackupReceiverMachineIdV1,
     readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { MACHINE_MANAGE_REQUIRED, type MachineAccessClassV1, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
@@ -8276,7 +8276,8 @@ export async function verifyExternalActionMachineRpcExecution(
     const setupSetChild = childFamily === 'project_setup_set';
     const projectFilesSourceChild = childFamily === 'session_project_files_source';
     const backupReceiverChild = childFamily === 'backup_receiver_setup';
-    if ((setupSetChild || projectFilesSourceChild) && !request.originalActionEnvelope) return null;
+    const returnCaptureChild = childFamily === 'session_workspace_return_capture';
+    if ((setupSetChild || projectFilesSourceChild || returnCaptureChild) && !request.originalActionEnvelope) return null;
     // Readiness keeps its own branch below; the deployment family was decided above.
     if (childFamily !== null && childFamily !== 'readiness' && childFamily !== 'deployment' && request.originalActionEnvelope) {
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(request.originalActionEnvelope);
@@ -8300,6 +8301,9 @@ export async function verifyExternalActionMachineRpcExecution(
                 && !isProjectServiceMoveChildInputV1(envelope.data.input, effect, machineId, request.params)
             || childFamily === 'fleet_vitals' && typeof request.params !== 'string'
                 && !isFleetVitalsSummaryChildOperandV1({ binding, machineId, params: request.params })
+            || returnCaptureChild && typeof request.params !== 'string' && !isSessionWorkspaceReturnCaptureChildOperandV1({
+                reviewedChild: execution.reviewedChild, machineId, params: request.params,
+                ...(envelope.data.v === 1 ? { rootInput: envelope.data.input } : {}) })
             // The receiver is named by the root's signed native admission; plaintext operands must be the reviewed child.
             || backupReceiverChild && typeof request.params !== 'string' && !isBackupReceiverSetupChildOperandV1({ binding,
                 reviewedChild: execution.reviewedChild, machineId, params: request.params })) return null;

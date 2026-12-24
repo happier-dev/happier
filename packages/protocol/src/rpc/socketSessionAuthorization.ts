@@ -1,6 +1,7 @@
 import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
+import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
 import {
@@ -84,6 +85,9 @@ type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
  * than silently granting submitAgentInput.
  */
 const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
+  [SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[0]]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
+  [SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[1]]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
+  [SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1]: { authority: 'sessionOwner', serverMintedContext: 'session.read', routeToSessionOwnerDaemon: false },
   [SESSION_RPC_METHODS.SESSION_COMPACT]: { authority: 'submitAgentInput', actionId: 'session.compact', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_WORKFLOW_STEP_WITHDRAW]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_MANAGED_HOOKS]: { authority: 'sessionOwner', actionId: MANAGED_SESSION_HOOKS_ACTION_ID_V1 },

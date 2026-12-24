@@ -1,6 +1,7 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { isRawSessionSpawnRpcMethodV1, RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
 import { resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
+import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/methodsV1.js';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../../../managed/actionIdsV1.js';
@@ -34,6 +35,7 @@ export const MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 = Object.freeze({
 
 const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   ...Object.fromEntries([...LOCAL_HISTORY_READ_ACTION_IDS, ...LOCAL_HISTORY_WRITE_ACTION_IDS].map(id => [id, id])),
+  ...Object.fromEntries(SESSION_WORKSPACE_RETURN_ACTION_IDS_V1.map(id => [id, id])),
   ...Object.fromEntries(Object.entries(PROJECT_DEFINITION_ACTION_RPC_METHODS_V1).map(([id, method]) => [method, id])),
   [RPC_METHODS.CAPABILITIES_DETECT]: MACHINE_CAPABILITIES_DETECT_ACTION_ID,
   [RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]: MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,

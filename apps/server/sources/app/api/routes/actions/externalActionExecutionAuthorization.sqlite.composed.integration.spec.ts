@@ -7,6 +7,10 @@ import { createCliActionExecutorHarness } from '../../../../../../cli/src/sessio
 import { prepareProjectOpenReceiptPersistence } from '../../../../../../cli/src/daemon/actionOperations/projectOpenReceiptPersistence';
 import { executeConfiguredFilesystemEffect } from '../../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { createScmBackendRegistry } from '../../../../../../cli/src/scm/registry';
+import { scanWorkspaceManifest } from '../../../../../../cli/src/scm/workspace/workspaceExportPackaging/scanWorkspaceManifest';
+import { registerSessionWorkspaceReturnRpcHandlers } from '../../../../../../cli/src/rpc/handlers/sessionWorkspaceReturn';
+import { SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createRegisteredScmBackendAdapter } from '../../../../../../cli/src/scm/pluginBackends/registeredScmBackendAdapter';
 import { executeScmActionOperation } from '../../../../../../cli/src/scm/actions/executeScmActionOperation';
 import { createGithubForgeHttpFixture } from '../../../../../../cli/src/testkit/scm/githubForgeHttp';
@@ -7604,6 +7608,178 @@ describe("external Action execution authorization", () => {
             restoreHttp();
             await network.close();
             await app.close();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('brings the changes of a Session copy back from the other computer that runs it, and from no other Session', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = fixture.account.id;
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null } as const;
+        // The original computer keeps the Project; the Session's managed copy is run by this other computer.
+        const original = fixture.machine;
+        const controllerKeys = tweetnacl.sign.keyPair();
+        const capabilities = { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1 };
+        const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, metadata: original.metadata,
+            dataEncryptionKey: original.dataEncryptionKey, active: true, installationId: crypto.randomUUID(),
+            installationPublicKey: new Uint8Array(controllerKeys.publicKey), ...capabilities } });
+        await db.machine.update({ where: { id: original.id }, data: { active: true, ...capabilities } });
+
+        const directory = await mkdtemp(join(tmpdir(), 'happier-return-capture-'));
+        const originalRoot = join(directory, 'original');
+        const copyRoot = join(directory, 'copy');
+        await Promise.all([mkdir(originalRoot), mkdir(copyRoot)]);
+        await Promise.all([writeFile(join(originalRoot, 'notes.txt'), 'before\n'), writeFile(join(copyRoot, 'notes.txt'), 'after\n')]);
+        const baseline = await scanWorkspaceManifest({ workspaceRoot: originalRoot, scmRegistry: createScmBackendRegistry([]) });
+        const sourceWorkspace = { serverId: homeId, machineId: original.id, workspaceId: 'project', rootPath: originalRoot };
+        const copyWorkspace = { v: 2 as const, kind: 'managed' as const, serverId: homeId, workspaceId: 'session-copy', managedId: 'sandbox',
+            rootPath: '/workspace', controller: { machineId: controller.id, installationId: controller.installationId! } };
+        const capturedWorkspace = { serverId: homeId, machineId: controller.id, workspaceId: 'captured-copy', rootPath: copyRoot };
+        const createCopiedSession = async () => {
+            const metadata = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+                metadata: createTestMetadata({ machineId: controller.id, sessionCreationCorrespondenceV1: { v: 1,
+                    sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: crypto.randomUUID() }),
+                    recipe: { execution: { machineId: controller.id, directory: { kind: 'path', path: copyWorkspace.rootPath } },
+                        organization: { folderId: null, tagIds: [] },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+                        connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
+                        agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+                        projectFilesOrigin: { sourceWorkspace, targetWorkspace: copyWorkspace } } } }) });
+            return await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: metadata.metadataLayoutVersion, metadata: metadata.sharedMetadata.ciphertext,
+                ownerMetadata: JSON.stringify(metadata.ownerMetadata), agentState: metadata.agentState } });
+        };
+        const session = await createCopiedSession();
+        const otherSession = await createCopiedSession();
+
+        const identityOf = (machine: typeof original, keys: tweetnacl.SignKeyPair) => ({ version: 1 as const, createdAt: 1,
+            installationId: machine.installationId!, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+        const localInstallation = new AsyncLocalStorage<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => localInstallation.getStore() ?? null);
+        const envBefore = snapshotEnv();
+        // The original computer reads both folders with the source control its admitted plugins declare; these folders use none.
+        const { createAdmittedPluginRuntimeFixture } = await import('../../../../../../cli/src/plugins/testkit/admittedRuntime');
+        const { pluginReloadController } = await import('../../../../../../cli/src/plugins/runtime/reload/singleton');
+        const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+        onTestFinished(() => plugins.dispose());
+        const network = await createRequesterCurrentnessSocketHarness();
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            registerAutomationActionIndexRoutes(routes);
+        }, true);
+        const origin = 'https://return-capture-home.test';
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+        const captures: Array<Readonly<{ sessionId: string; requester: string | undefined; keepsCustody: boolean }>> = [];
+        const receiverDiagnostics: unknown[] = [];
+        let prepared: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
+        try {
+            applyEnvValues({ HAPPIER_HOME_DIR: join(directory, 'happier'), HAPPIER_ACTIVE_SERVER_ID: 'return-capture', HAPPIER_SERVER_URL: origin });
+            reloadConfiguration();
+            const buildExecutor = (machine: typeof original, keys: tweetnacl.SignKeyPair) => createCliActionExecutor({ token, credentials,
+                serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin, sessionId: 'cli-global', mode: 'plain', ctx: null,
+                runtimeActionMachineId: machine.id, externalActionMachineInstallationId: machine.installationId!,
+                externalActionMachineRequestPrivateKey: keys.secretKey, pluginActionExecutionOwner: 'current_process',
+                readRequesterWorkspaceScope: async () => ({ kind: 'available', homeDir: directory, workspaceRoot: null }),
+                machineActionDirectTargetTransport: { machineId: machine.id,
+                    invoke: async method => { throw new Error(`Unexpected local call: ${method}`); },
+                    // Native file copying is the boundary: the original opens in place, the captured copy opens as its transferred stage.
+                    openProject: async request => request.materialization.kind === 'attach'
+                        ? { kind: 'opened', directory: originalRoot, workspace: sourceWorkspace, setup: 'notRequired' }
+                        : { kind: 'opened', directory: copyRoot, workspace: capturedWorkspace, setup: 'notRequired' } } });
+            const rpc = new RpcHandlerManager({ scopePrefix: controller.id, localMachineId: controller.id, encryptionMode: 'plain',
+                logger: (message, data) => { if (message === '[RPC] Request completed') receiverDiagnostics.push(data); },
+                authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: controller.id,
+                    resolveCustodianAccountId: async () => accountId, resolveInstallationId: () => controller.installationId,
+                    verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: controllerKeys.secretKey,
+                        daemonToken: token, serverHttpBaseUrl: origin }) }),
+                prepareRequesterAccountContext: async request => await prepareInstalledRequesterAccountActionContext({ ...request,
+                    purpose: request.purpose ?? { kind: 'external_action' }, machineId: controller.id, serverId: homeId, serverHttpBaseUrl: origin,
+                    isRetainedCustodyCurrent: async () => true,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: controller.id, serverIdentityId: homeId }),
+                    createExecutor: () => buildExecutor(controller, controllerKeys) }) });
+            registerSessionWorkspaceReturnRpcHandlers(rpc, { captureSessionWorkspaceReturn: async (request, context) => {
+                const requester = readRequesterAccountActionContext(context?.callerInputAuthorization);
+                captures.push({ sessionId: request.sessionId, requester: context?.machineAdmission?.actorAccountId,
+                    keepsCustody: requester?.retainCustody !== undefined });
+                return { workspace: capturedWorkspace, baseline };
+            } });
+            const receiver = { id: 'return-capture-controller', data: { clientType: 'machine-scoped', machineId: controller.id,
+                verifiedMachineInstallationId: controller.installationId }, timeout: () => ({
+                emitWithAck: async (_event: string, packet: SocketRpcRequestPayload) =>
+                    await localInstallation.run(identityOf(controller, controllerKeys), () => rpc.handleRequest(packet)) }) };
+            qualifyCurrentAccountStoredContentSocket(receiver);
+            const io = createSocketRoomDiscoveryHarness(async room => room === receiver.id
+                || room.startsWith(`rpc:${accountId}:${controller.id}:`) ? [receiver] : []);
+            network.server.on('connection', socket => {
+                socket.data = { clientType: 'user-scoped', userId: accountId, authTokenKind: 'account', authAuthority: 'present_user' };
+                qualifyCurrentAccountStoredContentSocket(socket);
+                registerSocketRpcHandlers({ userId: accountId, socket, io });
+            });
+
+            const actionId = 'session.workspace.return.prepare';
+            const input = { sessionId: session.id, machineId: original.id };
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...fixture.envelope, requestId: crypto.randomUUID(), input });
+            const root = await mint(app, fixture, actionId, envelope, token);
+            prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
+                machineId: original.id, installationId: original.installationId!, installationPrivateKey: fixture.keyPair.secretKey,
+                ownCredentials: credentials, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+                isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: root, effectActionId: actionId,
+                    target: root.binding.target, installationId: original.installationId!, privateKey: fixture.keyPair.secretKey, serverHttpBaseUrl: origin }),
+                createExecutor: () => buildExecutor(original, fixture.keyPair) });
+            if (!prepared) throw new Error('The original computer did not admit the return');
+            const admission = await resolveMachineAdmission({ actorAccountId: accountId, machineId: original.id, requiredRole: 'use' });
+            if (admission.kind !== 'admitted') throw new Error('The original computer is not admitted');
+            const { kind: _kind, ...machineAdmission } = admission;
+            const authorization = prepared.authorization;
+            const result = await localInstallation.run(identityOf(original, fixture.keyPair), () => runWithServerHttpBaseUrl(origin, () =>
+                buildExecutor(original, fixture.keyPair).execute(actionId, input, { surface: 'ui', authority: 'present_user', bypassApprovals: true,
+                    serverId: homeId, machineAdmission, verifyMachineAdmissionCurrent: async () => true, runtimeAccountId: accountId,
+                    actionRequestId: envelope.requestId, originalActionEnvelope: envelope, externalActionExecutionAuthorization: authorization,
+                    externalActionTarget: root.binding.target, presentUserConfirmation: { actionId } })));
+            expect(result, JSON.stringify({ result, receiverDiagnostics })).toMatchObject({ ok: true, result: { sessionId: session.id,
+                paths: [{ path: 'notes.txt', conflicts: [], files: [expect.objectContaining({ path: 'notes.txt' })] }] } });
+            // The copying computer worked for this requester, on the reviewed Session only.
+            expect(captures).toEqual([{ sessionId: session.id, requester: accountId, keepsCustody: true }]);
+
+            // The same signed review can't read another Session, not even one of the same person.
+            const sender = Object.assign(createFakeSocket({ id: 'return-capture-sender', data: { clientType: 'machine-scoped', userId: accountId,
+                machineId: original.id, verifiedMachineInstallationId: original.installationId, authTokenKind: 'account', authAuthority: 'present_user' } }),
+                { handshake: { auth: { token } } });
+            qualifyCurrentAccountStoredContentSocket(sender);
+            registerSocketRpcHandlers({ userId: accountId, socket: sender as unknown as Socket, io });
+            const capture = SESSION_WORKSPACE_RETURN_CAPTURE_CHILD_V1;
+            const sendCapture = async (params: { sessionId: string; machineId: string }, readsSessionId = params.sessionId) => {
+                const method = `${controller.id}:${capture.action}`;
+                const requestId = crypto.randomUUID();
+                const reviewedChild = { actionId: capture.action, role: capture.role,
+                    inputDigest: computeActionInputApprovalDigestV1(capture.action, params) };
+                const externalActionExecution = { v: 1 as const, authorization: root, effectActionId: capture.action, target: root.binding.target,
+                    installationId: root.binding.installationId, reviewedChild, machineSignature: signExternalActionMachineRpcRequestV1({
+                        authorizationToken: root.token, effectActionId: capture.action, target: root.binding.target, reviewedChild,
+                        installationId: root.binding.installationId, method, requestId, params, privateKey: fixture.keyPair.secretKey }) };
+                let response: unknown;
+                await getSocketHandler(sender, SOCKET_RPC_EVENTS.CALL)({ method, requestId, params, externalActionExecution,
+                    originalActionEnvelope: envelope, authorization: { kind: 'session.read', sessionId: readsSessionId } },
+                    (value: unknown) => { response = value; });
+                return response;
+            };
+            expect(await sendCapture({ sessionId: otherSession.id, machineId: controller.id })).toMatchObject({ ok: false });
+            // Home admits the read by the Session it is told; only the copying computer can open the sealed request, so it compares both.
+            expect(await sendCapture({ sessionId: session.id, machineId: controller.id }, otherSession.id))
+                .toMatchObject({ result: { errorCode: 'RPC_FORBIDDEN' } });
+            expect(captures).toHaveLength(1);
+        } finally {
+            await prepared?.dispose();
+            restoreHttp();
+            await network.close();
+            await app.close();
+            restoreEnv(envBefore);
+            reloadConfiguration();
             await rm(directory, { recursive: true, force: true });
         }
     });
