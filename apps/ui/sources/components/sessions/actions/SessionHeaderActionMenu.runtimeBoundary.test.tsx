@@ -617,8 +617,14 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const giveCopy = () => (screen.findByType(DropdownMenu).props.items as ReadonlyArray<{ id: string; loading?: boolean;
             keepMenuOpen?: boolean }>).find(row => row.id === 'header.giveBotCopy');
         expect(giveCopy()?.keepMenuOpen).toBe(true);
+        modalShow.mockClear();
         act(() => { screen.findByType(DropdownMenu).props.onSelect('header.giveBotCopy'); });
         expect(giveCopy()?.loading).toBe(true);
+        // The person first chooses who the template belongs to; the row keeps its spinner behind that sheet.
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalled());
+        expect(giveCopy()?.loading).toBe(true);
+        const destination = modalShow.mock.calls[0]![0] as { props: { confirm(selection: unknown): Promise<boolean> } };
+        await act(async () => { await destination.props.confirm({ kind: 'artifactOwner', owner: null, label: 'Yours' }); });
         await vi.waitFor(() => expect(giveCopy()?.loading).toBeUndefined());
         await screen.unmount();
     });
