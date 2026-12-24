@@ -268,6 +268,10 @@ function readWriteFailure(response: Readonly<{ status: number; data: unknown }>)
     && 'error' in response.data && response.data.error === 'artifact_account_mode_mismatch') {
     return { ok: false, errorCode: 'artifact_account_mode_mismatch', error: 'artifact_account_mode_mismatch' } as const;
   }
+  if (response.status === 403 && response.data && typeof response.data === 'object'
+    && 'error' in response.data && response.data.error === 'artifact_access_forbidden') {
+    return { ok: false, errorCode: 'artifact_access_forbidden', error: 'artifact_access_forbidden' } as const;
+  }
   if (response.status !== 413) return null;
   const parsed = ArtifactQuotaExceededV1Schema.safeParse(response.data);
   if (!parsed.success) return null;
@@ -2418,7 +2422,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (response.status === 409 && response.data?.error === 'version-mismatch') return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' } as const;
       return response.status >= 200 && response.status < 300
         ? { ok: true } as const
-        : { ok: false, errorCode: 'delete_failed', error: 'artifact_delete_failed' } as const;
+        : readWriteFailure(response) ?? { ok: false, errorCode: 'delete_failed', error: 'artifact_delete_failed' } as const;
     },
   };
   const fetchSelectedBodies = async (artifactIds: readonly string[], signal?: AbortSignal,

@@ -1395,7 +1395,7 @@ describe('createAccountArtifactStore', () => {
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     } });
     mockPost.mockImplementation(async () => {
-      if (outcome === 'forbidden') return { status: 403, data: { error: 'permission_denied' } };
+      if (outcome === 'forbidden') return { status: 403, data: { error: 'artifact_access_forbidden' } };
       current = false;
       if (outcome === 'aborted') controller.abort(new Error('cancelled'));
       return { status: 503, data: { error: 'upstream_error' } };
@@ -1404,7 +1404,7 @@ describe('createAccountArtifactStore', () => {
       header: { kind: 'example.v1' }, body: 'replacement', signal: controller.signal,
       beforeWrite: () => { if (!current) throw Object.assign(new Error('retired'), { code: 'admission_retired' }); },
     });
-    if (outcome === 'forbidden') await expect(updating).resolves.toMatchObject({ ok: false, errorCode: 'update_failed' });
+    if (outcome === 'forbidden') await expect(updating).resolves.toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
     else await expect(updating).rejects.toMatchObject(outcome === 'aborted' ? { message: 'cancelled' } : { code: 'admission_retired' });
     // A second HTTP write would outlive its admitted invocation or retry a
     // definitive refusal. Native effects and internal policies stay real.
