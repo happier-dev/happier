@@ -98,3 +98,50 @@ it.each([510, 606, 1100])(
     }
   },
 );
+
+it('gives a server folder its name and its place side by side when a file is open next to it', async () => {
+  const { ProjectShellHeader } = await import('./ProjectShellHeader');
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <View style={{ width: 472 }}>
+          <ProjectShellHeader
+            projectName="site"
+            activePage="code"
+            pages={PAGES}
+            onSelectPage={() => {}}
+            onNewSession={() => {}}
+            publish={{ onPublish: () => {}, liveAddress: null }}
+            menuActions={[{ id: 'one', title: 'One', onSelect: () => {} }]}
+            checkout={{
+              machineName: 'SSH Remote Host · via walk-pc2', machineNameParts: { name: 'SSH Remote Host · via walk-pc2', hint: null },
+              machineIcon: 'hard-drives', isRemoteWorkspace: true,
+              branch: 'main',
+              choices: [],
+              onSelect: () => {},
+            }}
+          />
+        </View>,
+      ),
+    );
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 472, height: 300 },
+      settle: (replay) => act(replay),
+    });
+    const name = layout.rect('project-shell-header.identity');
+    const place = layout.rect('project-shell-header.checkout');
+    const newSession = layout.rect('project-shell-header.newSession');
+    // The folder glyph and "site" keep their room; the long place gives way.
+    expect(name.width).toBeGreaterThan(30);
+    expect(name.right).toBeLessThanOrEqual(place.left);
+    expect(place.width).toBeGreaterThan(100);
+    expect(place.right).toBeLessThanOrEqual(newSession.left);
+    expect(newSession.right).toBeLessThanOrEqual(layout.rect('project-shell-header').right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

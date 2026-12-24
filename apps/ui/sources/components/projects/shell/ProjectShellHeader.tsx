@@ -459,7 +459,7 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
       {twoRows ? (
         <>
           <View style={styles.bandRow}>
-            {identityNode}
+            <View style={styles.identityTwoRows}>{identityNode}</View>
             {chipNode}
             <View style={styles.grow} />
             {actionsNode}
@@ -621,7 +621,7 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   return (
     <DropdownMenu
       testID={`${props.testID}.menu`}
-      triggerWrapperStyle={props.fullWidth ? styles.chipFullWidthWrapper : undefined}
+      triggerWrapperStyle={props.fullWidth ? styles.chipFullWidthWrapper : styles.chipWrapper}
       open={open}
       onOpenChange={setOpen}
       items={props.checkout.choices}
@@ -874,6 +874,8 @@ const styles = StyleSheet.create(() => ({
     maxWidth: 220,
     borderRadius: HAPPIER_SEGMENTED_METRICS.plain.radiusPx,
   },
+  // Beside a very long name the place still has room to read.
+  identityTwoRows: { flexDirection: 'row', flexShrink: 1, minWidth: 0, maxWidth: '40%' },
   name: {
     ...Typography.default('semiBold'),
     fontSize: HEADER_BAND_TITLE_TEXT.fontSize,
@@ -931,6 +933,8 @@ const styles = StyleSheet.create(() => ({
   liveAddressChip: { maxWidth: 220 },
   liveAddressChipCompact: { maxWidth: 140 },
   liveAddressText: { ...Typography.default('semiBold') },
+  // The name keeps its room; a long place gives way first.
+  chipWrapper: { flexShrink: 1000, minWidth: 0 },
   chipFullWidth: { maxWidth: '100%' },
   chipFullWidthWrapper: {
     maxWidth: '100%',
