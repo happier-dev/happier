@@ -189,7 +189,8 @@ export type ProjectNativeAccountingResult =
     | Readonly<{ kind: 'unavailable'; reason: 'unavailable' }>;
 
 export type ProjectBuiltinNativeLifecycle = Readonly<{
-    inspect(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
+    /** `refresh` asks the engine again where a live observation would otherwise answer from its last event. */
+    inspect(options?: Readonly<{ signal?: AbortSignal; refresh?: true }>): Promise<ManagedServiceNativeObservationV1>;
     admitServiceCommand?(command: ServiceCommandV1, options: Readonly<{ context: MachineNativeEffectContext;
         keys: readonly MachineNativeEffectKey[]; signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>;
         sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>): Promise<AdmittedServiceExecContextV1>;
@@ -332,7 +333,7 @@ export interface ManagedServiceProcessHandle {
     readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
     watchNativeLogs?(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Readonly<{ dispose(): Promise<void> }>>;
     /** Host-private live admission read; absent boundary doubles cannot admit previews. */
-    inspectCurrentOccurrence?(): Promise<ManagedServiceProcessSnapshot>;
+    inspectCurrentOccurrence?(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceProcessSnapshot>;
     observe?(
         listener: (snapshot: ManagedServiceProcessSnapshot) => void,
     ): Readonly<{ dispose(): void }>;
@@ -2744,8 +2745,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 catch { healthListeners.delete(listener); retainObserverFailure(); }
                 return Object.freeze({ dispose() { healthListeners.delete(listener); } });
             },
-            async inspectCurrentOccurrence() {
-                if (spec.mode.kind === 'native' && (!isStopped() || spec.mode.observationOnly)) await inspectNative(entry.lifecycle.signal);
+            async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
+                if (spec.mode.kind === 'native' && (!isStopped() || spec.mode.observationOnly)) await inspectNative(entry.lifecycle.signal, false,
+                    options?.refresh ? await spec.mode.builtinLifecycle?.inspect({ signal: entry.lifecycle.signal, refresh: true }) : undefined);
                 return snapshot;
             },
             observe(listener: (snapshot: ManagedServiceProcessSnapshot) => void) {

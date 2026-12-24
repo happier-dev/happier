@@ -628,7 +628,8 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         if (!selected.length || selected.some(row => row.state !== 'running')
             || rows.some(row => !['running', 'exited', 'dead'].includes(row.state))) return unknownObservation;
         return { phase: 'running', readiness: selected.every(row => row.health === 'healthy') ? 'ready'
-            : selected.some(row => row.health === 'starting' || row.health === 'unhealthy') ? 'not_ready' : 'not_reported', endpoint: endpoint(selected), displayName: project };
+            // A first check that hasn't answered is no outage, unless the engine already had to restart the container itself.
+            : selected.some(row => row.health === 'unhealthy' || row.health === 'starting' && row.restartCount) ? 'not_ready' : 'not_reported', endpoint: endpoint(selected), displayName: project };
     };
     const afterControl = async (signal?: AbortSignal) => {
         if (!engineSubscription) return observe(await read(signal));
@@ -854,7 +855,11 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         },
         async inspect(options) {
             if (cleared) return stopped;
-            if (engineSubscription) { options?.signal?.throwIfAborted(); return observe(engineRows); }
+            if (engineSubscription) {
+                if (options?.refresh) await engineSubscription.refresh();
+                options?.signal?.throwIfAborted();
+                return observe(engineRows);
+            }
             try { return observe(await read(options?.signal)); }
             catch (error) {
                 if (options?.signal?.aborted) throw error;

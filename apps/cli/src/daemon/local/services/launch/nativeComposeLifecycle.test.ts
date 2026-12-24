@@ -481,6 +481,23 @@ describe('Compose exact native resource lifetime', () => {
         expect(leases[1].isActive()).toBe(false);
     });
 
+    it('asks the engine again on a refreshing read, before the event of a restart has arrived', async () => {
+        let state = 'running';
+        const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
+        const capture = createNativeComposeLifecycle({ args, engineId: 'engine-refresh-test',
+            environment: { composeService: 'worker', containerIds: ['a'.repeat(64)] },
+            io: { async events() { return { async dispose() {} }; },
+                async run() { return { exitCode: 0, stdout: JSON.stringify([container('a', state)]) }; } } });
+        capture.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, release() {} });
+        state = 'exited';
+        const observation = await capture.lifecycle.observe!(() => {});
+        try {
+            state = 'running';
+            expect(await capture.lifecycle.inspect()).toMatchObject({ phase: 'stopped' });
+            expect(await capture.lifecycle.inspect({ refresh: true })).toMatchObject({ phase: 'running' });
+        } finally { await observation.dispose(); }
+    });
+
     it('keeps one engine stream while unrelated projects overlap last-observer teardown', async () => {
         let release!: () => void;
         let entered!: () => void;
@@ -855,12 +872,13 @@ describe('Compose exact native resource lifetime', () => {
         const requests: string[][] = [];
         let dbState = 'running';
         let dbHealth = 'unhealthy';
+        let dbRestarts = 0;
         const web = { ...container('a', 'running'), Config: { Labels: {
             'com.docker.compose.project': 'happier-test', 'com.docker.compose.service': 'web',
         } }, State: { Status: 'running', Health: { Status: 'healthy' } } };
         const db = () => ({ ...container('b', dbState), Config: { Labels: {
             'com.docker.compose.project': 'happier-test', 'com.docker.compose.service': 'db',
-        } }, State: { Status: dbState, Health: { Status: dbHealth } } });
+        } }, State: { Status: dbState, Health: { Status: dbHealth } }, RestartCount: dbRestarts });
         const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
             const args = [...request.args];
             requests.push(args);
@@ -888,6 +906,14 @@ describe('Compose exact native resource lifetime', () => {
         const dbLifecycle = capture('db');
         expect(await webLifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'ready', displayName: 'happier-test' });
         expect(await dbLifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'not_ready' });
+        // Its first check hasn't answered yet: that is no failure.
+        dbHealth = 'starting';
+        expect(await dbLifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'not_reported' });
+        // The engine restarted it by itself: a crash loop may never get past its first check.
+        dbRestarts = 3;
+        expect(await dbLifecycle.inspect()).toMatchObject({ phase: 'running', readiness: 'not_ready' });
+        dbRestarts = 0;
+        dbHealth = 'unhealthy';
         expect(await webLifecycle.logs?.({ kind: 'read', maxBytes: 8192 })).toMatchObject({ kind: 'page', page: { text: 'web diagnostic' } });
         expect(await dbLifecycle.logs?.({ kind: 'read', maxBytes: 8192 })).toMatchObject({ kind: 'page', page: { text: 'db diagnostic' } });
         await expect(dbLifecycle.prepareStart?.()).rejects.toMatchObject({ code: 'deployment_generation_required' });

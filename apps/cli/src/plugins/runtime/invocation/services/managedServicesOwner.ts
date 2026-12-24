@@ -223,7 +223,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     endpointKind: NonNullable<LocalServiceLaunchTargetV1['endpointKind']>;
     retirementSignal: AbortSignal;
     isCurrent(): boolean;
-    inspectCurrentOccurrence(): Promise<ManagedServiceSnapshot>;
+    inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceSnapshot>;
     isServing(): boolean;
     controlNative?(operation: 'start' | 'stop' | 'restart', options: Readonly<{ operation: MachineNativeEffectOperation;
         admittedContext?: import('@/daemon/local/services/launch/machineNativeEffectAdmission').MachineNativeEffectContext; signal?: AbortSignal }>): Promise<ManagedServiceNativeControlResult>;
@@ -4978,9 +4978,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 snapshot: () => withDependencyFailure(process.snapshot().state === 'stopped' && failedSnapshot ? failedSnapshot : wrapped.snapshot()),
                 readHealthSnapshot: () => process.snapshot(),
                 ...(process.expectNativeStop ? { expectNativeStop: process.expectNativeStop } : {}),
-                async inspectCurrentOccurrence() {
+                async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
                     if (!process.inspectCurrentOccurrence) throw new Error('preview_target_unresolved');
-                    await process.inspectCurrentOccurrence();
+                    await process.inspectCurrentOccurrence(options);
                     // Retained native facts (for example published ports) can change without a health transition.
                     machineServiceRows.publish(handle);
                     return withDependencyFailure(wrapped.snapshot());

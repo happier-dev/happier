@@ -448,7 +448,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         }
     });
 
-    it('recovers an existing open alert on daemon reattach without touching other healthy services', async () => {
+    it.each(['up', 'unknown'] as const)('recovers an existing open alert on reattach when the first reading is %s, without touching other healthy services', async (firstReading) => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
         const serviceNames = Array.from({ length: 10 }, (_, i) => `svc-${i + 1}`);
@@ -481,13 +481,19 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
 
             // Simulate daemon crash/restart while svc-1 recovers.
             attachment.dispose();
-            harness.setHealth(harness.handles[0]!, 'up');
+            harness.setHealth(harness.handles[0]!, firstReading);
             http.counts.artifact404Gets = 0;
             http.counts.machineLabelReads = 0;
             http.counts.artifactWrites = 0;
 
             attachment = attach();
             await attachment.settled();
+            // A restored or restarted service starts unread and answers a moment later.
+            if (firstReading === 'unknown') {
+                expect(http.readStoredHeaders()[0]).toMatchObject({ healthPhase: 'open' });
+                harness.setHealth(harness.handles[0]!, 'up');
+                await attachment.settled();
+            }
 
             expect(http.readStoredHeaders()[0]).toMatchObject({
                 healthPhase: 'recovered',

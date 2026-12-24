@@ -69,7 +69,7 @@ import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol
 import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
-import { createOwnServerExpectedDownPublisher } from './expectedDown';
+import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } from './expectedDown';
 import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, isOwnServerBackupRunOperands,
     isOwnServerPreMigrationBackupOperands, resolveOwnServerDatabaseRestoreTargetForHost } from './backupDestination';
 export { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
@@ -625,7 +625,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const observed = await project.observeActivated({ render, signal: context.operation.signal, purpose: 'retire' });
                 if (observed.kind !== 'active') refuse(observed.kind === 'unknown' ? 'outcome_unknown' : 'deployment_generation_required');
                 const currentActivation = activation = observed.activation;
-                const onExpectedDownServicesChanged = input.operationKind === 'deployments.backups.run'
+                const markExpectedStops = createOwnServerExpectedStops({ owner: recovery.runtime.projectManagedServices,
+                    homeServerIdentityId: recovery.homeServerIdentityId, machineId: host.machineId,
+                    environmentId: input.generation.deployment.environmentId });
+                const publishExpectedDown = input.operationKind === 'deployments.backups.run'
                     ? createOwnServerExpectedDownPublisher({ serverId: host.serverId,
                         environmentId: input.generation.deployment.environmentId, targetLinkId: input.generation.deployment.targetLinkId,
                         deploymentId: input.generation.deployment.id, machineId: host.machineId, installationId: input.installationId,
@@ -633,6 +636,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: input.generation.deployment.environmentId,
                             targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context }) ?? Promise.resolve(null) })
                     : undefined;
+                const onExpectedDownServicesChanged = async (services: readonly string[]) => {
+                    await markExpectedStops(services);
+                    await publishExpectedDown?.(services);
+                };
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
                     images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
@@ -704,7 +711,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
                             operationProgress: input.request.context.operationProgress,
                             onStopPending: () => input.onStopPending?.() };
-                    } });
+                    } })
+                    // A stop still marked here never came back through this work: it counts as an outage again.
+                    .finally(() => settleCleanup('Expected service stops end', () => markExpectedStops([])));
             };
             if (input.context) return await run(input.context);
             const operationId = input.operationId ?? input.request.context.operationAcceptance?.operationId;

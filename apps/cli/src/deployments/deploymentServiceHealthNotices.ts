@@ -458,12 +458,13 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         let initialObservation = true;
         let mayHaveOpenNotice = false;
         const observation = health.observe(aggregate => {
-            const isInitial = initialObservation;
-            initialObservation = false;
             const recovered = aggregate.authoritativeRecovery;
             // Unknown cannot recover an earlier outage. Expected native Stop
             // retains actual down evidence without an actionable outage count.
             if (!currentHealth() || !recovered && aggregate.down === 0 && aggregate.degraded === 0) return;
+            // The first known state decides about an alert left open before this observer, not a reading still unknown.
+            const isInitial = initialObservation;
+            initialObservation = false;
             if (!recovered) mayHaveOpenNotice = true;
             else if (!isInitial && !mayHaveOpenNotice) return;
             pending = pending.catch(() => {}).then(async () => {
@@ -534,10 +535,14 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const signal = AbortSignal.any([controller.signal, handle.retirementSignal]);
         const isCurrent = () => !signal.aborted && handle.isCurrent();
         if (!serviceRows) return;
+        let initialObservation = true;
         let mayHaveOpenNotice = false;
-        const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery, isInitial = false) => {
+        const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery) => {
             const { health, native } = row;
             if (!isCurrent() || !health || health.status === 'unknown' || health.expectedDown === 'stop') return;
+            // As above: a service that starts unread still closes the alert it left open.
+            const isInitial = initialObservation;
+            initialObservation = false;
             const recovered = health.status === 'up';
             if (!recovered) mayHaveOpenNotice = true;
             else if (!isInitial && !mayHaveOpenNotice) return;
@@ -591,7 +596,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const observation = serviceRows.subscribe(subject.machineId, [handle], change => {
             if (change.handle === handle && change.row) observe(change.row);
         });
-        observe(serviceRows.read(handle), readInitialAlertDelivery, true);
+        observe(serviceRows.read(handle), readInitialAlertDelivery);
         const retire = () => observation.dispose();
         handle.retirementSignal.addEventListener('abort', retire, { once: true });
         cleanups.push(() => { observation.dispose(); handle.retirementSignal.removeEventListener('abort', retire); });

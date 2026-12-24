@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { createOwnServerExpectedDownPublisher } from './expectedDown';
+import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } from './expectedDown';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -47,4 +47,22 @@ it('does no Domain read without an operation consumer and never invents unavaila
         expect(store.get(scope, 'backup')?.domainRef).toMatchObject({ expectedDown: { serviceIds: ['instance/web'], domains: [] } });
         return { ok: true, result: {} };
     } });
+});
+
+it('marks only the services a backup stops, and ends the mark after a fresh reading once they are back', async () => {
+    const events: string[] = [];
+    const service = (composeService: string, environmentId = 'environment', homeServerIdentityId = 'home') => ({
+        kind: 'environment' as const, machineId: 'machine', homeServerIdentityId, environmentId, composeService,
+        expectNativeStop: () => { events.push(`expect ${environmentId}/${composeService}`); return () => { events.push(`end ${composeService}`); }; },
+        inspectCurrentOccurrence: async (options?: Readonly<{ refresh?: true }>) => { events.push(`${options?.refresh ? 'refresh' : 'read'} ${composeService}`); if (composeService === 'worker') throw new Error('retired'); },
+    });
+    const stops = createOwnServerExpectedStops({ homeServerIdentityId: 'home', machineId: 'machine', environmentId: 'environment',
+        owner: { listProjectServices: () => [service('db'), service('web'), service('worker'), service('db', 'other'), service('db', 'environment', 'elsewhere')] } });
+    await stops(['db', 'worker']);
+    expect(events).toEqual(['expect environment/db', 'expect environment/worker']);
+    await stops(['worker']);
+    expect(events.splice(0).slice(2)).toEqual(['refresh db', 'end db']);
+    // A replaced service can no longer be read: its mark still ends.
+    await stops([]);
+    expect(events).toEqual(['refresh worker', 'end worker']);
 });
