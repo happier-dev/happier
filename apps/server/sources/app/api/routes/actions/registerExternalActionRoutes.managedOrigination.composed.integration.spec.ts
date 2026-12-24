@@ -33,7 +33,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER, ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginManifestV2Schema, encodePlainMachineStoredContent, encodePlainArtifactStoredContent,
-    MachineOperationProtocolCapabilitiesV1Schema, signAccountContentKeyBindingV1,
+    MachineOperationProtocolCapabilitiesV1Schema,
 } from '@happier-dev/protocol';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponseV1, createExternalActionDaemonDispatchResponse,
@@ -89,6 +89,7 @@ import { createCliActionExecutor } from '../../../../../../cli/src/session/actio
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
 import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import type { RpcHandler } from '../../../../../../cli/src/api/rpc/types';
+import { createMachineContentCodec } from '../../../../../../cli/src/api/machine/machineStoredContent';
 import { registerExternalActionRpcHandler } from '../../../../../../cli/src/rpc/handlers/externalAction';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { installAxiosFastifyAdapter } from '../../../../../../cli/src/testkit/http/axiosAdapter';
@@ -114,6 +115,7 @@ import { prepareRequesterAccountActionContext } from '../../../../../../cli/src/
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { registerAccountSignInRoutes } from '../auth/registerAccountSignInRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createRequesterCurrentnessSocketHarness } from '../../../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { captureStdout } from '../../../../../../cli/src/testkit/logger/captureOutput';
 import { artifactsRoutes } from '../artifacts/artifactsRoutes';
@@ -137,7 +139,7 @@ import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createDaemonManagedMachineActionAdapter } from '../../../../../../cli/src/daemon/startup/managedMachineActionAdapter';
 import { readSettings, updateSettings } from '../../../../../../cli/src/persistence';
-import { configuration } from '../../../../../../cli/src/configuration';
+import { configuration, reloadConfiguration } from '../../../../../../cli/src/configuration';
 import { normalizePluginManifestV2 } from '../../../../../../cli/src/plugins/manifest/normalize';
 import { activateContributionModule } from '../../../../../../cli/src/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { createPluginRuntimeOccurrenceId } from '../../../../../../cli/src/plugins/runtime/runtimeSlots';
@@ -157,6 +159,7 @@ const nativeVendor = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: Req
 vi.mock('../../../../../../cli/src/terminal/prompts/promptInput', async importOriginal => ({
     ...await importOriginal<typeof import('../../../../../../cli/src/terminal/prompts/promptInput')>(),
     promptInput: async () => 'no',
+    isInteractiveTerminal: () => true,
 }));
 
 describe('composed CLI managed Action origination', () => {
@@ -249,13 +252,11 @@ describe('composed CLI managed Action origination', () => {
     let nativeRelease: Awaited<ReturnType<typeof buildAuthoredAccountActionRelease>>;
 
     async function fixture(online: boolean, mode: 'plain' | 'e2ee' = 'plain', qb56 = false, nativeControls = false, workspaceAttachment = false) {
-        const signing = mode === 'e2ee' ? tweetnacl.sign.keyPair() : null;
-        const content = signing ? tweetnacl.box.keyPair() : null;
-        const account = await db.account.create({ data: { encryptionMode: mode,
-            publicKey: signing ? Buffer.from(signing.publicKey).toString('hex') : null,
-            ...(signing && content ? { contentPublicKey: new Uint8Array(content.publicKey),
-                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: content.publicKey }) } : {}) } });
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const account = await db.account.create({ data: { encryptionMode: mode, ...(mode === 'e2ee'
+            ? createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(
+                deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret))
+            : { publicKey: null }) } });
         expect(deriveAccountEncryptionCurrentnessFromRow(account),
             'Fixture must satisfy the real Account-mode/content-key admission before Session creation')
             .toMatchObject({ status: 'ready', currentness: { encryptionMode: mode } });
@@ -275,7 +276,7 @@ describe('composed CLI managed Action origination', () => {
         });
         if (qb56) {
             await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
-            const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             // The current Lima contract derives native identity from allocation;
             // retain the capture's user choices without its old instance identity.
             const { instance: _legacyInstance, ...choices } = managedQb56Input.selection.launch.choices;
@@ -284,7 +285,7 @@ describe('composed CLI managed Action origination', () => {
                 selection: { ...managedQb56Input.selection, launch },
                 reviewedFacts: { ...managedQb56Input.reviewedFacts, launch } });
             if (parsed.selection.kind !== 'one-off') throw new Error('QB56 replay must retain one-off selection');
-            return { account, controller, keys, token, input: { ...parsed, selection: parsed.selection }, requestId: managedQb56RequestId };
+            return { account, recoverySecret, controller, keys, token, input: { ...parsed, selection: parsed.selection }, requestId: managedQb56RequestId };
         }
         const manifest = workspaceAttachment ? createFixtureManifest(false, true)
             : nativeControls ? fixtureManifests.native : fixtureManifests.daemon;
@@ -296,11 +297,11 @@ describe('composed CLI managed Action origination', () => {
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
             archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true,
             trustState: 'trusted', observedAt: new Date() } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const input = { enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, selection: { kind: 'one-off' as const, homeId, controller,
             launch: { provider: { pluginId: manifest.id, localId: 'compute' }, schemaVersion: 1, name: 'Reviewed', choices: { image: 'linux' } },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } };
-        return { account, controller, keys, token, input, manifest, requestId: crypto.randomUUID() };
+        return { account, recoverySecret, controller, keys, token, input, manifest, requestId: crypto.randomUUID() };
     }
 
     async function app(forwardRpc: ExternalActionForwardRpcCall, configureHttp: (instance: AppFastify) => void,
@@ -523,7 +524,7 @@ describe('composed CLI managed Action origination', () => {
             await db.machineGrant.delete({ where: { id: shared.id } });
 
             expect(await invokeStatus()).toMatchObject({ ok: false, kind: 'actions_invoke',
-                error: { code: 'admission_unavailable', effectAttempted: false } });
+                error: { code: 'access_denied', effectAttempted: false } });
             expect(deliveries).toHaveLength(2);
         } finally {
             restoreHttp();
@@ -1094,14 +1095,17 @@ describe('composed CLI managed Action origination', () => {
         const selected = await fixture(true, mode);
         const caller = scenario === 'foreign Account' ? await fixture(true, mode) : selected;
         const token = await auth.createToken(caller.account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
-        const secret = new Uint8Array(32).fill(23);
+        const secret = caller.recoverySecret;
         const credentials = { token, credentialProvenance: 'stored_session' as const,
             encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
         const guestKeys = tweetnacl.sign.keyPair();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: caller.account.id, active: true,
-            metadata: mode === 'e2ee' ? 'guest-ciphertext' : encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
-                happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }),
+            metadata: createMachineContentCodec(mode === 'e2ee'
+                ? { encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' } : { encryptionMode: 'plain' })
+                .encodeStored({ host: 'guest', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
+                    happyHomeDir: '/home/happier/.happier',
+                    installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') }),
             dataEncryptionKey: mode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
@@ -1403,7 +1407,10 @@ describe('composed CLI managed Action origination', () => {
                 const stored = ArtifactBodyEnvelopeV1StoredSchema.parse(
                     decodePlainArtifactStoredContent(Buffer.from(opened).toString('base64')));
                 if (typeof stored.body !== 'string') throw new Error('Approval Artifact must contain a text body');
-                approvals.push(ApprovalRequestV2Schema.parse(JSON.parse(stored.body)));
+                const content: unknown = JSON.parse(stored.body);
+                // The Inbox also holds the Home's notice of this fixture's new sign-in.
+                if (content && typeof content === 'object' && 'signInId' in content) continue;
+                approvals.push(ApprovalRequestV2Schema.parse(content));
             }
             expect(approvals).toHaveLength(policy === 'invalid-envelope' ? 0 : 1);
             if (policy !== 'invalid-envelope') {
@@ -1459,6 +1466,7 @@ describe('composed CLI managed Action origination', () => {
             { teamId: team.id, accountId: requester.account.id, role: 'member' },
         ] });
         const presetId = crypto.randomUUID();
+        if (presetMode === 'e2ee') await enrollE2eeFixtureAccount(selected.account.id, selected.recoverySecret);
         const census = presetMode === 'e2ee' ? await readMachinePresetRecipientCensus({ accountId: selected.account.id,
             authentication: { authenticationAuthority: 'present_user' }, input: { homeId,
                 owner: { kind: 'team', teamId: team.id }, controller: selected.controller } }) : null;
@@ -1466,7 +1474,7 @@ describe('composed CLI managed Action origination', () => {
         const authoredContent = { v: 1 as const, name: 'Session guest', launch: selected.input.selection.launch };
         const content = presetMode === 'plain'
             ? sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: authoredContent })
-            : sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', content: authoredContent,
+            : await sealManagedMachinePresetContentV1({ presetId, mode: 'e2ee', homeId, actor: null, content: authoredContent,
                 recipientCensus: census!.kind === 'ready' ? census!.recipients : [], randomBytes: tweetnacl.randomBytes });
         expect(await createMachinePreset({ accountId: selected.account.id,
             authentication: { authenticationAuthority: 'present_user' }, input: {
@@ -2257,22 +2265,25 @@ describe('composed CLI managed Action origination', () => {
             let authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             if (sessionSource === 'manager' && mode === 'e2ee') {
                 // The custodian opens omitted policy. Relay must reach that boundary before a managed row exists.
+                const sealedForCustodian = sealManagedControllerActionCodecV1({ authorization, material,
+                    invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+                    installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes });
                 const refused = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
                     headers: { authorization: `Bearer ${selected.token}` },
-                    payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: authorization } });
+                    payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: sealedForCustodian } });
                 expect(refused.statusCode, refused.body).toBe(403);
                 expect(refused.json()).toMatchObject({ error: 'credential_scope_denied' });
                 expect(deliveries).toBe(0);
                 const relayed = await instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
                     headers: { authorization: `Bearer ${requester.token}` },
-                    payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: authorization } });
-                expect(relayed.statusCode, relayed.body).toBe(403);
-                expect(relayed.json()).toMatchObject({ error: 'present_user_required' });
+                    payload: { v: 1, machineId: target.machineId, envelope, executionAuthorization: sealedForCustodian } });
+                expect(relayed.statusCode, relayed.body).toBe(400);
+                expect(relayed.json()).toMatchObject({ code: 'present_user_required' });
                 expect(deliveries).toBe(1);
                 expect(await db.managedMachine.count({ where: { homeId, admittedActionRequestId: binding.requestId } })).toBe(0);
             }
             if (sessionSource !== 'pool-manager') expect(authorization.binding.managedAcquireDelegation)
-                .toBe(requester.account.id !== selected.account.id && sessionSource !== 'manager' ? true : undefined);
+                .toBe(requester.account.id !== selected.account.id ? true : undefined);
             let sourceKeys: typeof selected.keys | undefined;
             if (sessionSource !== 'none') {
                 const source = sessionSource === 'owner' ? await fixture(true) : requester;
@@ -2409,8 +2420,7 @@ describe('composed CLI managed Action origination', () => {
             const accepted = await send(body);
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(initialPresetReads).toBe(requester.account.id === selected.account.id ? 0 : 1);
-            expect(authorization.binding.managedAcquireDelegation).toBe(requester.account.id !== selected.account.id
-                && sessionSource !== 'manager' ? true : undefined);
+            expect(authorization.binding.managedAcquireDelegation).toBe(requester.account.id !== selected.account.id ? true : undefined);
             expect(ManagedAdmissionOutputV1Schema.parse(accepted.json()).machine).toMatchObject({
                 retention: policy.retention, wakeOnAcceptedMessage: false, custodianAccountId: selected.account.id,
                 enrollmentAccountId: requester.account.id });
@@ -2561,7 +2571,7 @@ describe('composed CLI managed Action origination', () => {
             if (result.kind !== 'response') throw new Error(`Daemon rejected delegated ingress: ${result.kind}`);
             return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
         }, http => {
-            http.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+            registerAccountEncryptionRoutes(http);
             http.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: storedSettings }, version: 2 }));
             http.post('/v1/artifacts', async () => { artifactWrites++; throw new Error('Delegation must not write a private Ask'); });
         }, []);
@@ -2643,7 +2653,8 @@ describe('composed CLI managed Action origination', () => {
                     const token = await auth.createToken(member.account.id, undefined,
                         { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                     const pairedCli = createCliActionExecutorFromCredentials({
-                        credentials: { token, credentialProvenance: 'stored_session', encryption: null },
+                        credentials: { token, credentialProvenance: 'stored_session', encryption: member.account.encryptionMode === 'e2ee'
+                            ? { type: 'legacy', secret: member.recoverySecret } : null },
                         serverId: homeId, serverIdentityId: homeId, serverApiUrl: serverHttpBaseUrl,
                         actionsSettingsProvider: {
                             getActionsSettings: () => ActionsSettingsV1Schema.parse(storedSettings.actionsSettingsV1),
@@ -2887,14 +2898,6 @@ describe('composed CLI managed Action origination', () => {
                         privateKey: selected.keys.secretKey, method: 'POST', path, body }) });
                 expect(tampered.statusCode, tampered.body).toBe(401);
             }
-            if (!creator && actionId === 'machines.managed.delete') {
-                // Nondelegated managers retain the original requester-credential/Ask path.
-                expect(() => sealManagedControllerActionCodecV1({ authorization: rootAuthorization,
-                    material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
-                    installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes }))
-                    .toThrow('managed_controller_codec_root_mismatch');
-                return;
-            }
             const authorization = sealManagedControllerActionCodecV1({
                 authorization: rootAuthorization,
                 material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
@@ -2913,7 +2916,8 @@ describe('composed CLI managed Action origination', () => {
                 return executed.json().execution;
             })();
             expect(execution, JSON.stringify(execution)).toMatchObject(creator ? { ok: true }
-                : { ok: false, errorCode: actionId === 'machines.managed.cancel' ? 'credential_scope_denied' : 'approval_origin_unavailable' });
+                // The controller has no sign-in of this manager to ask with, so it attempts nothing.
+                : { ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
             const row = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
             expect(row).toMatchObject(!creator ? { creationState: 'active', intentRevision: 0 } : actionId === 'machines.managed.cancel'
                 ? { creationState: 'canceled', allocation: 'confirmed-absent', intentRevision: 1 }
@@ -3022,6 +3026,8 @@ describe('composed CLI managed Action origination', () => {
                 homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverHttpBaseUrl,
                     revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] } },
         } }));
+        // The daemon reads its Home's address at start.
+        reloadConfiguration();
         let cleanupAdmission: Parameters<typeof operations.handlers.getV2>[1];
         const managedMachineAction = createDaemonManagedMachineActionAdapter({ credentials,
             machineId: selected.controller.machineId, serverBaseUrl: serverHttpBaseUrl, serverId: homeId,
@@ -3048,13 +3054,9 @@ describe('composed CLI managed Action origination', () => {
             const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             expect(dispatch.executionAuthorization?.binding).toMatchObject({ accountId: requester.account.id,
                 custodianAccountId: selected.account.id });
-            const target = { id: 'controller-socket', data: { clientType: 'machine-scoped', userId: selected.account.id,
-                machineId: selected.controller.machineId,
-                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: selected.controller.installationId },
-                timeout: () => ({ emitWithAck: async () => { throw new Error('Socket delivery is the substituted boundary'); } }),
-            };
-            expect(await request.targetGuard?.filterTargets([target])).toEqual([target]);
-            cleanupAdmission = { machineAdmission: await request.createMachineAdmission?.({ target }) ?? undefined };
+            // Home delivers only to the installation it admitted.
+            expect(request.admittedMachineTarget).toMatchObject({ installationId: selected.controller.installationId });
+            cleanupAdmission = { machineAdmission: request.machineAdmission };
             expect(cleanupAdmission.machineAdmission).toMatchObject({ actorAccountId: requester.account.id,
                 custodianAccountId: selected.account.id, machineId: selected.controller.machineId });
             const result = await executeExternalAction({ ...dispatch, executor: receiver,
@@ -3121,6 +3123,7 @@ describe('composed CLI managed Action origination', () => {
         } finally {
             restoreHttp(); resetActiveAccountSettingsSnapshotForTests(); await instance.close();
             await updateSettings(current => ({ ...current, servers: priorSettings.servers }));
+            reloadConfiguration();
             await native.targetActionInvocations.dispose(); await activation.dispose(); await managedServices.dispose();
         }
     });
