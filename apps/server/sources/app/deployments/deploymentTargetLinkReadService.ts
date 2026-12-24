@@ -1,3 +1,4 @@
+import { DeploymentEnvironmentHeaderV1Schema, DeploymentTargetLinkHeaderV1Schema } from '@happier-dev/protocol';
 import type { DeploymentTargetLinksListInputV1, DeploymentTargetLinksListResultV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -77,12 +78,11 @@ export async function listDeploymentTargetLinksInTx(tx: Tx, actorAccountId: stri
             || (source.owner.kind === 'team' && scope.kind === 'team' && source.owner.teamId !== scope.teamId)) {
             coverage = 'partial'; continue;
         }
-        const projected = projectDeploymentListRow(() => ({
-            environment: projectDeploymentEnvironmentHeader(row.environment, input.serverId, source),
-            targetLink: projectDeploymentTargetHeader(row),
-        }));
-        if (!projected) { coverage = 'partial'; continue; }
-        candidates.push({ row, ...projected });
+        const environment = projectDeploymentListRow(DeploymentEnvironmentHeaderV1Schema,
+            () => projectDeploymentEnvironmentHeader(row.environment, input.serverId, source));
+        const targetLink = environment && projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(row));
+        if (!targetLink) { coverage = 'partial'; continue; }
+        candidates.push({ row, environment, targetLink });
     }
     const environments = [...new Map(candidates.map(({ row }) => [row.environmentId, row.environment])).values()];
     const failures = await admitDeploymentStoredContentsInTx(tx, actorAccountId, scope, [

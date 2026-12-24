@@ -11,6 +11,7 @@ import { type DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAva
     type DeploymentEnvironmentGetInputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptGetInputV1,
     type DeploymentEnvironmentListInputV1, type DeploymentReceiptListInputV1, type DeploymentReceiptReadBatchInputV1,
     type DeploymentReceiptReadBatchResultV1, DeploymentStateV1Schema } from '@happier-dev/protocol';
+import { DeploymentDomainHeaderV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentReceiptHeaderV1Schema, DeploymentTargetLinkHeaderV1Schema } from '@happier-dev/protocol';
 import { canTransitionDeploymentV1, projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
 import { getActivePrismaRuntime, getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -1097,7 +1098,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 } : {}),
             }
             : row;
-        const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
+        const environment = projectDeploymentListRow(DeploymentEnvironmentHeaderV1Schema, () => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
             undefined, undefined, grantedLinkIds ? { contentRedacted: true } : undefined));
         if (!environment) { coverage = 'partial'; continue; }
         const telemetryCollectorGrant = !grantedLinkIds && row.telemetryMachineId ? source.source.telemetryCollectorGrant : undefined;
@@ -1109,23 +1110,23 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
         for (const receipt of row.deployments ?? []) {
             if (!mayReadReceipt(receipt.targetLinkId)) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(receipt));
+            const projected = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(receipt));
             if (projected) currentDeployments.push(projected);
             else coverage = 'partial';
         }
         for (const domain of row.domains ?? []) {
             if (grantedLinkIds && (!domain.targetLinkId || !grantedLinkIds.has(domain.targetLinkId))) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentDomainHeader(domain));
+            const projected = projectDeploymentListRow(DeploymentDomainHeaderV1Schema, () => projectDeploymentDomainHeader(domain));
             if (projected) liveAddressDomains.push(projected);
             else coverage = 'partial';
         }
         if (row.runtimeTargetLink && (!grantedLinkIds || grantedLinkIds.has(row.runtimeTargetLink.id))) {
             const link = row.runtimeTargetLink;
-            const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
+            const projected = projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(link));
             if (projected) runtimeTargetLinks.push(projected);
             else coverage = 'partial';
             if (projected && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
-                const receipt = projectDeploymentListRow(() => projectDeploymentReceiptHeader(link.activeDeployment!));
+                const receipt = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(link.activeDeployment!));
                 if (receipt) servingDeployments.push(receipt);
                 else coverage = 'partial';
             }
@@ -1164,7 +1165,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         })));
         for (const [index, { link }] of dataLinkEntries.entries()) {
             if (failures[index] !== null) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
+            const projected = projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(link));
             if (projected) dataTargetLinks.push(projected);
             else coverage = 'partial';
         }
@@ -1273,7 +1274,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
     const hasNext = rows.length > limit;
     const selected = rows.slice(0, limit);
     const items = selected.flatMap(row => {
-        const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(row));
+        const projected = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(row));
         return projected ? [projected] : [];
     });
     // Only the admitted archive-retirement executor of this Environment receives live references.
@@ -1500,7 +1501,7 @@ export async function readDeploymentReceiptsBatchInTx(
         const hasNext = !input.inProgressOnly && rows.length > limit;
         const selected = rows.slice(0, limit);
         const items = selected.flatMap(row => {
-            const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(row));
+            const projected = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(row));
             return projected ? [projected] : [];
         });
         return {

@@ -9,8 +9,13 @@ export function projectDeploymentSourcePresentation(source: DeploymentSourceAdmi
 }
 
 /** Presentation lists omit invalid stored rows; detail and mutation projections remain strict. */
-export function projectDeploymentListRow<T>(project: () => T): T | null {
-    try { return project(); }
+export function projectDeploymentListRow<T>(header: Readonly<{ parse: (value: unknown) => unknown }>, project: () => T): T | null {
+    try {
+        const row = project();
+        // The response schema refuses the whole page for one damaged stored row, so it is omitted here.
+        header.parse(row);
+        return row;
+    }
     catch (error) {
         if (error instanceof z.core.$ZodError) {
             const phase = 'deployment.list.projection';

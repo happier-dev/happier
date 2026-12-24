@@ -7,7 +7,7 @@ import { DeploymentDomainCapturedPlacementsV1Schema,
     type DeploymentDomainNetworkExposureV1,
     nativeCaddyDomainRouteIdsV1, verifyNativeCaddyRemovalProofV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { deploymentDomainIdInUseV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
+import { DeploymentDomainHeaderV1Schema, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
@@ -484,7 +484,7 @@ export async function listDeploymentDomainsInTx(tx: Tx, actorAccountId: string, 
         ...(input.cursor ? { id: { gt: input.cursor } } : {}) }, orderBy: { id: 'asc' }, take: limit + 1 });
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision,
         domains: rows.slice(0, limit).flatMap(row => {
-            const projected = projectDeploymentListRow(() => projectDeploymentDomainHeader(row));
+            const projected = projectDeploymentListRow(DeploymentDomainHeaderV1Schema, () => projectDeploymentDomainHeader(row));
             return projected ? [projected] : [];
         }), nextCursor: rows.length > limit ? rows[limit - 1]!.id : null };
 }

@@ -9,11 +9,12 @@ import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1,
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { artifactKeyFields, createEncryptionFixtureAccount } from './deploymentAccountRecipient.testkit';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -378,8 +379,9 @@ describe('deployment detail admission cost', () => {
             expect(summary.json()).toMatchObject({ activity: { running: false, failed: true, environmentCount: 1 }, items: [], nextCursor: null });
             expect(summaryRequests.filter(row => row.model === 'Artifact'
                 || row.model === 'DeploymentEnvironment' && row.action === 'findMany'
-                || row.model === 'ProjectSource' && row.action === 'findMany'
                 || row.model === 'Machine' && row.action === 'findMany')).toEqual([]);
+            expect(summaryRequests.filter(row => row.model === 'ProjectSource' && row.action === 'findMany'))
+                .toEqual([expect.objectContaining({ args: { where: { id: { in: [source.source.id] } } } })]);
             const hiddenSummary = await app.inject({ method: 'GET',
                 url: `/v1/deployments/environments?${new URLSearchParams({ serverId, projection: 'activity' })}`,
                 headers: { 'x-test-user-id': stranger.id } });
@@ -754,12 +756,8 @@ describe('deployment detail admission cost', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens Account-owned Environment and Link content for a Team Source audience in %s mode', async mode => {
-        const ownerKey = nacl.box.keyPair();
-        const memberKey = nacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(ownerKey.publicKey) : {}) } });
-        const member = await db.account.create({ data: { encryptionMode: mode,
-            ...(mode === 'e2ee' ? createSignedAccountContentBinding(memberKey.publicKey) : {}) } });
+        const owner = await createEncryptionFixtureAccount(mode);
+        const member = await createEncryptionFixtureAccount(mode);
         const team = await db.team.create({ data: { name: 'Source content readers' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: 'owner' },
@@ -777,13 +775,12 @@ describe('deployment detail admission cost', () => {
             const seal = async (value: unknown) => mode === 'plain'
                 ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
                 : new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey));
-            const ownerEnvelope = mode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes }));
+            const keyFields = await artifactKeyFields(mode, owner.id, dataKey);
             const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(), kind: `v1:other:${kind}`,
                 header: await seal({ kind, title: 'Source content readers' }),
-                body: await seal({ body: JSON.stringify(body) }), dataEncryptionKey: ownerEnvelope });
+                body: await seal({ body: JSON.stringify(body) }), ...keyFields });
             if (!artifact.ok) throw new Error(artifact.error);
-            if (mode === 'e2ee') contentKeys.set(artifact.artifact.id, { dataKey, ownerEnvelope: new Uint8Array(ownerEnvelope) });
+            if (mode === 'e2ee') contentKeys.set(artifact.artifact.id, { dataKey, ownerEnvelope: new Uint8Array(keyFields.dataEncryptionKey) });
             return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         }
         const environmentContent = await content('deployment-environment.v1', createDeploymentEnvironmentDetailV1().content);
@@ -829,7 +826,7 @@ describe('deployment detail admission cost', () => {
                 expect(await list(member.id)).toMatchObject({ ok: true, items: [], nextCursor: null, totalCount: 0 });
                 for (const [artifactId, keys] of contentKeys) {
                     await runArtifactRecipientKeyPreparationV1({ artifactId, dataKey: keys.dataKey,
-                        openedDataEncryptionKey: privacyKit.encodeBase64(keys.ownerEnvelope), randomBytes: nacl.randomBytes,
+                        openedDataEncryptionKey: privacyKit.encodeBase64(keys.ownerEnvelope), randomBytes: nacl.randomBytes, homeId: serverId,
                         readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
                         readCensus: async () => {
                             const result = await inTx(tx => readArtifactRecipientCensusInTx(tx, { actorAccountId: owner.id, artifactId }));
@@ -874,8 +871,12 @@ describe('deployment detail admission cost', () => {
                 expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId,
                     principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
                 expect((await readArtifact(artifactId)).statusCode).toBe(200);
+                // The Environment document alone opens no Environment; sharing a Link's document shares that Link (5b9bddadf03).
+                if (artifactId === artifactIds[0]) expect((await read(member.id)).statusCode).toBe(404);
             }
-            expect((await read(member.id)).statusCode).toBe(404);
+            const linkShared = await read(member.id);
+            expect(linkShared.statusCode, linkShared.body).toBe(200);
+            expect(linkShared.json()).toMatchObject({ environment: { contentRedacted: true }, targetLinks: [{ id: link.targetLinkId }] });
             const restored = await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId,
                 sourceId: source.source.id, expectedRevision: withdrawn.source.revision,
                 patch: { audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] } }));

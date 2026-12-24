@@ -1,3 +1,4 @@
+import { DeploymentDomainHeaderV1Schema, DeploymentEnvironmentHeaderV1Schema, DeploymentTargetLinkHeaderV1Schema } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -310,8 +311,8 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         }
         contentOffset += selected.length;
         if (opened.length !== selected.length) { partial = true; continue; }
-        const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row.environment, input.serverId, admission));
-        const domain = row.domain ? projectDeploymentListRow(() => projectDeploymentDomainHeader(row.domain!)) : null;
+        const environment = projectDeploymentListRow(DeploymentEnvironmentHeaderV1Schema, () => projectDeploymentEnvironmentHeader(row.environment, input.serverId, admission));
+        const domain = row.domain ? projectDeploymentListRow(DeploymentDomainHeaderV1Schema, () => projectDeploymentDomainHeader(row.domain!)) : null;
         if (!environment || row.domain && !domain) { partial = true; continue; }
         if (domain) domains.push({ domain, environment });
         else {
@@ -320,7 +321,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                 if (row.environment.runtimeTargetLink.environmentId !== row.environment.id) {
                     partial = true;
                 } else {
-                    const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(row.environment.runtimeTargetLink!));
+                    const projected = projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(row.environment.runtimeTargetLink!));
                     if (projected) runtimeTargetLinks.push(projected);
                     else partial = true;
                 }
