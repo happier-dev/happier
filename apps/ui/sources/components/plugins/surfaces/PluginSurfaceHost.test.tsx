@@ -2453,7 +2453,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     if (artifacts) {
         const workEnvelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee',
             header: { kind: 'design_work.v1', title: 'Continuity Work' }, body: { body: '{"title":"Continuity Work"}' },
-            encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }) });
+            encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'artifact' }) });
         if (!workEnvelope) throw new Error('Expected encrypted Work Artifact');
         artifacts.replaceStoredRow({ ...workEnvelope, id: workArtifactId, ownerAccountId: scope.accountId,
             access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
@@ -2466,7 +2466,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const body = input.corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
         ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
     const envelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee', header: archive.header,
-        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }) });
+        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'artifact' }) });
     if (!envelope) throw new Error('Expected encrypted Account Artifact envelope');
     const link = { release: { pluginId, version }, contributionId: 'panel', artifactId: 'panel', tier: 'hostedWeb', platform: 'web',
         accountArtifactId: '00000000-0000-4000-8000-000000000047', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange };
