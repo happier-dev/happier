@@ -20,7 +20,6 @@ import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/protoco
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { machineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const route = vi.hoisted(() => ({ params: {} as Record<string, string | undefined>, replace: vi.fn(), push: vi.fn(), back: vi.fn(), dismissTo: vi.fn() }));
 const nativeBoundary = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -47,6 +46,8 @@ installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof impo
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: route, params: () => route.params }).module });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// It loads the store, which would otherwise take its text and dialogs before this file has set them up.
+const { machineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } = await import('@/dev/testkit/fixtures/machineAdministrationFixture');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
 const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
@@ -123,8 +124,12 @@ afterEach(async () => {
     await restoreCredentialRefresh?.(); restoreCredentialRefresh = undefined;
 });
 
-async function setupHome() {
+async function setupHome(token?: string) {
     const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://credential-purposes.example', serverIdentityId: 'srv_credentials', accountId: 'owner', currentAccount: true });
+    if (token) {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl('https://credential-purposes.example', { serverId }, { token });
+    }
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -786,7 +791,10 @@ describe('managed provisioner credential purposes', () => {
     });
 
     it.each([false, true])('connects a declared provisioner purpose to the same draft (credential refresh: %s)', async refreshCredential => {
-        const serverId = await setupHome();
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { createAccountTokenForTests, ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } = await import('@/dev/testkit/fixtures/accountToken');
+        const signIn = { currentAccount: true, signInId: 'credential-purposes-sign-in' };
+        const serverId = await setupHome(createAccountTokenForTests('owner', signIn));
         let catalogReads = 0;
         await answerNativeCatalog(serverId, () => {
             const current = ++catalogReads === 1 ? { ...provisioner, credentialPurposes: provisioner.credentialPurposes!.map(entry =>
@@ -812,13 +820,12 @@ describe('managed provisioner credential purposes', () => {
             purposeRequest: { scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
                 machineId: controller.machineId, purpose: cloudPurpose } });
         if (refreshCredential) {
-            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-            const current = await TokenStorage.getCredentialsForServerUrl('https://credential-purposes.example');
-            expect(current).not.toBeNull();
+            // The sheet draws its flows when it opens; the refresh happens while the person is in it.
+            await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:account')).not.toBeNull());
             await act(async () => {
-                // A refresh changes the bearer, not its canonical decoded Account claims.
+                // A renewal reissues the same sign-in with a later expiry.
                 const refreshed = await TokenStorage.setCredentialsForServerUrlWithRollback('https://credential-purposes.example',
-                    { serverId }, { token: `${current!.token}-refreshed` });
+                    { serverId }, { token: createAccountTokenForTests('owner', { ...signIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) });
                 expect(refreshed).not.toBeNull();
                 restoreCredentialRefresh = () => refreshed!.rollback();
             });
@@ -827,6 +834,7 @@ describe('managed provisioner credential purposes', () => {
         }
         await waitForHomeGovernance(() => expect(screen.findByTestId('connected-account-purpose-unavailable')).toBeNull());
         // The saved account is chosen in the sheet's list and used through its footer primary; the sheet then closes.
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`connect-sheet:saved:${cloud.accountId}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`connect-sheet:saved:${cloud.accountId}`);
         // The footer primary names the chosen account once the sheet republishes its footer.
         await waitForHomeGovernance(() => expect(screen.findByTestId('connect-sheet:use')?.props.disabled).toBe(false));
@@ -1048,7 +1056,7 @@ describe('managed provisioner credential purposes', () => {
         expect(actionInputs('machines.provisioners.options').every(input => !input || typeof input !== 'object' || !('credentials' in input))).toBe(true);
         await act(async () => screen.pressByTestId('managed-config.use'));
         expect(onUse).toHaveBeenCalledWith(expect.objectContaining({ selection: expect.objectContaining({ kind: 'preset', id: saved.id }),
-            receipt: expect.objectContaining({ launch: { ...launch, name: provisioner.descriptor.title } }) }));
+            receipt: expect.objectContaining({ launch }) }));
         await screen.unmount();
     });
     it('keeps omitted controller-authorized purposes unavailable instead of assuming credentialless access', async () => {
@@ -1078,7 +1086,7 @@ describe('managed provisioner credential purposes', () => {
         // Preset-only authoring does not request native purposes or receipt facts.
         const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
             presetId={saved.id} initialController={controller} />);
-        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt?.name === provisioner.descriptor.title).length, screen.getTextContent()).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt?.name === saved.name).length, screen.getTextContent()).toBeGreaterThan(0));
         await flushHookEffects();
         const receipt = screen.tree.findAll(node => node.props.testID === 'managed-config' && node.props.receipt)[0]?.props.receipt;
         expect(receipt.facts.filter((fact: { id: string }) => fact.id.startsWith('credential:'))).toHaveLength(2);

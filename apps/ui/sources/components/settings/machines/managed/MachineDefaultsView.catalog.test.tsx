@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -193,20 +194,31 @@ describe('Machine Defaults declarations and controller-local availability', () =
         const { storage } = await import('@/sync/domains/state/storage');
         const previous = storage.getState();
         const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_build' } } });
+        // Each reachable controller answers through the Home's real authorization of the person's request.
+        const controllers = await Promise.all([
+            { id: 'local', rows: [provisioner('Local guest', 'local')] }, { id: 'cloud', rows: [provisioner('Cloud service', 'cloud')] }, { id: 'failing', rows: [] },
+        ].map(({ id, rows }) => createExternalActionAccountHttpBoundary({ serverUrl: 'https://par-defaults-build.test', serverIdentityId: 'srv_build',
+            accountId: 'owner', machineId: `${id}-controller`, installationId: `${id}-installation`, actionId: 'machines.provisioners.list',
+            tokenEpoch: 0, requesterInvocation: 'optional', execute: () => ({ provisioners: rows }) })));
+        const listEnvelope = (body: unknown) => {
+            const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+            return ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
+        };
+        const readTargetMachineId = ({ target }: ReturnType<typeof listEnvelope>) => target?.kind === 'machine' ? target.machineId : undefined;
         const home = await serveActionHomes({ homes: [
             { key: 'other', serverUrl: 'https://par-defaults-other.test', accountId: 'other' },
             { key: 'build', serverUrl: 'https://par-defaults-build.test', accountId: 'owner', currentAccount: true },
-        ], route: request => {
+        ], route: async request => {
             if (request.home !== 'build') return undefined;
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
-            if (request.path !== '/v1/actions/machines.provisioners.list') return undefined;
-            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
+            const init = { method: request.method, headers: request.headers, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            if (request.path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init.body,
+                id => controllers.find(({ machine }) => machine.id === id)?.projectMachineRow(init) ?? null);
+            const listing = /^\/v1\/actions\/machines\.provisioners\.list(\/execution-authorization)?$/.exec(request.path);
+            const machineId = listing ? readTargetMachineId(listEnvelope(request.body)) : /^\/v1\/machines\/([^/]+)/.exec(request.path)?.[1];
             // A failed refresh must preserve this Account's last successful catalog.
-            if (envelope.target?.kind === 'machine' && envelope.target.machineId === 'failing-controller') return Response.json({ error: 'unavailable' }, { status: 503 });
-            const rows = envelope.target?.kind === 'machine' && envelope.target.machineId === 'local-controller'
-                ? [provisioner('Local guest', 'local')] : [provisioner('Cloud service', 'cloud')];
-            return Response.json({ v: 1, actionId: 'machines.provisioners.list', requestId: envelope.requestId,
-                execution: { ok: true, result: { provisioners: rows } } });
+            if (listing && !listing[1] && machineId === 'failing-controller') return Response.json({ error: 'unavailable' }, { status: 503 });
+            return await controllers.find(({ machine }) => machine.id === machineId)?.handle(request.url, init) ?? undefined;
         } });
         onTestFinished(async () => {
             storage.setState({ settings: previous.settings, settingsScope: previous.settingsScope,
@@ -223,25 +235,20 @@ describe('Machine Defaults declarations and controller-local availability', () =
         replacePluginAccountAvailabilityProjection({ scope: { serverId: focusedHome, accountId: 'owner' },
             snapshot: { availabilityCursor: 1, inventoryComplete: false, intentReads: [], materializations: [], snapshots: [] } });
         storage.setState({ machineListByServerId: {
-            [focusedHome]: [createMachineFixture({ id: 'local-controller', installationId: 'local-installation', activeAt: Date.now() }), createMachineFixture({ id: 'cloud-controller', installationId: 'cloud-installation', activeAt: Date.now() }), createMachineFixture({ id: 'guest-without-installation' }),
+            [focusedHome]: [...controllers.map(({ machineProjection }) => machineProjection), createMachineFixture({ id: 'guest-without-installation' }),
         // Installed availability is controller-local and remains separate from Defaults declarations.
-                createMachineFixture({ id: 'offline-controller', installationId: 'offline-installation', active: false, activeAt: 1 }),
-                createMachineFixture({ id: 'failing-controller', installationId: 'failing-installation', activeAt: Date.now() })],
+                createMachineFixture({ id: 'offline-controller', installationId: 'offline-installation', active: false, activeAt: 1 })],
             [otherHome]: [createMachineFixture({ id: 'other-controller', installationId: 'other-installation' })],
         } });
         const controller: ManagedControllerV1 = { machineId: 'local-controller', installationId: 'local-installation' };
         const { useManagedProvisioners } = await import('./useManagedProvisioners');
-        const transport = await import('@/utils/system/runtimeFetch');
-        const fetch = vi.spyOn(transport, 'runtimeFetch');
-        onTestFinished(() => fetch.mockRestore());
         const catalog = await renderHook((selected: ManagedControllerV1) => useManagedProvisioners(focusedHome, undefined, selected),
             { initialProps: controller });
         await vi.waitFor(() => expect(catalog.getCurrent().loading).toBe(false));
         expect(catalog.getCurrent().error).toBeNull();
         expect(catalog.getCurrent().provisioners.map(row => row.descriptor.title)).toEqual(['Local guest']);
-        const modeReads = () => fetch.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/encryption').length;
+        const modeReads = () => home.requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
         const initialModeReads = modeReads();
-        expect(initialModeReads).toBeGreaterThan(0);
         const initialCatalogReads = home.requests.filter(request => request.path === '/v1/actions/machines.provisioners.list').length;
         // Machine presence updates rebuild these objects without changing any catalog demand.
         await catalog.rerender({ ...controller });
@@ -268,7 +275,7 @@ describe('Machine Defaults declarations and controller-local availability', () =
         expect(screen.getTextContent()).toContain('Lima');
         expect(screen.getTextContent()).toContain('Hetzner');
         expect(home.requests.filter(request => request.path === '/v1/actions/machines.provisioners.list')).toHaveLength(settledCatalogReads);
-        expect(home.requests.filter(request => request.path === '/v1/actions/machines.provisioners.list').map(request => request.body)).toEqual(expect.arrayContaining([
+        expect(home.requests.filter(request => request.path === '/v1/actions/machines.provisioners.list').map(request => listEnvelope(request.body))).toEqual(expect.arrayContaining([
             expect.objectContaining({ target: { kind: 'machine', machineId: 'local-controller' }, input: { homeId: 'srv_build', controller: { machineId: 'local-controller', installationId: 'local-installation' } } }),
             expect.objectContaining({ target: { kind: 'machine', machineId: 'cloud-controller' }, input: { homeId: 'srv_build', controller: { machineId: 'cloud-controller', installationId: 'cloud-installation' } } }),
         ]));

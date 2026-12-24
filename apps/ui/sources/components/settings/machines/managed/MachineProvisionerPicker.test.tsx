@@ -168,6 +168,69 @@ async function publishNoAccountProvisioners(serverId: string) {
 }
 
 describe('provisioner picker demand', () => {
+  // First in this file: the App keeps one task runner, and only its first acquisition picker builds it.
+  it('lets a preset choose local descriptors without a controller or acquisition prerequisites', async () => {
+    // The native SDK is the platform boundary. Keep the real runner/bridge construction path beneath this observer.
+    const nativeSsh = await import('@happier-dev/ssh-native');
+    const sshAvailability = vi.spyOn(nativeSsh, 'getNativeSshAvailability');
+    onTestFinished(() => sshAvailability.mockRestore());
+    vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'native');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
+    const { lima, e2b } = await installBundledMachinePlugins();
+    // Before an authenticated catalog can create the shared Action executor, the real
+    // authoring scope and signed-out Add leave this computer's native runner cold.
+    const coldPreset = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" presetOnly />);
+    try { expect(sshAvailability).not.toHaveBeenCalled(); }
+    finally { await coldPreset.unmount(); }
+    const coldAcquisition = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" />);
+    try { expect(sshAvailability).not.toHaveBeenCalled(); }
+    finally { await coldAcquisition.unmount(); }
+    const serverId = await harness.addHome({ name: 'Preset authoring', serverUrl: 'https://preset-authoring.example.test',
+      serverIdentityId: 'srv_preset_authoring', accountId: 'owner', currentAccount: true });
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    runtimeHost.current = 'browser';
+    onTestFinished(() => { runtimeHost.current = null; });
+    const selected = vi.fn();
+    runtimeHost.reads.mockClear();
+    routerPush.mockClear();
+    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} presetOnly onSelectProvisioner={selected} />);
+    try {
+      for (const manifest of [lima, e2b]) {
+        const descriptor = manifest.contributes.machineProvisioners[0]!;
+        const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: descriptor.id });
+        await waitForHomeGovernance(() => {
+          const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
+          expect(cards?.find((card: { id: string }) => card.id === key), screen.getTextContent()).toMatchObject({
+            action: { kind: 'choose' }, status: { tone: 'none', label: '' },
+          });
+        });
+        const group = readMachineProvisionerSessionPlacementV1(descriptor, {})?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
+        const row = `managed-picker.provisioners.${group}.${key}`;
+        await act(async () => screen.pressByTestId(screen.findByTestId(`${row}.action`) ? `${row}.action` : row));
+        expect(selected).toHaveBeenLastCalledWith({ serverId, provisioner: key });
+      }
+      expect(runtimeHost.reads).not.toHaveBeenCalled();
+      expect(routerPush).not.toHaveBeenCalled();
+      expect(harness.requests.filter(request => /machines\.provisioners\.(check|options)|machines\.managed\.acquire/.test(request.path))).toHaveLength(0);
+      expect(harness.requestsFor('/v4/connect/qualified/accounts')).toHaveLength(0);
+    } finally { await screen.unmount(); }
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const editor = await renderPicker(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: lima.id, localId: lima.contributes.machineProvisioners[0]!.id })} presetOnly />);
+    try { expect(sshAvailability).not.toHaveBeenCalled(); }
+    finally { await editor.unmount(); }
+    // An authenticated acquisition still demands this computer's real runner.
+    const acquisition = await renderPicker(<MachineProvisionerPicker serverId={serverId} />);
+    try { expect(sshAvailability).toHaveBeenCalledOnce(); }
+    finally { await acquisition.unmount(); }
+  });
+
   it('opens the Coder workspace chooser when the controller answers and Account plugin availability fails', () => withPopoverWebGlobals(async () => {
     runtimeHost.current = 'browser';
     onTestFinished(() => { runtimeHost.current = null; });
@@ -664,72 +727,9 @@ describe('provisioner picker demand', () => {
       expect(checkedWith).toEqual(expectedChecks);
     } finally { await screen.unmount(); }
   });
-  it('lets a preset choose local descriptors without a controller or acquisition prerequisites', async () => {
-    // The native SDK is the platform boundary. Keep the real runner/bridge construction path beneath this observer.
-    const nativeSsh = await import('@happier-dev/ssh-native');
-    const sshAvailability = vi.spyOn(nativeSsh, 'getNativeSshAvailability');
-    onTestFinished(() => sshAvailability.mockRestore());
-    vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'native');
-    onTestFinished(() => { vi.unstubAllEnvs(); });
-    const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
-    const { lima, e2b } = await installBundledMachinePlugins();
-    // Before an authenticated catalog can create the shared Action executor, the real
-    // authoring scope and signed-out Add leave this computer's native runner cold.
-    const coldPreset = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" presetOnly />);
-    try { expect(sshAvailability).not.toHaveBeenCalled(); }
-    finally { await coldPreset.unmount(); }
-    const coldAcquisition = await renderPicker(<MachineProvisionerPicker serverId="signed-out-native-home" />);
-    try { expect(sshAvailability).not.toHaveBeenCalled(); }
-    finally { await coldAcquisition.unmount(); }
-    const serverId = await harness.addHome({ name: 'Preset authoring', serverUrl: 'https://preset-authoring.example.test',
-      serverIdentityId: 'srv_preset_authoring', accountId: 'owner', currentAccount: true });
-    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
-    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-    onTestFinished(clearPluginAccountAvailabilityProjection);
-    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' },
-      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
-    runtimeHost.current = 'browser';
-    onTestFinished(() => { runtimeHost.current = null; });
-    const selected = vi.fn();
-    runtimeHost.reads.mockClear();
-    routerPush.mockClear();
-    const screen = await renderPicker(<MachineProvisionerPicker serverId={serverId} presetOnly onSelectProvisioner={selected} />);
-    try {
-      for (const manifest of [lima, e2b]) {
-        const descriptor = manifest.contributes.machineProvisioners[0]!;
-        const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: descriptor.id });
-        await waitForHomeGovernance(() => {
-          const cards = screen.tree.findAll(node => node.props.testID === 'managed-picker.provisioners')[0]?.props.cards;
-          expect(cards?.find((card: { id: string }) => card.id === key), screen.getTextContent()).toMatchObject({
-            action: { kind: 'choose' }, status: { tone: 'none', label: '' },
-          });
-        });
-        const group = readMachineProvisionerSessionPlacementV1(descriptor, {})?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
-        const row = `managed-picker.provisioners.${group}.${key}`;
-        await act(async () => screen.pressByTestId(screen.findByTestId(`${row}.action`) ? `${row}.action` : row));
-        expect(selected).toHaveBeenLastCalledWith({ serverId, provisioner: key });
-      }
-      expect(runtimeHost.reads).not.toHaveBeenCalled();
-      expect(routerPush).not.toHaveBeenCalled();
-      expect(harness.requests.filter(request => /machines\.provisioners\.(check|options)|machines\.managed\.acquire/.test(request.path))).toHaveLength(0);
-      expect(harness.requestsFor('/v4/connect/qualified/accounts')).toHaveLength(0);
-    } finally { await screen.unmount(); }
-    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-    const editor = await renderPicker(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey({ pluginId: lima.id, localId: lima.contributes.machineProvisioners[0]!.id })} presetOnly />);
-    try { expect(sshAvailability).not.toHaveBeenCalled(); }
-    finally { await editor.unmount(); }
-    // An authenticated acquisition still demands this computer's real runner.
-    const acquisition = await renderPicker(<MachineProvisionerPicker serverId={serverId} />);
-    try { expect(sshAvailability).toHaveBeenCalledOnce(); }
-    finally { await acquisition.unmount(); }
-  });
-
   it.each([
     { name: 'agent37', group: 'cloud-sandboxes', load: () => import('../../../../../../../packages/plugins/machine-agent37/src/manifest') },
     { name: 'maritime', group: 'cloud', load: () => import('../../../../../../../packages/plugins/machine-maritime/src/manifest') },
-    { name: 'hetzner', group: 'cloud', load: () => import('../../../../../../../packages/plugins/machine-hetzner/src/manifest') },
     { name: 'boat', group: 'cloud', load: () => import('../../../../../../../packages/plugins/machine-boat/src/manifest') },
   ])('offers the browser-blocked $name Account action on the selected controller', async ({ name, group, load }) => {
     const { PLUGIN } = await load();

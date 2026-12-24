@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -192,16 +192,6 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
     operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
   })]);
-  harness.answer(serverId, '/v1/actions/machines.provisioners.list', {
-    select: body => {
-      const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
-      const { requestId } = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
-      return { body: { v: 1, actionId: 'machines.provisioners.list', requestId,
-        execution: { ok: true, result: { controller: defaultController, provisioners: [{
-          ...provisioner, descriptor: { ...provisioner.descriptor, enrollmentRole: 'server' },
-        }] } } } };
-    },
-  });
   const options = MachineProvisionerOptionsResultV1Schema.parse({
     base: { launch: {}, guestPlatform: 'linux' },
     dimensions: {
@@ -211,6 +201,9 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
     },
   });
   for (const [actionId, result] of [
+    ['machines.provisioners.list', { controller: defaultController, provisioners: [{
+      ...provisioner, descriptor: { ...provisioner.descriptor, enrollmentRole: 'server' },
+    }] }],
     ['machines.provisioners.check', { available: true }],
     ['machines.provisioners.options', options],
   ] as const) {
