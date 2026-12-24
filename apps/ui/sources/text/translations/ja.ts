@@ -11443,6 +11443,7 @@ localTailscale: {
     sessionCreated: 'セッションを作成しました。',
     approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
     approvalAnswerRequired: 'まだ何も実行されていません。続けるには「はい」、やめるには「いいえ」と言ってください。',
+    requestDeclined: '拒否されたため、何も実行されていません。',
     browserFormSent: '送信しました。ページが受け取りました。',
     actionCanceled: '操作がキャンセルされました。',
     approvalResultHeld: '承認された操作は実行されました。結果は承認した人が受け取りました。',

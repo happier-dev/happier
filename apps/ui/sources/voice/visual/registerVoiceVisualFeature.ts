@@ -55,7 +55,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
-import { settleAfterVoiceApprovalTap } from './voiceApprovalTap';
+import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
 import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
 
 export type {
@@ -78,10 +78,10 @@ type VoiceWatchedSession = Readonly<{ address: SessionAddress; runId?: string }>
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'showDesktopGuidance'
 > & Readonly<{
-    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>,
-        /** A step waits for the person's own tap on the card while its tool call stays open. */
-        onApprovalPending?: (signal: AbortSignal | undefined) => void):
-        (id: string, input: unknown, requestId: string, signal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
+    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
+        (id: string, input: unknown, requestId: string, signal?: AbortSignal, stopSignal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
+    /** The requests of this call that wait for the person's own tap. */
+    waitingRequests: VoiceWaitingRequests;
     /** What Voice is doing in the shared tab: steps, a hold, the reviewed draft and what the page showed after Send. */
     browserWork: VoiceBrowserWork;
     canStopSharedWork(): boolean;
@@ -292,7 +292,8 @@ export async function registerVoiceVisualFeature(
     const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema,
-    }, { actionInputValidationFailure }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }] = await Promise.all([
+    }, { actionInputValidationFailure }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage },
+        { formatVoiceRequestReport }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
@@ -301,6 +302,7 @@ export async function registerVoiceVisualFeature(
         import('@/voice/context/voiceHooks'),
         import('./resolveVoiceRunWatchMessage'),
         import('./resolveComputerRegionWatchMessage'),
+        import('@/voice/context/voiceRequestReport'),
     ]);
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
     const report = (message: string | null, isWanted: () => boolean) =>
@@ -348,11 +350,16 @@ export async function registerVoiceVisualFeature(
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
         present: () => { setVoiceGlanceOpen(true); },
     });
+    const waitingRequests = createVoiceWaitingRequests({
+        signal: attempt.signal,
+        present: () => { setVoiceGlanceOpen(true); },
+        tell(end) { voiceHooks.onWatchReport(formatVoiceRequestReport(end), () => !attempt.signal.aborted, end); },
+    });
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>
         executeBrowserControl.confirmed(id, request, { ...context, surface: 'ui', authority: 'present_user' });
-    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute, onApprovalPending) => {
-        return async (actionId, input, actionRequestId, signal) => {
+    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute) => {
+        return async (actionId, input, actionRequestId, signal, stopSignal) => {
             const binding = readBrowserVoiceActionBindingV1(actionId);
             // One check against the schema Voice was given, before anything asks the person or touches the page.
             const parsed = findVoiceExecutionActionSpec(actionId, 'mounted_client')?.surfaceBindings?.voice?.inputSchema?.safeParse(input ?? {});
@@ -367,16 +374,18 @@ export async function registerVoiceVisualFeature(
             const call = (id: string, payload: Readonly<Record<string, unknown>>) => runAutomation(id, randomUUID(),
                 { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, id === actionId && binding.kind === 'click' ? send : execute);
             if (binding.kind !== 'click') {
-                return browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal }, onAsked =>
-                    bindBrowserActions(selection, async (id, request, context) => settleAfterVoiceApprovalTap({
-                        result: await execute(id, request, context), actionId: id, requestId: actionRequestId,
-                        scope: selection.accountScope, signal: context.signal,
-                        onPending(pending) {
-                            const answered = onAsked(pending);
-                            onApprovalPending?.(context.signal);
-                            return answered;
-                        },
-                    }))(actionId, operands, actionRequestId, signal));
+                return waitingRequests.follow({
+                    actionId: binding.id, input: operands, signal, stopSignal, subject: selection.signal,
+                    run: ({ signal: running, ask }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running }, onAsked =>
+                        bindBrowserActions(selection, async (id, request, context) => settleAskedAction({
+                            result: await execute(id, request, context), actionId: id, requestId: actionRequestId, scope: selection.accountScope,
+                            ask(artifactId, scope) {
+                                const withdraw = ask(artifactId, scope);
+                                onAsked(artifactId, withdraw);
+                                return withdraw;
+                            },
+                        }))(actionId, operands, actionRequestId, running)),
+                });
             }
             const { reviewedClick } = BrowserReviewedClickPayloadV1Schema.parse(operands.payload);
             return browserWork.reviewSubmit({ selection, proposal: reviewedClick, call, signal });
@@ -413,7 +422,8 @@ export async function registerVoiceVisualFeature(
             const { address, runId } = watchedSession;
             if (state.status === 'watching') voiceHooks.onSessionWatch(address, runId ? { runId } : 'watching');
             else if (state.status !== 'finished') voiceHooks.onSessionWatch(address, null);
-            else if (!runId) voiceHooks.onSessionWatch(address, 'told');
+            // The Session of a Run answers its end next. Nothing else is going on there, so the watch has that covered too.
+            else if (!runId || !voiceHooks.isSessionWorking(address)) voiceHooks.onSessionWatch(address, 'told');
         }
         const reports = runReports;
         runWatchSpoken = report(resolveVoiceRunWatchMessage(runWatchState), () => runReports === reports);
@@ -502,12 +512,14 @@ export async function registerVoiceVisualFeature(
     const mounted: RegisteredVoiceVisualFeature = {
         ...registered,
         canStopSharedWork() {
+            if (waitingRequests.read().length) return true;
             const computer = registered.readComputerShare();
             return computer ? !computer.signal.aborted && computer.access === 'use' : browserWork.work.canStop();
         },
         async controlSharedWork(control) {
             if (control === 'stop_watching') return mounted.stopWatching();
             if (control === 'stop_sharing') return mounted.stopSharing();
+            if (control === 'stop') waitingRequests.withdraw();
             const computer = registered.readComputerShare();
             if (computer && !computer.signal.aborted) {
                 if (computer.access !== 'use') return;
@@ -639,6 +651,7 @@ export async function registerVoiceVisualFeature(
         },
         bindMountedBrowserTools,
         browserWork: browserWork.work,
+        waitingRequests,
         readHeldComputerObservation(label, capture, requireMarks = false, addressed) {
             const privateEntry = readPrivateEntryMediaSignal();
             const selection = addressed?.selection ?? registered.readComputerShare();

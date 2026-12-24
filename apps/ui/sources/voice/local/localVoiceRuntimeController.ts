@@ -46,7 +46,7 @@ export type LocalVoiceRuntimeController = Readonly<{
     controlSessionId: string;
     text: string;
   }>) => ReturnType<typeof prepareLocalVoiceAgentTextTurn>;
-  sendAgentTextUpdate: (sessionId: string, update: string, context?: string) => Promise<void>;
+  sendAgentTextUpdate: (sessionId: string, update: string, context?: string, admit?: () => boolean, continuesPersonTurn?: boolean) => Promise<void>;
   stopSession: (reason?: 'continued_elsewhere', signal?: AbortSignal) => Promise<void>;
   toggleTurn: (
     sessionId: string,
@@ -88,8 +88,8 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
         return await engine.prepareLocalVoiceAgentTextTurn(controlSessionId, text)(durableDispatch, onAccepted);
       };
     },
-    sendAgentTextUpdate: async (sessionId, update, context) =>
-      await runWithLocalVoiceEngine((engine) => engine.sendLocalVoiceAgentTextUpdate(sessionId, update, context)),
+    sendAgentTextUpdate: async (sessionId, update, context, admit, continuesPersonTurn) =>
+      await runWithLocalVoiceEngine((engine) => engine.sendLocalVoiceAgentTextUpdate(sessionId, update, context, admit, continuesPersonTurn)),
     stopSession: async (reason, signal) => {
       if (!loadedLocalVoiceEngine && !loadingLocalVoiceEngine) return;
       await runWithLocalVoiceEngine((engine) => engine.stopLocalVoiceSession(reason, signal));

@@ -60,6 +60,16 @@ async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionRe
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
 
+/** A request on the Voice card takes a yes only by the person's own tap. A spoken no takes it back. */
+async function decideWaitingRequest(input: unknown): Promise<ActionExecuteResult | null> {
+  const { artifactId, decision } = readRecord(input);
+  const feature = await getRegisteredVoiceVisualFeature();
+  if (!feature?.available || !feature.waitingRequests.isWaiting(artifactId)) return null;
+  if (decision === 'approve') return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+  feature.waitingRequests.withdraw(String(artifactId));
+  return { ok: true, result: { artifactId, status: 'canceled' } };
+}
+
 /** Consume shared admission facts; the live carrier owns only read-back completion. */
 export async function executeSpokenAction(
   execute: FrontDoorActionExecute,
@@ -74,6 +84,8 @@ export async function executeSpokenAction(
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }
   if (isVoiceSpokenDecisionAction(actionId, input)) {
+    const waiting = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' ? await decideWaitingRequest(input) : null;
+    if (waiting) return waiting;
     const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
     if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
       // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.

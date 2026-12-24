@@ -1497,13 +1497,19 @@ export async function sendLocalVoiceAgentTextTurn(
   return prepareLocalVoiceAgentTextTurn(sessionId, text)(durableDispatch, onAccepted);
 }
 
-export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string, context?: string): Promise<void> {
+export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string, context?: string, admit?: () => boolean, continuesPersonTurn = false): Promise<void> {
   const text = update.trim();
   if (!text) return;
 
   const settings = storage.getState().settings as any;
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
+  if (admit) {
+    // Words that can wait never cut off the person or a reply.
+    const admission = readCaptureAdmission(resolvedSessionId);
+    if (admission) await waitForQuietMoment(admission);
+    if (!admit()) return;
+  }
   await runVoiceTurnWithSendFailureHandling(resolvedSessionId, (signal) =>
     sendVoiceTextTurnImpl({
       sessionId: resolvedSessionId,
@@ -1517,6 +1523,7 @@ export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: s
         stop: (nextSessionId) => voiceAgentSessions.stop(nextSessionId),
       },
       turnOrigin: 'synthetic',
+      ...(continuesPersonTurn ? { continuesPersonTurn } : {}),
       onTtsStarted: noteTtsStarted,
       onAssistantFinalAvailable: noteAssistantFinalAvailable,
       onTtsStopped: noteTtsStopped,

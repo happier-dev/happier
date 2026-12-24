@@ -36,6 +36,7 @@ const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, set
 const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
+const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VoiceBrowserWorkCard } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -160,6 +161,11 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         control: { accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             readState: () => ({ viewsById: { [page.viewId]: view } }) } as unknown as BrowserRuntimeControlAdapter }); // The card only reads the view.
 
+    const heard: { text: string; continues: boolean }[] = []; // What the call's model hears after its tool call was answered.
+    registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+        sendContextualUpdate() {}, sendTextMessage(text: string, _context?: string, admit?: () => boolean, continues?: boolean) {
+            if (!admit || admit()) heard.push({ text, continues: continues === true });
+        } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
     const said: string[] = [];
@@ -190,7 +196,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         return results[0]!;
     };
     return {
-        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, said,
+        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, said, heard,
         shareAgain: (access: 'see' | 'use') => picker?.disclose({ key: 'draft', access })?.share(),
         stopSharing: () => { feature.clearVoiceVisualTarget(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!); },
         fill: (locator: string, value: string) => call('browser.automation.setValue', { payload: { locator, value }, timeoutMs: 2_000 }),
@@ -203,6 +209,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         endVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
             unregister();
+            resetVoiceAdapterRegistryForTests();
             barrier.dispose();
             unmountBrowser();
             machine.service.dispose();
@@ -293,7 +300,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     it('takes the form from read to sent on nothing but what Voice is told, with each fill approved on the card', async () => {
         allowSpokenApproval(true);
         await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
-        const { work, sent, site, tool, said } = draft;
+        const { work, sent, site, tool, said, heard } = draft;
         const told = draft.feature.readSharedContext()!;
         /** The model builds an input from the schema it is given; a name the schema doesn't have, or misses, fails here. */
         const build = async (actionId: string, operands: Readonly<Record<string, unknown>>) => {
@@ -332,29 +339,41 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             await build('browser.automation.setValue', { locator: `role=textbox[name="${name}"]`, value }));
         const page = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;
 
-        const filling = fill('To', 'nora@example.test');
+        /** The fill is answered while its card waits; how it ended is heard once, after the person's tap. */
+        const fillWaits = async (name: string, value: string) => {
+            const answer = await fill(name, value);
+            expect(answer).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+            expect(answer.summary).toMatch(/nothing has happened yet.*tap/i);
+        };
+        const heardLast = async (count: number) => {
+            await vi.waitFor(() => expect(heard).toHaveLength(count));
+            return heard.at(-1)!;
+        };
+        await fillWaits('To', 'nora@example.test');
+        await draft.personSpeaks();
         const shown = await answerCard('approve');
         for (const fact of ['Fill in To · nora@example.test', 'mail.example.test/compose']) expect(shown).toContain(fact);
-        expect(await filling).toMatchObject({ status: 'success', output: { result: { status: 'succeeded' } } });
+        // A yes lets Voice go on with the rest of the form without another word from the person.
+        expect(await heardLast(1)).toMatchObject({ text: expect.stringContaining('"status":"succeeded"'), continues: true });
         expect(page('#to')).toBe('nora@example.test');
-        expect(said).toHaveLength(1);
+        expect(said).toEqual([]);
 
-        const declining = fill('Subject', 'Wrong subject');
+        await fillWaits('Subject', 'Wrong subject');
         await answerCard('decline');
-        expect(await declining).toMatchObject({ status: 'error', errorCode: 'approval_rejected' });
+        expect(await heardLast(2)).toMatchObject({ text: expect.stringContaining(t('voiceSurface.requestDeclined')), continues: false });
         expect(page('#subject')).toBe('');
         expect(work.read()?.steps.map(step => step.status)).toEqual(['done', 'failed']);
 
         // A field the page doesn't have: Voice hears why, and the card says what failed and what to do.
-        const missing = fill('Cc', 'leo@example.test');
+        await fillWaits('Cc', 'leo@example.test');
         await answerCard('approve');
-        expect(await missing).toMatchObject({ status: 'error', errorCode: 'selector_not_found' });
+        expect(await heardLast(3)).toMatchObject({ text: expect.stringContaining('selector_not_found'), continues: false });
         expect(card.getTextContent()).toContain('Fill in Cc');
         expect(card.getTextContent()).toContain(t('voicePresence.browserWork.changed'));
 
-        const last = fill('Subject', 'Kickoff notes');
+        await fillWaits('Subject', 'Kickoff notes');
         await answerCard('approve');
-        expect(await last).toMatchObject({ status: 'success' });
+        expect((await heardLast(4)).continues).toBe(true);
 
         const asked = await perform('browser.automation.click', await build('browser.automation.click', {
             reviewedClick: { locator: named('Send'), field: { locator: named('To'), value: 'nora@example.test' } },
@@ -455,11 +474,13 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
 
     it('does not call a step done while its own approval is still open', async () => {
         await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');
-        const filling = draft.fill('#to', 'nora@example.test');
+        expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true, kind: 'approval_request_created' });
         await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'working', steps: [{ status: 'asked' }] }));
         // The person's own Stop takes the request back; nothing is left to approve and nothing was filled.
         draft.work.cancel();
-        expect(await filling).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        const artifacts = home.artifacts(draft.serverId);
+        await vi.waitFor(() => expect(JSON.parse(artifacts.readPlainBody(artifacts.list()[0]!.id)!).status).toBe('canceled'));
+        expect(draft.heard).toEqual([]);
         expect(draft.work.read()).toMatchObject({ phase: 'cancelled', messages: [] });
         expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('');
         // The App asked with nothing sent; the Machine never saw the step.

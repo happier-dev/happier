@@ -87,6 +87,12 @@ describe('apiVoice', () => {
             expect(res).toEqual({ allowed: false, reason: 'upstream_error' });
         });
 
+        it('says that there were too many requests when the Home turns this one away', async () => {
+            fetchSpy.mockResolvedValue(new Response(JSON.stringify({ statusCode: 429, error: 'Too Many Requests', message: 'Rate limit exceeded' }), { status: 429 }));
+
+            expect(await fetchHappierVoiceToken(credentials, { sessionId: 'session-1' })).toEqual({ allowed: false, reason: 'rate_limited' });
+        });
+
         it('throws on successful responses with invalid body shape', async () => {
             fetchSpy.mockResolvedValue(new Response(JSON.stringify({
                 allowed: true,

@@ -1671,9 +1671,9 @@ export function createBundledRealtimeProviderRuntime(
     };
   };
 
-  const sendEvents = async (events: readonly VoiceRealtimeJsonValue[], turnOrigin?: SpokenActionTurnOrigin, opensResponse = true): Promise<void> => {
+  const sendEvents = async (events: readonly VoiceRealtimeJsonValue[], turnOrigin?: SpokenActionTurnOrigin, opensResponse = true, resumesPersonTurn = false): Promise<void> => {
     for (const [index, event] of events.entries()) {
-      const sent = await runtime!.sendClientControl(event, turnOrigin && index === 0 ? { turnOrigin, opensResponse } : undefined).catch(() => {
+      const sent = await runtime!.sendClientControl(event, turnOrigin && index === 0 ? { turnOrigin, opensResponse, resumesPersonTurn } : undefined).catch(() => {
         // Native SDK exceptions are not a public diagnostic channel. The
         // failed promise alone cannot prove whether bytes reached the provider,
         // so retain an ordinary unknown-outcome failure, not before-effect custody.
@@ -2044,22 +2044,22 @@ export function createBundledRealtimeProviderRuntime(
     return stopPromise;
   };
 
-  const sendContextEvents = (events: readonly VoiceRealtimeJsonValue[], opensResponse: boolean): void => {
-    void sendEvents(events, 'synthetic', opensResponse).catch(async () => {
+  const sendContextEvents = (events: readonly VoiceRealtimeJsonValue[], opensResponse: boolean, resumesPersonTurn = false): void => {
+    void sendEvents(events, 'synthetic', opensResponse, resumesPersonTurn).catch(async () => {
       await runtime!.fail('voice_context_update_failed').catch(() => {});
     });
   };
 
   // Host text that asks for a reply never talks over the person or Voice: it waits for a quiet
   // moment, goes out one at a time, and ends with its call.
-  let waitingHostText: { attemptId: number; text: string; events: readonly VoiceRealtimeJsonValue[]; admit?: () => boolean }[] = [];
-  const sendHostText = (text: string, events: readonly VoiceRealtimeJsonValue[], admit?: () => boolean): void => {
+  let waitingHostText: { attemptId: number; text: string; events: readonly VoiceRealtimeJsonValue[]; admit?: () => boolean; resumesPersonTurn?: boolean }[] = [];
+  const sendHostText = (text: string, events: readonly VoiceRealtimeJsonValue[], admit?: () => boolean, resumesPersonTurn?: boolean): void => {
     const attemptId = runtime!.getOwnedAttemptId();
     if (attemptId === null || events.length === 0) return;
     // A part that keeps changing still has one thing to say.
     const same = waitingHostText.find(waiting => waiting.attemptId === attemptId && waiting.text === text);
     if (same) same.admit = admit;
-    else waitingHostText.push({ attemptId, text, events, admit });
+    else waitingHostText.push({ attemptId, text, events, admit, resumesPersonTurn });
     sendWaitingHostText();
   };
   function sendWaitingHostText(): void {
@@ -2071,7 +2071,7 @@ export function createBundledRealtimeProviderRuntime(
     if (spokenObservation || !runtime!.isTurnQuiet(inputClosed) || projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking') return;
     let next = waitingHostText.shift();
     while (next?.admit?.() === false) next = waitingHostText.shift();
-    if (next) sendContextEvents(next.events, true);
+    if (next) sendContextEvents(next.events, true, next.resumesPersonTurn);
   }
   const unsubscribeWaitingHostText = host.machine.subscribe(sendWaitingHostText);
 
@@ -2384,11 +2384,11 @@ export function createBundledRealtimeProviderRuntime(
         hostAuthoredContext,
         canReceiveAutomaticSessionUpdates: runtime!.hasActivePersonInput,
         sendContextualUpdate: (update) => { sendContextEvents(config.encodeContextUpdate(update), false); },
-        sendTextMessage: (text, context, admit) => {
+        sendTextMessage: (text, context, admit, continuesPersonTurn) => {
           sendHostText(text, [
             ...(context === undefined ? [] : config.encodeContextUpdate(context)),
             ...config.encodeTextTurn(text),
-          ], admit);
+          ], admit, continuesPersonTurn);
         },
       };
     },

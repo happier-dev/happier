@@ -149,7 +149,8 @@ export async function fetchHappierVoiceToken(
     if (response.status === 403 || response.status === 429 || response.status === 503) {
         const parsed = await response.json().catch(() => null);
         if (isVoiceTokenResponse(parsed)) return parsed;
-        return { allowed: false, reason: 'upstream_error' };
+        // The Home's request limit answers without a Voice reason.
+        return { allowed: false, reason: response.status === 429 ? 'rate_limited' : 'upstream_error' };
     }
 
     // Only a proxy in front of the Home answers these.

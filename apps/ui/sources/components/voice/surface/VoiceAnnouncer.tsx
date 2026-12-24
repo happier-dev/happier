@@ -6,6 +6,7 @@ import {
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceBrowserWork } from '@/components/voice/presence/useVoiceBrowserWork';
+import { useVoiceWaitingRequests } from '@/components/voice/presence/VoiceWaitingApproval';
 import { resolveVoiceBrowserWorkAnnouncement } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import { resolveVoiceListeningNotice } from '@/components/voice/presence/resolveVoicePresenceCaption';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
@@ -323,6 +324,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
 
     const { status: watchStatus, text: watchMessage } = useRunWatchAnnouncement(getGlobalVoiceVisualAttemptId(accountScope));
     const browserWork = resolveVoiceBrowserWorkAnnouncement(useVoiceBrowserWork(accountScope)?.state ?? null);
+    const waitingRequestId = useVoiceWaitingRequests(accountScope).at(-1)?.artifactId;
     const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;
     const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
     const stateAnnouncements = React.useMemo<readonly VoiceStateAnnouncement[]>(() => [
@@ -357,6 +359,11 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
             transitionKey: `voice-browser-work:${browserWork ?? 'none'}`,
             text: browserWork,
         },
+        {
+            id: 'waiting-request',
+            transitionKey: `voice-waiting-request:${waitingRequestId ?? 'none'}`,
+            text: waitingRequestId ? t('voiceSurface.approvalTapRequired') : null,
+        },
     ], [
         control.statusCell,
         control.statusWord,
@@ -368,6 +375,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         watchMessage,
         watchStatus,
         browserWork,
+        waitingRequestId,
     ]);
     return (
         <VoiceAnnouncerSurface

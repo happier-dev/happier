@@ -321,6 +321,50 @@ describe('a watch started by speaking', () => {
     });
 });
 
+describe('the Session of a watched Run', () => {
+    it.each([{ working: false }, { working: true }])('is not reported again when it only answers the end of the Run, unless it worked itself: $working', async ({ working }) => {
+        const run = { runId: 'run_quiet', callId: 'call_quiet', sidechainId: 'side_quiet', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
+        let finish = () => {};
+        const finished = new Promise<void>(resolve => { finish = resolve; });
+        sessionRpc.mockImplementation(async (method, params) => {
+            if (!method.startsWith(`${SESSION_ID}:execution.run.`) || (params as { runId?: string }).runId !== run.runId) return undefined;
+            if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+            await finished;
+            return { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded', finishedAtMs: 2 } } };
+        });
+        await withCall(async call => {
+            const { voiceHooks } = await import('@/voice/context/voiceHooks');
+            const address = { serverId: environment.accountConnection.home.id, sessionId: SESSION_ID };
+            const latestTurnStatus = (working ? 'in_progress' : 'completed') as never;
+            const metadata = { path: '/work', host: 'work.test' };
+            environment.sessionHttp.replaceSession(SESSION_ID, { ...createPlainSessionCurrentProjectionRecordFixture({ id: SESSION_ID, active: true,
+                activeAt: Date.now(), metadata }), latestTurnStatus });
+            storage.getState().applySessions([createSessionFixture({ id: SESSION_ID, serverId: address.serverId, active: true,
+                encryptionMode: 'plain', metadata, latestTurnStatus })]);
+            expect(await call.askFor('Tell me when that Run is done', 'startVoiceWatch',
+                { target: { kind: 'run', runId: run.runId, sessionId: SESSION_ID } })).toMatchObject({ status: 'completed' });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            finish();
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t('voicePresence.runWatch.finished'))]));
+            call.beginReply('report');
+            call.endReply('report');
+            // Nobody has this Session open, so Sync only says that a turn ended there.
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+            voiceHooks.onReady(address, []);
+            await settled();
+            if (working) return void await vi.waitFor(() => expect(call.spokenTexts()).toHaveLength(2));
+            expect(call.spokenTexts()).toHaveLength(1);
+            // The next turn that ends there is other work.
+            voiceHooks.onReady(address, []);
+            await settled();
+            expect(call.spokenTexts()).toHaveLength(2);
+        });
+    });
+});
+
 async function sessionHears(sessionId: string, message: Message) {
     const { voiceHooks } = await import('@/voice/context/voiceHooks');
     voiceHooks.onMessages({ serverId: environment.accountConnection.home.id, sessionId }, [message]);

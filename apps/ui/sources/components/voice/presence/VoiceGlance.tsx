@@ -58,6 +58,7 @@ import {
 import { VoiceQuotaActions } from './VoiceQuotaActions';
 import { VoiceVisualControls } from './VoiceBrowserControls';
 import { VoiceBrowserWorkCard } from './VoiceBrowserWorkCard';
+import { VoiceWaitingApprovals } from './VoiceWaitingApproval';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
@@ -290,6 +291,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
       {voice.live ? <>
+        <VoiceWaitingApprovals />
         <VoiceBrowserWorkCard onStop={model.onCancelTurn} />
         <VoiceVisualControls
           canUseBrowserTools={voice.canUseBrowserTools === true}

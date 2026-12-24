@@ -11,7 +11,7 @@ export type ActiveLocalVoiceAgentBinding = Readonly<{
   operationalSessionId: string;
   announcementSessionId: string;
   sendAutomaticUiContextUpdate: (update: string) => void;
-  sendTextUpdate: (update: string, context?: string) => Promise<void>;
+  sendTextUpdate: (update: string, context?: string, admit?: () => boolean, continuesPersonTurn?: boolean) => Promise<void>;
   announceAssistantText: (text: string, admit?: () => boolean) => void;
 }>;
 
@@ -41,7 +41,7 @@ export function resolveActiveLocalVoiceAgentBinding(): ActiveLocalVoiceAgentBind
     operationalSessionId: controlSessionId,
     announcementSessionId,
     sendAutomaticUiContextUpdate: (update) => localVoiceRuntimeController.appendAgentAutomaticUiContextUpdate(controlSessionId, update),
-    sendTextUpdate: (update, context) => localVoiceRuntimeController.sendAgentTextUpdate(controlSessionId, update, context),
+    sendTextUpdate: (update, context, admit, continuesPersonTurn) => localVoiceRuntimeController.sendAgentTextUpdate(controlSessionId, update, context, admit, continuesPersonTurn),
     announceAssistantText: (text, admit) => localVoiceRuntimeController.announceAgentAssistantText(announcementSessionId, text, admit),
   };
 }

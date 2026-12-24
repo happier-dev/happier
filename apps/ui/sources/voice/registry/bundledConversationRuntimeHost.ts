@@ -27,6 +27,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
 import { createRealtimeReadOnlyClientTools } from '@/realtime/realtimeClientTools';
 import { fetchHappierVoiceToken, completeHappierVoiceSession, releaseHappierVoiceSession } from '@/sync/api/voice/apiVoice';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
@@ -178,6 +179,9 @@ function hostedConversationUnavailable(code: string): Error {
   return Object.assign(new Error(code), { code });
 }
 
+/** The lease of the call this device has open. It outlives a page that went away, which can no longer end its call itself. */
+const OPEN_LEASE_KEY = 'voice-hosted-open-lease-v1';
+
 /**
  * Narrow public projection of the existing hosted Voice authority.
  *
@@ -221,6 +225,7 @@ export function createBundledHostedConversationService(input: Readonly<{
   };
   const markSettled = (): void => {
     state = 'terminal';
+    if (getPersistenceStorage().getString(OPEN_LEASE_KEY) === leaseId) getPersistenceStorage().delete(OPEN_LEASE_KEY);
     leaseId = null;
     invalidateHostedVoiceBalance(admittedBalanceAccount);
   };
@@ -316,15 +321,24 @@ export function createBundledHostedConversationService(input: Readonly<{
         }
         const personaId = input.purpose === 'dictation' ? undefined
           : input.personaId ?? storage.getState().settings.voice.personaId;
-        const response = await fetchHappierVoiceToken(credentials, {
+        const mint = () => fetchHappierVoiceToken(credentials, {
           sessionId: request.sessionId,
           ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
           ...(personaId && personaId !== defaultHappierVoicePersonaId ? { personaId } : {}),
           signal: controller.signal,
           request: admittedRequest!,
         });
+        let response = await mint();
+        const lost = getPersistenceStorage().getString(OPEN_LEASE_KEY);
+        // The Home releases a call only once its carrier is gone, so one that still runs in another tab stays in use.
+        if (!response.allowed && response.reason === 'too_many_sessions' && lost
+          && await releaseHappierVoiceSession(credentials, { leaseId: lost }, { request: admittedRequest }).then(() => true, () => false)) {
+          getPersistenceStorage().delete(OPEN_LEASE_KEY);
+          response = await mint();
+        }
         if (response.allowed) {
           leaseId = response.leaseId;
+          getPersistenceStorage().set(OPEN_LEASE_KEY, leaseId);
           state = 'started';
         }
         assertCurrent();

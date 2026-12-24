@@ -10814,6 +10814,7 @@ export const zhHans: TranslationStructure = {
     sessionCreated: '会话已创建。',
     approvalTapRequired: '尚未执行任何操作。此请求需要在 Happier 中点击确认。打开请求以批准或拒绝。',
     approvalAnswerRequired: '尚未执行任何操作。说“是”继续，说“否”放弃。',
+    requestDeclined: '你已拒绝，因此未执行任何操作。',
     browserFormSent: '已发送。页面已收到。',
     actionCanceled: '操作已取消。',
     approvalResultHeld: '已执行获批的操作。结果由批准人保留。',

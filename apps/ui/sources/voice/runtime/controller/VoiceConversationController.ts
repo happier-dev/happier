@@ -204,6 +204,8 @@ export type VoiceConversationController = Readonly<{
     continuation?: boolean;
     opensResponse?: boolean;
     personTurnSeq?: number;
+    /** The person approved a request of an earlier turn: this reply goes on for their latest one, if there was any. */
+    resumesPersonTurn?: boolean;
   }>): Promise<
     | Readonly<{ status: 'sent' }>
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
@@ -1451,7 +1453,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
-    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number }>,
+    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number; resumesPersonTurn?: boolean }>,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1465,12 +1467,15 @@ export function createVoiceConversationController(
       // A continuation keeps its opening response's origin and turn sequence
       // unless the person has asked for something newer since,
       // and never grants a new person turn proof.
+      // A resumed turn had already ended, so what it may touch is admitted again.
+      const resumed = input.resumesPersonTurn ? attempt.decisionLedger.currentPersonTurnSeq() || undefined : undefined;
+      if (resumed) input = { turnOrigin: 'person', continuation: true, personTurnSeq: resumed };
       const personTurnSeq = input.turnOrigin !== 'person'
         ? undefined
         : input.continuation === true
           ? (input.personTurnSeq ?? attempt.currentTurnInput?.personTurnSeq)
           : attempt.decisionLedger.beginPersonTurn();
-      if (personTurnSeq !== undefined && !input.continuation) {
+      if (personTurnSeq !== undefined && (resumed || !input.continuation)) {
         await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
         if (!owns(attempt) || attempt.connection !== connection || connection.state() !== 'open') {
           return { status: 'unavailable', code: 'voice_connection_not_open' };

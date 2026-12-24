@@ -29,21 +29,27 @@ describe('createBundledHostedConversationService', () => {
   const requests: Array<{ path: string; body: unknown; authorization: string | null }> = [];
   let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
   let admissionStarted: boolean;
+  /** The bridge still carries that call, as in another tab. */
+  let refusesRelease: boolean;
   let holdAdmission: boolean;
   let observedAbort: boolean;
   let mintPurpose: 'conversation' | 'dictation' | undefined;
   let expiresAtMs: number;
+  /** The leases the Home still counts as running. */
+  let running: Set<string>;
   let admissionEntered = createDeferred<void>();
 
   beforeEach(async () => {
     requests.length = 0;
     requestOrigins = [];
     admissionStarted = false;
+    refusesRelease = false;
     admissionEntered = createDeferred<void>();
     holdAdmission = false;
     observedAbort = false;
     mintPurpose = undefined;
     expiresAtMs = 12_000;
+    running = new Set();
     const accountId = 'hosted-account';
     const settings = { voiceSettingsV1: acceptHostedVoiceProcessing(settingsDefaults.voice) };
     account = await restoreServerAccountForTest({
@@ -72,8 +78,11 @@ describe('createBundledHostedConversationService', () => {
             observedAbort = signal.aborted;
             throwIfAborted(signal);
           }
+          if (running.size) return Response.json({ allowed: false, reason: 'too_many_sessions' }, { status: 429 });
           return Response.json({ allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs, endpointUrl: "wss://bridge.example.test/v1/realtime", reservedSeconds: 12, purpose: mintPurpose });
         }
+        if (path === '/v1/voice/session/release' && refusesRelease) return Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 });
+        if (path === '/v1/voice/session/release') running.delete(JSON.parse(String(init?.body)).leaseId);
         if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
         throw new Error(`Unexpected hosted request: ${path}`);
       },
@@ -135,6 +144,18 @@ describe('createBundledHostedConversationService', () => {
 
     expect(observedAbort).toBe(true);
     expect(requests).toEqual([{ path: '/v1/voice/token', body: {}, authorization: `Bearer ${account.credentials.token}` }]);
+  });
+
+  it.each([{ elsewhere: false }, { elsewhere: true }])('lets go of the call this App lost with its page, unless it still runs (elsewhere: $elsewhere)', async ({ elsewhere }) => {
+    const service = () => createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
+    expect(await service().start({ sessionId: null })).toMatchObject({ allowed: true });
+    // The page went away in the middle of the call: nothing ended it, and the Home still counts it.
+    running.add('lease-1');
+    refusesRelease = elsewhere;
+    requests.length = 0;
+
+    expect(await service().start({ sessionId: null })).toMatchObject(elsewhere ? { allowed: false, reason: 'too_many_sessions' } : { allowed: true });
+    expect(requests.map(({ path }) => path)).toEqual(['/v1/voice/token', '/v1/voice/session/release', ...(elsewhere ? [] : ['/v1/voice/token'])]);
   });
 
   it('releases a minted lease when the attempt aborts before completion', async () => {

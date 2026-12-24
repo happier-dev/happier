@@ -310,7 +310,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         work,
         async step(input: Readonly<{
             id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
-        }>, run: (onAsked: (request: Readonly<{ artifactId: string; withdraw(): void }>) => () => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+        }>, run: (onAsked: (artifactId: string, withdraw: () => void) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
             if (!await mayProceed(input.signal)) return cancelled;
             enter(input.selection, input.call);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
@@ -322,13 +322,14 @@ export function createVoiceBrowserWork(host: Readonly<{
             };
             patch({ steps: [...state!.steps, running] });
             let withdrawn = false;
-            const result = await run(({ artifactId, withdraw }) => {
-                const takeBack = () => { withdrawn = true; withdraw(); };
+            let takeBack = () => {};
+            const result = await run((artifactId, withdraw) => {
+                takeBack = () => { withdrawn = true; withdraw(); };
                 asked.add(takeBack);
                 update({ ...running, status: 'asked', approval: { artifactId, selection: input.selection } });
                 host.present();
-                return () => { asked.delete(takeBack); };
             }).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            asked.delete(takeBack);
             update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && !withdrawn ? { messages: describeFailure(result) } : {});
             return result;
         },

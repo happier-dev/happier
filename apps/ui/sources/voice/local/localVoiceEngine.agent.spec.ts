@@ -1543,6 +1543,36 @@ describe('local voice engine agent behavior', () => {
         expect(JSON.stringify(presentation)).not.toMatch(/PRIVATE_PASSWORD|PRIVATE_API_KEY|PRIVATE_TOKEN|\/home\/alice/);
     });
 
+    it('tells how a tapped request ended after the running reply, and drops it when nobody wants it any more', async () => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice, providerId: 'local_conversation',
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', tts: { ...local.tts, autoSpeakReplies: false },
+            } } } } } });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        let finishReply = () => {};
+        const running = new Promise<void>(resolve => { finishReply = resolve; });
+        readTurnRpc.mockImplementation(async ({ payload }: SessionRequest) => {
+            const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(payload);
+            await running;
+            return { streamId, events: [{ t: 'done', assistantText: 'All right.', actions: [] }], nextCursor: 1, done: true };
+        });
+        const started = startTurnRpc.mock.calls.length;
+        const reply = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'What is new?');
+        await waitForLocalVoiceBoundaryEvent(`rpc:${SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ}`);
+        const report = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'The request has ended.', undefined, () => true, true);
+        const unwanted = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'Never said.', undefined, () => false);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(startTurnRpc.mock.calls.length).toBe(started + 1);
+        expect(cancelTurnRpc).not.toHaveBeenCalled();
+        finishReply();
+        await Promise.all([reply, report, unwanted]);
+        expect(startTurnRpc.mock.calls.length).toBe(started + 2);
+        expect(JSON.stringify(startTurnRpc.mock.calls.at(-1))).toContain('The request has ended.');
+    });
+
     it('interrupts an in-flight local agent text update and surfaces the follow-up assistant reply', async () => {
         const storage = await getStorage();
         storage.__setState({

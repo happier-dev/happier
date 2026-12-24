@@ -42,7 +42,7 @@ vi.mock('@/sync/domains/transfers/ops/uploadSessionAttachment', async importOrig
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
-const { admitVoiceVisualTurn, createVoiceToolHandlers } = await import('../tools/handlers');
+const { admitVoiceVisualTurn, createVoiceToolHandlers, finishVoiceVisualTurn } = await import('../tools/handlers');
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { storage } = await import('@/sync/domains/state/storage');
@@ -61,7 +61,7 @@ const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 const { t } = await import('@/text');
-const { Modal } = await import('@/modal');
+const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { Platform } = await import('react-native');
 const initial = storage.getState();
 const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(process.cwd(), 'packages/voice-visual')].some(existsSync);
@@ -69,7 +69,7 @@ const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(
 const OPEN = 'open-session', DRAFTED = 'drafted-session', TARGET = 'target-session';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
-async function startCall({ recordingAsks = false } = {}) {
+async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
     const { createMachineLiveStreamCaptureRegistry } = await import('../../../../cli/src/daemon/peer/mediation/stream/captureRegistry');
@@ -89,8 +89,8 @@ async function startCall({ recordingAsks = false } = {}) {
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     storage.setState({ profileScope: scope });
 
-    const metadata = { path: '/work', host: 'target', machineId: TARGET_MACHINE };
-    const sessions = Object.fromEntries([OPEN, DRAFTED, TARGET].map(id => [id, createSessionFixture({ id, serverId, active: true, metadata })]));
+    const metadata = { path: '/work', host: 'target', machineId: TARGET_MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
+    const sessions = Object.fromEntries([OPEN, DRAFTED, TARGET].map(id => [id, createSessionFixture({ id, serverId, active: true, encryptionMode: 'plain', metadata })]));
     const sourceMachine = createMachineFixture({ id: SOURCE_MACHINE, kind: 'persistent', daemonState: { transfer: {
         supported: { import: true, export: true },
         listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
@@ -213,6 +213,8 @@ async function startCall({ recordingAsks = false } = {}) {
                     getActionSpec('session.message.send'), { surface: 'agent', includeOutputSchema: true }) };
                 const message = input as Record<string, any>;
                 received.push(message);
+                // What the Home answers when it lost the Session's Machine while it waited.
+                if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
                 return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
                     messageRef: { kind: 'session', session: { serverId, sessionId: message.sessionId }, messageId: 'answer-1' } } };
             } });
@@ -235,12 +237,12 @@ async function startCall({ recordingAsks = false } = {}) {
     writeExistingSessionDraft({ scope, sessionId: DRAFTED, patch: { text: 'Unsent words' } });
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
-    const reviews = new Map<string, string>(); // The approvals open on the person's screen.
-    const modals = [vi.spyOn(Modal, 'show').mockImplementation(({ props }) => {
-        const id = `modal-${reviews.size}`;
-        reviews.set(id, (props as { artifactId: string }).artifactId);
-        return id;
-    }), vi.spyOn(Modal, 'hide').mockImplementation(id => { reviews.delete(id); })];
+    const told: { text: string; continues: boolean }[] = []; // What the call's model hears later, after its tool call was answered.
+    registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+        sendContextualUpdate() {}, sendTextMessage(text: string, _context?: string, admit?: () => boolean, continues?: boolean) {
+            if (!admit || admit()) told.push({ text, continues: continues === true });
+        } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
+    const waiting = () => feature.waitingRequests.read().map(({ artifactId }) => artifactId); // The cards beside the call.
     const spoken: string[] = []; // What the host says aloud, outside the model's reply.
     const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => OPEN, currentServerId: serverId,
         currentSessionAddress: { serverId, sessionId: OPEN }, decisionLedger: ledger });
@@ -280,7 +282,7 @@ async function startCall({ recordingAsks = false } = {}) {
         deliver({ type: 'tool_calls', responseId: 'reply', calls: [
             { v: 1, responseId: 'reply', callId: `call-${++effect}`, toolName: name, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
         replies.push(() => controller.stop());
-        return { stop: () => controller.stopActiveResponse(), answer: answered.then(([result]) => result!) };
+        return { stop: () => { controller.stopActiveResponse(); void feature.controlSharedWork('stop'); }, answer: answered.then(([result]) => result!) };
     };
     const replies: (() => Promise<void>)[] = [];
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
@@ -301,7 +303,15 @@ async function startCall({ recordingAsks = false } = {}) {
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, share, received, spoken, reviews, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
+        scope, serverId, share, received, spoken, told, waiting, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
+        /** The reply is over, so the marks of its question leave the screen. */
+        replyEnds: () => finishVoiceVisualTurn(ledger, turn),
+        /** How the request ended, as the model hears it: once. */
+        async ending() {
+            await vi.waitFor(() => expect(told).toHaveLength(1));
+            expect(waiting()).toEqual([]);
+            return told[0]!;
+        },
         async record(): Promise<string> {
             const started = await startsRecording();
             const recordingId = (started.recording ?? started.result?.recording)?.recordingId;
@@ -317,10 +327,10 @@ async function startCall({ recordingAsks = false } = {}) {
                 .find(({ request }) => request.status === 'open' && request.actionId === 'session.message.send');
             await vi.waitFor(() => expect(open()).toBeTruthy());
             const card = open()!;
-            // It stands in front of the person until it is settled; the Inbox alone would leave Voice silently waiting.
-            await vi.waitFor(() => expect([...reviews.values()]).toEqual([card.artifactId]));
-            return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
-                { surface: 'ui', authority: 'present_user', serverId }) };
+            await vi.waitFor(() => expect(waiting()).toEqual([card.artifactId]));
+            const decide = (decision: 'approve' | 'reject') => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision },
+                { surface: 'ui', authority: 'present_user', serverId });
+            return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => decide('approve'), decline: () => decide('reject') };
         },
         call, send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
@@ -331,7 +341,7 @@ async function startCall({ recordingAsks = false } = {}) {
         async end() {
             await Promise.all(replies.map(stop => stop()));
             hangUp();
-            for (const modal of modals) modal.mockRestore();
+            resetVoiceAdapterRegistryForTests();
             unregister();
             viewer.abort();
             account.dispose();
@@ -362,6 +372,13 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         await home.reset();
     });
 
+    /** The tool call is answered at once, so the person can go on talking while the card waits. */
+    async function asks(heldItem: unknown) {
+        const answer = await held.send(heldItem);
+        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, kind: 'approval_request_created', voiceApprovalGuidance: 'tap_required' });
+        return held.card();
+    }
+
     function expectOneMessage(file: Record<string, unknown>) {
         expect(upload).toHaveBeenCalledTimes(1);
         expect(upload.mock.calls[0]![0]).toMatchObject({ sessionId: TARGET, file });
@@ -373,12 +390,10 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('sends the finished recording with the words and brings the answer back', async () => {
         const recordingId = await held.record();
-        const sending = held.send({ kind: 'recording', recordingId });
-        await (await held.card()).approve();
-        const answer = await sending;
-        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied',
-            outcome: { text: 'It is the Save button.', messageRef: { session: { sessionId: TARGET } } } });
-        expect(held.reviews.size).toBe(0);
+        const card = await asks({ kind: 'recording', recordingId });
+        await held.personSpeaks();
+        await card.approve();
+        expect(await held.ending()).toEqual({ text: expect.stringContaining('It is the Save button.'), continues: true });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
@@ -389,10 +404,10 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             { id: 'cover', kind: 'blur', rect: { x: 1, y: 1, width: 8, height: 8 }, size: 's' },
             { id: 'box', kind: 'rectangle', rect: { x: 10, y: 10, width: 8, height: 8 }, color: 'red', size: 's' },
         ] as Parameters<typeof held.share.marks.update>[2]);
-        const sending = held.send({ kind: 'picture' });
-        await (await held.card()).approve();
-        const answer = await sending;
-        expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'It is the Save button.' } });
+        const card = await asks({ kind: 'picture' });
+        held.replyEnds();
+        await card.approve();
+        expect((await held.ending()).text).toContain('It is the Save button.');
         // The one encoded picture is the file: the frame, then the person's box, then the opaque cover.
         expect(canvas.encodeCount()).toBe(1);
         expect(canvas.events).toEqual(['drawImage', 'vectorStroke', 'opaqueFill']);
@@ -417,10 +432,15 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const card = await held.card();
+        // Answered with the words that say nothing was sent yet, while the card waits.
+        const answer = await reply.answer;
+        expect(answer).toMatchObject({ status: 'success' });
+        expect(JSON.stringify(answer)).toContain(t('voiceSurface.approvalTapRequired'));
         reply.stop();
-        expect(await reply.answer).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
-        expect(card.status()).toBe('canceled');
+        await vi.waitFor(() => expect(card.status()).toBe('canceled'));
         await card.approve();
+        expect(held.waiting()).toEqual([]);
+        expect(held.told).toEqual([]);
         expect(card.status()).toBe('canceled');
         expect(upload).not.toHaveBeenCalled();
         expect(held.received).toEqual([]);
@@ -439,7 +459,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         reply.stop();
         uploadDone();
         await approving;
-        expect(await reply.answer).toMatchObject({ status: 'success' });
+        expect(await held.ending()).toEqual({ text: expect.stringContaining('It is the Save button.'), continues: false });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
@@ -447,23 +467,134 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         // Messages by voice are allowed here. A misheard name must still not carry the screen to someone else's Session.
         await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
         const recordingId = await held.record();
-        const sending = held.send({ kind: 'recording', recordingId });
-        const { request, approve } = await held.card();
-        expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' }, preview: { summary: 'Computer recording.mp4' } });
+        const { request, approve } = await asks({ kind: 'recording', recordingId });
+        expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
+            preview: { summary: expect.stringMatching(/^Computer recording\.mp4\s·\s0:0\d$/) } });
         expect(JSON.stringify(request)).toContain(TARGET);
         expect(upload).not.toHaveBeenCalled();
-        // The call waits on the card, so the person hears that it needs a tap.
-        await vi.waitFor(() => expect(held.spoken).toEqual([t('voiceSurface.approvalTapRequired')]));
+        // The model has the words from its tool result; the host doesn't say them a second time.
+        expect(held.spoken).toEqual([]);
         if (replaced) await held.record();
         await approve();
-        const answer = await sending;
+        const { text } = await held.ending();
         if (!replaced) {
-            expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'It is the Save button.' } });
+            expect(text).toContain('It is the Save button.');
             return expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
         }
-        expect(answer).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect(text).toContain('target_unavailable');
         expect(upload).not.toHaveBeenCalled();
         expect(held.received).toEqual([]);
+    });
+
+    it('shows what goes where beside Mute and End, and sends on the tap', async () => {
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const VoiceCard = () => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        };
+        const { settings, sessions, applySessions } = storage.getState();
+        applySessions([sessions[TARGET]!]); // As the Home's Session list left it on this device.
+        storage.setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation' } } });
+        const screen = await renderScreen(createElement(VoiceCard));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('voice-waiting-approval')).not.toBeNull());
+            await vi.waitFor(() => {
+                for (const fact of ['Blue notes', 'Computer recording.mp4', '0:00', 'What is this?']) expect(screen.getTextContent()).toContain(fact);
+            });
+            expect(screen.findByTestId('voice-glance-transport-mute')).not.toBeNull();
+            expect(screen.findByTestId('voice-glance-transport-end')).not.toBeNull();
+            await screen.pressByTestIdAsync('voice-waiting-approval-approve');
+            await act(async () => { await held.ending(); });
+            expect(screen.findByTestId('voice-waiting-approval')).toBeNull();
+            expect(card.status()).toBe('executed');
+            expect(held.received).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('says once that a declined send did not go, and leaves it to the person to ask again', async () => {
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        await card.decline();
+        const { text, continues } = await held.ending();
+        expect(text).toContain(t('voiceSurface.requestDeclined'));
+        expect(text).toContain('Do not ask for it again unless they ask.');
+        expect(continues).toBe(false);
+        expect(card.status()).toBe('rejected');
+        expect(held.received).toEqual([]);
+    });
+
+    it('asks again on one card when Voice repeats a send that still waits', async () => {
+        const recordingId = await held.record();
+        const first = await asks({ kind: 'recording', recordingId });
+        await held.send({ kind: 'recording', recordingId });
+        await vi.waitFor(() => expect(first.status()).toBe('canceled'));
+        await (await held.card()).approve();
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        expect(held.received).toHaveLength(1);
+    });
+
+    it('takes back a spoken no, and sends the person to the card for a yes', async () => {
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        const says = (decision: string) => held.call('approval_request_decide', { artifactId: card.artifactId, decision });
+        await held.personSpeaks();
+        expect(await says('approve')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(card.status()).toBe('open');
+        expect(await says('reject')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(card.status()).toBe('canceled'));
+        expect(held.waiting()).toEqual([]);
+        expect(held.received).toEqual([]);
+    });
+
+    it.each(['hangUp', 'stopSharing'] as const)('takes the card back on %s, also when the Home was away then', async ending => {
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        const path = `/v1/artifacts/${card.artifactId}`;
+        let away = true;
+        home.answer(held.serverId, path, { select: async (_input, { init }) => {
+            const stored = away ? null : await home.artifacts(held.serverId).handle(path, init);
+            return stored ? { status: stored.status, body: await stored.json() } : { dispatchThenFail: true };
+        } });
+        const before = home.requestsFor(path).length;
+        held[ending]();
+        expect(held.waiting()).toEqual([]);
+        await vi.waitFor(() => expect(home.requestsFor(path).length).toBeGreaterThan(before));
+        await new Promise(resolve => setTimeout(resolve, 100));
+        away = false;
+        expect(card.status()).toBe('open');
+        publishHomeAccountChange(held.serverId, undefined, { source: 'connected' });
+        await vi.waitFor(() => expect(card.status()).toBe('canceled'));
+        await card.approve();
+        expect(held.received).toEqual([]);
+        expect(held.told).toEqual([]);
+    });
+});
+
+describe.runIf(visualPackage)('A send whose answer was lost', () => {
+    it('sends the person to the Session and does not send again', async () => {
+        await home.reset();
+        vi.spyOn(Platform, 'OS', 'get').mockReturnValue('web');
+        upload.mockReset();
+        upload.mockImplementation(async (request: { sessionId: string; file: { bytes: Uint8Array } }) => ({ success: true,
+            path: `.happier/uploads/${request.sessionId}/file`, sizeBytes: request.file.bytes.length, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: request.sessionId, id: 'uploaded-1' } }));
+        const held = await startCall({ answerIsLost: true });
+        try {
+            await held.send({ kind: 'recording', recordingId: await held.record() });
+            await (await held.card()).approve();
+            const { text, continues } = await held.ending();
+            expect(text).toContain(`${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`);
+            expect(text).toContain('Do not do it again unless they ask.');
+            expect(continues).toBe(false);
+            expect(held.received).toHaveLength(1);
+        } finally {
+            await held.end();
+            resetVoiceSessionStoreForTests();
+            storage.setState(initial, true);
+            await home.reset();
+        }
     });
 });
 
@@ -520,9 +651,9 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         await expectFinishedAndShown();
         expect(askOf()).toBeNull();
         expect(held.spoken).toEqual([]);
-        const sending = held.send({ kind: 'recording', recordingId });
+        await held.send({ kind: 'recording', recordingId });
         await (await held.card()).approve();
-        expect(await sending).toMatchObject({ ok: true, status: 'replied' });
+        expect((await held.ending()).text).toContain('It is the Save button.');
         held.hangUp();
         await expectFinishedAndShown();
     });
@@ -587,19 +718,21 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
 
     it('answers with its id once the person approved it, so Voice can send it', async () => {
         await begin({ recordingAsks: true });
-        const starting = held.startsRecording();
+        expect(await held.startsRecording()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         const artifactId = await waitForAsk();
-        await vi.waitFor(() => expect(held.spoken).toEqual([t('voiceSurface.approvalTapRequired')]));
+        expect(held.waiting()).toEqual([artifactId]);
         expect(held.recorded()).toEqual([]);
         expect(await tap(artifactId)).toMatchObject({ ok: true, result: { status: 'executed' } });
-        const started = await starting;
-        const recordingId = idOf(started);
-        expect(recordingId, JSON.stringify(started)).toBe(held.recorded()[0]?.recordingId);
+        const { text, continues } = await held.ending();
+        const recordingId = held.recorded()[0]?.recordingId;
+        expect(recordingId).toBeTruthy();
+        expect(text).toContain(recordingId);
+        expect(continues).toBe(true);
         expect(held.shown()).toMatchObject({ recordingId, status: 'recording' });
         await held.stop(recordingId!);
-        const sending = held.send({ kind: 'recording', recordingId });
+        await held.send({ kind: 'recording', recordingId });
         await (await held.card()).approve();
-        expect(await sending).toMatchObject({ ok: true, status: 'replied' });
+        await vi.waitFor(() => expect(held.told).toHaveLength(2));
         expect(held.received).toHaveLength(1);
         held.hangUp();
         await expectFinishedAndShown();
@@ -607,11 +740,11 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
 
     it('withdraws the request when the call ends first, so a later tap records nothing', async () => {
         await begin({ recordingAsks: true });
-        const starting = held.startsRecording();
+        await held.startsRecording();
         const artifactId = await waitForAsk();
         held.hangUp();
-        expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
-        expect(askOf()?.request.status).toBe('canceled');
+        await vi.waitFor(() => expect(askOf()?.request.status).toBe('canceled'));
+        expect(held.told).toEqual([]);
         await tap(artifactId);
         expect(held.recorded()).toEqual([]);
     });
@@ -620,9 +753,10 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         await begin({ recordingAsks: true });
         const reply = await held.inReply('action_execute', { actionId: recordingIds.start, input: {} });
         const artifactId = await waitForAsk();
+        await reply.answer;
         reply.stop();
-        expect(await reply.answer).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
-        expect(askOf()?.request.status).toBe('canceled');
+        await vi.waitFor(() => expect(askOf()?.request.status).toBe('canceled'));
+        expect(held.told).toEqual([]);
         await tap(artifactId);
         expect(held.recorded()).toEqual([]);
     });

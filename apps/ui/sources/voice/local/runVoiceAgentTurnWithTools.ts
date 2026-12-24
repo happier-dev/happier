@@ -145,6 +145,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   userText: string;
   context?: string;
   turnOrigin?: SpokenActionTurnOrigin;
+  continuesPersonTurn?: boolean;
   durableLocalId: string;
   currentToolSessionId?: string | null;
   currentToolSessionAddress?: SessionAddress | null;
@@ -182,9 +183,10 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     ?? binding?.conversationSessionAddress.serverId;
   const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
     controlSessionId: binding.controlSessionId, serverId }) : null;
-  const effectiveTurnOrigin: SpokenActionTurnOrigin = params.turnOrigin ?? 'person';
   const decisionLedger = readLocalVoiceSpokenDecisionLedger(params.voiceAgentSessions)!;
-  const personTurnSeq = effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined;
+  const resumedTurnSeq = params.continuesPersonTurn ? decisionLedger.currentPersonTurnSeq() || undefined : undefined;
+  const effectiveTurnOrigin: SpokenActionTurnOrigin = resumedTurnSeq ? 'person' : params.turnOrigin ?? 'person';
+  const personTurnSeq = resumedTurnSeq ?? (effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined);
   if (personTurnSeq !== undefined) {
     await admitVoiceVisualTurn(decisionLedger, personTurnSeq,
       params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId)?.accountLifetime.scope ?? storage.getState().profileScope);
@@ -379,7 +381,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
-      const actionRun = await runActionsOnce(actions, params.turnOrigin ?? 'person');
+      const actionRun = await runActionsOnce(actions, effectiveTurnOrigin);
       const toolResults = actionRun.results;
       toolResultBatches.push(toolResults);
       const summaryPrefs = resolveVoiceToolResultPrivacyPrefs();

@@ -21,7 +21,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import type { VoiceBrowserStep, VoiceBrowserWork, VoiceBrowserWorkState } from '@/voice/visual/voiceBrowserWork';
 
-import { VoiceBrowserStepApproval } from './VoiceBrowserStepApproval';
+import { VoiceBrowserStepApproval } from './VoiceWaitingApproval';
 import { useVoiceBrowserWork } from './useVoiceBrowserWork';
 
 /** The latest steps that fit beside the call; the page itself shows everything that was filled. */

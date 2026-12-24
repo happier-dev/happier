@@ -2973,15 +2973,18 @@ describe('VoiceConversationController', () => {
     { name: 'the new words are still being written down', speaks: 'transcribed late', expected: { turnOrigin: 'person', personTurnSeq: 2 } },
     { name: 'the new words were typed', speaks: 'typed', expected: { turnOrigin: 'person', personTurnSeq: 2 } },
     { name: 'the host added a note', speaks: 'host note', expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },
+    { name: 'the person approved it by tap', speaks: 'tapped', expected: { turnOrigin: 'person', personTurnSeq: 1 } },
   ])('goes on after a step for the newest request the reply has heard when $name', async ({ speaks, expected }) => {
     const fixture = createConnectionFixture('sdk_handle');
     const turns: unknown[] = [];
+    const admitted: number[] = [];
     const controller = createVoiceConversationController({
       adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
       machine: createMachineFixture().machine,
       createConnection: async () => fixture.connection,
       isSelectionCurrent: () => true,
       onCanonicalEvent: async () => {},
+      onPersonTurnAdmitted: async (_ledger, seq) => { admitted.push(seq); },
       createToolBarrier: () => ({
         run: async ({ turnOrigin, personTurnSeq }) => { turns.push({ turnOrigin, personTurnSeq }); return { status: 'submitted' as const }; },
         cancel: () => {},
@@ -3002,7 +3005,11 @@ describe('VoiceConversationController', () => {
     if (speaks === 'before the next step') await emit({ type: 'input_transcript_finished', itemId: 'send it' });
     if (speaks === 'typed') await controller.sendClientControl({}, { turnOrigin: 'person' });
     if (speaks === 'host note') await controller.sendClientControl({}, { turnOrigin: 'synthetic' });
-    await controller.sendClientControl({}, { turnOrigin: 'person', continuation: true, personTurnSeq: 1 });
+    if (speaks === 'tapped') {
+      // The turn had ended, so what it may touch is admitted again.
+      await controller.sendClientControl({}, { turnOrigin: 'synthetic', resumesPersonTurn: true });
+      expect(admitted).toEqual([1, 1]);
+    } else await controller.sendClientControl({}, { turnOrigin: 'person', continuation: true, personTurnSeq: 1 });
     await emit({ type: 'response_created', responseId: 'r2' });
     if (speaks === 'transcribed late') await emit({ type: 'input_transcript_finished', itemId: 'send it' });
     await emit({ type: 'tool_calls', responseId: 'r2', calls: [] });

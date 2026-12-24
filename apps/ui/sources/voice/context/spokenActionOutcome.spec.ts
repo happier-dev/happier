@@ -8,6 +8,8 @@ import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/cl
 import { isVoiceActionApprovalPending, projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { redactVoiceActionExecutionResultForProvider } from './redactVoiceToolResult';
 
+const unsureSend = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
+
 describe('spoken Action owner outcomes', () => {
   it('directs a pending settings change to the approval card when the owner requires a tap', () => {
     const result = { kind: 'approval_request_created', actionId: 'settings.set', artifactId: 'request-1' };
@@ -155,10 +157,27 @@ describe('spoken Action owner outcomes', () => {
     })).toBeNull();
   });
 
+  it.each([
+    { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' },
+    { ok: true, status: 'outcomeUnknown', localId: 'message-1', code: 'session_input_pending' },
+  ])('sends the person to the Session when the Home was lost before the requested answer: %j', result => {
+    for (const reply of ['wait', 'return', undefined]) {
+      expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { message: 'What is this?', ...(reply ? { reply } : {}) }, result })).toBe(unsureSend);
+    }
+  });
+
+  it('says a declined request was not done, whichever Action asked', () => {
+    const result = { ok: false, errorCode: 'approval_rejected', error: 'approval_rejected' };
+    for (const entry of [{ t: 'sendSessionMessage', args: { message: 'What is this?', reply: 'wait' } },
+      { t: 'action_execute', args: { actionId: 'browser.automation.fill', input: {} } }]) {
+      expect(resolveSpokenActionOutcome({ ...entry, result })).toBe(t('voiceSurface.requestDeclined'));
+    }
+  });
+
   it('does not turn unknown send custody into delivery or approval', () => {
     expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args: { message: 'Write a file' },
       result: { ok: true, status: 'outcomeUnknown', localId: 'message-1', code: 'session_input_pending' },
-    })).toBe(t('session.askRecord.unsure'));
+    })).toBe(unsureSend);
   });
 
   it('reports a fanout as sent only when every destination accepted it', () => {
@@ -172,7 +191,7 @@ describe('spoken Action owner outcomes', () => {
     })).toBe(t('session.askRecord.sent'));
     expect(resolveSpokenActionOutcome({ ...entry,
       result: { ok: true, kind: 'fanout', results: [accepted, unknown] },
-    })).toBe(t('session.askRecord.unsure'));
+    })).toBe(unsureSend);
   });
 
   it.each([

@@ -62,6 +62,8 @@ export async function sendVoiceTextTurn(params: {
   userText: string;
   context?: string;
   turnOrigin?: import('@/voice/tools/executeSpokenAction').SpokenActionTurnOrigin;
+  /** The host's words go on with what the person last asked for, under the authority of that turn. */
+  continuesPersonTurn?: boolean;
   playbackController: VoicePlaybackControllerLike;
   voiceAgentSessions: VoiceAgentSessionsLike;
   signal?: AbortSignal;
@@ -514,6 +516,7 @@ async function dispatchVoiceTextTurn(
         userText,
         ...(params.context ? { context: params.context } : {}),
         turnOrigin: params.turnOrigin,
+        ...(params.continuesPersonTurn ? { continuesPersonTurn: true } : {}),
         durableLocalId: params.durableDispatch!.localId,
         currentToolSessionAddress,
         ...(params.currentUiContext ? { currentUiContext: params.currentUiContext } : {}),

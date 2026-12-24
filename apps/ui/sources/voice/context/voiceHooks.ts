@@ -395,18 +395,27 @@ export const voiceHooks = {
     else voiceAttemptSessionWatches.delete(sessionAddressKey(address));
   },
 
+  /** Whether the Session is in the middle of a turn, as its Home last said. */
+  isSessionWorking(address: SessionAddress): boolean {
+    return resolveVoiceContextSessionFromState(address, storage.getState())?.latestTurnStatus === 'in_progress';
+  },
+
   /** The Session's name as far as the person shares names with Voice. */
   readSessionName(address: SessionAddress): string {
     return resolveVoiceSessionLabel(address, getVoiceContextPrefs(address), { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
   },
 
-  /** Says what a watch in this call found; false when Voice can't, so the screen announces it instead. */
-  onWatchReport(message: string, isWanted: () => boolean): boolean {
+  /**
+   * Says what a watch in this call found, or how a request that waited for the person's tap ended; false when Voice
+   * can't, so the screen announces it instead. A request is told to the model, which asked for it and may go on.
+   */
+  onWatchReport(message: string, isWanted: () => boolean, request?: Readonly<{ continues: boolean }>): boolean {
     const snapshot = getVoiceSessionSnapshot();
     if (snapshot.status !== 'connected' || !snapshot.sessionId) return false;
     const sink = getVoiceContextSinkForSession(snapshot.sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return false;
-    if (sink.announceAssistantText) sink.announceAssistantText(snapshot.sessionId, message, isWanted);
+    if (request) sink.sendTextMessage(snapshot.sessionId, message, undefined, isWanted, request.continues);
+    else if (sink.announceAssistantText) sink.announceAssistantText(snapshot.sessionId, message, isWanted);
     else sink.sendTextMessage(snapshot.sessionId, formatWatchReport(message), undefined, isWanted);
     return true;
   },
@@ -504,7 +513,12 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
-    if (VOICE_CONFIG.DISABLE_READY_EVENTS || isToldByWatch(address, [])) return;
+    const toldByWatch = isToldByWatch(address, []);
+    // Without an open transcript nobody sees the next input that ends `told`, so it covers this one turn.
+    if (toldByWatch && !messages?.length && voiceAttemptSessionWatches.get(sessionAddressKey(address)) === 'told') {
+      voiceAttemptSessionWatches.delete(sessionAddressKey(address));
+    }
+    if (VOICE_CONFIG.DISABLE_READY_EVENTS || toldByWatch) return;
     const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 

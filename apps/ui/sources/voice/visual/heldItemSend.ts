@@ -1,4 +1,5 @@
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceHeldItemV1 } from '@happier-dev/protocol/actions/specs/session/messages';
 import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
@@ -11,11 +12,14 @@ import { randomUUID } from '@/platform/randomUUID';
 import { isFinishedComputerCapture, openComputerRecording, readComputerRecordings } from '@/sync/domains/computer/computerRecording';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { t } from '@/text';
 import { findLast } from '@/utils/findLast';
 
 type SendOptions = NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
-type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source']; label: string;
+type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source'];
+    /** What the person reads on the card before they send it. */
+    label: string;
     /** Why the call no longer holds this item, or null while it does. */
     refusal: () => ActionExecuteFailure | null | Promise<ActionExecuteFailure | null> }>;
 
@@ -33,7 +37,13 @@ async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldF
     if (!marks.length && !held.person.crop) return unavailable;
     const image = await flattenAnnotatedImage({ uri, ...held.picture.image }, { ...held.person, marks }, { opaqueRedaction: true });
     if (!image.ok) return unavailable;
-    return { ok: true, label: t('voicePresence.heldPicture.marked'), refusal: () => !privateEntry.aborted && share.marks.read() === held ? null : unavailable,
+    // The marks of the question leave the screen once it is answered; this picture has them. Only what the person covers meanwhile counts.
+    const covers = (picture: typeof held) => JSON.stringify([picture.person.crop, picture.person.marks.filter(mark => mark.kind === 'blur')]);
+    const refusal = () => {
+        const now = share.marks.read();
+        return privateEntry.aborted || (now?.picture.id === held.picture.id && covers(now) !== covers(held)) ? unavailable : null;
+    };
+    return { ok: true, label: t('voicePresence.heldPicture.marked'), refusal,
         source: { kind: 'memory', bytes: image.png, name: 'Marked picture.png', mimeType: 'image/png' } };
 }
 
@@ -42,21 +52,25 @@ async function readHeldRecording(share: VoiceVisualComputerBinding, recordingId:
     const { serverId, accountId } = share.accountScope;
     const execute = createFrontDoorActionExecute();
     // Its Machine keeps the clips of this share; the last finished one is what the call holds.
-    const refusal = async () => {
+    const readLatest = async () => {
         const listed = await execute(recordingIds.list, { machineId, sourceId: share.sourceId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId }, signal,
         });
         if (!listed.ok) return listed;
-        return findLast(readComputerRecordings(listed.result), isFinishedComputerCapture)?.recordingId === recordingId ? null : unavailable;
+        const recording = findLast(readComputerRecordings(listed.result), isFinishedComputerCapture);
+        return recording?.recordingId === recordingId ? { ok: true as const, recording } : unavailable;
     };
-    const refused = await refusal();
-    if (refused) return refused;
+    const latest = await readLatest();
+    if (!latest.ok) return latest;
     const account = await captureLazyActionAccountContext(serverId, signal);
     try {
         const opened = await openComputerRecording({ recording: { machineId, sourceId: share.sourceId, recordingId }, execute,
             accountLifetime: account.accountLifetime, maxBytes: readAttachmentsUploadConfig().maxFileBytes, signal });
-        return opened.ok ? { ok: true, source: opened.source, label: opened.source.name, refusal } : opened;
+        if (!opened.ok) return opened;
+        const { durationMs } = latest.recording;
+        return { ok: true, source: opened.source, label: joinHappierFacts(opened.source.name, durationMs ? formatPlaybackTime(durationMs / 1000) : null),
+            refusal: async () => { const now = await readLatest(); return now.ok ? null : now; } };
     } finally { account.dispose(); }
 }
 
@@ -70,14 +84,23 @@ export async function prepareHeldItemSend(input: Readonly<{
     message: string;
     sessionId: string;
     signal: AbortSignal;
+    /** False once the request was taken back. */
+    isWanted(): boolean;
 }>): Promise<Readonly<{ ok: true; options: Pick<SendOptions, 'sessionSendMessage' | 'sessionMessageComposerSubmission' | 'hostActionApprovalLifetime'> }> | ActionExecuteFailure> {
     const { share, item, signal } = input;
     if (!share || share.signal.aborted) return unavailable;
     const held = item.kind === 'picture' ? await readHeldPicture(share) : await readHeldRecording(share, item.recordingId, signal);
     if (!held.ok) return held;
-    const isCurrent = () => !share.signal.aborted && !signal.aborted;
+    // A send the person approved goes on when the call ends meanwhile: its file is held here.
+    let sending = false;
+    const isCurrent = () => sending || (!share.signal.aborted && input.isWanted());
     return { ok: true, options: {
-        sessionSendMessage: async (args, deliver) => deliver && isCurrent() ? await held.refusal() ?? await deliver(args) : unavailable,
+        async sessionSendMessage(args, deliver) {
+            const refused = deliver && isCurrent() ? await held.refusal() : unavailable;
+            if (refused || !deliver) return refused ?? unavailable;
+            sending = true;
+            return deliver(args);
+        },
         sessionMessageComposerSubmission: {
             sourceComposerRef: { kind: 'session', sessionId: input.sessionId }, isCurrent, reviewLabel: held.label,
             legacyAttachments: { drafts: [{ id: randomUUID(), source: held.source, status: 'pending' }],

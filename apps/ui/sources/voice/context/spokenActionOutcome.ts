@@ -2,7 +2,7 @@ import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_N
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -80,6 +80,12 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'spoken_decision_required') {
     return t('voiceSurface.approvalAnswerRequired');
   }
+  if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
+  // It may have arrived, whether or not Voice waited for the answer.
+  const unsure = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
+  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1
+    && (envelope?.ok === true ? readOwnerOutput(envelope).body.status === 'outcomeUnknown'
+      : isActionOutcomeUnknownErrorCodeV1(envelope?.errorCode ?? envelope?.code))) return unsure;
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
   if (!owner) return null;
   const unknown = t('errors.scmOutcomeUnknown');
@@ -92,10 +98,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
       // The carrier reads the returned labels or directs the person to the device picker.
       return null;
     }
-    if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-      return parseActionExecuteFailure(entry.result)?.errorCode === 'outcome_unknown'
-        ? t('session.askRecord.unsure') : t('session.askRecord.notSent');
-    }
+    if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) return t('session.askRecord.notSent');
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
@@ -132,7 +135,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if ('kind' in parsed.data) {
       return parsed.data.results.every(({ result }) => result.ok
         && (result.result.status === 'accepted' || result.result.status === 'alreadyAccepted'))
-        ? t('session.askRecord.sent') : t('session.askRecord.unsure');
+        ? t('session.askRecord.sent') : unsure;
     }
     switch (parsed.data.status) {
       case 'accepted':
@@ -143,11 +146,11 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
         const label = options?.resolveSentToLabel?.(args);
         return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
       }
-      case 'outcomeUnknown': return t('session.askRecord.unsure');
       case 'held': return t('session.askRecord.noAnswerYet');
       case 'rejected':
       case 'failed':
       case 'cancelled': return t('session.askRecord.notSent');
+      case 'outcomeUnknown':
       case 'replied': return unknown;
     }
   }

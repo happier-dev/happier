@@ -40,7 +40,6 @@ import {
   createFrontDoorActionExecute,
   requireActionSuccess,
 } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -68,6 +67,7 @@ import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE } from '@/voice/agent/proj
 import { classifyVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import type { AttachImage } from './realtimeToolBarrier';
 import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voiceVisualTurn';
+import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -456,12 +456,11 @@ export function createVoiceToolHandlers(
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       const held = await readTurnVisualTools(ctx);
-      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute,
-        signal => announceVoiceApprovalTap('tap_required', deps.playHostText, signal));
+      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute);
       const requestId = resolveVoiceActionRequestId(ctx);
       const result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
-          ? randomUUID() : ''), ctx?.signal)
+          ? randomUUID() : ''), ctx?.signal, ctx?.stopSignal)
         : { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
       return serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
     }
@@ -488,23 +487,24 @@ export function createVoiceToolHandlers(
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
           parentActionId: actionId, childActionId: id, parentRequestId: requestId, position: 0,
         }) : requestId ?? (id === COMPUTER_RECORDING_ACTION_IDS_V1.start ? randomUUID() : undefined);
-        return feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
-          const run = (runSignal?: AbortSignal) => executeSpokenAction(invocationExecute, id, boundOperands, {
-            surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
-            defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-            externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal: runSignal,
-          }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
-          if (id !== COMPUTER_RECORDING_ACTION_IDS_V1.start || !share || !actionRequestId) return run(signal);
-          const { startVoiceRecording } = await import('@/voice/visual/voiceRecordingStart');
-          const waiting = mergeAbortSignals([signal, ctx?.stopSignal]);
-          try {
-            return await startVoiceRecording({ scope: account, requestId: actionRequestId, signal: waiting.signal, start: () => run(),
-              onApprovalPending: () => announceVoiceApprovalTap('tap_required', deps.playHostText, waiting.signal),
-              onStarted: answer => feature.followComputerRecording(share, answer, operands.durationMs) });
-          } finally {
-            waiting.dispose();
-          }
-        }, ctx?.signal, share, refresh);
+        const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval) =>
+          feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
+            const result = await executeSpokenAction(invocationExecute, id, boundOperands, {
+              surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+              defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
+              externalActionTarget: { kind: 'machine', machineId }, actionRequestId, ...(ask ? {} : { signal }),
+            }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
+            if (!ask || !share || !actionRequestId) return result;
+            // A start that was sent is always followed to its answer: a call that ended meanwhile still has a recording to stop.
+            const { settleAskedAction } = await import('@/voice/visual/voiceWaitingRequest');
+            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask });
+            if (started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
+            return started;
+          }, callSignal, share, refresh);
+        return id === COMPUTER_RECORDING_ACTION_IDS_V1.start && share
+          ? feature.waitingRequests.follow({ actionId: id, input: operands, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+            subject: share.signal, cardKey: id, run: ({ signal, ask }) => run(signal, ask) })
+          : run(ctx?.signal);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
       const recording = stopsRecording ? feature.readComputerRecording() : null;
@@ -601,30 +601,13 @@ export function createVoiceToolHandlers(
       && areServerProfileIdentifiersEquivalent(serverId, deps.currentExecutionTarget.serverId)) {
       actionInput = { ...input, machineId: deps.currentExecutionTarget.machineId };
     }
-    let sendExecute = invocationExecute;
-    let invocationSignal = ctx?.signal;
-    let closeReview: (() => void) | undefined;
     const heldItem = actionId === 'session.message.send' && input?.heldItem !== undefined
       ? VoiceHeldItemV1Schema.safeParse(input.heldItem) : null;
+    const visual = heldItem?.success ? await readTurnVisualTools(ctx) : null;
     if (heldItem) {
+      if (!heldItem.success) return serializeVoiceActionExecuteResult(actionId, actionInputIssueFailure({ code: 'custom', path: ['heldItem'] }), { canonicalResult });
       const { heldItem: _heldItem, ...message } = asPlainObject(actionInput) ?? {};
-      invocationSignal ??= new AbortController().signal;
-      const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
-      const held = heldItem.success ? await prepareHeldItemSend({ share: (await readTurnVisualTools(ctx))?.computer ?? null,
-        item: heldItem.data, message: String(message.message ?? ''), sessionId: normalizeId(message.sessionId), signal: invocationSignal })
-        : actionInputIssueFailure({ code: 'custom', path: ['heldItem'] });
-      if (!held.ok) return serializeVoiceActionExecuteResult(actionId, held, { canonicalResult });
       actionInput = message;
-      const { showVoiceApproval, withdrawVoiceApproval } = await import('@/voice/visual/voiceApprovalTap');
-      sendExecute = createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
-        onBlockingApprovalPending: ({ artifactId, scope, signal }) => {
-          const withdraw = () => withdrawVoiceApproval(artifactId, scope);
-          if (ctx?.stopSignal?.aborted) return withdraw();
-          ctx?.stopSignal?.addEventListener('abort', withdraw, { once: true });
-          // This card is answered by tap; a spoken reply would start a new turn.
-          closeReview = showVoiceApproval(artifactId, scope);
-          announceVoiceApprovalTap('tap_required', deps.playHostText, mergeAbortSignals([signal, ctx?.stopSignal]).signal);
-        } });
     }
     let spawnAgentTarget: AgentExecutionTargetV1 | undefined;
     let spawnSelection: Parameters<typeof readVoiceSpawnAlternative>[0] | undefined;
@@ -637,9 +620,8 @@ export function createVoiceToolHandlers(
       spawnAgentTarget = bound.input.agentTarget;
       spawnSelection = bound.input;
     }
-    let res: Awaited<ReturnType<typeof actionExecute>>;
-    try {
-      res = await executeSpokenAction(sendExecute, actionId, actionInput, {
+    const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, actionId, actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
@@ -648,22 +630,37 @@ export function createVoiceToolHandlers(
         } } : {}),
         ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
           ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
-        defaultSessionId: currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null)),
+        defaultSessionId,
         ...(serverId ? { serverId } : {}),
         ...(resolveVoiceActionRequestId(ctx)
           ? { actionRequestId: resolveVoiceActionRequestId(ctx)! }
           : {}),
-        ...(invocationSignal ? { signal: invocationSignal } : {}),
+        ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
         ...(heldItem ? { reviewOnCard: true } : {}) });
+    let res: Awaited<ReturnType<typeof invoke>>;
+    try {
+      if (!heldItem?.success) res = await invoke();
+      else if (!visual?.computer) res = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { reason: 'held_item_unavailable' } };
+      else {
+        const share = visual.computer;
+        const message = asPlainObject(actionInput) ?? {};
+        const sessionId = normalizeId(message.sessionId);
+        res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+          subject: share.signal, cardKey: JSON.stringify([actionId, sessionId, heldItem.data]),
+          run: async ({ signal, ask, isWanted }) => {
+            const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
+            const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted });
+            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
+              onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
+          } });
+      }
     } catch (error) {
       // An aborted invocation that throws supplied no completed disposition.
       // Present its cancellation as a tool result; unrelated failures still
       // propagate to their owner.
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
-    } finally {
-      closeReview?.();
     }
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
       const error = classifyVoiceMachineError(Object.assign(new Error(res.errorCode), { code: res.errorCode }));

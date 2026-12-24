@@ -57,9 +57,10 @@ export type VoiceAdapterContextChannel = Readonly<{
   sendContextualUpdate(update: string, contextClass: HostAuthoredContextClass): void;
   /**
    * Context reaches the provider without becoming the person's visible request. The words can wait for a quiet
-   * moment: `admit` runs when they really go out, and false drops them.
+   * moment: `admit` runs when they really go out, and false drops them. With `continuesPersonTurn` the reply goes on with what the
+   * person last asked for, under the authority of that turn; without it, the reply is the host's own.
    */
-  sendTextMessage(text: string, context?: string, admit?: () => boolean): void;
+  sendTextMessage(text: string, context?: string, admit?: () => boolean, continuesPersonTurn?: boolean): void;
   announceAssistantText?(text: string, admit?: () => boolean): void;
   canReceiveAutomaticSessionUpdates?(): boolean;
 }>;
