@@ -10,9 +10,11 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { clearAllNewSessionAttachmentDrafts, newSessionAttachmentDraftKey, readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { loadAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import type { NativeCaptureResult } from '@/desktop/capture/nativeCapture';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -22,7 +24,10 @@ const host = vi.hoisted(() => ({
     invoke: vi.fn(), listeners: new Map<string, (value: unknown) => void>(),
     push: vi.fn(),
 }));
-vi.mock('expo-router', () => ({ router: { push: host.push } }));
+vi.mock('expo-router', async () => {
+    const { module } = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    return { ...module, router: { ...module.router, push: host.push } };
+});
 // Only native IPC is replaced; requester, admission, snapshot and reply remain real.
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
@@ -104,21 +109,26 @@ describe('Capture chooser New Session handoff', () => {
         retireDuringRead?: boolean; showFailure?: boolean; settleFailure?: boolean } = {}) {
         const emitted: unknown[] = [];
         const executor = { execute: vi.fn() };
+        const secureStorage = createDesktopSecureStorageBoundary();
         host.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+            // The draft's own copy of the picture is stored on this computer under a kept key.
+            if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
             if (command === 'desktop_window_emit_action') {
                 await dispatchDesktopCaptureWindowAction(args.payload as Parameters<typeof dispatchDesktopCaptureWindowAction>[0], executor);
             } else if (command === 'desktop_window_emit_action_result') {
                 emitted.push(args.payload);
                 host.listeners.get('desktopWindow://action-result')?.(args.payload);
-            } else if (command === 'desktop_capture_read_result') {
+            } else if (command === 'desktop_capture_read_result' || command === 'desktop_capture_retain_prepared_png') {
                 if (options.readFailure) throw options.readFailure;
-                return { captureRef: 'capture-1', kind: 'still', path: '/captures/marked.png', mimeType: 'image/png',
+                // A draft keeps its own saved copy of the marked picture, beside the capture it came from.
+                return { captureRef: command === 'desktop_capture_retain_prepared_png' ? 'retained-capture' : 'capture-1',
+                    kind: 'still', path: '/captures/marked.png', mimeType: 'image/png',
                     byteSize: 4, pixelSize: { width: 1, height: 1 }, scale: 1, origin: null,
                     source: null, windowTextRef: null } satisfies NativeCaptureResult;
             } else if (command === 'desktop_capture_read_delivery_state') {
                 return { inUse: true, disclosure: { hasMarks: true, includeWindowText: options.includeWindowText ?? false },
                     windowText: { status: 'ready', text: 'Private whole-window text', source: { appName: 'Terminal' } } };
-            } else if (command === 'desktop_capture_read_prepared_png') {
+            } else if (command === 'desktop_capture_read_source_png' && args.captureRef === 'retained-capture') {
                 if (options.retireDuringRead) retireActiveServerAccountScopeLifetime();
                 return [137, 80, 78, 71];
             } else if (command === 'desktop_capture_settle') {
@@ -130,6 +140,12 @@ describe('Capture chooser New Session handoff', () => {
         });
         return { emitted, executor };
     }
+    /** Opened, the draft's files are saved and leave memory until its composer loads them. */
+    const readSavedAttachments = async (draftId: string) => {
+        const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
+        await loadAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope));
+        return readNewSessionAttachmentDrafts(flowId, scope);
+    };
     const request = (data: Record<string, unknown> = { captureRef: 'capture-1', note: 'Look here' }) =>
         executeDesktopWindowActionWithResult({ windowLabel: 'capture', actionIdentifier: 'screenCapture.sessionChooser.newSession', data });
 
@@ -141,7 +157,7 @@ describe('Capture chooser New Session handoff', () => {
         expect(route).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
         const draftId: string = route.params.draftId;
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
-        const attachments = readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId));
+        const attachments = await readSavedAttachments(draftId);
         expect(attachments).toHaveLength(includeWindowText ? 2 : 1);
         expect(attachments[0]?.source).toMatchObject({ kind: 'memory', bytes: new Uint8Array([137, 80, 78, 71]) });
         expect(host.invoke.mock.calls.filter(([command]) => command === 'desktop_show_main_window')).toHaveLength(1);
@@ -207,6 +223,6 @@ describe('Capture chooser New Session handoff', () => {
         await expect(request()).resolves.toMatchObject({ ok: false, errorCode: 'file_io',
             details: { captureStaged: true, delivered: { kind: 'opened', draftId: expect.any(String) } } });
         const draftId: string = host.push.mock.calls[0]?.[0].params.draftId;
-        expect(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId))).toHaveLength(1);
+        expect(await readSavedAttachments(draftId)).toHaveLength(1);
     });
 });

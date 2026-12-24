@@ -5,7 +5,8 @@ import { composeExecutionRunWorkerUpdateHeadlineV1, composeWorkflowRunWorkerUpda
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { renderScreen, type RenderScreenResult } from '@/dev/testkit/render/renderScreen';
@@ -48,10 +49,16 @@ const initialState = storage.getState();
 let screen: RenderScreenResult | null = null;
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 const mutePath = '/v2/sessions/lead/delivery-mutes';
+const workerMachine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'session-account' }), installationId: 'machine-1-installation' };
 beforeEach(async () => {
     home = await serveSessionActionHome({
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
         route: request => {
+            // Answering a worker's request reads that Session, and the Machine it runs on, from the Home first.
+            const worker = storage.getState().sessions[request.path.replace('/v2/sessions/', '')];
+            if (request.method === 'GET' && worker) return Response.json(createPlainSessionByIdResponseFixture(worker));
+            if (request.path === '/v1/machines') return Response.json([workerMachine]);
+            if (request.path === '/v1/machines/machine-1') return Response.json({ machine: workerMachine });
             if (request.path !== mutePath) return undefined;
             if (request.method === 'PUT') return Response.json({ changed: true, disposition: 'muted' });
             if (request.method === 'DELETE') return Response.json({ changed: true, disposition: 'unmuted' });

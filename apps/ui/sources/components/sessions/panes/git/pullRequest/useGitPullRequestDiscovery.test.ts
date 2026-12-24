@@ -1,5 +1,5 @@
 import { act } from 'react';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { ScmHostingProviderRefSchema, ScmPullRequestSummarySchema } from '@happier-dev/protocol/scm/pullRequests';
@@ -120,6 +120,9 @@ describe('presented Git pane PR discovery', () => {
     });
 
     it('publishes the created PR to the snapshot used by the plugin-disabled generic card', async () => {
+        // The visible Git view reads the status again after a change.
+        const release = scmStatusSync.retainAutoRefresh({ sessionId: 's1', serverId: harness.serverId, intervalMs: 300_000, refreshOnRetain: false });
+        onTestFinished(() => { release(); scmStatusSync.clearForSession('s1', harness.serverId); });
         harness.network.setRpcResponder(async request => request.method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE
             ? { success: true, reused: false, pullRequest, nextAction: { kind: 'none' } }
             : { success: true, snapshot: { ...snapshot, pullRequestStatus: {

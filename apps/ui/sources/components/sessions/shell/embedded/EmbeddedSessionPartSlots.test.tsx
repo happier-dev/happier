@@ -37,7 +37,7 @@ it('keeps arrangement slots mounted while producer portals preserve their own co
             <EmbeddedSessionPartSlotPublication value={{ transcript: <ContextReader />, placeholder: null,
                 composer: props.loading ? null : <SessionAuthoringComposer
                     composerRef={props.name === 'new' ? { kind: 'newSession', instanceId: 'draft' } : { kind: 'session', sessionId: 'created' }}
-                    value="Successor draft" onChangeText={() => {}} />,
+                    value={props.name === 'new' ? 'Opening draft' : 'Successor draft'} onChangeText={() => {}} />,
                 state: props.loading ? 'loading' : 'ready', chatBottomSpacing: 'none' }}>
                 <span>incorrect fallback</span>
             </EmbeddedSessionPartSlotPublication>
@@ -74,6 +74,6 @@ it('keeps arrangement slots mounted while producer portals preserve their own co
     expect(section?.firstElementChild).toBe(slot);
     expect(mounts).toBe(1);
     const successor = host.querySelector<HTMLElement>(editor)!;
-    expect(successor).not.toBe(input);
+    // The editor itself may be a reused one: it holds only the new draft.
     expect(successor.textContent).toBe('Successor draft');
 });

@@ -27,6 +27,15 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Linking: { openURL: async () => { throw new Error('No native opener in this web client'); } } });
 });
+const routerBoundary = vi.hoisted(() => ({
+    push: vi.fn(), replace: vi.fn(), navigate: vi.fn(), back: vi.fn(), dismiss: vi.fn(), setParams: vi.fn(),
+    canGoBack: () => false, canDismiss: () => false,
+}));
+// Only the native navigator's router is replaced; the rest of the SDK stays real.
+vi.mock('expo-router', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-router')>(),
+    useRouter: () => routerBoundary,
+}));
 installSessionDetailsPanelNonRnModuleMocks({ router: false });
 
 const pullRequest = ScmPullRequestSummarySchema.parse({
@@ -179,14 +188,14 @@ describe('Session Git opens resources through the host decision', () => {
 
     it('opens an existing Project Git PR through the same resource owner', async () => {
         const { SourceControlPullRequestSection } = await import('@/components/workspaces/scm/update/SourceControlPullRequestSection');
-        const { router } = await import('expo-router');
-        vi.mocked(router.push).mockClear();
+        const push = routerBoundary.push;
+        push.mockClear();
         const screen = await renderScreen(<runtime.Wrapper><ResourceDestinationHost targetKind="app">
             <SourceControlPullRequestSection theme={createThemeFixture()} snapshot={snapshot}
                 onOpenOrReuse={vi.fn()} onRefresh={vi.fn(async () => {})} />
         </ResourceDestinationHost></runtime.Wrapper>);
         await screen.pressByTestIdAsync('scm-pull-request-primary');
-        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith('/plugins/acme.resources/resource-details'));
+        await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/plugins/acme.resources/resource-details'));
         expect(externalOpen).not.toHaveBeenCalled();
     });
 
@@ -229,7 +238,7 @@ describe('Markdown resource entry points', () => {
             else {
                 const link = screen.tree.root.findAll(node => node.props.href === url || node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function').at(-1);
                 if (!link) throw new Error('Rendered table resource link missing');
-                link.props.onPress?.();
+                link.props.onPress?.({ nativeEvent: {}, preventDefault() {} });
             }
         });
         expectResourceTab(url);
@@ -255,14 +264,14 @@ describe('Inbox notification resource entry', () => {
         const item = { kind: 'landing', key: 'landing:s1', session,
             link: { sessionId: session.id, serverId: runtime.serverId, number: 42, url: pullRequest.url, state: 'open', observedAt: 100 } } as const;
         const beforeNavigate = vi.fn();
-        const { router } = await import('expo-router');
-        vi.mocked(router.push).mockClear();
+        const push = routerBoundary.push;
+        push.mockClear();
         const screen = await renderScreen(<runtime.Wrapper><ResourceDestinationHost targetKind="app">
             <InboxWorkItemRow item={item} spansHomes={false} workflowServerId={runtime.serverId} identityDisplay="none"
                 presentation="screen" navigate={vi.fn()} onBeforeNavigate={beforeNavigate} settle={vi.fn(async () => {})} setReminder={vi.fn(async () => {})} />
         </ResourceDestinationHost></runtime.Wrapper>);
         await screen.pressByTestIdAsync('inbox.landing.s1');
-        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith('/plugins/acme.resources/resource-details'));
+        await vi.waitFor(() => expect(push).toHaveBeenCalledWith('/plugins/acme.resources/resource-details'));
         expect(externalOpen).not.toHaveBeenCalled();
         expect(beforeNavigate).toHaveBeenCalledOnce();
     });

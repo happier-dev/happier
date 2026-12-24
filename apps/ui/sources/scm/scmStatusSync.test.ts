@@ -158,16 +158,19 @@ describe('repository scope snapshot publication and reuse', () => {
         for (const sessionId of [refreshed.id, other.id]) {
             setCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: workspaceCacheKey(sessionId), directoryPath: '', entries });
         }
-        machineRpc.mockResolvedValue({
-            success: true,
-            snapshot: { ...makeSnapshot([]), repo: { isRepo: true, rootPath: '/cache-repo' }, capabilities: EMPTY_SCM_CAPABILITIES },
-        });
+        const checkout = { ...makeSnapshot([]), repo: { isRepo: true, rootPath: '/cache-repo' }, capabilities: EMPTY_SCM_CAPABILITIES };
+        machineRpc.mockResolvedValue({ success: true, snapshot: checkout });
         const syncer = new ScmStatusSync();
         try {
             // The other repository's Session holds a sync too, so only the project filter can keep its cache.
             syncer.getSync(other.id, serverId);
             await syncer.getSync(refreshed.id, serverId).invalidateAndAwait();
             expect(storage.getState().getSessionProjectScmSnapshot(refreshed.id, serverId)?.repo.rootPath).toBe('/cache-repo');
+            // The first checkout seen is the baseline: the listing just read still describes it.
+            expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: workspaceCacheKey(refreshed.id), directoryPath: '' })).toEqual(entries);
+
+            machineRpc.mockResolvedValue({ success: true, snapshot: { ...checkout, branch: { ...checkout.branch, head: 'another-branch' } } });
+            await syncer.getSync(refreshed.id, serverId).invalidateAndAwait();
             expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: workspaceCacheKey(refreshed.id), directoryPath: '' })).toBeNull();
             expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: workspaceCacheKey(other.id), directoryPath: '' })).toEqual(entries);
         } finally {

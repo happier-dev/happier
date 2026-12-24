@@ -4,9 +4,12 @@ import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testki
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 
-vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
-);
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  const { createCapturingFlatListMock, createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+  // The measured split uses a bounded platform list. Render its cells in the test viewport.
+  return createReactNativeWebMock({ ...createCapturingFlatListMock().module, ...createCapturingSectionListMock().module });
+});
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );

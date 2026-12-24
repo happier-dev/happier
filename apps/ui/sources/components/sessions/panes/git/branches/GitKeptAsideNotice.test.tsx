@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { EMPTY_SCM_CAPABILITIES } from '@/scm/core/snapshotMappers';
@@ -87,6 +87,10 @@ describe('GitKeptAsideNotice (Git lab SZ)', () => {
             return { success: false, outcome: { v: 1, kind: 'conflicted', errorCode: 'CONFLICTING_WORKTREE',
                 repositoryState: { hasConflicts: true, operation: null }, nextActions: [{ kind: 'resolve_conflicts' }] } };
         });
+        // The visible Git view reads the status again after a change.
+        const { scmStatusSync } = await import('@/scm/scmStatusSync');
+        const release = scmStatusSync.retainAutoRefresh({ sessionId: 's1', intervalMs: 300_000, refreshOnRetain: false });
+        onTestFinished(() => { release(); scmStatusSync.clearForSession('s1'); });
         const { GitKeptAsideNotice } = await import('./GitKeptAsideNotice');
         const screen = await renderScreen(<GitKeptAsideNotice sessionId="s1" snapshot={SNAPSHOT} />);
         await screen.pressByTestIdAsync('git-kept-aside-notice.action');

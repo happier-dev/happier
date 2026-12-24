@@ -83,6 +83,15 @@ function createSnapshot(overrides?: Partial<{ head: string; headOid: string; beh
     };
 }
 
+/** Ends when the pane drew nothing for two turns in a row, so its own late first reads don't count as redraws. */
+async function settleFirstReads() {
+    let drawn = -1;
+    while (drawn !== gitPaneLayoutRenderSpy.mock.calls.length) {
+        drawn = gitPaneLayoutRenderSpy.mock.calls.length;
+        await flushHookEffects({ cycles: 3, turns: 3 });
+    }
+}
+
 describe('SessionRightPanelGitView render & hidden-RPC cost', () => {
     beforeEach(() => {
         gitPaneLayoutRenderSpy.mockClear();
@@ -109,7 +118,7 @@ describe('SessionRightPanelGitView render & hidden-RPC cost', () => {
                 </PluginSurfaceFocusEligibilityProvider>
             </runtime.Wrapper>,
         );
-        await flushHookEffects();
+        await settleFirstReads();
         const rendersAfterSettle = gitPaneLayoutRenderSpy.mock.calls.length;
 
         for (const file of ['a.ts', 'b.ts', 'c.ts', 'd.ts']) {
@@ -137,7 +146,7 @@ describe('SessionRightPanelGitView render & hidden-RPC cost', () => {
                 </PluginSurfaceFocusEligibilityProvider>
             </runtime.Wrapper>,
         );
-        await flushHookEffects();
+        await settleFirstReads();
         const scope = runtime.accountScope;
         expect(scope).not.toBeNull();
         const rendersBeforePrEdits = gitPaneLayoutRenderSpy.mock.calls.length;

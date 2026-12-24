@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 
-import { renderWithSessionTranscriptSource as renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installMessageViewCommonModuleMocks, revealTranscriptMessageActions } from './messageViewTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,12 +17,13 @@ installMessageViewCommonModuleMocks({
     },
     storage: async (importOriginal) => {
         const { createStorageModuleMock, createUseSettingMock } = await import('@/dev/testkit/mocks/storage');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
         return createStorageModuleMock({
             importOriginal,
             overrides: {
                 useSetting: createUseSettingMock({
                     values: { transcriptMessageSelectionEnabled: true },
-                    fallback: () => null,
+                    fallback: key => settingsDefaults[key as keyof typeof settingsDefaults],
                 }),
                 useSessionForkSupportSource: () => null,
                 useSessionWorkspacePath: () => null,
@@ -95,6 +96,12 @@ vi.mock('expo-clipboard', () => ({
 }));
 
 await import('./MessageView');
+
+async function renderScreen(element: React.ReactElement) {
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    // The message row reads the Account's voice options for Read aloud.
+    return renderWithSessionTranscriptSource(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>);
+}
 
 describe('MessageView unsupported-content rendering', () => {
     beforeEach(() => {
@@ -239,13 +246,13 @@ describe('MessageView unsupported-content rendering', () => {
             );
 
             await revealTranscriptMessageActions(screen, 'u2');
+            await screen.pressByTestIdAsync('transcript-message-copy:u2');
+            expect(setClipboardStringSafeMock).toHaveBeenCalledWith('transcript.unsupportedContent.unparsedUserMessage');
+
             await screen.pressByTestIdAsync('transcript-message-select:u2');
             const selectionPreview = screen.findByTestId('transcript-message-select-checkbox:u2');
             expect(selectionPreview?.props.accessibilityLabel).toContain('transcript.unsupportedContent.unparsedUserMessage');
             expect(selectionPreview?.props.accessibilityLabel).not.toContain('[Unparsed user message]');
-
-            await screen.pressByTestIdAsync('transcript-message-copy:u2');
-            expect(setClipboardStringSafeMock).toHaveBeenCalledWith('transcript.unsupportedContent.unparsedUserMessage');
         });
 
         it.each([

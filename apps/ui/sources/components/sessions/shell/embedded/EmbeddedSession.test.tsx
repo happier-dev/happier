@@ -166,7 +166,9 @@ describe('EmbeddedSessionProvider', () => {
         } });
         // This fixture publishes a hydrated Account; approval projections wait for that readiness.
         storage.setState({ isDataReady: true, settings: { ...storage.getState().settings, transcriptGroupingMode: 'linear',
-                transcriptGroupToolCalls: false, toolViewTimelineChromeMode: 'cards' },
+                transcriptGroupToolCalls: false, toolViewTimelineChromeMode: 'cards',
+                // The person has prompts answered in the transcript; by default the tool only points to the composer.
+                permissionPromptSurface: 'transcript' },
             sessions: { s1: { ...session, active: false } }, sessionMessages: {
             s1: createSessionMessagesFixture({ isLoaded: true, messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message } }),
         } });

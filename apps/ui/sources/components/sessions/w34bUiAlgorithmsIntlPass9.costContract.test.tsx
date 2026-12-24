@@ -51,10 +51,9 @@ vi.mock('@/text', async () => {
 });
 vi.mock('@happier-dev/plugin-ui', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@happier-dev/plugin-ui')>();
-    return {
-        ...actual,
-        usePluginTranslation: () => (_key: string, fallback?: string) => fallback ?? _key,
-    };
+    // The real reader keeps one translate function for as long as the language stays the same.
+    const translate = (key: string, fallback?: string) => fallback ?? key;
+    return { ...actual, usePluginTranslation: () => translate };
 });
 vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/components/ui/presentation/PluginSurfaceFocusEligibility')>(),
@@ -351,7 +350,8 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
 
         try {
             const screen = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
-            await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.title')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.title')).not.toBeNull());
+            await screen.pressByTestIdAsync('store.mine.details.edit.title');
 
             const titleInput = screen.findByTestId('store.mine.details.title')!;
             for (let i = 0; i < 9; i += 1) {
