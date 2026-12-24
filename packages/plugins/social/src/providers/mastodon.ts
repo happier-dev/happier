@@ -69,8 +69,8 @@ export function mastodonProvider(io: Transport, { origin, token, identity, confi
         async readPostMetrics(id) {
             const result = jsonBody(await request(io, { url: statusPath(id) }, { token }));
             return { asOf: Date.now(), counts: Object.fromEntries(
-                ['replies_count', 'reblogs_count', 'favourites_count'].flatMap(key =>
-                    typeof result[key] === 'number' ? [[key, result[key]]] : []),
+                ([['likes', 'favourites_count'], ['reposts', 'reblogs_count'], ['replies', 'replies_count']] as const)
+                    .flatMap(([name, key]) => typeof result[key] === 'number' ? [[name, result[key]]] : []),
             ) };
         },
     };

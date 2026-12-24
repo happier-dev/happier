@@ -39,6 +39,12 @@ describe('Social provider publication', () => {
         expect(JSON.parse(String(io.calls[2]?.body))).toEqual({ status: 'Follow-up', in_reply_to_id: 'one' });
     });
 
+    it('reads Mastodon post counts under the names every network shares', async () => {
+        const io = fakeHttp([{ id: 'one', replies_count: 1, reblogs_count: 2, favourites_count: 3 }]);
+        const adapter = mastodonProvider(io, { ...grant, origin: 'https://social.example' });
+        await expect(adapter.readPostMetrics?.('one')).resolves.toMatchObject({ counts: { replies: 1, reposts: 2, likes: 3 } });
+    });
+
     it('publishes the approved title, markdown and canonical link using the personal API key', async () => {
         const io = fakeHttp([{ id: 1, url: 'https://dev.to/alice/one' }]);
         const adapter = devtoProvider(io, grant);
