@@ -55,4 +55,13 @@ describe('resolveToolStatusIndicatorKind', () => {
         expect(resolveToolStatusIndicatorKind(failed, 'rejected')).toBe('error');
         expect(resolveToolStatusIndicatorKind({ ...failed, state: 'error' }, 'canceled')).toBe('error');
     });
+
+    it('reads a subagent the person stopped as stopped, also when the stop arrives as a tool error', () => {
+        const stopped = { ...createCompletedTool({ tool_use_result: { status: 'stopped' } }), name: 'Agent', state: 'error' as const };
+        expect(resolveToolStatusIndicatorKind(stopped)).toBe('stopped');
+        // Reopened from the transcript, the same result is the JSON text of the original one.
+        expect(resolveToolStatusIndicatorKind({ ...stopped, result: '{"status":"killed"}' })).toBe('stopped');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, result: { tool_use_result: { status: 'failed' } } })).toBe('error');
+        expect(resolveToolStatusIndicatorKind({ ...stopped, name: 'Bash' })).toBe('error');
+    });
 });

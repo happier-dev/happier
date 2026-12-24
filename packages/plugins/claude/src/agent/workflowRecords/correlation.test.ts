@@ -410,7 +410,7 @@ await parallel([
     expect(fact).toBeNull();
   });
 
-  it('extracts a plain Task tool-use as an implicit workflow candidate', () => {
+  it('extracts a plain Task tool-use as a subagent start', () => {
     const fact = parseClaudeWorkflowFact({
       type: 'assistant',
       session_id: 'claude-session-1',

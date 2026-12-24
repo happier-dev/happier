@@ -219,6 +219,20 @@ describe('deriveAgentActivityEntries', () => {
         expect(afterRemoval.evidenceAtMsById.size).toBe(0);
     });
 
+    it('lists each subagent by itself when a stored Session still groups them in one run', () => {
+        const runId = 'implicit:agent-activity';
+        const merged = deriveAgentActivityEntries({
+            headline: headline({ active: [
+                { entryId: 'workflow_run:implicit%3Aagent-activity', kind: 'workflow_run', title: 'Agent activity', status: 'running', updatedAt: 2_000, runId },
+                { entryId: 'workflow_agent:implicit%3Aagent-activity:toolu_1', kind: 'workflow_agent', title: 'One', status: 'running', updatedAt: 2_000, runId },
+                { entryId: 'workflow_run:wf_1', kind: 'workflow_run', title: 'Audit', status: 'running', updatedAt: 2_000, runId: 'wf_1' },
+            ] }),
+            local: [local(), local({ id: 'subagent:local-2', handle: 'toolu_2', sidechainId: 'toolu_2', subagentId: 'subagent:local-2' })],
+        });
+        expect(merged.entries.map((entry) => entry.id).sort()).toEqual(['subagent:local-1', 'subagent:local-2', 'workflow_run:wf_1']);
+        expect(merged.entries.find((entry) => entry.id === 'subagent:local-1')?.kind).toBe('subagent');
+    });
+
     it('never joins one headline entry to two local rows sharing a handle', () => {
         const merged = deriveAgentActivityEntries({
             headline: headline({

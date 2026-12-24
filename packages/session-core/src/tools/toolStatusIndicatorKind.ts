@@ -1,5 +1,6 @@
 import type { ToolCall } from "../messages/index.js";
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { isGenericSubAgentToolName, isStoppedSubAgentToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 
 export type ToolStatusIndicatorKind =
     | 'permission_blocked'
@@ -115,6 +116,7 @@ export function resolveToolStatusIndicatorKind(
         const status = (result as Record<string, unknown>).status;
         if (status === 'cancelled' || status === 'interrupted') return 'stopped';
     }
+    if (isGenericSubAgentToolName(tool.name) && isStoppedSubAgentToolResult(result)) return 'stopped';
     if (tool.state === 'error') return 'error';
     if (tool.state === 'unavailable') {
         return hasToolResultFailure(tool) ? 'error' : 'none';

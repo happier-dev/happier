@@ -119,7 +119,7 @@ export type TaskLifecycleFact = Readonly<{
   uuid?: string;
 }>;
 
-/** A plain `Task` subagent tool-use (no workflow_progress) — implicit-run candidate. */
+/** A plain `Task` subagent tool-use (no workflow_progress). */
 export type SubagentStartFact = Readonly<{
   kind: 'subagent-start';
   toolUseId: string;
@@ -598,8 +598,7 @@ function parseSubagentUse(message: Record<string, unknown>): SubagentStartFact |
     const block = readRecord(part);
     // Which tool names ARE a generic sub-agent launch is the protocol's answer (`Task`/`Agent`/
     // `SubAgent`), not this parser's: Claude Code renamed the tool to `Agent`, and a private
-    // `'Task'` literal here made every plain sub-agent invisible to the tracker — no start fact, no
-    // implicit run, no roster row that could say `running`.
+    // `'Task'` literal here made every plain sub-agent invisible to the tracker — no start fact.
     if (block?.type !== 'tool_use' || typeof block.name !== 'string' || !isGenericSubagentToolName(block.name)) continue;
     const id = readString(block.id);
     if (!id) continue;

@@ -564,35 +564,19 @@ await parallel([agent('Read the docs', { label: 'docs', phase: 'Investigate' })]
     expect(b?.agents.some((x) => x.id === 'child_1')).toBe(false);
   });
 
-  it('does NOT promote a single plain subagent into a workflow run', () => {
+  it('makes no run out of plain subagents, however many there are', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    const obs = tracker.observe(subagentTask({ id: 'toolu_task', description: 'summarize' }), { updatedAt: 1000 });
-    expect(obs.changedRunIds).toEqual([]);
+    for (const id of ['task_1', 'task_2', 'task_3']) {
+      expect(tracker.observe(subagentTask({ id, description: id }), { updatedAt: 1000 })).toMatchObject({ changedRunIds: [], startedRunIds: [] });
+    }
     expect(tracker.getRunSnapshotMap().size).toBe(0);
+    expect(tracker.getWorkflowOwnedAgentToolUseIds().size).toBe(0);
   });
 
-  it('promotes >=2 correlated plain subagents into one implicit "Agent activity" run', () => {
+  it('gives a plain subagent to the Workflow whose progress names it', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    tracker.observe(subagentTask({ id: 'task_1', description: 'first' }), { updatedAt: 1000 });
-    const obs = tracker.observe(subagentTask({ id: 'task_2', description: 'second' }), { updatedAt: 1001 });
-
-    expect(obs.startedRunIds.length).toBe(1);
-    const implicitRunId = obs.startedRunIds[0];
-    const run = tracker.getRunSnapshot(implicitRunId);
-    expect(run?.title).toBe('Agent activity');
-    expect(run?.agents.map((a) => a.id).sort()).toEqual(['task_1', 'task_2']);
-    expect(run?.totalAgents).toBe(2);
-  });
-
-  it('lets an explicit Workflow win: a later parent_tool_use_id migrates implicit child agents to the explicit run', () => {
-    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    // Two plain subagents form an implicit run.
     tracker.observe(subagentTask({ id: 'task_1', description: 'first' }), { updatedAt: 1000 });
     tracker.observe(subagentTask({ id: 'task_2', description: 'second' }), { updatedAt: 1001 });
-    const implicitRunId = tracker.getRunSnapshotMap().keys().next().value as string;
-    expect(tracker.getRunSnapshot(implicitRunId)?.agents).toHaveLength(2);
-
-    // An explicit Workflow appears, then a child progress event proves task_1 belongs to it.
     tracker.observe(workflowToolUse({ id: 'toolu_wf', name: 'real-workflow' }), { updatedAt: 2000 });
     tracker.observe(taskProgress({
       toolUseId: 'toolu_wf',
@@ -602,12 +586,13 @@ await parallel([agent('Read the docs', { label: 'docs', phase: 'Investigate' })]
         { type: 'workflow_agent', agentId: 'task_1', label: 'first', phaseIndex: 1, state: 'running' },
       ],
     }), { updatedAt: 3000 });
-
-    const explicit = tracker.getRunSnapshot('toolu_wf');
-    expect(explicit?.agents.some((a) => a.id === 'task_1')).toBe(true);
-    // The implicit run must no longer double-own task_1.
-    const implicit = tracker.getRunSnapshot(implicitRunId);
-    expect(implicit?.agents.some((a) => a.id === 'task_1')).toBe(false);
+    expect([...tracker.getRunSnapshotMap().keys()]).toEqual(['toolu_wf']);
+    expect(tracker.getRunSnapshot('toolu_wf')?.agents.map((agent) => agent.id)).toEqual(['task_1']);
+    // From here on its own outcome closes its row in that run.
+    tracker.observe({ type: 'user', session_id: 'claude-session-1', message: { content: [
+      { type: 'tool_result', tool_use_id: 'task_1', content: 'done' },
+    ] } }, { updatedAt: 4000 });
+    expect(tracker.getRunSnapshot('toolu_wf')?.agents[0]?.status).toBe('complete');
   });
 
   it('treats phases[] as authoritative over a conflicting agent phaseTitle', () => {
@@ -921,43 +906,31 @@ describe('plain subagent outcomes', () => {
 
   it('folds every child launch and synchronous result block', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    const launch = subagentTask({ id: 'child-a', description: 'A' });
-    launch.message.content.push(subagentTask({ id: 'child-b', description: 'B' }).message.content[0]);
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    const launch = subagentTask({ id: 'child-a', description: 'A', parentToolUseId: 'wf' });
+    launch.message.content.push(subagentTask({ id: 'child-b', description: 'B', parentToolUseId: 'wf' }).message.content[0]);
     tracker.observe(launch, { updatedAt: 10 });
     const completion = result('child-a');
     completion.message.content.push(result('child-b').message.content[0]);
     tracker.observe(completion, { updatedAt: 20 });
-    const run = tracker.getRunSnapshot('implicit:agent-activity');
+    const run = tracker.getRunSnapshot('wf');
     expect(run?.agents.map(agent => [agent.id, agent.status])).toEqual([['child-a', 'complete'], ['child-b', 'complete']]);
-    expect(run?.status).toBe('complete');
   });
 
-  it('remembers a buffered result and original start across duplicate starts and promotion', () => {
-    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    const launch = subagentTask({ id: 'child-a', description: 'A' });
-    tracker.observe(launch, { updatedAt: 10 });
-    tracker.observe(result('child-a'), { updatedAt: 20 });
-    tracker.observe(launch, { updatedAt: 30 });
-    expect(tracker.getRunSnapshotMap().size).toBe(0);
-    tracker.observe(subagentTask({ id: 'child-b', description: 'B' }), { updatedAt: 40 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.agents[0]).toMatchObject({
-      status: 'complete', startedAt: 10, completedAt: 20, updatedAt: 20, resultPreview: 'done', timeUsedSeconds: 1.234,
-    });
-  });
 
-  it('routes task-only child outcomes before and after promotion without closing siblings', () => {
+  it('routes task-only child outcomes without closing siblings', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    tracker.observe(subagentTask({ id: 'child-a', description: 'A' }), { updatedAt: 10 });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    tracker.observe(subagentTask({ id: 'child-a', description: 'A', parentToolUseId: 'wf' }), { updatedAt: 10 });
     tracker.observe(taskStarted({ toolUseId: 'child-a', taskId: 'native-a', taskType: 'local_agent' }), { updatedAt: 11 });
     tracker.observe(taskUpdatedCompleted({ taskId: 'native-a' }), { updatedAt: 20 });
-    tracker.observe(subagentTask({ id: 'child-b', description: 'B' }), { updatedAt: 30 });
+    tracker.observe(subagentTask({ id: 'child-b', description: 'B', parentToolUseId: 'wf' }), { updatedAt: 30 });
     tracker.observe(taskStarted({ toolUseId: 'child-b', taskId: 'native-b', taskType: 'local_agent' }), { updatedAt: 31 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.agents.map(agent => [agent.id, agent.status])).toEqual([
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => [agent.id, agent.status])).toEqual([
       ['child-a', 'complete'], ['child-b', 'active'],
     ]);
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.status).toBe('active');
     tracker.observe(taskUpdatedCompleted({ taskId: 'native-b' }), { updatedAt: 40 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.status).toBe('complete');
+    expect(tracker.getRunSnapshot('wf')?.agents[1]?.status).toBe('complete');
   });
 
   it('keeps an explicit parent active when its child fails synchronously', () => {
@@ -969,19 +942,17 @@ describe('plain subagent outcomes', () => {
     expect(tracker.getRunSnapshot('wf-parent')?.status).toBe('active');
   });
 
-  it('ignores async launch acknowledgements and unrelated results, then reopens for new work', () => {
+  it('ignores async launch acknowledgements and unrelated results', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    tracker.observe(subagentTask({ id: 'child-a', description: 'A' }), { updatedAt: 10 });
-    tracker.observe(subagentTask({ id: 'child-b', description: 'B' }), { updatedAt: 11 });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    tracker.observe(subagentTask({ id: 'child-a', description: 'A', parentToolUseId: 'wf' }), { updatedAt: 10 });
+    tracker.observe(subagentTask({ id: 'child-b', description: 'B', parentToolUseId: 'wf' }), { updatedAt: 11 });
     tracker.observe({ ...result('child-a'), toolUseResult: { status: 'async_launched', isAsync: true, agentId: 'native-a' } }, { updatedAt: 12 });
     tracker.observe(result('unrelated'), { updatedAt: 13 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.agents.every(agent => agent.status === 'active')).toBe(true);
+    expect(tracker.getRunSnapshot('wf')?.agents.every(agent => agent.status === 'active')).toBe(true);
     tracker.observe(result('child-a'), { updatedAt: 20 });
     tracker.observe(result('child-b', true), { updatedAt: 21 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.status).toBe('failed');
-    tracker.observe(subagentTask({ id: 'child-c', description: 'C' }), { updatedAt: 30 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')).toMatchObject({ status: 'active' });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.completedAt).toBeUndefined();
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['complete', 'failed']);
   });
 
   it.each(['complete', 'failed', 'stopped'] as const)('preserves a %s recovery seed and native child sidechain', (runTerminalStatus) => {
@@ -1003,8 +974,9 @@ describe('plain subagent outcomes', () => {
 describe('stale child lifecycle envelope', () => {
   it('ignores bare queue XML even when it names an admitted native child', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    tracker.observe(subagentTask({ id: 'child-a', description: 'A' }), { updatedAt: 1 });
-    tracker.observe(subagentTask({ id: 'child-b', description: 'B' }), { updatedAt: 2 });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    tracker.observe(subagentTask({ id: 'child-a', description: 'A', parentToolUseId: 'wf' }), { updatedAt: 1 });
+    tracker.observe(subagentTask({ id: 'child-b', description: 'B', parentToolUseId: 'wf' }), { updatedAt: 2 });
     tracker.observe({ type: 'user', sessionId: 'claude-session-1',
       message: { content: [{ type: 'tool_result', tool_use_id: 'child-a', content: 'launched' }] },
       toolUseResult: { status: 'async_launched', agentId: 'native-a' },
@@ -1012,7 +984,7 @@ describe('stale child lifecycle envelope', () => {
     tracker.observe({ type: 'queue-operation', operation: 'enqueue', sessionId: 'claude-session-1',
       content: '<task-notification><task-id>native-a</task-id><status>completed</status></task-notification>',
     }, { updatedAt: 4 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')).toMatchObject({
+    expect(tracker.getRunSnapshot('wf')).toMatchObject({
       status: 'active', agents: [{ id: 'child-a', status: 'active' }, { id: 'child-b', status: 'active' }],
     });
   });
@@ -1032,8 +1004,9 @@ describe('stale child lifecycle envelope', () => {
 
   it('routes a trusted native notification through the async alias and keeps peer handback active', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    tracker.observe(subagentTask({ id: 'child-a', description: 'A' }), { updatedAt: 10 });
-    tracker.observe(subagentTask({ id: 'child-b', description: 'B' }), { updatedAt: 11 });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    tracker.observe(subagentTask({ id: 'child-a', description: 'A', parentToolUseId: 'wf' }), { updatedAt: 10 });
+    tracker.observe(subagentTask({ id: 'child-b', description: 'B', parentToolUseId: 'wf' }), { updatedAt: 11 });
     tracker.observe({ type: 'user', sessionId: 'claude-session-1',
       message: { content: [{ type: 'tool_result', tool_use_id: 'child-a', content: 'launched' }] },
       toolUseResult: { status: 'async_launched', agentId: 'native-a' },
@@ -1041,11 +1014,11 @@ describe('stale child lifecycle envelope', () => {
     tracker.observe({ type: 'user', sessionId: 'claude-session-1', origin: {
       kind: 'peer', senderTaskId: 'native-a', from: 'native-a', handback: true,
     }, message: { content: '<agent-message agent_id="native-a">report</agent-message>' } }, { updatedAt: 13 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')?.agents[0]?.status).toBe('active');
+    expect(tracker.getRunSnapshot('wf')?.agents[0]?.status).toBe('active');
     tracker.observe({ type: 'user', origin: { kind: 'task-notification' }, sessionId: 'claude-session-1',
       message: { content: '<task-notification><task-id>native-a</task-id><status>completed</status><summary>done</summary></task-notification>' },
     }, { updatedAt: 20 });
-    expect(tracker.getRunSnapshot('implicit:agent-activity')).toMatchObject({
+    expect(tracker.getRunSnapshot('wf')).toMatchObject({
       status: 'active', agents: [{ id: 'child-a', status: 'complete' }, { id: 'child-b', status: 'active' }],
     });
   });
@@ -1054,8 +1027,9 @@ describe('stale child lifecycle envelope', () => {
 describe('native child resumption', () => {
   it.each(['tie', 'missing-receipt', 'missing-terminal-time'] as const)('keeps an ambiguous startup invocation unknown without degrading its fresh sibling (%s)', (kind) => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
     for (const id of ['a', 'b']) {
-      tracker.observe(subagentTask({ id, description: id }), { updatedAt: 100, live: false });
+      tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 100, live: false });
       tracker.observe({ ...{ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] } }, toolUseResult: { status: 'async_launched', agentId: `native-${id}` } }, { updatedAt: 200, live: false });
       tracker.observe({ type: 'attachment', attachment: { type: 'task_status', taskId: `native-${id}`, status: 'completed' } },
         { updatedAt: 1_000, live: false, historicalTimestampAvailable: kind !== 'missing-terminal-time' || id !== 'a' });
@@ -1066,30 +1040,32 @@ describe('native child resumption', () => {
       { updatedAt: kind === 'tie' ? 1_000 : 2_000, authenticatedHook: true, startupReplay: true, receiptAvailable: kind !== 'missing-receipt' });
     expect(observation.providerTaskActivities).toEqual([{ type: 'started', admission: 'resume',
       sessionId: 'claude-session-1', taskId: 'native-a', confirmsActivity: false }]);
-    expect([...tracker.getRunSnapshotMap().values()][0]?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'unknown'], ['b', 'active']]);
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'unknown'], ['b', 'active']]);
   });
 
   it('orders a captured native invocation start against historical outcomes learned during startup', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
     // The startup bridge drains native history before forwarding its captured receipt.
     for (const id of ['a', 'b']) {
-      tracker.observe(subagentTask({ id, description: id }), { updatedAt: 100, live: false });
+      tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 100, live: false });
       const launch = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] } };
       tracker.observe({ ...launch, toolUseResult: { status: 'async_launched', agentId: `native-${id}` } }, { updatedAt: 200, live: false });
       tracker.observe({ type: 'attachment', attachment: { type: 'task_status', taskId: `native-${id}`, status: 'completed' } }, { updatedAt: 1_000, live: false });
     }
     tracker.observe({ hook_event_name: 'SubagentStart', agent_id: 'native-a' }, { updatedAt: 2_000, startupReplay: true, receiptAvailable: true });
-    let run = [...tracker.getRunSnapshotMap().values()][0];
+    let run = tracker.getRunSnapshot('wf');
     expect(run?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'active'], ['b', 'complete']]);
     tracker.observe({ type: 'attachment', attachment: { type: 'task_status', taskId: 'native-a', status: 'completed' } }, { updatedAt: 3_000 });
     tracker.observe({ hook_event_name: 'SubagentStart', agent_id: 'native-a' }, { updatedAt: 2_000, startupReplay: true, receiptAvailable: true });
-    run = [...tracker.getRunSnapshotMap().values()][0];
-    expect(run?.status).toBe('complete');
+    run = tracker.getRunSnapshot('wf');
+    expect(run?.agents[0]?.status).toBe('complete');
   });
 
   it('reconciles trusted native completion before the async acknowledgement supplies its child alias', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
-    for (const id of ['a', 'b']) tracker.observe(subagentTask({ id, description: id }), { updatedAt: 1 });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    for (const id of ['a', 'b']) tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 1 });
     for (const id of ['a', 'b']) {
       const xml = `<task-notification><task-id>native-${id}</task-id><status>completed</status></task-notification>`;
       tracker.observe(id === 'a' ? { type: 'user', sessionId: 'claude-session-1', origin: { kind: 'task-notification' },
@@ -1098,12 +1074,11 @@ describe('native child resumption', () => {
       const launch = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] } };
       tracker.observe({ ...launch, toolUseResult: { status: 'async_launched', agentId: `native-${id}` } }, { updatedAt: 3 });
     }
-    expect([...tracker.getRunSnapshotMap().values()][0]?.agents.map(agent => agent.status)).toEqual(['complete', 'complete']);
-    expect([...tracker.getRunSnapshotMap().values()][0]?.status).toBe('complete');
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['complete', 'complete']);
   });
 
 
-  it('admits an authenticated async launch for a known child before implicit fanout promotion', () => {
+  it('admits an authenticated async launch for a known child', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
     tracker.observe(subagentTask({ id: 'solo', description: 'Worker' }), { updatedAt: 1 });
     const observation = tracker.observe({
@@ -1115,10 +1090,26 @@ describe('native child resumption', () => {
     }]);
   });
 
-  it('reopens only the exact native child on a successful resumed invocation and settles its trusted native outcome', () => {
+  it.each([['earlier', false], ['later', true]] as const)('orders a resumed plain subagent against its known outcome (%s start)', (start, resumes) => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
     for (const id of ['a', 'b']) {
-      tracker.observe(subagentTask({ id, description: id }), { updatedAt: 1 });
+      tracker.observe(subagentTask({ id, description: id }), { updatedAt: 100, live: false });
+      const launch = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] } };
+      tracker.observe({ ...launch, toolUseResult: { status: 'async_launched', agentId: `native-${id}` } }, { updatedAt: 200, live: false });
+      tracker.observe({ type: 'attachment', attachment: { type: 'task_status', taskId: `native-${id}`, status: 'completed' } }, { updatedAt: 1_000, live: false });
+    }
+    const observation = tracker.observe({ hook_event_name: 'SubagentStart', session_id: 'claude-session-1', agent_id: 'native-a' },
+      { updatedAt: start === 'later' ? 2_000 : 500, authenticatedHook: true, startupReplay: true, receiptAvailable: true });
+    expect(observation.providerTaskActivities ?? []).toEqual(resumes ? [{
+      type: 'started', admission: 'resume', sessionId: 'claude-session-1', taskId: 'native-a',
+    }] : []);
+  });
+
+  it('reopens only the exact native child on a successful resumed invocation and settles its trusted native outcome', () => {
+    const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
+    tracker.observe(workflowToolUse({ id: 'wf', name: 'Parent' }), { updatedAt: 0 });
+    for (const id of ['a', 'b']) {
+      tracker.observe(subagentTask({ id, description: id, parentToolUseId: 'wf' }), { updatedAt: 1 });
       const launch = { type: 'user', sessionId: 'claude-session-1', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'launched' }] } };
       tracker.observe({ ...launch, toolUseResult: { status: 'async_launched', agentId: `native-${id}` } }, { updatedAt: 2 });
     }
@@ -1126,17 +1117,16 @@ describe('native child resumption', () => {
       message: { content: `<task-notification><task-id>native-${id}</task-id><tool-use-id>send-message-${id}</tool-use-id><status>completed</status></task-notification>` } });
     tracker.observe(complete('a'), { updatedAt: 3 });
     tracker.observe(complete('b'), { updatedAt: 4 });
-    expect([...tracker.getRunSnapshotMap().values()][0]?.status).toBe('complete');
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['complete', 'complete']);
     tracker.observe({ type: 'user', sessionId: 'claude-session-1', toolUseResult: { success: false, resumedAgentId: 'native-a' } }, { updatedAt: 5 });
-    expect([...tracker.getRunSnapshotMap().values()][0]?.status).toBe('complete');
+    expect(tracker.getRunSnapshot('wf')?.agents.map(agent => agent.status)).toEqual(['complete', 'complete']);
     tracker.observe({ type: 'user', sessionId: 'claude-session-1', toolUseResult: { success: true, resumedAgentId: 'native-a' } }, { updatedAt: 6 });
-    let run = [...tracker.getRunSnapshotMap().values()][0];
-    expect(run?.status).toBe('active');
+    let run = tracker.getRunSnapshot('wf');
     expect(run?.agents.map(agent => [agent.id, agent.status])).toEqual([['a', 'active'], ['b', 'complete']]);
     expect(run?.agents[0]?.completedAt).toBeUndefined();
     tracker.observe(complete('a'), { updatedAt: 7 });
-    run = [...tracker.getRunSnapshotMap().values()][0];
-    expect(run?.status).toBe('complete');
+    run = tracker.getRunSnapshot('wf');
+    expect(run?.agents[0]?.status).toBe('complete');
   });
 
 });

@@ -45,7 +45,7 @@ const ENTRY_ID_PREFIX_BY_KIND: Record<AgentActivityKindV1, string> = {
  * Escape a component so the id splits into a fixed number of parts.
  *
  * Both variable components genuinely contain the separator in production, which is why this exists
- * rather than a "components must not contain ':'" rule: a synthesized run id is literally
+ * rather than a "components must not contain ':'" rule: a stored run id can literally be
  * `implicit:agent-activity`, and a workflow journal's fallback agent id is literally
  * `workflow-agent:1`. A scheme that forbade either would push the producer into either throwing on
  * real data or minting an id that reads back as a different agent — which, joined on, merges two

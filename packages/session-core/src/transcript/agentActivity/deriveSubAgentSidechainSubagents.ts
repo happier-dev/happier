@@ -5,7 +5,7 @@ import { buildToolCallMessageRouteId } from '../../messages/index.js';
 
 import type { SessionSubagent } from './subagentTypes.js';
 import { NativeSubagentControlCapabilitiesV1Schema } from '@happier-dev/protocol/sessions/subagents';
-import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, readSubAgentToolResultRecord, readSubAgentToolResultStatus, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
+import { isAsyncSubAgentLaunchToolResult, isGenericSubAgentToolName, isStoppedSubAgentToolResult, readSubAgentToolResultRecord, readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { resolvePendingPermissionRouteForSubAgentTool } from './resolvePendingPermissionRouteForSubAgentTool.js';
 
 function readNonEmptyString(value: unknown): string | null {
@@ -48,8 +48,7 @@ function deriveSubAgentStatus(toolMessage: ToolCallMessage): SessionSubagent['st
     if (toolMessage.tool.state === 'running') return 'running';
     if (toolMessage.tool.state === 'completed' || toolMessage.tool.state === 'error') {
         const result = toolMessage.tool.result;
-        const status = readSubAgentToolResultStatus(result);
-        if (status === 'stopped' || status === 'interrupted' || status === 'aborted' || status === 'cancelled' || status === 'killed' || status === 'canceled') return 'cancelled';
+        if (isStoppedSubAgentToolResult(result)) return 'cancelled';
         if (toolMessage.tool.state === 'completed') {
             if (isAsyncSubAgentLaunchToolResult(result)) return 'running';
             return 'succeeded';

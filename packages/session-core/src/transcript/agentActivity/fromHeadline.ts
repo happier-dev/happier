@@ -34,12 +34,17 @@ function toHeadlineEntry(entry: SessionAgentActivityEntryV1): AgentActivityHeadl
     };
 }
 
+/**
+ * Sessions stored before each subagent became its own row can still carry one run that grouped them.
+ * It is not work of its own, and the subagents themselves are in the transcript.
+ */
+const RETIRED_SUBAGENT_GROUP_RUN_ID = 'implicit:agent-activity';
+
 export function deriveHeadlineAgentActivityEntries(
     headline: SessionAgentActivityHeadlineV1 | null | undefined,
 ): readonly AgentActivityHeadlineEntry[] {
     if (!headline) return [];
-    const entries: AgentActivityHeadlineEntry[] = [];
-    for (const entry of headline.activeEntries) entries.push(toHeadlineEntry(entry));
-    for (const entry of headline.recentEntries ?? []) entries.push(toHeadlineEntry(entry));
-    return entries;
+    return [...headline.activeEntries, ...(headline.recentEntries ?? [])]
+        .filter((entry) => entry.runId !== RETIRED_SUBAGENT_GROUP_RUN_ID)
+        .map(toHeadlineEntry);
 }

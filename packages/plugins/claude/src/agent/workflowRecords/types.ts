@@ -12,15 +12,6 @@ import type { ClaudeProviderTaskActivity } from '../runtime/remote/sdk/providerA
 
 export const CLAUDE_WORKFLOW_BACKEND_ID = 'claude' as const;
 
-/** Threshold above which uncorrelated subagents are promoted into an implicit "Agent activity" run. */
-export const CLAUDE_IMPLICIT_WORKFLOW_AGENT_THRESHOLD = 2 as const;
-
-/** Title used for the implicit run synthesized from >=2 correlated plain subagents. */
-export const CLAUDE_IMPLICIT_WORKFLOW_RUN_TITLE = 'Agent activity' as const;
-
-/** Deterministic run id for the single implicit per-session run. */
-export const CLAUDE_IMPLICIT_WORKFLOW_RUN_ID = 'implicit:agent-activity' as const;
-
 /**
  * Result of observing one raw transcript event: the run ids whose normalized snapshot changed
  * materially this event (so the publisher can debounce/coalesce per run), the run ids that were

@@ -43,6 +43,7 @@ export {
   GENERIC_SUBAGENT_TOOL_NAME_ALIASES,
   canonicalizeGenericSubAgentToolName,
   isAsyncSubAgentLaunchToolResult,
+  isStoppedSubAgentToolResult,
   readSubAgentToolResultStatus,
   readSubAgentToolResultRecord,
   isGenericSubAgentToolName,

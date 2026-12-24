@@ -23,12 +23,7 @@ import {
   type WorkflowRunRecordFact,
   type WorkflowStartFact,
 } from './correlation.js';
-import {
-  CLAUDE_IMPLICIT_WORKFLOW_AGENT_THRESHOLD,
-  CLAUDE_IMPLICIT_WORKFLOW_RUN_ID,
-  CLAUDE_IMPLICIT_WORKFLOW_RUN_TITLE,
-  type WorkflowActivityObservation,
-} from './types.js';
+import type { WorkflowActivityObservation } from './types.js';
 
 /**
  * CWF2 in-memory workflow activity tracker.
@@ -42,10 +37,8 @@ import {
  *
  * Invariants enforced here (never in UI):
  * - Two concurrent `Workflow` runs never merge phases/agents — agent rows are namespaced by run.
- * - Explicit `Workflow` runs win over the implicit "Agent activity" run: a child proven to belong to
- *   an explicit run is migrated off the implicit run.
  * - `phases[]` are authoritative for phase title/order; an agent's `phaseTitle` is supplementary.
- * - A single plain subagent stays a task (no implicit promotion); >=2 correlated subagents promote.
+ * - Plain subagents, however many, never make a run: each is its own row on every other surface.
  * - `changedRunIds` advances only on a material normalized-snapshot change.
  */
 
@@ -82,7 +75,6 @@ type MutableRun = {
   workflowToolUseId?: string;
   providerTaskId?: string;
   providerRunId?: string;
-  explicit: boolean;
   status: SessionWorkflowRunStatusV1;
   statusReason?: SessionWorkflowRunStatusReasonV1;
   title: string;
@@ -246,7 +238,11 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
   }>();
   const subagentToolUseIds = new Set<string>();
   const liveObservedRunIds = new Set<string>();
-  let implicitRunId: string | undefined;
+  /**
+   * Subagents no `Workflow` run owns. They make no run; only their last status is kept, because a
+   * resumed or settled native invocation is ordered against it.
+   */
+  const plainSubagents = new Map<string, Readonly<{ status: SessionWorkflowAgentStatusV1; updatedAt: number }>>();
 
   // Cache the last projected snapshot per run so revision bumps + change detection are stable.
   const lastSnapshotByRun = new Map<string, SessionWorkflowRunSnapshotV1>();
@@ -262,15 +258,11 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     return sourceSessionId !== guard;
   }
 
-  function ensureRun(runId: string, init: Partial<MutableRun> & { title: string; explicit: boolean }): MutableRun {
+  function ensureRun(runId: string, init: Partial<MutableRun> & { title: string }): MutableRun {
     const existing = runs.get(runId);
-    if (existing) {
-      if (init.explicit && !existing.explicit) existing.explicit = true;
-      return existing;
-    }
+    if (existing) return existing;
     const run: MutableRun = {
       runId,
-      explicit: init.explicit,
       status: init.status ?? 'active',
       title: init.title,
       phasesByIndex: new Map(),
@@ -438,34 +430,12 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     assignAgentToPhase(run, rowId, agent.phaseIndex);
   }
 
-  /** Migrate an agent and its child tool-use routing off the implicit run onto an explicit run. */
-  function migrateImplicitAgentToExplicit(agentId: string, explicitRun: MutableRun): void {
-    if (!implicitRunId) return;
-    const implicit = runs.get(implicitRunId);
-    if (!implicit || implicit.runId === explicitRun.runId) return;
-    if (!implicit.agentsById.has(agentId)) return;
-    implicit.agentsById.delete(agentId);
-    implicit.agentOrder = implicit.agentOrder.filter((id) => id !== agentId);
-    for (const phase of implicit.phasesByIndex.values()) {
-      phase.agentIds = phase.agentIds.filter((id) => id !== agentId);
-    }
-    implicit.childToolUseIds.delete(agentId);
-    runIdByChildToolUseId.set(agentId, explicitRun.runId);
-    // Drop the implicit run entirely once it no longer has enough agents to justify a card.
-    if (implicit.agentsById.size === 0) {
-      runs.delete(implicit.runId);
-      lastSnapshotByRun.delete(implicit.runId);
-      implicitRunId = undefined;
-    }
-  }
-
   function applyWorkflowStart(fact: WorkflowStartFact, updatedAt: number): string | null {
     if (isForeignSource(fact.sourceSessionId)) return null;
     const correlatedRunId = runIdByWorkflowToolUseId.get(fact.workflowToolUseId)
       ?? fact.workflowToolUseId;
     const run = ensureRun(correlatedRunId, {
       title: fact.title,
-      explicit: true,
       status: 'active',
       workflowToolUseId: fact.workflowToolUseId,
       ...(fact.sourceSessionId ? { sourceSessionId: fact.sourceSessionId } : {}),
@@ -498,7 +468,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     if (!existing && !fact.confirmedLocalWorkflow) return null;
     let run = ensureRun(existingRunId, {
       title: fact.title ?? 'Workflow',
-      explicit: true,
       status: 'active',
       workflowToolUseId: fact.workflowToolUseId,
       ...(fact.sourceSessionId ? { sourceSessionId: fact.sourceSessionId } : {}),
@@ -574,7 +543,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       subagentToolUseIds.has(fact.toolUseId)
       || runIdByWorkflowToolUseId.has(fact.toolUseId)
       || runIdByChildToolUseId.has(fact.toolUseId)
-      || runs.get(fact.toolUseId)?.explicit === true
+      || runs.has(fact.toolUseId)
     ) ? fact.toolUseId : undefined;
     // Resumed-agent notifications can name the SendMessage invocation rather than the Agent
     // launch. That tool is not a child identity; the already correlated native task still is.
@@ -601,7 +570,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
             || (fact.resumed === true && fact.knownOnly !== true),
           ...(isTerminalRunStatus(runStatusFromSignal(fact.status)) ? { terminalTimeKnown: context.historicalTimestampAvailable !== false } : {}) });
       }
-      const pending = pendingImplicitSubagents.get(toolUseId);
+      const plain = plainSubagents.get(toolUseId);
       const native = fact.taskId ? childToolUseIdByTaskId.get(fact.taskId) : undefined;
       if (native?.unroutedTerminal) {
         const terminal = native.unroutedTerminal;
@@ -613,7 +582,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
           sessionId: fact.sourceSessionId, taskId: fact.taskId });
       }
       const owningRunId = runIdByChildToolUseId.get(toolUseId);
-      const existing = pending ?? (owningRunId ? runs.get(owningRunId)?.agentsById.get(resolveAgentRowId(runs.get(owningRunId)!, toolUseId, toolUseId)) : undefined);
+      const existing = plain ?? (owningRunId ? runs.get(owningRunId)?.agentsById.get(resolveAgentRowId(runs.get(owningRunId)!, toolUseId, toolUseId)) : undefined);
       if (fact.resumed && existing) {
         const terminal = isTerminalAgentStatus(existing.status);
         if (context.startupReplay && terminal && native?.terminalTimeKnown !== false && context.receiptAvailable !== false && updatedAt < existing.updatedAt) return null;
@@ -629,27 +598,19 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
             ...(ambiguous ? { confirmsActivity: false as const } : {}) });
           if (!ambiguous) native.liveInvocationAt = updatedAt;
         }
-        if (pending) {
-          const { resultPreview: _resultPreview, timeUsedSeconds: _timeUsedSeconds, ...prior } = pending;
-          pendingImplicitSubagents.set(toolUseId, { ...prior, status: ambiguous ? 'unknown' : 'active', updatedAt });
+        if (plain) {
+          plainSubagents.set(toolUseId, { status: ambiguous ? 'unknown' : 'active', updatedAt });
         } else if (ambiguous && owningRunId) {
           const owner = runs.get(owningRunId)!;
           const child = owner.agentsById.get(resolveAgentRowId(owner, toolUseId, toolUseId))!;
           upsertAgent(owner, { id: child.id, title: child.title, status: 'unknown', resumed: true, updatedAt });
           owner.updatedAt = updatedAt;
-          rollUpImplicitRunStatus(owner);
           return owner.runId;
         }
       }
-      if (pending) {
+      if (plain) {
         if (isTerminalRunStatus(runStatusFromSignal(fact.status))) {
-          pendingImplicitSubagents.set(toolUseId, {
-            ...pending,
-            status: fact.status === 'unknown' ? 'unknown' : fact.status,
-            updatedAt,
-            ...(fact.summary ? { summary: fact.summary } : {}),
-            ...(fact.resultPreview ? { resultPreview: fact.resultPreview } : {}),
-          });
+          plainSubagents.set(toolUseId, { status: fact.status, updatedAt });
         }
         return null;
       }
@@ -681,8 +642,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     }
 
     // A lifecycle event addressed to a CHILD agent's tool-use id closes that agent, never the run.
-    // Without this, one failed subagent inside a fan-out marked the whole run failed, and a plain
-    // subagent's own `task_notification` closed the synthesized "Agent activity" run around it.
+    // Without this, one failed subagent inside a fan-out marked the whole run failed.
     if (
       toolUseId
       && toolUseId !== run.runId
@@ -697,7 +657,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
           if (child) {
             upsertAgent(run, { id: child.id, title: child.title, status: 'active', resumed: true, updatedAt });
             run.updatedAt = updatedAt;
-            rollUpImplicitRunStatus(run);
           }
         }
         return run.runId;
@@ -771,8 +730,7 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
   }
 
   function applyWorkflowProgressAgent(run: MutableRun, entry: WorkflowProgressAgentFact, updatedAt: number): void {
-    // Explicit-wins: if this agent currently lives on the implicit run, migrate it here.
-    migrateImplicitAgentToExplicit(entry.id, run);
+    plainSubagents.delete(entry.id);
     upsertAgent(run, {
       id: entry.id,
       ...(entry.vendorRef ? { vendorRef: entry.vendorRef } : {}),
@@ -904,13 +862,13 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
   function applySubagentStart(fact: SubagentStartFact, updatedAt: number): string | null {
     if (isForeignSource(fact.sourceSessionId)) return null;
     subagentToolUseIds.add(fact.toolUseId);
-    // A child whose explicit parent is a known Workflow run attaches there (explicit-wins).
+    // A child whose parent is a known Workflow run attaches there.
     if (fact.parentToolUseId) {
       const parentRunId = runIdByWorkflowToolUseId.get(fact.parentToolUseId)
         ?? fact.parentToolUseId;
       const parentRun = runs.get(parentRunId);
       if (parentRun) {
-        migrateImplicitAgentToExplicit(fact.toolUseId, parentRun);
+        plainSubagents.delete(fact.toolUseId);
         upsertAgent(parentRun, {
           id: fact.toolUseId,
           title: fact.title,
@@ -925,70 +883,11 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       }
     }
 
-    // Otherwise this is implicit-run material. Buffer it; promote to a run only at the threshold.
-    return promoteImplicitSubagent(fact, updatedAt);
-  }
-
-  // Plain subagents that are not (yet) owned by an explicit run. They become an implicit run only
-  // once >= threshold are seen, so a single plain subagent stays a task (CWF4).
-  type PendingImplicitSubagent = SubagentStartFact & {
-    updatedAt: number;
-    startedAt: number;
-    status: SessionWorkflowAgentStatusV1;
-    resultPreview?: string;
-    timeUsedSeconds?: number;
-  };
-  const pendingImplicitSubagents = new Map<string, PendingImplicitSubagent>();
-
-  function promoteImplicitSubagent(fact: SubagentStartFact, updatedAt: number): string | null {
-    if (implicitRunId) {
-      const run = runs.get(implicitRunId);
-      if (run) {
-        upsertAgent(run, { id: fact.toolUseId, title: fact.title, status: 'active', updatedAt });
-        run.childToolUseIds.add(fact.toolUseId);
-        runIdByChildToolUseId.set(fact.toolUseId, run.runId);
-        run.updatedAt = updatedAt;
-        // The synthesized run has no lifecycle of its own: its agents decide its status in BOTH
-        // directions. Without this, a run closed when its last subagent finished stays `complete`
-        // around live work, and the new agent is drawn as a loose live row outside a finished card.
-        rollUpImplicitRunStatus(run);
-        return run.runId;
-      }
+    // A duplicate start must not reopen a plain subagent whose outcome is already known.
+    if (!plainSubagents.has(fact.toolUseId)) {
+      plainSubagents.set(fact.toolUseId, { status: 'active', updatedAt });
     }
-
-    // A duplicate start must preserve any buffered outcome and its original observation time.
-    if (!pendingImplicitSubagents.has(fact.toolUseId)) {
-      pendingImplicitSubagents.set(fact.toolUseId, { ...fact, updatedAt, startedAt: updatedAt, status: 'active' });
-    }
-    if (pendingImplicitSubagents.size < CLAUDE_IMPLICIT_WORKFLOW_AGENT_THRESHOLD) {
-      return null;
-    }
-    // Threshold reached: synthesize the implicit run from all buffered subagents.
-    implicitRunId = CLAUDE_IMPLICIT_WORKFLOW_RUN_ID;
-    const run = ensureRun(implicitRunId, {
-      title: CLAUDE_IMPLICIT_WORKFLOW_RUN_TITLE,
-      explicit: false,
-      status: 'active',
-      updatedAt,
-      startedAt: updatedAt,
-    });
-    for (const pending of pendingImplicitSubagents.values()) {
-      upsertAgent(run, {
-        id: pending.toolUseId,
-        title: pending.title,
-        status: pending.status,
-        updatedAt: pending.updatedAt,
-        startedAt: pending.startedAt,
-        ...(pending.resultPreview ? { resultPreview: pending.resultPreview } : {}),
-        ...(pending.timeUsedSeconds !== undefined ? { timeUsedSeconds: pending.timeUsedSeconds } : {}),
-      });
-      run.childToolUseIds.add(pending.toolUseId);
-      runIdByChildToolUseId.set(pending.toolUseId, run.runId);
-    }
-    pendingImplicitSubagents.clear();
-    run.updatedAt = updatedAt;
-    rollUpImplicitRunStatus(run);
-    return run.runId;
+    return null;
   }
 
   /**
@@ -1001,17 +900,8 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
   function applySubagentResult(fact: SubagentResultFact, updatedAt: number): string | null {
     if (isForeignSource(fact.sourceSessionId)) return null;
 
-    const pending = pendingImplicitSubagents.get(fact.toolUseId);
-    if (pending) {
-      // Not promoted yet: remember the outcome so a later promotion publishes the truth, but do not
-      // synthesize a run for it (CWF4 — a single plain subagent is a task, not a run).
-      pendingImplicitSubagents.set(fact.toolUseId, {
-        ...pending,
-        status: fact.status,
-        updatedAt,
-        ...(fact.resultPreview ? { resultPreview: fact.resultPreview } : {}),
-        ...(fact.timeUsedSeconds !== undefined ? { timeUsedSeconds: fact.timeUsedSeconds } : {}),
-      });
+    if (plainSubagents.has(fact.toolUseId)) {
+      plainSubagents.set(fact.toolUseId, { status: fact.status, updatedAt });
       return null;
     }
 
@@ -1031,9 +921,8 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
   }
 
   /**
-   * Close ONE agent inside a run. A child's outcome never decides its parent run's status: an
-   * explicit run's status is owned by its own workflow lifecycle events, and the synthesized
-   * implicit run is closed only by the all-children-terminal roll-up below.
+   * Close ONE agent inside a run. A child's outcome never decides its parent run's status: that is
+   * owned by the run's own workflow lifecycle events.
    */
   function applyChildAgentTerminal(run: MutableRun, params: Readonly<{
     agentId: string;
@@ -1056,31 +945,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
       ...(params.timeUsedSeconds !== undefined ? { timeUsedSeconds: params.timeUsedSeconds } : {}),
     });
     run.updatedAt = params.updatedAt;
-    rollUpImplicitRunStatus(run);
-  }
-
-  /**
-   * The implicit "Agent activity" run is a synthesized grouping of plain subagents, so it has no
-   * lifecycle events of its own. Without this it would claim liveness forever once created. Explicit
-   * runs are untouched — their status comes from real Workflow lifecycle evidence.
-   */
-  function rollUpImplicitRunStatus(run: MutableRun): void {
-    if (run.explicit || run.runId !== implicitRunId) return;
-    const agents = [...run.agentsById.values()];
-    if (agents.length === 0) return;
-    if (!agents.every((agent) => isTerminalAgentStatus(agent.status))) {
-      if (!isTerminalRunStatus(run.status)) return;
-      // A previously-closed run gained live work again (a resumed/new subagent).
-      run.status = 'active';
-      delete run.completedAt;
-      return;
-    }
-    run.status = agents.some((agent) => agent.status === 'failed')
-      ? 'failed'
-      : agents.every((agent) => agent.status === 'cancelled')
-        ? 'cancelled'
-        : 'complete';
-    run.completedAt = run.updatedAt;
   }
 
   function projectPhases(run: MutableRun): SessionWorkflowPhaseSnapshotV1[] {
@@ -1205,7 +1069,6 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
     const reconciledRunStatus = seed.runTerminalStatus ?? 'stopped';
     const run = existing ?? ensureRun(seed.runId, {
       title: seed.title,
-      explicit: true,
       status: reconciledRunStatus,
       ...(seed.workflowToolUseId ? { workflowToolUseId: seed.workflowToolUseId } : {}),
       updatedAt: reconcileParams.updatedAt,
@@ -1375,18 +1238,12 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
         ...(providerTaskActivities.length > 0 ? { providerTaskActivities } : {}) };
     }
 
-    // Migration may have dropped the implicit run; recompute change set across all current runs that
-    // were touched this event (the touched run plus a possibly-pruned implicit run).
     const changedRunIds: string[] = [];
     const startedRunIds: string[] = [];
     const terminalRunIds: string[] = [];
     const statusChangedRunIds: string[] = [];
 
-    const candidateRunIds = new Set(touchedRunIds);
-    // The implicit run may have lost an agent this event; re-project it too so counts stay correct.
-    if (implicitRunId && runs.has(implicitRunId)) candidateRunIds.add(implicitRunId);
-
-    for (const runId of candidateRunIds) {
+    for (const runId of touchedRunIds) {
       const run = runs.get(runId);
       if (!run) continue;
       const { material } = projectRun(run);

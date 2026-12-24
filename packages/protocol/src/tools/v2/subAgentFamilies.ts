@@ -77,6 +77,16 @@ export function readSubAgentToolResultStatus(value: unknown): string | null {
         ?? readSubAgentToolResultStatus(record.toolUseResult);
 }
 
+const STOPPED_SUB_AGENT_STATUSES: ReadonlySet<string> = new Set([
+    'stopped', 'interrupted', 'aborted', 'cancelled', 'canceled', 'killed',
+]);
+
+/** Was this agent stopped? A transport may still report the stop as a tool error. */
+export function isStoppedSubAgentToolResult(value: unknown): boolean {
+    const status = readSubAgentToolResultStatus(value);
+    return status !== null && STOPPED_SUB_AGENT_STATUSES.has(status);
+}
+
 /**
  * Does this tool result merely acknowledge that an agent was launched?
  *
