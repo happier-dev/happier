@@ -13,6 +13,7 @@ import {
   recordTrackedRunnerAgentSessionOpenAttestation,
 } from './runnerAgentSessionOpenAttestation';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { requestHostedStop } from '@/daemon/spawn/startupLaunchCancellation';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 
 function createFixture() {
@@ -109,6 +110,19 @@ describe('runner-owned Agent session-open attestation', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it.each(['stopped', 'crashed'] as const)('reports a hosted runner %s before its open as what it was', async end => {
+    const { tracked, changes, subscribeChanges } = createFixture();
+    const sessions = [tracked];
+    const opened = awaitTrackedRunnerAgentSessionOpen({ sessionId: 'session-child',
+      getTrackedSessions: () => sessions, subscribeChanges, readStartupFailure: async () => null, timeoutMs: null });
+    if (end === 'stopped') await requestHostedStop(tracked, async () => ({ status: 'termination_requested' }));
+    tracked.spawnStartupReadinessFailure = { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'ended',
+      errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', childExit: { code: 1, signal: null } } };
+    sessions.length = 0;
+    changes.notifySessionChanged('session-child');
+    await expect(opened).resolves.toMatchObject({ status: 'runner_exited',
+      code: end === 'stopped' ? 'intent_changed' : 'agent_startup_failed' });
   });
   it.each(['current', 'predecessor', 'malformed'] as const)('retains only the %s runner startup cause', async kind => {
     const { tracked, runner, subscribeChanges } = createFixture();

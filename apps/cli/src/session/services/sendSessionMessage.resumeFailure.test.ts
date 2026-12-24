@@ -4,6 +4,7 @@ import { AxiosError } from 'axios';
 import { sendSessionMessage } from './sendSessionMessage';
 import { projectDaemonSpawnUnavailable, projectSpawnValidationFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
+import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
 import { buildTrustedHostSessionInputAdmissionV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionMessageContentSchema } from '@/api/types';
@@ -920,6 +921,27 @@ it.each(['daemon_draining', 'daemon_shutting_down'] as const)('keeps an accepted
     admissionResult: { status: 'accepted', localId: 'daemon-replacement-input' } });
   expect(machineResumeTransport).toHaveBeenCalledOnce();
   expect(http.post.mock.calls.map(([url]) => String(url)).filter(url => url.endsWith('/discard'))).toEqual([]);
+});
+
+it.each(['before its process', 'while its Agent loaded'] as const)('keeps a message waiting when its Session was stopped %s', async stopped => {
+  const spawn = createSessionStartupProjectSpawn({ context: undefined, stopSession: async () => true,
+    spawnSession: async () => stopped === 'before its process'
+      ? projectDaemonSpawnUnavailable('intent_changed', 'Session resume admission unavailable') : { type: 'success', sessionId },
+    awaitAgentSessionOpen: async () => ({ status: 'runner_exited', code: 'intent_changed', childExit: { code: 1, signal: null } }) });
+  // The Home fixture has no discard route for this input: settling it would fail the send.
+  http.post.mockImplementation(async (url: string) => {
+    if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+  const result = await sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
+    message: 'continue', localId: 'stopped-start-input', wait: false, timeoutMs: 1000,
+    machineResumeTransport: async () => await spawn({ directory: '/repo', existingSessionId: sessionId }),
+  });
+  expect(result).toMatchObject({ ok: false, code: 'intent_changed', spawnErrorCode: 'DAEMON_RPC_UNAVAILABLE',
+    admissionResult: { status: 'accepted', localId: 'stopped-start-input' },
+    startFailure: { kind: 'launch_error', code: 'intent_changed' } });
+  expect(result).not.toHaveProperty('settlementResult');
 });
 
 it('retains the typed Machine refusal through ordinary Send after accepting Pending custody', async () => {

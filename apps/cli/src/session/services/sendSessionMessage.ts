@@ -2468,11 +2468,11 @@ export async function sendSessionMessage(
           ...(receiverDelivery ? { receiverDelivery } : {}) };
       }
       // A settled launch failure closes the Pending delivery using its existing failure reason.
-      // Keep holds, access refusals and timeouts on their own lifecycle paths.
+      // Keep holds, a Stop during the start, access refusals and timeouts on their own lifecycle paths.
       const authorityRefused = resumeResult.code === 'authority_unavailable'
         || resumeResult.failureCause?.phase === 'execution_authorization';
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
-        && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
+        && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'intent_changed' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
       // The Session's earlier runner is still ending or can't be reached: nothing refused this input.
       const earlierRunnerUnresolved = resumeResult.runtimeFailureReason === 'runner_presence_unproven'
         || resumeResult.runtimeFailureReason === 'rpc_failed' || resumeResult.runtimeFailureReason === 'rpc_method_unavailable';

@@ -189,6 +189,10 @@ export async function awaitTrackedRunnerAgentSessionOpen(
     const exit = detail?.kind === 'launch_error' ? detail.childExit : undefined;
     const observedExit = exit && (exit.code !== null || exit.signal !== null)
       ? { childExit: { code: exit.code, signal: exit.signal } } : {};
+    // Somebody stopped this runner while it was starting: its end is no failure of the Agent.
+    if (tracked?.happySessionId === sessionId && tracked.stopRequestedAtMs !== undefined) {
+      return Object.freeze({ status: 'runner_exited' as const, code: 'intent_changed', ...observedExit });
+    }
     // The exit owner already correlated and validated this runner's stderr.
     // Consume its typed result even if the same outage prevents Home reads.
     if (failureCause?.code) {
@@ -264,6 +268,7 @@ export async function awaitTrackedRunnerAgentSessionOpen(
             processStartTimeMs: tracked.processStartTimeMs,
             processCommandHash: tracked.processCommandHash,
           });
+          if (attestation.failure && tracked.stopRequestedAtMs !== undefined) return await exited();
           if (attestation.failure) return Object.freeze({
             status: 'construction_failed' as const, request: attestation.request,
             failure: attestation.failure, expectedTrackedRunner,

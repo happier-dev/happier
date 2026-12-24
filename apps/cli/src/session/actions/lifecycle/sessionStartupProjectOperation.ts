@@ -117,6 +117,11 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         }
         if (opened.status !== 'opened') {
             const code = opened.status === 'construction_failed' ? opened.failure.code : opened.code;
+            const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
+            // The same answer as for a Stop that came before the process: what waits for this Session keeps waiting.
+            if (code === 'intent_changed' && !creation) {
+                return projectDaemonSpawnUnavailable('intent_changed', 'The Session was stopped while it was starting');
+            }
             const failureCause = opened.status === 'construction_failed' ? opened.failure.failureCause : opened.failureCause;
             const agentId = code === 'agent_cli_not_runnable' && options.backendTarget?.kind === 'backend'
                 ? options.backendTarget.backendId : undefined;
@@ -138,7 +143,6 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             // The committed birth can accept input even though native open is
             // waiting on its broker. Message admission retains that input;
             // the existing Pending activation owner owns subsequent launches.
-            const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
             if (creation && isSessionSpawnBrokerUnavailable(failure)) return result;
             if (opened.status === 'construction_failed') {
                 await retireRefusedRunner(result.sessionId, opened.expectedTrackedRunner);
