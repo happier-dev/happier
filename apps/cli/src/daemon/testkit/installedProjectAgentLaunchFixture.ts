@@ -20,6 +20,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { verifyMachineInstallationProof, MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -164,6 +165,10 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     }
     if (new URL(String(url)).pathname === '/v1/home/governance/get') {
       return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+    }
+    // This Home created no computer, so the daemon has no creation of its own to finish.
+    if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.list')) {
+      return { status: 200, data: ManagedListOutputV1Schema.parse({ machines: [] }) };
     }
     // This Home stores no Artifact; a test that keeps approvals answers its own.
     if (new URL(String(url)).pathname === '/v1/artifacts/read') return artifactReadResponse(body, () => null);

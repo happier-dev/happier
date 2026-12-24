@@ -1,7 +1,8 @@
+import { createServer } from 'node:http';
 import axios from 'axios';
 import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import { afterAll, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { ApiClient } from '@/api/api';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createInstalledProjectAgentLaunchFixture } from '@/daemon/testkit/installedProjectAgentLaunchFixture';
@@ -14,25 +15,32 @@ import { createWorkflowRunStorageTestkit, createPlainWorkflowRunKeyCensusFixture
 import { materializeWorkflowAcceptedSnapshotV1, serializeWorkflowStoredContentEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   FeaturesResponseSchema, WorkflowDefinitionV1Schema, WorkflowProgressEnvelopeV1Schema, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { writeDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 
-const pluginFixtures: Array<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>> = [];
-afterAll(async () => { for (const fixture of pluginFixtures.reverse()) await fixture.dispose(); });
+// Before a detached start, the Home relays the Agent check to this computer.
+// The Home socket is the boundary; the computer's own registered handler answers.
+const homeRelay = vi.hoisted(() => ({ detect: null as ((request: unknown) => Promise<unknown>) | null }));
+vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/transport/rpc/machineRpc')>();
+  return { ...actual, callMachineRpc: async (params: Parameters<typeof actual.callMachineRpc>[0]) =>
+    homeRelay.detect && params.method === RPC_METHODS.CAPABILITIES_DETECT
+      ? await homeRelay.detect(params.request) : await actual.callMachineRpc(params) };
+});
+
+// The registry shares the Account's one Home connection, so it retires with its case, before that Home closes.
+const retireWithCase = (fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>) => { onTestFinished(() => fixture.dispose()); };
 
 afterEach(async () => {
-  // Retire the fixture lease without shutting down the process-wide controller
-  // needed by the next case. Actual Run leases are closed by their own owner.
-  for (const fixture of pluginFixtures) await fixture.lease.release();
   vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs();
 });
 
@@ -42,7 +50,8 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   const homeServerIdentityId = 'srv_workflow-project-home';
-  const h = await createInstalledProjectAgentLaunchFixture({ accountActionCredentials: { token, encryption: null }, homeServerIdentityId });
+  const h = await createInstalledProjectAgentLaunchFixture({ accountActionCredentials: { token, encryption: null }, homeServerIdentityId,
+    machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT] });
   const credentials = h.installedCredentials!;
   // Never invoke an ambient vendor binary or borrow a developer's login.
   vi.stubEnv('HAPPIER_KILO_PATH', process.execPath);
@@ -84,7 +93,10 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       send({ id: r.id, result: r.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
         : r.method === 'session/new' ? { sessionId: 'native-workflow-judge', modes: {
           currentModeId: selectedMode, availableModes: [{ id: 'fixture-default', name: 'Default' },
-            { id: 'fixture-read-only', name: 'Read only' }] } }
+            { id: 'fixture-read-only', name: 'Read only' }] },
+          // Offered here and refused above: the host skips an option its Agent never offers.
+          configOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }] }
         : r.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
     }
   ` }) : undefined;
@@ -95,6 +107,8 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     await copyFile(process.execPath, join(bin, command));
     if (process.platform !== 'win32') await chmod(join(bin, command), 0o755);
     vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
+    // The host refuses a runtime such as node as an Agent's tool, so the stand-in has the tool's own name.
+    vi.stubEnv('HAPPIER_KILO_PATH', join(bin, command));
   }
   if (scenario === 'external') {
     const bin = join(h.f.directory, 'bin');
@@ -103,7 +117,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     await copyFile(process.execPath, join(bin, tool));
     if (process.platform !== 'win32') await chmod(join(bin, tool), 0o755);
     vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
-    pluginFixtures.push(await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory, controller: pluginReloadController,
+    retireWithCase(await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory, controller: pluginReloadController,
       plugins: [{ manifest: createPluginManifestV2Fixture({ id: 'acme.workflow-project',
         hostAccess: { required: [{ id: 'process', capability: 'process', reason: 'Launch the fixture Agent',
           scope: { executables: [{ kind: 'systemTool', id: 'fixture' }] } },
@@ -122,7 +136,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
             throw new Error('fixture_vendor_unavailable');
           } return { sessions: { open: openRun } }; }` } }] }));
   } else {
-    pluginFixtures.push(await createAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory,
+    retireWithCase(await createAdmittedPluginRuntimeFixture({ happyHomeDir: h.f.directory,
       controller: pluginReloadController, runtimeOptions: { pluginIds: [configuredAcp ? 'happier.agent.custom-acp' : 'happier.agent.kilo'] } }));
   }
   const agentTarget = configuredAcp ? { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'workflow-judge' }
@@ -185,14 +199,22 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     acceptedEnvelope: envelope, state: 'claimed', keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
       ownerAccountCurrentness: currentness } });
   let projectRequester: string | undefined;
+  // This computer runs everyone's work as its owner; it says so rather than leaving it unread.
+  const agentIsolation = { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) };
   const machine = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' }, undefined, {
+      agentIsolation, resolveCurrentServerIdentityId: () => homeServerIdentityId,
       createProjectFiniteRuntime: async (ports, ingress) => {
         const runtime = await h.finite(ports, ingress);
         projectRequester = runtime?.accountId;
         return runtime;
     } });
-  onTestFinished(() => machine.shutdown());
+  homeRelay.detect = request => machine.invokeLocalMachineAction(RPC_METHODS.CAPABILITIES_DETECT, request, { signal: h.signal,
+    rpcContext: { callerAuthority: 'present_user', signal: h.signal, requesterSessionBootstrap: h.f.bootstrap,
+      machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+        installationId: h.f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
+      verifyMachineAdmissionCurrent: h.f.bootstrap.isCurrent } });
+  onTestFinished(async () => { homeRelay.detect = null; await machine.shutdown(); });
   const registration = machine.setRPCHandlers({ spawnSession: async () => { throw new Error('Unexpected Session'); },
     stopSession: async () => true, requestShutdown() {} }, { workingDirectory: h.cwd });
   onTestFinished(() => registration.dispose());
@@ -200,9 +222,10 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
   // and HTTP responses are boundaries. Use the actual registered dispatcher.
   const api = await ApiClient.create(credentials);
   const calls: Array<{ method: string; code?: string; error?: string; hasRequester?: boolean; hasWorkflow?: boolean }> = [];
-  const startedRuns = new Set<string>();
+  // A requester's Run answers only its requester, so later reads and the stop carry the start's own context.
+  const startedRuns = new Map<string, Parameters<typeof machine.invokeLocalMachineAction>[2]>();
   const stopStartedRuns = async () => {
-    for (const startedRunId of startedRuns) await machine.invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: startedRunId });
+    for (const [startedRunId, started] of startedRuns) await machine.invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: startedRunId }, started);
   };
   onTestFinished(stopStartedRuns);
   onTestFailed(async () => { console.error('Workflow Project boundary observations', { scenario, calls,
@@ -213,7 +236,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     try { const result = await invoke(method, request, options);
       if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
         const started = ExecutionRunStartResponseSchema.safeParse(result);
-        if (started.success) startedRuns.add(started.data.runId);
+        if (started.success) startedRuns.set(started.data.runId, { ...options, signal: h.signal });
       }
       const observed = ExecutionRunGetResponseSchema.safeParse(result);
       calls.push({ method, hasRequester: Boolean(options?.rpcContext?.requesterSessionBootstrap),
@@ -225,9 +248,12 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       return result;
     } catch (error) { calls.push({ method, error: error instanceof Error ? error.message : 'unknown' }); throw error; }
   });
+  let identityReads = 0;
+  let coordinatorOpened = false;
   const baseGet = vi.mocked(axios.get).getMockImplementation()!;
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/profile' && options?.headers?.Authorization === `Bearer ${token}`) identityReads++;
     if (path.endsWith('/worker/assignments')) return { status: 200, data: { assignments: [],
       settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } } };
     if (path.endsWith('/worker/run-lifecycle')) return { status: 200, data: { sources: [] } };
@@ -249,16 +275,26 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       claimed = true;
       return { data: AutomationV3WorkerClaimResponseSchema.parse({ run: { id: runId, automationId: 'automation-project', attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0,
         recipeKind: 'workflow-v2', triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: Date.now() },
-        executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: envelope },
+        executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: envelope,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+          installationId: h.f.installation.installationId, role: 'manage', encryptionMode: 'plain' } },
         automation: { id: 'automation-project', name: 'Judge', enabled: true }, accountCurrentness: currentness }) };
     }
-    if (path.endsWith('/heartbeat') || path.endsWith('/fail')) return { data: { ok: true } };
+    if (path.endsWith('/heartbeat')) return { data: AutomationV3WorkerHeartbeatResponseSchema.parse({ ok: true, leaseExpiresAt: Date.now() + 120_000 }) };
+    if (path.endsWith('/fail')) return { data: { ok: true } };
     return await basePost(url, body, options);
   });
   const baseFetch = globalThis.fetch;
-  writeDaemonState({ pid: process.pid, httpPort: 43130, startedAt: Date.now(), startedWithCliVersion: 'fixture', controlToken: 'fixture-control' });
+  const daemonHttp = createServer((request, response) => {
+    if (request.url !== '/execution-run/admission') { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ admitted: true }));
+  });
+  await new Promise<void>(resolve => daemonHttp.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => { daemonHttp.close(); });
+  const address = daemonHttp.address();
+  if (!address || typeof address === 'string') throw new Error('Missing fixture daemon');
+  writeDaemonState({ pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'fixture', controlToken: 'fixture-control' });
   vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], options?: RequestInit) => {
-    if (new URL(String(url)).pathname === '/execution-run/admission') return Response.json({ admitted: true });
     if (new URL(String(url)).pathname === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }));
     return await baseFetch(url, options);
@@ -270,7 +306,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
   let coordinating: Promise<unknown> | undefined;
   const bootstrap = createDaemonMachineBootstrapRuntime({ api, credentials, controlPort: 43129, requesterServerId: 'session-home',
     resolveCurrentServerIdentityId: () => homeServerIdentityId,
-    runtimeId: 'workflow-project', publicReleaseChannel: 'dev', startupSource: 'manual', serviceLabel: undefined,
+    agentIsolation, runtimeId: 'workflow-project', publicReleaseChannel: 'dev', startupSource: 'manual', serviceLabel: undefined,
     transferRuntimeStatePublisher: null, spawnSessionForInternalResume: async () => { throw new Error('Unexpected Session'); },
     spawnSession: async () => { throw new Error('Unexpected Session'); }, stopSession: async () => true,
     awaitAgentSessionOpen: async () => { throw new Error('Unexpected Session'); }, isSessionAlreadyRunning: async () => false,
@@ -279,11 +315,15 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     setDaemonServerWorkOnline() {}, onMachineConnectionOnline: async () => {}, reconcileConnectedServicesProjection: async () => {},
     isShuttingDown: () => false, isWorkflowFeatureEnabled: () => true,
     async createWorkflowRunCoordinatorForMachine(input) {
+      coordinatorOpened = true;
       const authorizationCurrentness = createCredentialedWorkflowAcceptedAuthorizationCurrentness({ credentials, accountId });
       const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'session-home', serverApiUrl: 'https://session-home.test',
         machineId, machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
         workflowAcceptedAuthorizationCurrentness: authorizationCurrentness });
-      const context = () => ({ ...buildWorkflowActionContext({ runId, authorization: accepted.snapshot.authorization, workspace: { machineId } },
+      // The Run's captured admission travels with its Actions, as the daemon's own coordinator hands it on.
+      let requesterContext: Awaited<ReturnType<NonNullable<typeof input.resolveActionRequesterContext>>> = null;
+      const context = () => ({ ...requesterContext,
+        ...(requesterContext?.machineAdmission ? { admittedHostWorkflowRequester: requesterContext.machineAdmission } : {}), ...buildWorkflowActionContext({ runId, authorization: accepted.snapshot.authorization, workspace: { machineId } },
         input.requesterWorkAttributionV1), sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         agentStartContext: { caller: { kind: 'originless' as const, runId, runDepth: accepted.snapshot.workDepth },
           baseline: { machineId, directory: h.cwd }, ledSubtreeSessionIds: [], roles: {},
@@ -296,6 +336,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
         execution: { credentials, serverId: 'session-home', machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: async () => null, detachedRun: { actionExecutor: executor, buildActionContext: context } } });
       return async claim => { try {
+        requesterContext = await input.resolveActionRequesterContext?.() ?? null;
         if (scenario === 'renewal') {
           const readChildOperation = () => input.machineActionDirectTargetTransport!.invoke(ACTION_OPERATION_RPC_METHODS_V2.get,
             { operationId: 'workflow-renewal-probe' });
@@ -339,8 +380,11 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     }, { timeout: 30_000 });
   }
   if (accountId === 'foreign') {
-    await vi.waitFor(() => expect(result ?? failure).toBeDefined(), { timeout: 30_000 });
-    expect(result ?? failure).toMatchObject({ reason: 'project_requester_credentials_unavailable' });
+    // The Home names another person for this sign-in, so the claim is refused before a coordinator opens.
+    await vi.waitFor(() => { expect(claimed).toBe(true); expect(identityReads).toBeGreaterThan(0); }, { timeout: 30_000 });
+    // Unstopped, so the claim ended by that refusal and not by a cancel.
+    await vi.waitFor(async () => expect((await worker!.liveWorkProducer.read()).items).toEqual([]), { timeout: 30_000 });
+    expect(coordinatorOpened).toBe(false);
     expect(projectRequester).toBeUndefined();
     expect(h.nativeEffects()).toBe(0);
     expect(calls.some(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
@@ -350,12 +394,16 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     await coordinating;
     expect(JSON.parse(await readFile(receipt, 'utf8'))).toEqual({ native: 'active', cwd: h.cwd });
     expect(storage.rows().some(row => row.index.lifecycle === (scenario === 'acp' ? 'completed' : 'failed'))).toBe(true);
-    for (const startedRunId of startedRuns) {
-      const observed = ExecutionRunGetResponseSchema.parse(await machine.invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
-        { runId: startedRunId, includeStructured: true }));
+    for (const [startedRunId, started] of startedRuns) {
+      // The Run answers "failed" before its Agent has closed; its turn ends with that close.
+      const observed = await vi.waitFor(async () => {
+        const read = ExecutionRunGetResponseSchema.parse(await machine.invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+          { runId: startedRunId, includeStructured: true }, started));
+        expect(read.run.turnInFlight).not.toBe(true);
+        return read;
+      }, { timeout: 30_000 });
       const nativePrompts = await readFile(inputsReceipt, 'utf8').catch(() => 'unavailable');
       expect(observed.run.inputTurns?.current).toBeUndefined();
-      expect(observed.run.turnInFlight).not.toBe(true);
       expect(observed.run.inputTurns?.last?.state, JSON.stringify({ observed, nativePrompts })).toBe(scenario === 'acp' ? 'completed' : 'failed');
       if (scenario === 'acp') expect(observed.run.inputTurns?.last?.state).toBe('completed');
       else {
