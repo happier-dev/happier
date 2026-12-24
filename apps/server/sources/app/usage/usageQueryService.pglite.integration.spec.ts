@@ -103,6 +103,37 @@ describe('Usage analytics PostgreSQL event transport', () => {
         }
     });
 
+    // First: the next test replaces `db.$transaction`, after which a savepoint opens on the client instead.
+    it('leaves the Home free to answer others while it stores a full batch of history', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const machineId = randomUUID();
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
+        const events = Array.from({ length: 1_024 }, (_, index) => ({
+            subject: { kind: 'native', machineId, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                sourceRootKey: 'root', nativeSessionKey: `session-${index % 20}` },
+            machineId, agentId: 'claude', source: 'claude-native', scope: 'turn_delta', externalKey: `history-${index}`,
+            observedAt: 100 + index, isCumulative: false,
+            tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+            cost: { reportedUsd: null, estimatedUsd: 0.01, currency: 'USD' },
+        } satisfies Parameters<typeof recordNativeUsageEventBatch>[1][number]));
+        const startedAt = performance.now();
+        let previous = startedAt;
+        let longestBlock = 0;
+        const turn = () => {
+            const now = performance.now();
+            longestBlock = Math.max(longestBlock, now - previous);
+            previous = now;
+        };
+        const timer = setInterval(turn, 1);
+        try {
+            expect(await recordNativeUsageEventBatch(account.id, events, () => false, events.length)).toEqual({ acknowledgedCount: 1_024 });
+        } finally { clearInterval(timer); }
+        turn();
+        // A share of the whole write, so a slower computer gives the same answer.
+        expect(longestBlock / (performance.now() - startedAt)).toBeLessThan(0.25);
+        expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(1_024);
+    });
+
     it('captures 53 accounting slices including filtered TODAY without acquiring an interactive PostgreSQL transaction', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(100),

@@ -1093,6 +1093,13 @@ export async function recordUsageEvent(accountId: string, incoming: UsageEventIn
     }
 }
 
+/**
+ * Rows in one INSERT. The database client builds each statement in one go on the
+ * main thread, measured at about 1.3 ms a row: a full upload of 2,048 rows held the
+ * Home for 2.8 s, while 64 rows hold it for less than 0.1 s.
+ */
+const NATIVE_USAGE_INSERT_ROWS = 64;
+
 /** Read the batch's authority and replay rows in the same transaction that settles its prefix. */
 export async function recordNativeUsageEventBatch(accountId: string, events: readonly NativeUsageEvent[],
     isReaderClosed: () => boolean, submittedCount: number, sourceCoverage?: UsageNativeSourceCoverage): Promise<NativeUsageBatchResult> {
@@ -1137,8 +1144,8 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
 
         for (let index = 0; index < keyed.length;) {
             if (isReaderClosed()) break;
-            // Contiguous brand-new HTTP native rows share one savepoint and one
-            // bulk INSERT, falling back to per-row savepoints only on SQL error.
+            // Contiguous brand-new HTTP native rows share one savepoint and a few
+            // bulk INSERTs, falling back to per-row savepoints only on SQL error.
             if (index >= bulkFallbackUntil) {
                 const bulkRows: NonNullable<ReturnType<typeof prepareBulkNativeInsertRow>>[] = [];
                 let cursor = index;
@@ -1152,9 +1159,13 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 }
                 if (bulkRows.length > 0) {
                     try {
-                        await tx.$transaction(writeTx => writeTx.usageEvent.createMany({
-                            data: bulkRows.map(row => row.data),
-                        }));
+                        await tx.$transaction(async writeTx => {
+                            for (let start = 0; start < bulkRows.length; start += NATIVE_USAGE_INSERT_ROWS) {
+                                await writeTx.usageEvent.createMany({
+                                    data: bulkRows.slice(start, start + NATIVE_USAGE_INSERT_ROWS).map(row => row.data),
+                                });
+                            }
+                        });
                         for (const row of bulkRows) {
                             if (row.linkedSessionId) {
                                 deferredCounters.sessionIds.add(row.linkedSessionId);
