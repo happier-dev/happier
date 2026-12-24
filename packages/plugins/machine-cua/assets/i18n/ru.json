@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "Прочитать инструкции по входу в Cua",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "На машине, где работает Cua, выполните вход командой cua auth login, используя CUA_CREDENTIAL_STORE=file и каталог CUA_HOME, который хотите подключить.",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Введите здесь абсолютный путь к этому каталогу CUA_HOME; он должен совпадать с каталогом, выбранным для облачного аккаунта.",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Здесь выбирается существующий собственный вход Cua; ключ API сюда не вставляется."
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Здесь выбирается существующий собственный вход Cua; ключ API сюда не вставляется.",
+  "plugins.machineCua.text.cuaCloudAccount": "Облачный аккаунт Cua",
+  "plugins.machineCua.text.cuaLogin": "Вход в Cua"
 }

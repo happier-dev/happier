@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "Anleitung zur Cua-Anmeldung lesen",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Melde dich auf dem Rechner, auf dem Cua läuft, mit cua auth login an. Verwende dabei CUA_CREDENTIAL_STORE=file und das CUA_HOME-Verzeichnis, das du verbinden möchtest.",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Gib dieses absolute CUA_HOME-Verzeichnis hier ein. Es muss mit dem für das Cloud-Konto ausgewählten Verzeichnis übereinstimmen.",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Hiermit wählst du eine vorhandene Cua-Anmeldung aus; ein API-Schlüssel wird hier nicht eingefügt."
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Hiermit wählst du eine vorhandene Cua-Anmeldung aus; ein API-Schlüssel wird hier nicht eingefügt.",
+  "plugins.machineCua.text.cuaCloudAccount": "Cua-Cloud-Konto",
+  "plugins.machineCua.text.cuaLogin": "Cua-Anmeldung"
 }

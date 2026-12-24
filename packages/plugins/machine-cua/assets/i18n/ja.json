@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "Cua のサインイン手順を読む",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Cua を実行しているマシンで、CUA_CREDENTIAL_STORE=file と接続したい CUA_HOME ディレクトリを指定し、cua auth login でサインインしてください。",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "その CUA_HOME ディレクトリの絶対パスをここに入力してください。クラウドアカウントで選択したディレクトリと一致させてください。",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Cua の既存のサインインを選択します。ここに API キーを貼り付けることはありません。"
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Cua の既存のサインインを選択します。ここに API キーを貼り付けることはありません。",
+  "plugins.machineCua.text.cuaCloudAccount": "Cua クラウドアカウント",
+  "plugins.machineCua.text.cuaLogin": "Cua ログイン"
 }

@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "Leer las instrucciones de inicio de sesión de Cua",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "En la máquina donde se ejecuta Cua, inicia sesión con cua auth login usando CUA_CREDENTIAL_STORE=file y el directorio CUA_HOME que quieres conectar.",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Introduce aquí la ruta absoluta de ese directorio CUA_HOME; debe coincidir con el directorio seleccionado para la cuenta de nube.",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Esto selecciona un inicio de sesión de Cua existente; aquí no se pega ninguna clave de API."
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Esto selecciona un inicio de sesión de Cua existente; aquí no se pega ninguna clave de API.",
+  "plugins.machineCua.text.cuaCloudAccount": "Cuenta en la nube de Cua",
+  "plugins.machineCua.text.cuaLogin": "Inicio de sesión de Cua"
 }

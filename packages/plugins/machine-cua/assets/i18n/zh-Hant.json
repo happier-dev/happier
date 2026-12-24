@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "閱讀 Cua 登入說明",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "在執行 Cua 的機器上，搭配 CUA_CREDENTIAL_STORE=file 和你要連接的 CUA_HOME 目錄，使用 cua auth login 登入。",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "在這裡輸入該 CUA_HOME 目錄的絕對路徑，且須與為雲端帳戶選取的目錄一致。",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "這會選取 Cua 現有的登入；不需在這裡貼上 API 金鑰。"
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "這會選取 Cua 現有的登入；不需在這裡貼上 API 金鑰。",
+  "plugins.machineCua.text.cuaCloudAccount": "Cua 雲端帳號",
+  "plugins.machineCua.text.cuaLogin": "Cua 登入"
 }

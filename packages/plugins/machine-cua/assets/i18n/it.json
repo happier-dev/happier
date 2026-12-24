@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "Leggi le istruzioni di accesso a Cua",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Sulla macchina che esegue Cua, accedi con cua auth login usando CUA_CREDENTIAL_STORE=file e la directory CUA_HOME che vuoi collegare.",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Inserisci qui il percorso assoluto di quella directory CUA_HOME; deve corrispondere alla directory selezionata per l’account cloud.",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Questa opzione seleziona un accesso Cua esistente; qui non si incolla alcuna chiave API."
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Questa opzione seleziona un accesso Cua esistente; qui non si incolla alcuna chiave API.",
+  "plugins.machineCua.text.cuaCloudAccount": "Account cloud Cua",
+  "plugins.machineCua.text.cuaLogin": "Accesso Cua"
 }

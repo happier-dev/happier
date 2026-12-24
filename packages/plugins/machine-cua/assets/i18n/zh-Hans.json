@@ -73,5 +73,7 @@
   "plugins.machineCua.text.readCuaSignInInstructions": "阅读 Cua 登录说明",
   "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "在运行 Cua 的机器上，使用 CUA_CREDENTIAL_STORE=file 和要连接的 CUA_HOME 目录，通过 cua auth login 登录。",
   "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "在此处输入该 CUA_HOME 目录的绝对路径，须与为云账户选择的目录一致。",
-  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "这会选择 Cua 现有的登录；无需在此粘贴 API 密钥。"
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "这会选择 Cua 现有的登录；无需在此粘贴 API 密钥。",
+  "plugins.machineCua.text.cuaCloudAccount": "Cua 云账户",
+  "plugins.machineCua.text.cuaLogin": "Cua 登录"
 }

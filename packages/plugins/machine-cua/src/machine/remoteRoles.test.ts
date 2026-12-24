@@ -169,7 +169,7 @@ describe('activated Cua remote contributions', () => {
         const declared = { cloud: 'cloud-native', cua: 'cua-account' } as const;
         for (const kind of ['cloud', 'cua'] as const) {
             const title = CUA_PLUGIN.manifest.contributes.connectedAccountDescriptors?.find(entry => entry.id === declared[kind])?.title;
-            expect(await connectedAccountRuntime(kind).status(context)).toMatchObject({ status: 'connected', displayName: title });
+            expect(await connectedAccountRuntime(kind).status(context)).toMatchObject({ status: 'connected', displayName: typeof title === 'string' ? title : title?.fallback });
         }
     });
     it('tells BYOC check apart: no account to connect, cua missing, cloud not connected, status unreadable, and a usable account', async () => {
