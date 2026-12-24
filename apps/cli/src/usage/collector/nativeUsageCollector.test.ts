@@ -154,27 +154,42 @@ describe('consented native accounting collector', () => {
         }
     });
 
-    it('rests between two reads of a history that never stops changing, and reads its last change', async () => {
+    it.each([
+        { waits: 'nothing', rows: 0 }, { waits: 'rows without a known Session', rows: 1 },
+    ])('rests between two reads of a history that never stops changing, while $waits waits, and reads its last change', async ({ rows }) => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-busy-history-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const linked = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: 'busy', nativeSessionId: 'linked' }).nativeSessionKey!;
+        const pending: LegacyNativeUsageCaptureSource['pending'] = Array.from({ length: rows }, () => ({
+            nativeSessionId: 'waiting', inferenceId: 'waiting', observedAt: 1,
+            observation: { provider: 'codex', source: 'native', scope: 'turn_delta', key: 'waiting', modelId: 'model',
+                tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null } }));
         await store.seed({ v: 1, authority, sources: [{ sourceId: 'busy', sourceKey: 'busy', consented: true,
-            agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            agent,
             source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true,
-            cursor: 'saved', coverage: { complete: true }, coverageSequence: 1, pending: [] }] });
+            cursor: 'saved', coverage: { complete: true }, coverageSequence: 1, pending,
+            ...(rows ? { threadLinks: { [linked]: null } } : {}) }] });
         let historyChanged = () => {};
         let written = 0;
         let read = 0;
         let reading = 0;
+        const slowly = async () => {
+            const startedAt = performance.now();
+            await new Promise(resolve => setTimeout(resolve, 30));
+            reading += performance.now() - startedAt;
+        };
         const collector = createNativeUsageCollector({
-            authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            authority, storage, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: { ...store, readPendingPage: async (...args) => { await slowly(); return await store.readPendingPage(...args); } },
+            nativeSessionLinks: { waitForBackfill: async () => false, resolve: async () => ({ claims: new Map(), failed: false }) },
             discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
             readAccounting: async () => {
-                const startedAt = performance.now();
                 read = written;
-                await new Promise(resolve => setTimeout(resolve, 30));
-                reading += performance.now() - startedAt;
+                await slowly();
                 return { ok: true, value: { outcome: 'unchanged' } };
             },
             subscribeSource: async (_source, changed) => { historyChanged = () => changed(); return { dispose() {} }; },

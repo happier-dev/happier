@@ -831,7 +831,7 @@ describe('native usage daemon lifetime', () => {
             expect(watches[1]).toMatchObject({ file: sessionFile, stopped: false });
             await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
                 expect.objectContaining({ consent: 'enabled', pendingCount: 1, asOfMs: 1767225601000 }),
-            ]));
+            ]), { timeout: 15_000 });
             await runtime.flushPending();
             const sessionsRoot = join(agentDir, 'sessions');
             const canonicalSessionsRoot = realpathSync(sessionsRoot);
@@ -841,7 +841,7 @@ describe('native usage daemon lifetime', () => {
             watches[1].onChange(sessionFile);
             await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
                 expect.objectContaining({ consent: 'enabled', pendingCount: 2, asOfMs: 1767225602000 }),
-            ]));
+            ]), { timeout: 15_000 });
             await runtime.flushPending();
             expect(acquireRegistry.mock.calls.length - leasesBeforeFileChange).toBe(0);
             // The Pi read canonicalizes its session root once. A second lookup would

@@ -94,8 +94,8 @@ function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCove
         ? 'complete' : 'partial';
 }
 
-/** Each change costs a walk over the source's saved position, which grows with its history. While
- * Agents keep writing, reading rests this many times as long as it took, so it uses a tenth of a core at most. */
+/** Each change costs a walk over the source's saved position and its waiting rows, which grow with its history.
+ * While Agents keep writing, reading rests this many times as long as it took, so it uses a tenth of a core at most. */
 const READ_REST_FACTOR = 9;
 
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
@@ -670,6 +670,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     function countAsWork(life: Lifetime) {
         if (life.task) life.releaseWork ??= input.budgetRegistry.retainFiniteTask(life.task);
     }
+    function restAfter(life: Lifetime, startedAt: number) {
+        const now = performance.now();
+        life.readableAt = Math.max(life.readableAt ?? 0, now) + READ_REST_FACTOR * (now - startedAt);
+    }
     function queue(life: Lifetime, read: boolean,
         changes?: Pick<AgentExternalSessionsReadAccountingRequest, 'changedNativeSessionIds' | 'changedNativeInferences'>,
         beforeActivation?: UsageSourceV1) {
@@ -735,7 +739,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     let transportStopped = publicationStopped();
                     if (publishNow && !transportStopped) {
                         const attempt = life.refusedRows;
+                        const startedAt = performance.now();
+                        const waiting = requireSource(life.sourceId).pendingCount;
                         const publication = await publish(life, !readNow, heldSessionLinks);
+                        // Looking through waiting rows for nothing costs as much as a read.
+                        if (isActive(life) && requireSource(life.sourceId).pendingCount === waiting) restAfter(life, startedAt);
                         transportStopped = publication.stopped === 'transport';
                         if (transportStopped && !life.publish) stoppedPublication = attempt;
                         // A held pass can finish entirely in microtasks. Give the daemon's
@@ -755,8 +763,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     const startedAt = performance.now();
                     const progress = await capture(life, changes, reconcile, heldSessionLinks);
                     continuation = progress?.reading === true;
-                    const readAt = performance.now();
-                    life.readableAt = continuation ? undefined : readAt + READ_REST_FACTOR * (readAt - startedAt);
+                    if (continuation) life.readableAt = undefined;
+                    else restAfter(life, startedAt);
                     life.dirty ||= continuation;
                     if (continuation && !requireSource(life.sourceId).pendingCount) await publishCoverage(life);
                     capturedPublish = progress?.publishableRows === true && !publicationStopped();
