@@ -100,6 +100,10 @@ import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
 import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
 import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { listCurrentAccountApiTokens } from '@/sync/api/account/apiTokens';
+import { createActivePluginCollectionClientForContractRef } from '@/sync/api/plugins/data/activePluginCollectionClient';
+import { ensureAddressedPluginAccountAvailability, readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { accountApiTokenLabelBindingV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -289,6 +293,10 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.reviewCommentName = await readApprovalReviewCommentName(reference.id, account, signal);
         account.assertCurrent();
     }
+    if (reference.kind === 'databaseConnection') {
+        sources.databaseConnectionName = await readApprovalDatabaseConnectionName(reference, account, signal);
+        account.assertCurrent();
+    }
     if (reference.kind === 'accountSignIn') {
         sources.signIns = await readApprovalSignIns(account, signal);
         account.assertCurrent();
@@ -359,6 +367,27 @@ async function readApprovalReviewCommentName(commentId: string, account: LazyAct
         const { comment } = ReviewCommentGetResponseV1Schema.parse(read);
         const title = comment.finding?.title ?? resolveReviewCommentBodyPromptDefault(comment.body)?.trim().split('\n', 1)[0];
         return title?.trim() || null;
+    } catch {
+        return null;
+    }
+}
+
+/** A saved database connection by its owner's name for it, the reviewer's own or one shared with them; null when it can't be read. */
+async function readApprovalDatabaseConnectionName(reference: Extract<ApprovalReference, { kind: 'databaseConnection' }>,
+    account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    try {
+        const { accountLifetime } = account;
+        await ensureAddressedPluginAccountAvailability(accountLifetime, DATABASE_PLUGIN_ID_V1);
+        const admission = readPluginAccountAvailability(accountLifetime.scope).readCurrentCollectionContract({
+            pluginId: DATABASE_PLUGIN_ID_V1, collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 });
+        if (admission.kind !== 'available') return null;
+        const collection = await createActivePluginCollectionClientForContractRef({ ref: admission.ref, accountLifetime, signal });
+        if (collection.status !== 'ready') return null;
+        const { ownerAccountId, id: rowId } = reference;
+        const own = ownerAccountId === account.accountId ? await collection.client.get(rowId, { signal }) : null;
+        const value = own ? own.status === 'ready' ? own.row?.value : undefined
+            : (await collection.client.sharing.get({ ownerAccountId, rowId }, { signal }))?.value;
+        return typeof value?.label === 'string' ? value.label.trim() || null : null;
     } catch {
         return null;
     }
@@ -606,6 +635,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
     }
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
     if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
+    if (reference.kind === 'databaseConnection') return { key, read: account => readApprovalDatabaseConnectionName(reference, account) };
     if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
     if (reference.kind === 'machinePreset' && reference.makesMachine) return null;
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
@@ -767,6 +797,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         apiTokenResolving: reference?.kind === 'accountApiToken' && lookup.resolving,
         reviewCommentName: reference?.kind === 'reviewComment' ? lookup.value : null,
         reviewCommentResolving: reference?.kind === 'reviewComment' && lookup.resolving,
+        databaseConnectionName: reference?.kind === 'databaseConnection' ? lookup.value : null,
+        databaseConnectionResolving: reference?.kind === 'databaseConnection' && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -941,6 +973,8 @@ type ApprovalReferenceSources = {
     apiTokenResolving?: boolean;
     reviewCommentName?: string | null;
     reviewCommentResolving?: boolean;
+    databaseConnectionName?: string | null;
+    databaseConnectionResolving?: boolean;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
     teamDomainName?: string | null;
@@ -1046,6 +1080,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'reviewComment') {
         return { text: sources.reviewCommentName ?? t(sources.reviewCommentResolving ? 'common.loading' : 'common.unavailable'),
             named: sources.reviewCommentName != null, ...(sources.reviewCommentResolving ? { resolving: true } : {}) };
+    }
+    if (reference?.kind === 'databaseConnection') {
+        return { text: sources.databaseConnectionName ?? t(sources.databaseConnectionResolving ? 'common.loading' : 'common.unavailable'),
+            named: sources.databaseConnectionName != null, ...(sources.databaseConnectionResolving ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),

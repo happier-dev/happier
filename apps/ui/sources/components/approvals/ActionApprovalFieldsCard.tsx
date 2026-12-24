@@ -222,6 +222,9 @@ function DatabaseChangeApprovalFields(props: ApprovalFieldsReadingProps & Readon
     const rows = React.useMemo((): readonly ApprovalFieldRow[] => {
         const database = readDatabaseTargetName(target);
         return [
+            ...(target.kind === 'connection' ? [{ kind: 'value' as const, path: 'input.target.database',
+                title: t('projects.deployments.services.columnDatabase'), value: target.connectionId, lead: true,
+                reference: { kind: 'databaseConnection' as const, id: target.connectionId, ownerAccountId: target.ownerAccountId } }] : []),
             ...(database ? [{ kind: 'value' as const, path: 'input.target.database', title: t('projects.deployments.services.columnDatabase'),
                 value: database, lead: true }] : []),
             ...(environment ? [{ kind: 'value' as const, path: 'input.target.environment', title: t('projects.deployments.services.columnEnvironment'),
