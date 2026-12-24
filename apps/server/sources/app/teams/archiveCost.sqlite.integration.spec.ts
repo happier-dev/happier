@@ -44,7 +44,7 @@ describe("Team archive resource census cost", () => {
             expect(response.json().archivedAt).not.toBeNull();
             expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(1);
             const census = statements.filter(({ query }) => /^SELECT .* FROM [`"]?(?:(?:main|public)["`]?\.)?[`"]?(Session|Machine|Discussion)[`"]? /i.test(query));
-            expect(statements.some(({ query }) => query.includes("SessionTeamGrant"))).toBe(true);
+            expect(statements.some(({ query }) => query.includes("SessionShare"))).toBe(true);
             const scans: string[] = [];
             for (const statement of census) {
                 if (postgres) {

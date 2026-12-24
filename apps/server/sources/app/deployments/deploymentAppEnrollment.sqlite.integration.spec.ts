@@ -105,7 +105,7 @@ describe('deployment App enrollment through ordinary registration', () => {
         const controllerBearer = await auth.createToken(custodian.id, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
         const requesterBearer = await auth.createToken(requester.id, undefined,
-            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            { signIn: 'new', kind: 'account', authority: 'present_user' });
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app);
             machinesRoutes(app);
@@ -156,7 +156,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             const row = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
             expect(row).toMatchObject({ deploymentAppDeploymentId: enrollment.deploymentId, contentPublicKeyFingerprint,
                 signInId: pairingRequest.id });
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope: row.dataEncryptionKey!, purpose: 'machine', contentRoot })).toEqual(keys.encryptionKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope: row.dataEncryptionKey!, purpose: 'machine', contentRoot })).toEqual(new Uint8Array(keys.encryptionKey));
         }, { authentication: 'real' });
     });
 
@@ -166,10 +166,12 @@ describe('deployment App enrollment through ordinary registration', () => {
         const { controller, keys, reference, source, environment, link, receipt, enrollment, path, publisher } =
             await createDeploymentAppFixture(custodian.id, requester.id);
         const bearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const requesterBearer = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const requesterBearer = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        // A computer registers under its own sign-in.
+        const controlBearer = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
         const ordinaryTerminalBearer = await auth.createToken(requester.id, { session: randomUUID() },
             { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
-        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const custodianPresentBearer = await auth.createToken(custodian.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const sockets: ReturnType<typeof ioClient>[] = [];
         let closeSocketServer: (() => Promise<void>) | undefined;
         await withAuthenticatedTestApp(app => {
@@ -182,7 +184,7 @@ describe('deployment App enrollment through ordinary registration', () => {
             try {
             const controlKeys = nacl.sign.keyPair(), controlId = randomUUID(), controlInstallationId = randomUUID();
             const control = await app.inject({ method: 'POST', url: '/v1/machines',
-                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${requesterBearer}` },
+                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${controlBearer}` },
                 payload: { id: controlId, metadata: encodePlainMachineStoredContent({ host: 'Control', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: controlInstallationId,

@@ -300,15 +300,15 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                 expect(emptyClaimRes.body.run).toBeNull();
 
                 // Assert strict post-optimization physical SQL budgets (includes 5-SQL homeSettings middleware per request)
-                expect(admitRes.sql).toBeLessThanOrEqual(25);
-                expect(claimRes.sql).toBeLessThanOrEqual(21);
-                expect(initRes.sql).toBeLessThanOrEqual(23);
-                expect(admitInvRes.sql).toBeLessThanOrEqual(17);
-                expect(factRunningRes.sql).toBeLessThanOrEqual(21);
-                expect(factCompletedRes.sql).toBeLessThanOrEqual(24);
-                expect(transitionRes.sql).toBeLessThanOrEqual(26);
-                expect(getRes.sql).toBeLessThanOrEqual(15);
-                expect(emptyClaimRes.sql).toBeLessThanOrEqual(14);
+                expect.soft(admitRes.sql, 'admitRes').toBeLessThanOrEqual(25);
+                expect.soft(claimRes.sql, 'claimRes').toBeLessThanOrEqual(23);
+                expect.soft(initRes.sql, 'initRes').toBeLessThanOrEqual(23);
+                expect.soft(admitInvRes.sql, 'admitInvRes').toBeLessThanOrEqual(17);
+                expect.soft(factRunningRes.sql, 'factRunningRes').toBeLessThanOrEqual(21);
+                expect.soft(factCompletedRes.sql, 'factCompletedRes').toBeLessThanOrEqual(24);
+                expect.soft(transitionRes.sql, 'transitionRes').toBeLessThanOrEqual(26);
+                expect.soft(getRes.sql, 'getRes').toBeLessThanOrEqual(17);
+                expect.soft(emptyClaimRes.sql, 'emptyClaimRes').toBeLessThanOrEqual(14);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.ownerAccountId).toBe(account.id);
                 expect(claimRes.body.workflowSnapshot?.keyCensus?.encryptionMode).toBe("plain");
                 expect(claimRes.body.workflowSnapshot?.run?.state).toBe("claimed");

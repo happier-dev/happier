@@ -145,7 +145,7 @@ describe('managed Automation target custody (SQLite)', () => {
         const unknownId = randomUUID();
         const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/private/path', prompt: 'private content' });
         const row = (id: string, owner = account.id) => ({ id, accountId: owner, name: 'Fixture',
-            templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: true,
+            templateCiphertext: JSON.stringify(recipe), templateVersion: 1, managedTargetIndexed: true,
             managedTargetHomeId: 'unrelated-home', managedTargetManagedId: 'unrelated-managed' });
         await db.automation.createMany({ data: [
             ...Array.from({ length: 1000 }, () => row(randomUUID())),
@@ -165,7 +165,8 @@ describe('managed Automation target custody (SQLite)', () => {
             expect(page.nextCursor).toBeNull();
             expect(page.automations.find(item => item.id === selectedId)).toMatchObject({ managedTarget });
             expect(page.automations.find(item => item.id === unknownId)).not.toHaveProperty('managedTarget');
-            for (const item of page.automations) expect(item).not.toHaveProperty('executionRecipe');
+            // Its owner's list carries the recipe: the private name is inside it (263571943a8).
+            for (const item of page.automations) expect(item).toMatchObject({ executionRecipe: { v: 2, templateVersion: 1 } });
             expect((await read({ managedTargetUnindexed: true })).automations.map(item => item.id)).toEqual([unknownId]);
             const first = await read({ managedTarget, includeUnindexedManagedTargets: true, limit: 1 });
             const second = await read({ managedTarget, includeUnindexedManagedTargets: true, limit: 1, cursor: first.nextCursor });
@@ -273,7 +274,7 @@ describe('managed Automation target custody (SQLite)', () => {
                         headers,
                     });
                     expect(response.statusCode, response.body).toBe(200);
-                    expect(legacyExistenceReads).toBe(includeLegacyBackfillPending === false ? 0 : 2);
+                    expect(legacyExistenceReads).toBe(includeLegacyBackfillPending === false ? 0 : 3);
                     return response.json() as Record<string, unknown>;
                 } finally {
                     trace.mockRestore();

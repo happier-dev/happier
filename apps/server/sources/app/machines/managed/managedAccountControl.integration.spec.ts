@@ -335,8 +335,10 @@ describe('Account-owned managed control without a controller', () => {
         expect(await read(test.owner.id)).toMatchObject({ kind: 'admitted', machineId: test.guest.id, actorAccountId: test.owner.id });
         expect(await read(test.owner.id, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' }))
             .toMatchObject({ kind: 'admitted', machineId: test.guest.id });
-        // Guest Manage alone grants no native-resource custody on either path.
-        expect(await read(test.other.id)).toBeNull();
+        // Manage on the guest itself reaches its activity (bdef36011b9); an Account without a grant gets nothing.
+        expect(await read(test.other.id)).toMatchObject({ kind: 'admitted', actorAccountId: test.other.id, role: 'manage' });
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        expect(await read(stranger.id)).toBeNull();
         expect(await read(test.owner.id, MANAGED_ACTIVITY_READ_RPC_METHOD, { ...target,
             controller: test.controller ? undefined : { machineId: test.guest.id, installationId: test.guest.installationId! } })).toBeNull();
         await db.managedMachine.update({ where: { id: test.row.id }, data: { intentRevision: test.row.intentRevision + 1 } });
@@ -370,6 +372,8 @@ describe('Account-owned managed control without a controller', () => {
             const kind = request.headers['x-test-auth-token-kind'] ?? request.headers['x-fixture-token-kind'];
             request.authTokenKind = kind === 'terminal' || kind === 'api_token' || kind === 'ephemeral_session_runner' ? kind : 'account';
             request.authTokenLegacy = false;
+            // The sign-in of a person, not of one of their computers (4f265f343b5).
+            request.authMachineId = null;
             request.userId = typeof request.headers['x-test-user-id'] === 'string' ? request.headers['x-test-user-id'] : owner.id;
             request.authAuthority = narrowCredentialAuthority(request.authTokenKind === 'account' ? 'present_user' : 'account_automation',
                 request.headers['x-fixture-authority-ceiling']);
@@ -450,7 +454,10 @@ describe('Account-owned managed control without a controller', () => {
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: guest.id,
                 principal: { kind: 'account', accountId: other.id }, level: 'admin' }));
             expect(await inTx(tx => resolveEffectiveMachineRoleInTx(tx, { actorAccountId: other.id, machineId: guest.id }))).toBe('manage');
-            await expect(getManagedMachine({ actorAccountId: other.id, input: { homeId, managedId: machine.id } })).rejects.toMatchObject({ code: 'permission_denied' });
+            // A grant on the guest gives Use of the row, without the names of its credentials (bdef36011b9).
+            const seenByGuestGrantee = await getManagedMachine({ actorAccountId: other.id, input: { homeId, managedId: machine.id } });
+            expect(seenByGuestGrantee).toMatchObject({ id: machine.id, guestActivityRole: 'manage' });
+            expect(seenByGuestGrantee).not.toHaveProperty('bootstrapCredentialRef');
             expect(await inTx(tx => readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: other.id, machineId: guest.id,
                 homeId, resumeRequested: true }))).toBeUndefined();
             await db.managedMachine.update({ where: { id: machine.id }, data: { wakeOnAcceptedMessage: false } });
@@ -556,6 +563,7 @@ describe('Account-owned managed control without a controller', () => {
             request.userId = read('x-user')!;
             request.authTokenKind = read('x-kind') === 'account' ? 'account' : 'terminal';
             request.authTokenLegacy = read('x-legacy') === 'true';
+            request.authMachineId = null;
             request.authAuthority = request.authTokenKind === 'account' ? 'present_user' : 'account_automation';
             if (!read('x-machine')) return;
             request.externalActionExecutionAuthorized = true;
@@ -714,12 +722,12 @@ describe('Account-owned managed control without a controller', () => {
         } finally { await app.close(); }
     });
 
-    it.each([false, true])('refuses a shared guest controlling another row with controller present=%s', async pairPresent => {
+    it.each([[false, true], [true, true], [false, false], [true, false]])('refuses a guest controlling another row with controller present=%s, guest shared=%s', async (pairPresent, shared) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
         const guest = await securityMachine(owner.id);
         await securityRow(owner.id, undefined, guest.id);
-        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: guest.id,
+        if (shared) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: guest.id,
             principal: { kind: 'account', accountId: recipient.id }, level: 'admin' }));
         expect(isOriginalTerminalExecutionAction('machines.managed.delete')).toBe(true);
         expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, { actorAccountId: owner.id, machineId: guest.id,
@@ -729,9 +737,12 @@ describe('Account-owned managed control without a controller', () => {
         const before = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         const app = await securityServer();
         try {
-            for (const action of ['machines.managed.delete', 'machines.managed.controller.update'] as const) {
+            for (const action of ['machines.managed.power.set', 'machines.managed.delete', 'machines.managed.retention.update', 'machines.managed.controller.update'] as const) {
                 const requestId = randomUUID();
-                const input = action === 'machines.managed.delete'
+                const input = action === 'machines.managed.power.set' ? { homeId, managedId: row.id, when: 'now', expectedRevision: 0, intent: 'stop' }
+                    : action === 'machines.managed.retention.update'
+                    ? { homeId, managedId: row.id, expectedIntentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }
+                    : action === 'machines.managed.delete'
                     ? { homeId, managedId: row.id, when: 'now', expectedRevision: 0, intent: 'delete', reviewedDependencies: true }
                     : { homeId, managedId: row.id, expectedIntentRevision: 0, controller: { machineId: guest.id, installationId: guest.installationId! }, reviewedPendingEffects: true };
                 const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
