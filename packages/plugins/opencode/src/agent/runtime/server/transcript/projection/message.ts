@@ -64,8 +64,8 @@ export function classifyOpenCodeMessageForProjection(messageOrInfo: unknown): Op
   const messageId = readNonBlankOpaqueIdentifier(info?.id) ?? '';
   const createdAtMs = readCreatedAtMs(info);
 
-  // OpenCode V2 persists turn settlement and model selection as timeline controls.
-  if (role === null && (info?.type === 'idle' || info?.type === 'model-switched')) {
+  // OpenCode V2 persists turn settlement, model selection and its own notes to the model as timeline controls.
+  if (role === null && (info?.type === 'idle' || info?.type === 'model-switched' || info?.type === 'system')) {
     return { kind: 'ignored_internal', role, messageId, createdAtMs, info };
   }
 

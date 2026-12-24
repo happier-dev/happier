@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
 import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -143,6 +144,8 @@ export type OpenCodeServerClient = Readonly<{
     permissions: readonly unknown[];
   }>): Promise<void>;
   sessionSetAgent(input: Readonly<{ sessionId: string; agent: string }>): Promise<void>;
+  /** V2 keeps Happier's instructions with the conversation; V1 takes them with each prompt as `system`. */
+  sessionSetInstructions(input: Readonly<{ sessionId: string; instructions: string | null }>): Promise<void>;
   sessionReadSelection(input: Readonly<{ sessionId: string }>): Promise<Readonly<{
     agent: string | null;
     model: ReturnType<typeof readOpenCodeV2ModelRef>;
@@ -162,6 +165,7 @@ export type OpenCodeServerClient = Readonly<{
     messageId?: string | null;
     text: string;
     parts?: readonly OpenCodePromptPart[];
+    system?: string | null;
     model?: OpenCodeServerPromptModel | null;
     agent?: string | null;
     variant?: string | null;
@@ -1162,6 +1166,24 @@ export function createOpenCodeServerClient(input: Readonly<{
         body: { agent: input.agent }, expectJson: false,
       });
     },
+    async sessionSetInstructions(input) {
+      if (!isV2) return;
+      try {
+        await requestJson({
+          fetch: params.fetch, method: input.instructions === null ? 'DELETE' : 'PUT',
+          path: `/api/experimental/session/${encodeURIComponent(input.sessionId)}/instructions/entries/happier`,
+          ...(input.instructions === null ? {} : { body: { value: input.instructions } }), expectJson: false,
+        });
+      } catch (error) {
+        // 404: this server has no such route. 413: longer than it takes.
+        if (!(error instanceof OpenCodeServerHttpError) || (error.status !== 404 && error.status !== 413)) throw error;
+        if (input.instructions === null) return;
+        throw new PluginError({
+          code: 'agent_session_startup_instructions_unsupported',
+          message: 'This OpenCode server cannot keep the instructions of Happier apart from the prompt.',
+        }, { cause: error });
+      }
+    },
     async sessionReadSelection(input) {
       if (isV2) {
         const session = await readV2Session(input.sessionId);
@@ -1231,6 +1253,7 @@ export function createOpenCodeServerClient(input: Readonly<{
           ...(input.messageId ? { messageID: input.messageId } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.agent ? { agent: input.agent } : {}),
+          ...(input.system ? { system: input.system } : {}),
           ...promptConfig,
           parts: input.parts?.map((part) => part.type === 'skill'
             ? { type: 'text', text: part.text, synthetic: true } : part) ?? [{ type: 'text', text: input.text }],

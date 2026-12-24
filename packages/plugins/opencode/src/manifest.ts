@@ -173,6 +173,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           surfaces: ['externalSessions'],
           sessions: {
             open: ['create', 'resume'],
+            startupInstructions: { versions: [1], revisionChanges: 'resume' },
             executionRunContext: { versions: [1] },
             delivery: ['newTurn', 'steer', 'followUp'],
             cancel: true,

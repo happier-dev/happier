@@ -10,6 +10,12 @@ describe('OpenCode plugin session surface declarations', () => {
     expect(agent).not.toHaveProperty('surfaceHandlers');
   });
 
+  it('takes the instructions of Happier apart from the message of the person', () => {
+    const agent = PLUGIN_MANIFEST.contributes.agents.find((entry) => entry.id === 'opencode');
+
+    expect(agent?.capabilities.sessions.startupInstructions).toEqual({ versions: [1], revisionChanges: 'resume' });
+  });
+
   it('declares the OpenCode external-session source schema and source-key rules in the backend manifest surface', () => {
     const backend = PLUGIN_MANIFEST.contributes.agents.find((entry) => entry.id === 'opencode');
 
