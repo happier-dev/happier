@@ -3539,6 +3539,7 @@ it.each([
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'elsewhere' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'unlinked' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-mismatch' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-missing' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'target-mismatch' },
@@ -3563,9 +3564,13 @@ it.each([
     machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } } });
   const runtimeLink = createDeploymentTargetLinkHeaderV1({ id: 'unrelated-runtime', environmentId: header.id,
     contentArtifactId: 'unrelated-runtime-artifact', activeDeploymentId: 'app-deployment' });
+  // The database the saved backups copied, before it was unlinked and another one took its place.
+  const unlinked = createDeploymentTargetLinkHeaderV1({ id: 'unlinked-postgres', environmentId: header.id, role: 'data', targetKind: 'example-provider',
+    contentArtifactId: 'artifact-unlinked-postgres', machines: [], members: [], state: 'detached', detachedAtMs: 1, source: targetLink.source });
   const baseDetail = createDeploymentEnvironmentDetailV1({
     environment: configured ? header : (({ runtimeTargetLinkId: _runtime, ...environment }) => environment)(header),
     targetLinks: [{ targetLink, content: { data: { engine, version: engine === 'postgres' ? '17' : engine === 'mysql' ? '8' : '7' } } },
+      ...(backup === 'unlinked' ? [{ targetLink: unlinked, content: {} }] : []),
       ...(configured ? [{ targetLink: runtimeLink, content: {} }] : [])],
   });
   const detail = {
@@ -3578,7 +3583,9 @@ it.each([
         occurrenceId: 'occ-1',
         config: { bucket: 'test-backups' },
         credentialBindings: [],
-        sources: [{ kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const,
+        sources: [backup === 'unlinked' ? { kind: 'dump' as const, sourceId: `dump:${unlinked.id}`, service: unlinked.id,
+          consistency: 'logical' as const, managedTargetLinkId: unlinked.id }
+          : { kind: 'dump' as const, sourceId: `dump:${targetLink.id}`, service: targetLink.id, consistency: 'logical' as const,
           ...(configured ? { managedTargetLinkId: targetLink.id } : {}) }],
         ownership: { environmentId: baseDetail.environment.id, prefix: `env/${baseDetail.environment.id}` },
         retention: { kind: 'keep' as const, daily: 7 },
@@ -3623,7 +3630,8 @@ it.each([
     setBindings={null} onBack={() => {}} onNavigate={() => {}} /></ModalProvider>);
   try {
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
-    expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup');
+    // Backups that only name an unlinked database copy nothing any more: Settings can point them at this one.
+    expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup' || backup === 'unlinked');
     expect(Boolean(screen.findByTestId(`${page}.backups.providerManaged`))).toBe(backup === 'provider');
     // Settings can't add this database to backups that already copy something else, so nothing leads there.
     expect(Boolean(screen.findByTestId(`${page}.backups.elsewhere`))).toBe(backup === 'elsewhere');

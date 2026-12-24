@@ -84,7 +84,7 @@ import {
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
-  isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
+  isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
 } from '@happier-dev/deployments';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
@@ -160,6 +160,9 @@ export function DeploymentDatabasePage(
       ? detail.content.backup
       : null;
   const configuredManagedLink = configuredBackup ? readDeploymentBackupManagedTargetLinkIdV1(configuredBackup.sources) : undefined;
+  // Backups of a database that was unlinked copy nothing any more: Settings can point them at another one.
+  const configuredLinkGone = configuredManagedLink !== undefined && !detail?.targetLinks.some(row =>
+    row.targetLink.id === configuredManagedLink && isCurrentManagedDataLinkV1(row.targetLink));
   const backupServiceId = database?.kind === 'selfHosted' ? database.data.service : selectedManagedLink;
   // The saved backups are this database's only where they copy it: the others' copies and operations are not its own.
   const ownSources = (configuredManagedLink ?? null) === selectedManagedLink
@@ -714,7 +717,7 @@ export function DeploymentDatabasePage(
                   title={t('projects.deployments.databaseNotInBackups')} add={addToBackups}
                   setup={actions && lifetime && detail.environment.capabilities.manage ? { detail, serverId: detail.environment.serverId,
                     review: props.review, actions, lifetime, onChanged: databaseRead.refresh, machineName, testID: `${id}.backups` } : null} />
-              ) : configuredBackup ? (
+              ) : configuredBackup && !configuredLinkGone ? (
                 <Item testID={`${id}.backups.elsewhere`} title={t('projects.deployments.databaseBackupsElsewhere')} mode="info" />
               ) : detail.environment.capabilities.manage ? (
                 <Item
