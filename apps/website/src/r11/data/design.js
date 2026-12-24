@@ -3,7 +3,7 @@
 // editor, revisions and restore, Account/Project/Work breakpoints with linked viewports, design.panel variants with
 // Mix selected and Implement, Team sharing with presence, pinned comments and agent edit proposals, frozen public
 // preview links, the five-source design system extraction saved to the Project as DESIGN.md + tokens.css, and the
-// Figma REST JSON / .fig import with fidelity diagnostics), packages/plugins/design (manifest "Design", Expand to
+// Figma REST JSON import with fidelity diagnostics), packages/plugins/design (manifest "Design", Expand to
 // Studio, Open in Details, Implement, sources/figmaImport.ts diagnostic codes) and the approved labs under
 // .happier/design-lab/design-{canvas-studio,session-flow,systems-soul,teams-collab}-1130/. Copy: R19 copy deck § 1.
 // Every demo draws one fictional project (Northwind, a coffee roaster's site) so the page reads as one piece of work.
@@ -1426,7 +1426,7 @@ export default {
       id: 'one-canvas',
       eyebrow: 'STUDIO AND SESSIONS',
       title: 'One canvas from first idea to finished screen',
-      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. Start a blank Work with a desktop and phone pair or a format such as Instagram portrait, and organize Works and Systems with personal folders in Design Home. You can also keep independent copies in a connected Project checkout, link the checkout’s design system, and review changes in Git.',
+      lede: 'Open a design in the full Studio when you want room to work, or use the same editor in the Details pane beside a live session. Account Works have restorable revisions and can use end-to-end encryption. Start a blank Work with one responsive frame, shown at desktop and phone width, or a format such as Instagram portrait, and organize Works and Systems with personal folders in Design Home. You can also keep independent copies in a connected Project checkout, link the checkout’s design system, and review changes in Git.',
       html: ONE_HTML,
       mount: mountOne,
     },

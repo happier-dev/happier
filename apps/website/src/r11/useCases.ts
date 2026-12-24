@@ -1624,8 +1624,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Keep each client in its own Project with its own brand kit, linked site and connected accounts.',
             },
             {
-                q: 'Can we use an existing website or Figma files?',
-                a: 'Yes. Link the existing site for crawls and Search Console, and import Figma files into Design; the import lists anything it approximated.',
+                q: 'Can we use an existing website or Figma designs?',
+                a: 'Yes. Link the existing site for crawls and Search Console, and import Figma JSON exports into Design; the import lists anything it approximated.',
             },
         ],
         styles: ['features/design', 'features/growth', 'features/insights', 'use-cases/marketing'],
@@ -2236,7 +2236,7 @@ export const USE_CASES: UseCaseRecord[] = [
         },
         heroCaption: 'A Side Chat beside Studio: ask, and watch the selected layers change on the canvas.',
         stepsEyebrow: 'FIVE STEPS',
-        stepsTitle: 'From a Figma file to a reviewed preview.',
+        stepsTitle: 'From a Figma export to a reviewed preview.',
         stepsLede: 'Northwind’s winter launch page, from the imported frames to the pull request that ships them.',
         metaTitle: 'Design to Code with Agents · Happier',
         metaDescription: 'Import a Figma design, pick the layout with your brand rules, hand the frame and design system to a coding session, and review the page before you publish.',
@@ -2245,7 +2245,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Import the design and check what came across',
-                detail: 'Import a Figma file into the Project. The receipt counts the frames, layers, text styles and images it brought in, and names each layer it approximated or left out, so you know what to check before anyone builds from it.',
+                detail: 'Import a Figma JSON export into the Project. The receipt counts the frames, layers, text styles and images it brought in, and names each layer it approximated or left out, so you know what to check before anyone builds from it.',
                 featureSlug: '/features/design',
                 featureLabel: 'Design',
                 shot: {
@@ -2253,7 +2253,7 @@ export const USE_CASES: UseCaseRecord[] = [
                     id: 'd2c/figma',
                     ar: 1.0,
                     w: 460,
-                    alt: 'The import receipt for winter-launch.fig, with two approximations and two left-out image fills named.',
+                    alt: 'The import receipt for winter-launch.json, with two approximations and two left-out image fills named.',
                 },
             },
             {
