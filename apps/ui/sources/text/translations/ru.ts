@@ -17732,6 +17732,9 @@ settingsSession: {
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Продолжить через ${provider}`,
     signInWithCertificate: "Войти по сертификату",
+    createAccountWithCertificate: "Создать аккаунт по сертификату",
+    certificateUnlockTitle: "Разблокируйте аккаунт",
+    certificateUnlockBody: "Ваш сертификат распознан. Аккаунт защищён сквозным шифрованием: подтвердите это устройство с другого или используйте ключ восстановления.",
     signingInWithCertificate: "Вход с вашим сертификатом…",
     linkOrRestoreAccount: "Связать или восстановить аккаунт",
     loginWithMobileApp: "Войти через мобильное приложение",

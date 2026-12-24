@@ -20221,6 +20221,9 @@ const enWelcome = {
   signUpWithProvider: ({ provider }: { provider: string }) =>
     `Continue with ${provider}`,
   signInWithCertificate: 'Sign in with certificate',
+  createAccountWithCertificate: 'Create account with certificate',
+  certificateUnlockTitle: 'Unlock your account',
+  certificateUnlockBody: 'Your certificate was recognized. Your account is end-to-end encrypted, so approve this device from another one or use your recovery key.',
   signingInWithCertificate: "Signing in with your certificate…",
   linkOrRestoreAccount: 'Link or restore account',
   loginWithMobileApp: 'Login with mobile app',

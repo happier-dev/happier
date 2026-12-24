@@ -18,7 +18,7 @@ function describeCertificateFailure(outcome: CertificateAuthenticationFailure): 
         case 'method_off':
             return { title: t('welcome.certificateOffTitle'), body: t('welcome.certificateOffBody') };
         case 'restore_required':
-            return { title: t('settingsAccount.restoreRequiredTitle'), body: t('settingsAccount.restoreRequiredBody') };
+            return { title: t('welcome.certificateUnlockTitle'), body: t('welcome.certificateUnlockBody') };
         case 'consent_required':
             return { title: t('welcome.signInWithCertificate') };
         case 'transport_failed':

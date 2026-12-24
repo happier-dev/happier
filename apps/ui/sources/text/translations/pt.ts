@@ -18012,6 +18012,9 @@ settingsSession: {
     signUpWithProvider: ({ provider }: { provider: string }) =>
       `Continuar com ${provider}`,
     signInWithCertificate: "Entrar com certificado",
+    createAccountWithCertificate: "Criar conta com certificado",
+    certificateUnlockTitle: "Desbloqueie a sua conta",
+    certificateUnlockBody: "O seu certificado foi reconhecido. A sua conta tem encriptação de ponta a ponta: aprove este dispositivo a partir de outro ou use a chave de recuperação.",
     signingInWithCertificate: "Entrando com seu certificado…",
     linkOrRestoreAccount: "Vincular ou restaurar conta",
     loginWithMobileApp: "Fazer login com aplicativo móvel",

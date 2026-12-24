@@ -420,10 +420,12 @@ function NewAccountsSection(props: SectionProps) {
                     showDivider={false}
                 />
             ) : null}
-            <Text style={styles.hint}>
-                {admission ? `${t('homeGovernance.certificate.whoCanJoin', { who: homeAdmissionModeLabel(admission) })} ` : null}
-                <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.changeInPolicies')} href={buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.admission)} />
-            </Text>
+            {admission ? (
+                <Text style={styles.hint}>
+                    {`${t('homeGovernance.certificate.whoCanJoin', { who: homeAdmissionModeLabel(admission) })} `}
+                    <HomeCertificateLink testID={`${testID}.policies`} label={t('homeGovernance.certificate.changeInPolicies')} href={buildSettingHref(homeAdministrationPoliciesPath(serverId), HOME_AUTHENTICATION_SETTINGS.settings.admission)} />
+                </Text>
+            ) : null}
         </>
     );
 }

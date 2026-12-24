@@ -995,7 +995,12 @@ describe('Certificate on Sign-in platforms', () => {
 
     it('opens Policies at the setting each Certificate link is about', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-policies.example', accountId: 'owner-1' });
-        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        const governance = governanceWithCertificate();
+        governance.policy.authentication = {
+            status: 'narrowed', enabledMethodIds: null, signInServiceDisabled: false, permittedAccountModes: null,
+            recommendedProvisioningMode: null, admission: 'invitation_only', anonymousSignup: null, storagePolicy: null,
+        };
+        harness.answer(serverId, '/v1/home/governance/get', { body: governance });
         harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ entries: certificateEntries() }) });
         const { homeAdministrationPoliciesPath } = await import('../governance/homeAdministrationRoutes');
         const { HOME_AUTHENTICATION_SETTINGS } = await import('../governance/homeAuthenticationSettings');
