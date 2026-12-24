@@ -105,10 +105,20 @@ One-time connect is a person flow. Agents use saved connections, and a
 one-time connection refuses agent requests. Saved queries, staged row edits and
 sharing need a saved connection.
 
-**Save for Team** shares the connection and the database login with
-its current database privileges after approval. The Workbench access level
-applies to actions inside Workbench. **Remove connection** leaves the shared
-Saved Secret in place and links to it in Saved Secrets.
+**Share with Team** shares a saved connection with one of your Teams. Choose
+what the Team gets:
+
+- **A read-only login**: the database creates a new login that can only read.
+  Your own login stays private.
+- **My own login**: the Team can do everything your login can do in the
+  database. The Workbench access level applies only to actions inside Workbench.
+  The Team keeps this login after you stop sharing. To end that, change its
+  password in the database, or delete the shared Saved Secret and connect again.
+
+**Stop sharing with Team** takes the connection back and turns off the read-only
+login. If the database can't be reached, Workbench says that the login still
+works, so you can stop sharing again later. **Remove connection** leaves a shared Saved Secret in place and links to
+it in Saved Secrets.
 
 Saved query revisions can be shared for viewing. An agent can request approval
 to share a revision you own.

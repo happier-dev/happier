@@ -8,7 +8,7 @@ import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, Personal
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Form, HAPPIER_PAGE_METRICS, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
@@ -25,6 +25,7 @@ import { databaseActionSettlement } from '../actionSettlement.js';
 import { WorkbenchOperationError } from '../operationError.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
+import { TeamField, useSavedQueryTeams } from './SavedQueries.js';
 
 const connectAction = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
 const describeAction = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
@@ -264,20 +265,26 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
   </>;
 }
 
+const SHARE_FORM_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide } as const;
+
 export function SaveDatabaseForTeam({ target }: Readonly<{
   target: Extract<DatabaseDescriptorV1['target'], { kind: 'connection' }>;
 }>) {
   const t = usePluginTranslation();
   const [presenting, setPresenting] = React.useState(false);
-  const [teamId, setTeamId] = React.useState('');
+  const teams = useSavedQueryTeams(presenting);
+  const [teamId, setTeamId] = React.useState<string>();
+  const [login, setLogin] = React.useState<'read-only' | 'own'>('read-only');
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted: boolean } | null>(null);
   const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
-  const input = {
+  // Only a Team the list still shows by name is sent.
+  const team = Array.isArray(teams) ? teams.find(({ id }) => id === teamId) : undefined;
+  const input = !team ? null : {
     target: ref,
     id: DATABASE_CONNECTION_SHARED_SECRET_ID,
     purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
-    audience: { teamGrants: [teamId.trim()] },
+    audience: { teamGrants: [team.id] },
   };
   const unshare = { target: ref };
   const settle = (result: Parameters<typeof projectPluginActionControlExecutionV1>[0]) => {
@@ -287,21 +294,29 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
   };
   const retiredLogin = retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
   if (!presenting) return <Stack gap="small">
-    <Button title={t('plugins.database.connect.saveForTeam', 'Save for Team')} variant="secondary" onPress={() => setPresenting(true)} />
+    <Button title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} variant="secondary" onPress={() => setPresenting(true)} />
     {retiredLogin}
   </Stack>;
-  const controller = { prepare: () => ({ input }), onSettled: (result: Parameters<typeof settle>[0]) => {
-    if (settle(result) !== undefined) setPresenting(false);
-  } };
-  return <Stack gap="small">
-    <TextField label={t('plugins.database.connect.teamId', 'Team ID')} value={teamId} onChange={setTeamId} />
+  return <Stack gap="medium" style={SHARE_FORM_STYLE}>
+    <TeamField teams={teams} value={teamId} onChange={setTeamId} />
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
-    <Action.Control action={DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
-      title={t('plugins.database.connect.saveForTeamReadOnly', 'Save for Team as read-only')} disabled={teamId.trim().length === 0}
-      reviewedInput={input} controller={controller} />
-    <Action.Control action={DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1} variant="secondary"
-      title={t('plugins.database.connect.saveForTeamFullLogin', 'Share my login instead')} disabled={teamId.trim().length === 0}
-      reviewedInput={input} controller={controller} />
+    <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2}
+      accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
+      value={login} onChange={setLogin} options={[
+        { id: 'read-only', icon: 'shield', title: t('plugins.database.connect.teamReadOnly', 'A read-only login'),
+          subtitle: t('plugins.database.connect.teamReadOnlyDetail', 'The database makes a new one that can only read.') },
+        { id: 'own', icon: 'locked', title: t('plugins.database.connect.teamFullLogin', 'My own login'),
+          subtitle: t('plugins.database.connect.teamFullLoginDetail', 'The Team can do everything your login can, and keeps it after you stop sharing.') },
+      ]} />
+    <Action.Failure execution={execution} />
+    <Form.Actions>
+    <Action.Control key={login} variant="primary"
+      action={login === 'own' ? DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1 : DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
+      title={t('plugins.database.connect.shareWithTeam', 'Share with Team')} disabled={!input}
+      {...(input ? { reviewedInput: input } : {})}
+      controller={{ prepare: () => input ? { input } : null, onSettled: result => {
+        if (settle(result) !== undefined) setPresenting(false);
+      } }} />
     <Action.Control action={DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1} variant="secondary"
       title={t('plugins.database.connect.unshare', 'Stop sharing with Team')} reviewedInput={unshare}
       controller={{ prepare: () => ({ input: unshare }), onSettled: result => {
@@ -312,8 +327,8 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
           ? { sharedSecretRef: parsed.data.sharedSecretRef, stillAccepted: parsed.data.teamLogin?.status === 'not_disabled' } : null);
         setPresenting(false);
       } }} />
-    <Action.Failure execution={execution} />
     <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => setPresenting(false)} />
+    </Form.Actions>
   </Stack>;
 }
 

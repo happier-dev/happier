@@ -376,6 +376,12 @@ describe('semantic database Action runtime', () => {
             expect(grant).toHaveBeenCalledExactlyOnceWith(connectionId, {
                 principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated?.revision,
             }, expect.anything());
+            // While a Team reads through its own login, handing over the owner's too would add nothing the Team is told about.
+            const reading = await collection.put({ ...original!.value, teamReadSecretRef: 'team-read-login' }, { expectedRevision: updated!.revision });
+            await expect(kit.invokeAction(DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input, {
+                requesterAccount: { accountId }, authority: 'present_user', agentCaller: false,
+            })).rejects.toMatchObject({ code: 'database_connection_already_shared' });
+            expect((await collection.get(connectionId))?.revision).toBe(reading.revision);
         } finally { await kit.dispose(); }
     });
 

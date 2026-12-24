@@ -107,6 +107,27 @@ export function useSavedQueryTeams(open: boolean) {
   return snapshot.status === 'failed' ? 'unavailable' : snapshot.data ?? 'loading';
 }
 
+/** The one Team choice of a share: the person's own Teams by name, and why it is empty when it is. */
+export function TeamField({ teams, value, onChange }: Readonly<{
+  teams: ReturnType<typeof useSavedQueryTeams>;
+  value: string | undefined;
+  onChange(teamId: string | undefined): void;
+}>) {
+  const t = usePluginTranslation();
+  const listed = Array.isArray(teams) ? teams : [];
+  const empty = teams === 'unavailable'
+    ? t('plugins.database.savedQuery.teamsUnavailable', 'Your Teams could not be read.')
+    : Array.isArray(teams) && teams.length === 0 ? t('plugins.database.savedQuery.noTeams', 'You are not in a Team yet.') : null;
+  return <>
+    <Field label={t('plugins.database.savedQuery.team', 'Team')}>
+      <Select presentation="field" label={t('plugins.database.savedQuery.team', 'Team')} value={value} disabled={listed.length === 0}
+        options={listed.map(team => ({ value: team.id, label: team.name }))}
+        onChange={next => onChange(typeof next === 'string' ? next : undefined)} />
+    </Field>
+    {empty ? <Text variant="meta" tone="secondary" value={empty} /> : null}
+  </>;
+}
+
 const ONLY_YOU = 'only-you';
 
 /**
@@ -370,46 +391,7 @@ export function ShareSavedQuery(
         }
         onClose={props.onCancel}
       />
-      {props.team ? null : (
-        <Field label={t('plugins.database.savedQuery.team', 'Team')}>
-        <Select
-          presentation="field"
-          label={t('plugins.database.savedQuery.team', 'Team')}
-          value={chosen}
-          disabled={!Array.isArray(teams) || teams.length === 0}
-          options={
-            Array.isArray(teams)
-              ? teams.map((candidate) => ({
-                  value: candidate.id,
-                  label: candidate.name,
-                }))
-              : []
-          }
-          onChange={(value) =>
-            setChosen(typeof value === 'string' ? value : undefined)
-          }
-        />
-        </Field>
-      )}
-      {teams === 'unavailable' && !props.team ? (
-        <Text
-          variant="meta"
-          tone="secondary"
-          value={t(
-            'plugins.database.savedQuery.teamsUnavailable',
-            'Your Teams could not be read.',
-          )}
-        />
-      ) : Array.isArray(teams) && teams.length === 0 && !props.team ? (
-        <Text
-          variant="meta"
-          tone="secondary"
-          value={t(
-            'plugins.database.savedQuery.noTeams',
-            'You are not in a Team yet.',
-          )}
-        />
-      ) : null}
+      {props.team ? null : <TeamField teams={teams} value={chosen} onChange={setChosen} />}
       {team ? <Text value={shareConsequence(t, team.name)} /> : null}
       {pending ? (
         <Text

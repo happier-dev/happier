@@ -194,12 +194,19 @@ export const readConnectionSavedSecretAction = {
     },
 } satisfies PluginActionDefinition;
 
+/** A Team reads through its read-only login first, so another share would hand over a login the Team does not use. */
+function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
+    if (!connection.teamReadSecretRef) return;
+    throw new PluginError({ code: 'database_connection_already_shared',
+        message: 'This connection is already shared read-only. Stop sharing it before you share it again.' });
+}
+
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration, changesAccount: true,
     title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: 'Share the database login and its current privileges with the Team?',
+        title: 'Share the database login and its current privileges with the Team?', mountedReview: 'exact_input',
         body: 'The Workbench access level governs what you can do in Workbench.',
         inputFields: [{ path: 'audience.teamGrants', title: 'Team' }],
     },
@@ -208,6 +215,7 @@ export const saveDatabaseConnectionForTeamAction = {
     async run(raw: JsonValue, context: PluginInvocationContext) {
         const input = raw as ReturnType<typeof connectionTeamInput.parse>;
         const { collection, row } = await ownedConnection(input.target, context);
+        requireNoTeamReadLogin(row.value);
         const { signal, services: { secrets } } = context;
         const teamId = input.audience.teamGrants[0]!;
         const bytes = new TextEncoder().encode(await secrets.readSavedSecret(row.value.savedSecretRef, { signal }));
@@ -295,7 +303,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
     title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
-        title: 'Create a read-only database login and share it with the Team?',
+        title: 'Create a read-only database login and share it with the Team?', mountedReview: 'exact_input',
         body: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. Your own login stays private.',
         inputFields: [{ path: 'audience.teamGrants', title: 'Team' }],
     },
@@ -304,10 +312,7 @@ export const shareDatabaseConnectionReadOnlyAction = {
     async run(raw: JsonValue, context: PluginInvocationContext) {
         const input = raw as ReturnType<typeof connectionTeamInput.parse>;
         const { collection, row } = await ownedConnection(input.target, context);
-        if (row.value.teamReadSecretRef) {
-            throw new PluginError({ code: 'database_connection_already_shared',
-                message: 'This connection is already shared read-only. Stop sharing it before sharing it with another Team.' });
-        }
+        requireNoTeamReadLogin(row.value);
         const { signal, services: { secrets } } = context;
         const teamId = input.audience.teamGrants[0]!;
         const login = await createTeamReadLogin(row.value, context);
