@@ -38,6 +38,17 @@ describe('resolveWizardCapabilities', () => {
         else process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = previousDeny;
     });
 
+    it.each([
+        ['a phone browser', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148', 'your'],
+        ['a computer browser', 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0.0.0', 'this'],
+    ] as const)('offers a Home on another machine, not on itself, from %s', async (_name, userAgent, variant) => {
+        vi.stubGlobal('navigator', { userAgent, maxTouchPoints: 0 });
+        try {
+            const mod = await importFresh();
+            expect(mod.resolveWizardCapabilities({ platform: 'web', isDesktopShell: false }).thisComputerLabelVariant).toBe(variant);
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it('disables remote SSH relay choice when denied by build policy', async () => {
         process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'setup.relay.allowRemoteSshRelayHost';
         const mod = await importFresh();

@@ -1,5 +1,6 @@
 import { getOptionalNativeSshAvailability } from '@/platform/optionalSshNative';
 
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import type { WizardPlatform } from '../state/wizardTypes';
 import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 
@@ -27,6 +28,7 @@ export function resolveWizardCapabilities(params: Readonly<{
             platform === 'native'
             && setupPolicy.machine.allowRemoteSshMachineSetup
             && nativeSshAvailability?.available === true,
-        thisComputerLabelVariant: platform === 'native' ? 'your' : 'this',
+        // A phone never hosts the Home, in the app or in its browser: the command runs on another machine.
+        thisComputerLabelVariant: platform === 'native' || (platform === 'web' && isWebMobileHost()) ? 'your' : 'this',
     };
 }
