@@ -1412,7 +1412,6 @@ export class AcpBackend implements AgentBackend {
   private beginResponseTurn(permissionContext?: AcpPermissionCallContext): void {
     this.turnGeneration++;
     this.closedTurnGeneration = null;
-    this.outstandingSteerPrompts.clear();
     this.deferredPromptTurnOutcome = null;
     this.promptCompletionSettlement = null;
     this.dispatchedPromptTurnGeneration = null;
@@ -1598,6 +1597,7 @@ export class AcpBackend implements AgentBackend {
     this.process = null;
     this.connection = null;
     this.activePromptRpc = null;
+    this.outstandingSteerPrompts.clear();
     this.acpSessionId = null;
     this.negotiatedSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
     this.negotiatedSessionLoadSupport = null;
@@ -3603,9 +3603,9 @@ export class AcpBackend implements AgentBackend {
   private responseCompletionTimeout: NodeJS.Timeout | null = null;
   private responseCompletionTimeoutRejecter: (() => void) | null = null;
   private pendingPromptResponseTurnGeneration: number | null = null;
-  // A provider can finish the primary RPC early and continue its work under an outstanding steer.
-  private readonly outstandingSteerPrompts = new Set<Promise<PromptResponse>>();
-  private deferredPromptTurnOutcome: AcpTurnOutcome | null = null;
+  // Cancellation owns every pending RPC on this connection, including after a turn fails.
+  private readonly outstandingSteerPrompts = new Map<Promise<PromptResponse>, number>();
+  private deferredPromptTurnOutcome: { outcome: AcpTurnOutcome; source: 'primary' | 'steer' } | null = null;
   /** Provider permission/question requests Happier has not answered yet. */
   private unansweredProviderInputRequestCount = 0;
   /**
@@ -3659,11 +3659,17 @@ export class AcpBackend implements AgentBackend {
 
   private closeCurrentTurnGeneration(): void {
     this.closedTurnGeneration = this.turnGeneration;
-    this.outstandingSteerPrompts.clear();
     this.deferredPromptTurnOutcome = null;
     if (this.dispatchedPromptTurnGeneration === this.turnGeneration) {
       this.dispatchedPromptTurnGeneration = null;
     }
+  }
+
+  private hasOutstandingSteerPrompts(turnGeneration: number): boolean {
+    for (const generation of this.outstandingSteerPrompts.values()) {
+      if (generation === turnGeneration) return true;
+    }
+    return false;
   }
 
   private isCurrentTurnGenerationClosed(): boolean {
@@ -3757,17 +3763,21 @@ export class AcpBackend implements AgentBackend {
     }
     emitPromptUsage(promptResponse);
     const stopReason = readPromptStopReason(promptResponse);
-    this.settlePromptTurnOutcome(stopReason ? mapStopReasonToAcpTurnOutcome(stopReason) : null, turnGeneration);
+    this.settlePromptTurnOutcome(stopReason ? { outcome: mapStopReasonToAcpTurnOutcome(stopReason), source } : null,
+      turnGeneration);
     return stopReason !== null;
   }
 
-  private settlePromptTurnOutcome(outcome: AcpTurnOutcome | null, turnGeneration: number): void {
+  private settlePromptTurnOutcome(answer: typeof this.deferredPromptTurnOutcome, turnGeneration: number): void {
     if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
-    if (this.pendingPromptResponseTurnGeneration === turnGeneration || this.outstandingSteerPrompts.size > 0) {
-      if (outcome) this.deferredPromptTurnOutcome = outcome;
+    // The superseded primary can report cancellation after the accepted steer has finished.
+    if (answer && (answer.source === 'steer' || this.deferredPromptTurnOutcome?.source !== 'steer')) {
+      this.deferredPromptTurnOutcome = answer;
+    }
+    if (this.pendingPromptResponseTurnGeneration === turnGeneration || this.hasOutstandingSteerPrompts(turnGeneration)) {
       return;
     }
-    const finalOutcome = outcome ?? this.deferredPromptTurnOutcome;
+    const finalOutcome = this.deferredPromptTurnOutcome?.outcome;
     this.deferredPromptTurnOutcome = null;
     if (!finalOutcome) {
       const shouldReplayDeferredIdle = this.idleStatusDeferredUntilPromptResponse && this.toolCalls.activeSize === 0;
@@ -3815,7 +3825,7 @@ export class AcpBackend implements AgentBackend {
       const evidence = await this.sendSteerPromptWithEvidence(this.acpSessionId, prompt, undefined, 'continuation');
       if (evidence.kind === 'effect_may_have_occurred') await evidence.finalResponseEvidence;
     } catch (error) {
-      if (this.outstandingSteerPrompts.size === 0 && this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+      if (!this.hasOutstandingSteerPrompts(turnGeneration) && this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
         logger.warn('[AcpBackend] Failed-turn continuation did not complete; settling the original turn', error);
         this.finalizeTurnOutcome(outcome);
       }
@@ -4417,7 +4427,7 @@ export class AcpBackend implements AgentBackend {
     const transportWriteReceipt = this.createAcpPromptTransportWriteReceipt(this.acpSessionId);
     const transportWriteSentinel = Symbol('acp-steer-transport-write');
     const promptPromise = connection.peer.prompt(promptRequest);
-    this.outstandingSteerPrompts.add(promptPromise);
+    this.outstandingSteerPrompts.set(promptPromise, turnGeneration);
     const finalResponseEvidence = promptPromise.then(
       (response): AcpPromptExactFinalResponseEvidence => {
         this.outstandingSteerPrompts.delete(promptPromise);
@@ -4711,7 +4721,7 @@ export class AcpBackend implements AgentBackend {
     if (
       this.waitingForResponse &&
       (this.pendingPromptResponseTurnGeneration === this.turnGeneration
-        || this.outstandingSteerPrompts.size > 0)
+        || this.hasOutstandingSteerPrompts(this.turnGeneration))
     ) {
       this.idleStatusDeferredUntilPromptResponse = true;
       logger.debug('[AcpBackend] Deferring idle status until prompt response arrives');
@@ -4904,7 +4914,7 @@ export class AcpBackend implements AgentBackend {
   }
 
   private async cancelPromptTurn(): Promise<void> {
-    const outstandingSteerPrompts = [...this.outstandingSteerPrompts];
+    const outstandingSteerPrompts = [...this.outstandingSteerPrompts.keys()];
     this.promptCompletionSettlement = null;
     if (this.waitingForResponse) {
       this.failPendingResponseWait(makeAbortError('Cancelled by user'));

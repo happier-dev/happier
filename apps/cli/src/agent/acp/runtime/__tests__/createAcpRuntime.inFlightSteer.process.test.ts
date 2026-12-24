@@ -103,7 +103,7 @@ function writeSteerableAcpAgentScript(params: { dir: string; additionalOutput: b
  * first prompt with end_turn at once, the agent keeps working on the combined turn, and the second
  * prompt resolves when that work ends.
  */
-function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: 'before-primary-response' | 'after-primary-response'; waitForCancel?: boolean; steerFirst?: boolean }): string {
+function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: 'before-primary-response' | 'after-primary-response'; waitForCancel?: boolean; steerFirst?: boolean; primaryStopReason?: 'end_turn' | 'cancelled' | 'error' }): string {
   const scriptPath = join(params.dir, 'fake-acp-agent-superseding-steer.mjs');
   const src = `
     let buf = '';
@@ -142,16 +142,21 @@ function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?
             continue;
           }
           const steerFirst = ${JSON.stringify(params.steerFirst === true)};
-          send({ jsonrpc: '2.0', id: steerFirst ? req.id : primaryId, result: { stopReason: 'end_turn' } });
+          const primaryStopReason = ${JSON.stringify(params.primaryStopReason ?? 'end_turn')};
+          const endPrimary = () => primaryStopReason === 'error'
+            ? send({ jsonrpc: '2.0', id: primaryId, error: { code: -32603, message: 'primary failed' } })
+            : send({ jsonrpc: '2.0', id: primaryId, result: { stopReason: primaryStopReason } });
+          const endSteer = () => send({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+          if (steerFirst) endSteer();
+          else endPrimary();
           if (${JSON.stringify(params.waitForCancel === true)}) {
             steerIdAwaitingCancel = req.id;
             emitMessage('waiting for cancel');
             continue;
           }
-          const remainingId = steerFirst ? primaryId : req.id;
           setTimeout(() => {
             emitMessage('primary=' + primary + '; steer=' + text);
-            setTimeout(() => send({ jsonrpc: '2.0', id: remainingId, result: { stopReason: 'end_turn' } }), 50);
+            setTimeout(steerFirst ? endPrimary : endSteer, 50);
           }, 400);
           continue;
         }
@@ -382,7 +387,7 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       agentName: 'test',
       cwd: dir,
       command: process.execPath,
-      args: [writeSupersedingSteerAcpAgentScript({ dir, steerFirst })],
+      args: [writeSupersedingSteerAcpAgentScript({ dir, steerFirst, primaryStopReason: 'cancelled' })],
       transportHandler: {
         agentName: 'test',
         getInitTimeout: () => 1_000,
@@ -433,18 +438,19 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
         { timeout: 3_000 },
       ).toContain('primary=hello; steer=steer-now');
       expect(events).toEqual(steerFirst ? ['accepted'] : ['accepted-after-message']);
+      expect(backend.getLastTurnOutcome()).toEqual({ kind: 'completed', stopReason: 'end_turn' });
     } finally {
       await backend.dispose().catch(() => {});
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
-  it('waits for the outstanding steer response on overlapping cancellations after the primary already answered', async () => {
+  it.each(['end_turn', 'error'] as const)('waits for the outstanding steer response on overlapping cancellations after the primary response %s', async (primaryStopReason) => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-supersede-'));
     const backend = new AcpBackend({
       agentName: 'test',
       cwd: dir,
       command: process.execPath,
-      args: [writeSupersedingSteerAcpAgentScript({ dir, waitForCancel: true })],
+      args: [writeSupersedingSteerAcpAgentScript({ dir, waitForCancel: true, primaryStopReason })],
       transportHandler: {
         agentName: 'test',
         getInitTimeout: () => 1_000,
@@ -485,8 +491,12 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
         onProviderPromptAccepted,
         onProviderPromptUnconfirmed,
       });
-      await expect.poll(() => sent.some((message) => message.type === 'message'
-        && message.message === 'waiting for cancel')).toBe(true);
+      if (primaryStopReason === 'error') {
+        await expect(primaryPromise).rejects.toBeInstanceOf(Error);
+      } else {
+        await expect.poll(() => sent.some((message) => message.type === 'message'
+          && message.message === 'waiting for cancel')).toBe(true);
+      }
       const cancel = async () => {
         await runtime.cancel();
         expect(onProviderPromptAccepted).not.toHaveBeenCalled();
