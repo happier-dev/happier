@@ -61,7 +61,8 @@ test('a web export reload uses the configured launcher tooling with a sparse sou
   }
   const git = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
   await git('init', '--quiet');
-  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'source', '--quiet');
+  await git('add', 'pnpm-workspace.yaml');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'source', '--quiet');
   const revision = await git('rev-parse', 'HEAD');
   await mkdir(stackBaseDir, { recursive: true });
   await writeFile(join(stackBaseDir, 'env'), [
