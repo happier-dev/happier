@@ -2,7 +2,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
-import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
@@ -1009,7 +1009,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         return outcome;
     };
     /** Answers a public link's guest where the guest reads it; the stored message then joins this Discussion. */
-    const replyThroughPublicLink = async (input: Readonly<{ discussionId: string; localId?: string; content: DiscussionMessageContentV1;
+    const replyThroughPublicLink = async (input: Readonly<{ discussionId: string; localId?: string; content: DiscussionTextMessageContentV1;
         replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null }>, signal?: AbortSignal): Promise<DiscussionPostOutcome> => {
         if (!input.publicReviewLink) return { kind: 'failed', errorCode: 'public_share_unavailable' };
         if (!input.localId || input.replyTarget?.kind !== 'message') return { kind: 'failed', errorCode: 'discussion_invalid_content' };
