@@ -473,6 +473,8 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         personOnly?: boolean;
         surfaces?: DesignAccountAction['surfaces'];
         confirmation?: DesignAccountAction['confirmation'];
+        /** The facts the usual question shows; the rest of the input stays in its details. */
+        confirmationFields?: NonNullable<DesignAccountAction['confirmation']>['inputFields'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
     } = {}): DesignAccountAction {
     const surfaces: DesignAccountAction['surfaces'] = options.surfaces ?? [...designAccountActionSurfaces];
@@ -489,6 +491,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
             title: typeof title === 'string' ? `${title}?` : { key: `${title.key}.confirm`, fallback: `${title.fallback}?` },
             body: { key: 'plugins.design.text.saveTheseChangesToYourHome', fallback: 'Save these changes to your Home.' },
             confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
+            ...(options.confirmationFields ? { inputFields: options.confirmationFields } : {}),
         } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
@@ -901,7 +904,8 @@ export const designActions = {
             + 'A null parentId is the top level of the frame, and mutationId is any new id. '
             + 'To change an element that is already there, use its layer id instead of adding another: { op: "set_text", nodeId, text } on its text node, '
             + '{ op: "set_styles", nodeId, styles: { color: "#8b0000" } } or { op: "delete", nodeId }. '
-            + 'To undo a saved edit, use turn/restore with the bodyVersion from before it.' }),
+            + 'To undo a saved edit, use turn/restore with the bodyVersion from before it.',
+        confirmationFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }] }),
     [ids.selection]: action(ids.selection, { key: 'plugins.design.actions.selection.read', fallback: 'Read selected layers' }, z.strictObject({
         ...frameAddress, layerIds: z.array(designId),
     }), false, async (input, context) => {
@@ -1019,6 +1023,7 @@ export const designActions = {
         confirmation: {
             title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },
             body: { key: 'plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent', fallback: 'Restore the selected snapshot as the current version.' },
+            inputFields: [{ path: 'ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Revision' } }],
             confirmLabel: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         },
     }),
