@@ -241,6 +241,17 @@ export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDr
     return parsed.success ? PluginJsonValueV2Schema.parse(parsed.data) : null;
 }
 /**
+ * What a saved preset's form is filled from and saved back with: every choice it stored that the provider's launch
+ * declares. The options query names only some of them, so it never decides what a preset keeps. A review result stored
+ * beside the choices is not declared and is left out.
+ */
+export function managedConfiguratorStoredChoices(draft: ManagedConfiguratorDraft): Readonly<Record<string, unknown>> | undefined {
+    const stored = draft.preset ? draft.selected?.launch : undefined;
+    if (!stored) return undefined;
+    const declared = createStoredReadSchema(draft.choicesSchema).safeParse(stored);
+    return declared.success && typeof declared.data === 'object' && declared.data !== null ? { ...declared.data } : { ...stored };
+}
+/**
  * The first form field whose own value the declared options schema refuses (a size the provider doesn't offer), when
  * the person's form as a whole does not parse. Each value is checked alone: the options schema leaves every field
  * optional, so a lone operand fails only on its own account.

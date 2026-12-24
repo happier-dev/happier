@@ -102,7 +102,7 @@ import { ManagedFieldRow, managedPresetLimitRow } from './MachinePresetDetail';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
-    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
+    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
@@ -486,7 +486,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const readSelectorKey = JSON.stringify(readSelectors);
     // The fields show what the read is asked with: the person's values over the provider's declared defaults.
     const fieldInput = React.useMemo<Record<string, unknown>>(() => {
-        let base = draft?.optionsSelectors ? { ...draft.optionsSelectors }
+        const stored = props.presetOnly && draft ? managedConfiguratorStoredChoices(draft) : undefined;
+        let base = draft?.optionsSelectors ? { ...draft.optionsSelectors } : stored ? { ...stored }
             : selectors && typeof selectors === 'object' && !Array.isArray(selectors) ? { ...selectors } : {};
         if (draft?.preset) return base;
         // Only declared form fields consume native defaults. Fixed launch facts (for example
@@ -497,7 +498,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (value !== undefined && readInputPath(base, field.path) === undefined) base = writeInputPath(base, field.path, value);
         }
         return seedInputByFieldHints({ inputHints: optionHints }, base);
-    }, [props.presetOnly, draft?.optionsSelectors, draft?.selected, draft?.options?.base?.launch, draft?.preset, selectorKey, optionHints]);
+    }, [props.presetOnly, draft?.optionsSelectors, draft?.selected, draft?.options?.base?.launch, draft?.preset, draft?.choicesSchema, selectorKey, optionHints]);
     // Fields the provider fills with its own defaults (a store, an image location, a driver) are reviewed rarely: they
     // fold into one Advanced disclosure. The set is decided once, when the provider first answers, so no field moves
     // while the person types; a required field it left blank stays in view.

@@ -3152,6 +3152,69 @@ describe('mounted managed configurator', () => {
     await screen.unmount();
   });
 
+  // Every provider whose launch holds a choice its options question doesn't ask about.
+  it.each([
+    ['agent37', 'agent37', { kind: 'vm', size: '4-8', region: 'eu' }],
+    ['boat', 'boat', { size: 'large', source: { kind: 'named-snapshot', name: 'team-base' } }],
+    ['coder', 'coder', { organizationId: 'org', templateId: 'template', templateVersionId: 'version', agentName: 'main', parameterValues: [], existingWorkspaceId: 'workspace' }],
+    ['crabbox', 'crabbox', { namespace: 'team', transport: 'direct', backendId: 'aws', target: 'linux', nativeImageId: 'ami-1', nativeSizeId: 't3',
+      ttlSeconds: 600, idleTimeoutSeconds: 300, nativeCheckpointId: 'checkpoint' }],
+    ['cua', 'local-sandbox', { on: 'local', runtimeId: 'gvisor', imageId: 'image', size: { cpu: 2, memoryBytes: 4_294_967_296, diskBytes: 21_474_836_480 }, preparedOperationId: 'prepared' }],
+    ['cua', 'byoc', { cloud: 'gcp', region: 'europe-west4', nativeImageId: 'image', nativeSizeId: 'e2', nativeLifetime: { kind: 'finite', durationSeconds: 900 } }],
+    ['digitalocean', 'digitalocean', { regionSlug: 'ams3', sizeSlug: 's-1', imageId: 'ubuntu', publicNetworking: { ipv6: true } }],
+    ['docker-sandboxes', 'docker-sandboxes', { templateId: 'docker.io/example/template:1', name: 'team-sandbox' }],
+    ['docker-sandboxes', 'docker-cloud', { snapshotName: 'snapshots/team' }],
+    ['e2b', 'e2b', { templateId: 'base', timeoutSeconds: 300, size: 'small', onTimeout: 'pause' }],
+    ['hetzner', 'hetzner', { serverTypeId: '1', imageId: '2', locationId: '3', publicNetworking: { ipv4: true, ipv6: false } }],
+    ['lume', 'lume', { image: { kind: 'prepared', storage: 'default', vmName: 'happier-prepared-1' }, storage: 'default', cpu: 4, memoryBytes: 8_589_934_592, diskBytes: 53_687_091_200 }],
+    ['maritime', 'maritime', { kind: 'linux-computer', memMb: 2048, diskGb: 20, alwaysOn: true, templateId: 'template' }],
+    ['maritime', 'maritime-sandbox', { from: 'base', vcpu: 2, memoryMib: 2048, diskGib: 10 }],
+    ['modal', 'modal', { imageReference: 'debian', preparedImageId: 'im-1', appReference: 'app', resources: { cpu: 1, memoryMb: 1024 }, timeoutMs: 300_000 }],
+    ['railway', 'railway', { environmentId: 'environment', checkpoint: 'team', idleTimeoutMinutes: 15 }],
+    ['superserve', 'superserve', { snapshot: 'team' }],
+    ['upstash-box', 'upstash-box', { runtime: 'node', size: 'medium', snapshotId: 'team' }],
+    ['vercel', 'vercel', { image: 'node24', region: 'cdg1', vcpus: 4, timeoutMs: 300_000, snapshotExpirationMs: 0, snapshotId: 'team' }],
+  ] as const)('keeps every stored choice of a %s preset (%s) when only its name is edited', async (vendor, localId, choices) => {
+    const module = await import(`../../../../../../../packages/plugins/machine-${vendor}/src/manifest.ts`) as Record<string, { manifest?: unknown }>;
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(Object.values(module).find(value => value?.manifest)?.manifest);
+    const descriptor = MachineProvisionerContributionV1Schema.parse(manifest.contributes.machineProvisioners?.find(entry => entry.id === localId));
+    const contribution = { pluginId: manifest.id, localId };
+    const identity = `srv_stored_${vendor.replaceAll('-', '_')}_${localId.replaceAll('-', '_')}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://${vendor}-${localId}-stored.example.test`,
+      serverIdentityId: identity, accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: defaultController.machineId,
+      installationId: defaultController.installationId })]);
+    await answerProvisionerAction(serverId, '/v1/actions/machines.provisioners.list', { select: value => ({ body: { v: 1, actionId: 'machines.provisioners.list',
+      requestId: readProvisionerRequest(value).requestId, execution: { ok: true, result: { controller: defaultController, provisioners: [{
+        contribution, occurrenceId: vendor, credentialPurposes: [], acquireExecutionTarget: 'daemon', descriptor }] } } } }) });
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { select: (_input, request) =>
+      ({ body: { service: JSON.parse(new URL(request.url).searchParams.get('service')!), accounts: [] } }) });
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const preset = createPlainManagedMachinePresetFixture({ id: 'stored', homeId: identity, revision: 0, name: 'Original preset',
+      owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: contribution, schemaVersion: descriptor.schemaVersion, name: 'Original preset', choices } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    harness.answer(serverId, '/v1/machines/presets/update', { body: { kind: 'saved', preset: { ...preset, revision: 1 } } });
+    const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(contribution)} presetId={preset.id} presetOnly initialController={defaultController} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+      const { Modal } = await import('@/modal');
+      vi.mocked(Modal.prompt).mockResolvedValueOnce('Renamed preset');
+      const rename = screen.tree.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.endsWith(':rename') && typeof node.props.onPress === 'function')[0];
+      await act(async () => rename!.props.onPress());
+      await act(async () => screen.pressByTestId('managed-config.create'));
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/update')).toHaveLength(1));
+      const content = ManagedMachinePresetUpdateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/update')[0]?.input).patch.content;
+      if (content?.t !== 'plain') throw new Error('Expected plain preset content');
+      expect(ManagedMachinePresetContentV1Schema.parse(content.v)).toMatchObject({ name: 'Renamed preset' });
+      expect(ManagedMachinePresetContentV1Schema.parse(content.v).launch?.choices).toEqual(choices);
+    } finally { await screen.unmount(); }
+  });
+
   it('persists an explicit preparation opt-out only for a provider that declares preparation', async () => {
     const serverId = await addPresetHome({ name: 'Prepared compute', serverUrl: 'https://prepared-preset.example.test',
       serverIdentityId: 'srv_prepared_preset', accountId: 'owner', currentAccount: true });
