@@ -198,6 +198,8 @@ describe('buildCompanionWidgetAddSections', () => {
         expect(ids(panes)).not.toContain('pane-board');
         expect(ids(panes)).not.toContain('pane-git');
         expect(ids(panes)).not.toContain('pane-services');
+        // The Companion can't show a link to itself.
+        expect(ids(panes)).not.toContain('pane-companion');
         expect(panes.find((entry) => entry.id === 'pane-terminal')?.added).toBe(true);
 
         // A compact plugin glance is a Companion reference; nothing is created on the Board.

@@ -170,10 +170,10 @@ export function buildBoardWidgetAddContent(input: Readonly<{
 
 /**
  * Panes the Companion links to rather than shows (lab WC3, bounded C3): every session pane except
- * the Board (its widgets are listed themselves) and the panes that already have a glance (Git →
- * Changes, Local services).
+ * the Board (its widgets are listed themselves), the panes that already have a glance (Git →
+ * Changes, Local services) and the Companion itself.
  */
-const PANES_WITH_THEIR_OWN_ENTRY: ReadonlySet<RightSidebarBuiltInTabId> = new Set(['board', 'git', 'services']);
+const PANES_NOT_OFFERED: ReadonlySet<RightSidebarBuiltInTabId> = new Set(['board', 'git', 'services', 'companion']);
 
 /**
  * What Add to Companion offers: builtin content and configured plugin instances,
@@ -267,7 +267,7 @@ export function buildCompanionWidgetAddSections(input: Readonly<{
         };
     });
     const panes: WidgetAddEntry[] = RIGHT_SIDEBAR_BUILTIN_TABS
-        .filter((tab) => tab.scopes.includes('session') && !PANES_WITH_THEIR_OWN_ENTRY.has(tab.id))
+        .filter((tab) => tab.scopes.includes('session') && !PANES_NOT_OFFERED.has(tab.id))
         .map((tab) => ({
             id: `pane-${tab.id}`,
             title: t(tab.labelKey),
