@@ -778,7 +778,7 @@ it.each([
             try { return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon }; }
             finally { await requester.dispose(); }
         } };
-    const read = async (actorAccountId: string) => {
+    const read = async (actorAccountId: string, branchInCheckout = false) => {
         withdrawActiveProjectAccountRowsSnapshot();
         const checkout = join(forge.rootDirectory, actorAccountId);
         await mkdir(checkout);
@@ -796,6 +796,8 @@ it.each([
         } else {
             git(['init', '--quiet']);
             git(['remote', 'add', 'origin', cloneUrl]);
+            if (branchInCheckout) git(['fetch', '--quiet', pathToFileURL(forge.bareRepositoryPath).href,
+                `refs/heads/${forge.branch}:refs/heads/${forge.branch}`, `refs/heads/${forge.branch}:refs/remotes/origin/${forge.branch}`]);
         }
         if (!partial) {
             git(['config', 'url.' + forge.url + '.insteadOf', cloneUrl]);
@@ -861,6 +863,8 @@ it.each([
     const ownerRequests = forge.requests.length;
     expect(ownerRequests).toBeGreaterThan(0);
     await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+    // Without a Git sign-in of their own, a member still deploys the branch the checkout holds.
+    if (!pullRequest) await expect(read('member-of-checkout', true)).resolves.toMatchObject({ sourceIntent: { kind: 'repository', sha } });
     // The member's request never reaches the repository through the owner's Git configuration.
     expect(forge.requests).toHaveLength(ownerRequests);
 });

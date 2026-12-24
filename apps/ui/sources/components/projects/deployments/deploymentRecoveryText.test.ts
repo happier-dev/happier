@@ -19,7 +19,7 @@ describe('deployment refusals in the App language', () => {
     it('says why a Compose file was refused, and the way to fix it, in German', async () => {
         await speak('de');
         expect(readDeploymentRefusalRecovery('invalid_request', ...unreadableCompose)).toMatchObject({
-            remedy: 'Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuch es dann erneut.',
+            remedy: 'Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuche es dann erneut.',
             nextAction: { destination: 'review', label: 'Compose-Datei korrigieren' },
         });
     });

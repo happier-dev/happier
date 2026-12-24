@@ -69,6 +69,13 @@ describe('Git correctness and recovery', () => {
             expect(await resolve(short)).toBe(git(pushed.cwd, 'rev-parse', 'HEAD'));
             expect(await resolve(local.slice(0, 7))).toBe(local);
             await expect(resolve('misspelled')).rejects.toMatchObject({ code: 'not_found' });
+            // The remote can't be read now: a branch known to be pushed says so instead of deploying what may be an older commit.
+            git(checkout.cwd, 'config', '--unset', `url.${pushed.cwd}.insteadOf`);
+            git(checkout.cwd, 'config', 'url.https://127.0.0.1:1/.insteadOf', 'https://git.example.test/');
+            git(checkout.cwd, 'update-ref', `refs/remotes/origin/${short}`, first);
+            await expect(resolve(short)).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED });
+            expect(await resolve('never-pushed')).toBe(local);
+            await expect(resolve('misspelled')).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED });
             await expect(runWithRealGitScmRuntime(() => resolveGitCommitRef({ context: checkout.context, ref: 'preview',
                 cloneUrl: 'https://git.invalid/other/app.git' }))).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND });
         } finally { pushed.cleanup(); checkout.cleanup(); }

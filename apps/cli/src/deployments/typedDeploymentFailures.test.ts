@@ -68,7 +68,7 @@ it('retains service forward acquisition failures and their cause', () => {
     expect(JSON.stringify(receipt)).not.toContain('connection refused');
 });
 
-it.each(['git_selection_unavailable', 'blob_unavailable', 'not_found'])('retains source acquisition translation and its cause for %s', code => {
+it.each(['git_selection_unavailable', 'blob_unavailable', 'not_found', 'REMOTE_NETWORK_FAILED', 'REMOTE_AUTH_REQUIRED', 'COMMAND_TIMEOUT'])('retains source acquisition translation and its cause for %s', code => {
     let caught: unknown;
     try { rethrowDeploymentSourceAcquisitionFailure(Object.assign(new Error('selection unavailable'), { code })); }
     catch (error) { caught = error; }
@@ -78,9 +78,11 @@ it.each(['git_selection_unavailable', 'blob_unavailable', 'not_found'])('retains
     }).failure;
     expect(receipt).toMatchObject({ code: 'deployment_source_unavailable',
         failureCause: { phase: 'deployment.source.acquire', errorCode: code } });
-    expect(readDeploymentRefusalRecoveryV1(failure.errorCode, receipt)).toMatchObject({
-        nextAction: { destination: code === 'not_found' ? 'review' : 'source' },
-    });
+    const recovery = readDeploymentRefusalRecoveryV1(failure.errorCode, receipt);
+    expect(recovery).toMatchObject({ nextAction: { destination: 'source' } });
+    // A missing branch and a Git host that can't be read are different things to put right.
+    if (code === 'not_found') expect(recovery?.remedy).toMatch(/selected branch/);
+    if (/^(?:REMOTE|COMMAND)_/u.test(code)) expect(recovery?.remedy).toMatch(/Git host/);
     expect(JSON.stringify(receipt)).not.toContain('selection unavailable');
 });
 

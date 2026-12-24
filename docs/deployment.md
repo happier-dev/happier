@@ -217,7 +217,9 @@ records whose directory or repository is gone and can use a replacement
 checkout registered for the same Source revision. A branch deploys as pushed:
 Git fetches it from the Source's remote without moving the checkout, which needs
 no hosting account. The checkout's own branch is used when it holds commits that
-aren't pushed, or when the remote has no such branch or can't be read. The Deploy an app wizard
+aren't pushed, or when the remote has no such branch. When the remote can't be
+read, a branch known to be pushed is refused with the cause, so an older commit
+is never deployed unnoticed. The Deploy an app wizard
 shows the Projects Open review in Setup. After Open succeeds, it resumes Deploy
 for the saved Environment and runtime link. From the Environment page, the
 person can run Projects Open and then retry Deploy.

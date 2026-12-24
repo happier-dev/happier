@@ -447,6 +447,7 @@ const cases = {
     checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
+    source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
     collector_source_address_hidden: recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.', 'domains', 'Open Domains'),
     private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
     collector_private_binding_unconfirmed: recovery('The Machine could not confirm the collector’s private firewall binding. In Domains, use Add address for the telemetry collector and review the private route again.', 'domains', 'Open Domains'),
@@ -503,6 +504,10 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
+    if (failureCause?.phase === 'deployment.source.acquire') {
+        if (failureCause.errorCode === 'not_found') return recoveries.deployment_source_unavailable;
+        if (/^(?:REMOTE|COMMAND)_/u.test(String(failureCause.errorCode))) return cases.source_remote_unreadable;
+    }
     if (errorCode === 'deployment_unavailable' && (failureCause?.phase === 'deployment.neon.branch.preview_parent'
         || failureCause?.phase === 'deployment.supabase.branch.preview_parent')) return previewParentRecovery;
     const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details.diagnostic).data;

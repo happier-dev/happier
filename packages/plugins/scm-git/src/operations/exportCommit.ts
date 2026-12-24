@@ -6,6 +6,7 @@ import { join, posix, resolve, sep } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/backend';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
+import { mapGitScmErrorCode } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from '../runtime.js';
 import { fetchGitSourceRef, fetchVerifiedGitCommitRef } from './materializeGitWorkspaceCheckout.js';
@@ -40,23 +41,33 @@ export const resolveGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['reso
     const cwd = input.context.detection.rootPath ?? input.context.cwd;
     const pushed = await fetchGitSourceRef({ repoRoot: cwd, cloneUrl, signal: input.signal,
         ref: input.ref.startsWith('refs/') ? input.ref : `refs/heads/${input.ref}` })
-        .then(fetched => fetched.commitSha, error => {
-            // Without a local branch, a named cause (sign-in needed, no such remote, timeout) is the answer.
-            if (typeof local !== 'string' && error instanceof Error && 'errorCode' in error) throw Object.assign(error, { code: error.errorCode });
-            return null;
+        .then(fetched => fetched.commitSha, async error => {
+            input.signal?.throwIfAborted();
+            if (!(error instanceof Error) || error.message.includes("couldn't find remote ref")) return null;
+            const code = 'errorCode' in error ? error.errorCode : mapGitScmErrorCode(error.message);
+            // The checkout's own branch stands in only when it was never pushed: otherwise it may be an older commit.
+            if (typeof local === 'string' && (code === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND
+                || !await isKnownRemoteBranch(cwd, input.ref, input.signal))) return null;
+            throw Object.assign(error, { code });
         });
     input.signal?.throwIfAborted();
     if (typeof local !== 'string') {
         if (pushed) return pushed;
         throw local;
     }
-    // Never pushed, or the remote cannot be read now: the checkout's own branch is what there is.
+    // Never pushed: the checkout's own branch is what there is.
     if (!pushed) return local;
     const behind = await runScmCommand({ bin: 'git', cwd, signal: input.signal,
         args: ['--no-replace-objects', 'merge-base', '--is-ancestor', local, pushed] });
     input.signal?.throwIfAborted();
     return behind.success ? pushed : local;
 };
+
+async function isKnownRemoteBranch(cwd: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+    const listed = await runScmCommand({ bin: 'git', cwd, signal,
+        args: ['for-each-ref', '--format=%(refname)', `refs/remotes/*/${ref.replace(/^refs\/heads\//u, '')}`] });
+    return listed.success && listed.stdout.trim() !== '';
+}
 
 const resolveLocalGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['resolveCommitRef']> = async input => {
     input.signal?.throwIfAborted();

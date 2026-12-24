@@ -301,8 +301,10 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     // The branch as pushed: nothing else updates the checkout Happier keeps for deploys.
                     const cloneUrl = sourceRepository?.protocol === 'ssh'
                         ? sourceRepository.repository.sshUrl : sourceRepository?.repository.cloneUrl;
+                    // Without a connected account of their own, a member's Git reads no remote here: they deploy what it holds.
+                    const readsRemote = !withRepositoryCredentials || readScmRequesterCredentials()?.repositoryRelay === true;
                     sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath,
-                        ref: definition.ref, ...(cloneUrl ? { cloneUrl } : {}), signal }));
+                        ref: definition.ref, ...(cloneUrl && readsRemote ? { cloneUrl } : {}), signal }));
                 } else if (pullRequestHead && !publishedGitProviders) {
                     // Materialization fetches the approved exact PR head into this repository.
                     await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));
