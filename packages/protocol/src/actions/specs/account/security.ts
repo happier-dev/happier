@@ -40,6 +40,12 @@ const inThePersonsApp = (ownSurfaces: readonly string[]) => ({
     ownSurfaces.includes(surface) ? 'account' as const : 'client' as const,
 });
 
+function describeTokenStandingDeploys(value: Readonly<{ deployment?: Readonly<{ environmentId: string; deployApproval?: string }> | null;
+  grant?: Readonly<{ deployApproval?: string }> | null }>, unnamed: 'automatic' | 'ask'): string | null {
+  if ((value.deployment?.deployApproval ?? value.grant?.deployApproval ?? (value.deployment ? unnamed : 'ask')) !== 'automatic') return null;
+  return value.deployment ? `Deploys to Environment ${value.deployment.environmentId} without asking again.` : 'Deploys without asking again.';
+}
+
 function createAccountSecurityActionSpecs() {
   const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
   const legacySignOutSummary = 'Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.';
@@ -423,10 +429,11 @@ function createAccountSecurityActionSpecs() {
       const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
       return [
         value.grant === undefined ? 'Full API-eligible access.' : 'Access is defined by the reviewed grant.',
+        describeTokenStandingDeploys(value, 'automatic'),
         value.expiresAt ? `Expires ${value.expiresAt}.` : 'No expiry.',
         `Encryption access: ${value.encryption ? 'yes' : 'no'}.`,
         `Unattended Team access: ${value.authorizeUnattendedTeamAccess === true ? 'yes' : 'no'}.`,
-      ].join(' ');
+      ].filter(line => line !== null).join(' ');
     } },
     inputHints: {
       title: 'Create API token',
@@ -483,6 +490,10 @@ function createAccountSecurityActionSpecs() {
     serverTransport: { method: 'POST', path: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, inputSchema: AccountApiTokensUpdateEffectHttpInputV1Schema },
     outputSchema: AccountApiTokensUpdateActionOutputV1Schema,
     inputSchema: AccountApiTokensUpdateActionInputV1Schema,
+    approvalPresentation: { summary: (input: unknown) => {
+      const sentence = describeTokenStandingDeploys(AccountApiTokensUpdateActionInputV1Schema.parse(input), 'ask');
+      return sentence && `Update API token access. ${sentence}`;
+    } },
     inputHints: { title: 'Update API token access', fields: [
       { path: 'tokenId', title: 'Token id', widget: 'text', required: true },
       { path: 'label', title: 'Label', widget: 'text' },

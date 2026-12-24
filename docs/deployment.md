@@ -4415,7 +4415,7 @@ consent for one Environment through the existing exact-operation approval owner.
 The choice is the optional `ApiTokenGrantV1.deployApproval: 'automatic'` flag,
 valid only with the exact single-Environment deployment/operation-read grant.
 Both direct grant authoring and the deployment choice use the same person-proof
-producer; raw Account or terminal attribution alone does not supply consent.
+producer. A person's approval of an Agent's token create starts it on Automatic too; raw Account or terminal attribution alone does not supply consent.
 Ask removes the flag, and ordinary token revocation withdraws the credential.
 No private consent record, token Self consent read, or Environment-content basis
 is retained. Later Environment edits, including becoming Production, do not
@@ -4478,7 +4478,9 @@ trigger and materialized effects in the existing private `actionApprovals` conte
 through the shared standing-consent producer. A `deployment_sha` binding permits
 only the commit SHA and invocation request key to vary; authored non-SHA operands
 remain exact. Ask records no proof. The omitted-choice default is Automatic
-for a verified person, Production included, and Ask for automation. That default is decided when saving, not when reading saved consent.
+for a verified person, Production included, and for an Agent's request that a person
+approved to create the trigger: the question says so. An Agent's update has to name Automatic. Without that yes it is Ask. A trigger created
+switched off keeps the yes for when the person switches it on. The default is decided when saving, not when reading saved consent.
 Agent/automation attribution alone supplies no person consent. Failed saves cannot
 publish it, and Ask withdraws the matching proof. A person's own or approved edit of what the trigger runs with, a sibling's
 edit and switching off and on again renew it through the same producer; any other edit of these drops it.

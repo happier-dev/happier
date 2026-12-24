@@ -43,7 +43,7 @@ export async function prepareApiTokenDeploymentAuthoring(input: AuthoringInput):
   const deployment = authored.deployment && authored.deployment.deployApproval === undefined
     ? { ...authored.deployment, deployApproval: authored.grant?.deployApproval
       // A saved Ask is stored as no mode, so an update that names none keeps Ask.
-      ?? (input.actionId === 'account.apiTokens.create' ? resolveInitialDeploymentApprovalV1(input.context) : 'ask') }
+      ?? (input.actionId === 'account.apiTokens.create' ? resolveInitialDeploymentApprovalV1(input.context, input.actionId) : 'ask') }
     : authored.deployment;
   const grant = authored.grant === undefined ? undefined : resolveApiTokenDeploymentGrantV1(authored.grant, deployment);
   if (grant?.deployApproval === 'automatic' || deployment?.deployApproval === 'automatic') {

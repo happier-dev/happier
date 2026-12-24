@@ -219,7 +219,8 @@ only the Actions it needs.
 Choose **Automatic** when authoring the token to save consent for those deploys.
 The corresponding grant field is `deployApproval: 'automatic'`. Saving that
 choice requires the signed-in person or the person deciding the token request;
-an automation credential cannot grant it to itself. **Ask** uses your ordinary
+an automation credential cannot grant it to itself. When your Agent asks for a
+deploy token, your yes to creating it covers its deploys. **Ask** uses your ordinary
 Action approval settings.
 
 Environment edits, including changing protection to Production, preserve a saved

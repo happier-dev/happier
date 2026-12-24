@@ -3200,6 +3200,116 @@ describe('person-saved deployment trigger consent', () => {
     expect(explicit.set.context?.actionApprovals?.some(row => row.triggerId === explicit.triggerId)).toBe(true);
   });
 
+  /** An Agent's request through the real question and the person's real yes; returns what the question said. */
+  const agentDeployTriggers = (definition = deploymentWorkflowDefinition()) => {
+    const f = fixture(definition);
+    const actions = createWorkflowTriggerActions({ ...f.deps,
+      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } });
+    let proposal: ApprovalRequest | null = null;
+    const executor = f.executor(actions, {
+      approvalsCreate: async ({ request }) => { proposal = ApprovalRequestV2Schema.parse(request); return { artifactId: 'asked-once' }; },
+      approvalsGet: async () => proposal,
+      approvalsUpdate: async ({ request }) => { proposal = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const person: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'person' };
+    const mcp: ActionExecutorContext = { surface: 'mcp', authority: 'account_automation',
+      runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'agent-trigger' };
+    const approved = async (actionId: 'workflow.trigger.add' | 'workflow.trigger.update', input: object, agent: ActionExecutorContext = mcp) => {
+      const asked = await executor.execute(actionId, input, agent);
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const question = ApprovalRequestV2Schema.parse(proposal).summary;
+      await executor.execute('approval.request.decide', { artifactId: 'asked-once', decision: 'approve' }, person);
+      const { execution } = ApprovalRequestV2Schema.parse(proposal);
+      if (!execution?.ok) throw new Error(JSON.stringify(execution));
+      return { question, saved: WorkflowTriggerWriteResultV1Schema.parse(execution.result) };
+    };
+    return { actions, person, mcp, approved };
+  };
+  const inlineDeploy = { kind: 'inline' as const, definition: deploymentWorkflowDefinition() };
+
+  it.each(['mcp', 'session'] as const)('takes the yes to a deploy trigger an Agent creates (%s) as the yes to its deploys', async kind => {
+    const f = agentDeployTriggers();
+    const agent: ActionExecutorContext = kind === 'mcp' ? f.mcp : { ...f.mcp, ...ownCaller };
+    // Only the Workflow's id is in this request, so the question names the condition.
+    const add = { workflow, project, trigger: deploymentEventTrigger, deployment: {} };
+    const { question, saved } = await f.approved('workflow.trigger.add', add, agent);
+    expect(question).toContain('deploys to the Environment in this Workflow without asking again, if deploying is the Workflow\'s only Action');
+    expect(saved.set.context?.actionApprovals).toMatchObject([{ triggerId: saved.triggerId, operation: {
+      approvedBy: { accountId: 'owner' }, steps: [{ actionId: 'deployments.deploy', input: { environmentId: 'staging' } }] } }]);
+    const { question: askQuestion, saved: ask } = await f.approved('workflow.trigger.add', { ...add, actionApproval: 'ask' }, agent);
+    expect(askQuestion).not.toContain('without asking');
+    expect(ask.set.context?.actionApprovals?.some(row => row.triggerId === ask.triggerId)).not.toBe(true);
+  });
+
+  it('never makes an Agent\'s deploy trigger Automatic without the person\'s yes', async () => {
+    const f = agentDeployTriggers();
+    const add = { workflow, project, trigger: deploymentEventTrigger, deployment: {} };
+    // Creating triggers can be allowed without a question. That is no yes to deploying.
+    expect((await f.actions.add(add, f.mcp)).set.context).not.toHaveProperty('actionApprovals');
+    expect((await f.actions.add({ ...add, trigger: { ...deploymentEventTrigger, enabled: false } }, f.mcp)).set.context)
+      .not.toHaveProperty('actionApprovals');
+    await expect(f.actions.add({ ...add, actionApproval: 'automatic' }, f.mcp)).rejects.toMatchObject({ code: 'approval_required' });
+  });
+
+  it('names the Environment when the request has it, and promises nothing for a Workflow whose deploys still ask', async () => {
+    const f = agentDeployTriggers();
+    const add = { target: inlineDeploy, project, trigger: deploymentEventTrigger, deployment: {} };
+    const only = await f.approved('workflow.trigger.add', add);
+    expect(only.question).toContain('deploys to Environment staging without asking again');
+    expect(only.saved.set.context?.actionApprovals).toHaveLength(1);
+    const [deploy] = inlineDeploy.definition.blocks;
+    const several = WorkflowDefinitionV1Schema.parse({ ...inlineDeploy.definition, blocks: [deploy, { ...deploy, id: 'deploy-again' }] });
+    const more = await f.approved('workflow.trigger.add', { ...add, target: { kind: 'inline', definition: several } });
+    expect(more.question).not.toContain('without asking');
+    expect(more.saved.set.context).not.toHaveProperty('actionApprovals');
+    // "Ask me before it changes something" on the trigger can still ask at the deploy, whatever the yes says.
+    for (const choice of [{}, { actionApproval: 'automatic' as const }]) {
+      const asksMe = await f.approved('workflow.trigger.add', { ...add, ...choice,
+        trigger: { ...deploymentEventTrigger, defaultApprovalProfileId: 'builtin:external_restricted' } });
+      expect(asksMe.question).not.toContain('without asking');
+    }
+  });
+
+  it('leaves an Agent\'s update on Ask unless it names Automatic, and the question says which', async () => {
+    const f = agentDeployTriggers();
+    // The first deploy settings of a trigger that had none.
+    const plain = await f.approved('workflow.trigger.add', { workflow, project, trigger: deploymentEventTrigger });
+    const update = (saved: typeof plain.saved, patch: object) => f.approved('workflow.trigger.update', { automationId: saved.set.automationId,
+      triggerId: saved.triggerId, expectedRevision: saved.set.revision, patch });
+    const first = await update(plain.saved, { deployment: {} });
+    expect(first.question).not.toContain('without asking');
+    expect(first.saved.set.context).not.toHaveProperty('actionApprovals');
+    // The person's own Ask, edited by the Agent.
+    const own = await f.actions.update({ automationId: first.saved.set.automationId, triggerId: plain.saved.triggerId,
+      expectedRevision: first.saved.set.revision, patch: { actionApproval: 'ask' } }, f.person);
+    const { enabled: _enabled, ...sameTrigger } = deploymentEventTrigger;
+    const edited = await update({ ...plain.saved, set: own.set }, { trigger: sameTrigger, deployment: { branch: 'main' } });
+    expect(edited.question).not.toContain('without asking');
+    expect(edited.saved.set.context).not.toHaveProperty('actionApprovals');
+    const named = await update(edited.saved, { actionApproval: 'automatic' });
+    expect(named.question).toContain('without asking again');
+    expect(named.saved.set.context?.actionApprovals).toMatchObject([{ triggerId: plain.saved.triggerId }]);
+  });
+
+  it.each([{}, { actionApproval: 'automatic' as const }])('keeps the yes to a draft an Agent creates switched off until the person switches it on (%o)', async choice => {
+    const f = agentDeployTriggers();
+    const { question, saved } = await f.approved('workflow.trigger.add', { target: inlineDeploy, project,
+      trigger: { ...deploymentEventTrigger, enabled: false }, deployment: {}, ...choice });
+    expect(question).toContain('deploys to Environment staging without asking again once you switch it on');
+    expect(saved.set.triggers).toMatchObject([{ enabled: false }]);
+    expect(saved.set.context?.actionApprovals).toMatchObject([{ triggerId: saved.triggerId }]);
+    const switchOn = { automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: saved.set.revision, patch: { enabled: true } };
+    const on = await f.actions.update(switchOn, f.person);
+    expect(on.set.triggers).toMatchObject([{ enabled: true }]);
+    expect(on.set.context?.actionApprovals).toMatchObject([{ triggerId: saved.triggerId, operation: { approvedBy: { accountId: 'owner' } } }]);
+    // An Agent that switches it on without the person doesn't carry the yes along.
+    const off = await f.actions.update({ ...switchOn, expectedRevision: on.set.revision, patch: { enabled: false } }, f.person);
+    const byAgent = await f.actions.update({ ...switchOn, expectedRevision: off.set.revision }, f.mcp);
+    expect(byAgent.set.context).not.toHaveProperty('actionApprovals');
+  });
+
   it('reconciles an Automatic-to-Ask deployment edit with the full editor patch', async () => {
     const f = fixture(deploymentWorkflowDefinition());
     const nativeAccount = { accountId: 'owner', serverId: 'home', isCurrent: async () => true };

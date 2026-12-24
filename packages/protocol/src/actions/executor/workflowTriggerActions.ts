@@ -1127,13 +1127,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       materializer: await deps.resolveMaterializer?.(reviewed, caller),
     });
   };
+  /** A trigger that is switched off keeps its yes for when the person switches it on. */
   const prepareActionConsent = async (input: ActionConsentSource & Readonly<{
     triggerId: string; enabled: boolean; mode?: 'automatic' | 'ask'; initialDeployment?: boolean;
     triggerKind?: AutomationTriggerDefinition['kind'];
     parent: Readonly<{ actionId: 'workflow.trigger.add' | 'workflow.trigger.update'; input: WorkflowApprovedOperationV1['parent']['input'] }>;
     caller?: Caller;
   }>) => {
-    if (input.mode === undefined && !(input.enabled && input.initialDeployment)) return;
+    if (input.mode === undefined && !input.initialDeployment) return;
     const retained = input.context.actionApprovals?.filter(row => row.triggerId !== input.triggerId) ?? [];
     if (retained.length) input.context.actionApprovals = retained;
     else delete input.context.actionApprovals;
@@ -1143,7 +1144,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (asks.length) input.context.actionAsks = asks;
       else delete input.context.actionAsks;
     }
-    if (!input.enabled || input.mode === 'ask') return;
+    if (input.mode === 'ask') return;
+    try {
+      await saveActionConsent(input, retained);
+    } catch (error) {
+      input.caller?.signal?.throwIfAborted();
+      // A draft may still be incomplete. It is saved without a yes and then asks.
+      if (input.enabled) throw error;
+    }
+  };
+  const saveActionConsent = async (input: Parameters<typeof prepareActionConsent>[0], retained: NonNullable<WorkflowTriggerContextV1['actionApprovals']>) => {
     if (!input.project) refuse('invalid_input');
     if (!input.caller) {
       if (input.mode === 'automatic') refuse('approval_required');
@@ -1155,7 +1165,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const step = steps[0];
       // Preserve the predecessor's one-deployment default, not a new aggregate policy.
       if (steps.length !== 1 || step?.actionId !== 'deployments.deploy' || step.binding?.kind !== 'deployment_sha') return;
-      mode = resolveInitialDeploymentApprovalV1(input.caller);
+      mode = resolveInitialDeploymentApprovalV1(input.caller, input.parent.actionId);
     }
     if (mode !== 'automatic') return;
     if (steps.length === 0) refuse('approval_required');

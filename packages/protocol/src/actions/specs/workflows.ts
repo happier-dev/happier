@@ -4,11 +4,12 @@ import { redactObservationInputPaths } from './observationRedaction.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
-import type { WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
   WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
@@ -173,6 +174,33 @@ function workflowApprovalReferenceForField(actionId: WorkflowActionIdV1) {
   };
 }
 
+/** What a yes to this trigger covers from then on, said only when that is what gets saved. */
+function describeTriggerStandingApproval(actionId: WorkflowActionIdV1, request: Readonly<Record<string, unknown>>): string | null {
+  const values = { ...request, ...readRecord(request.patch) };
+  const trigger = readRecord(values.trigger);
+  // "Ask me before it changes something" on the trigger can still ask at the deploy.
+  if (trigger.defaultApprovalProfileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) return null;
+  const named = values.actionApproval === 'automatic';
+  // Nothing named: a new deploy trigger starts on Automatic when the deploy is its Workflow's only Action.
+  if (!named && !(actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && values.actionApproval === undefined
+    && trigger.kind === 'pluginEvent' && values.deployment)) return null;
+  const when = trigger.enabled === false || values.enabled === false ? ' once you switch it on' : '';
+  const target = readRecord(values.target);
+  const { blocks } = readRecord(target.definition);
+  const steps = target.kind === 'inline' && Array.isArray(blocks)
+    ? walkWorkflowBlocks(blocks).map(readRecord).filter(block => block.kind === 'action' || block.kind === 'workflow') : undefined;
+  if (steps && !steps.some(step => step.kind === 'workflow')) {
+    if (steps.length === 1 && steps[0]?.actionId === 'deployments.deploy') {
+      const environment = readRecord(readRecord(steps[0].input).environmentId);
+      const id = environment.kind === 'input' ? readRecord(values.inputs)[String(environment.name)] : environment.value;
+      return `Approving means this trigger deploys to ${typeof id === 'string' ? `Environment ${id}` : 'the Environment in this Workflow'} without asking again${when}.`;
+    }
+    if (!named) return null;
+  }
+  return named ? `Approving means this trigger runs these Actions without asking again${when}.`
+    : `Approving means this trigger deploys to the Environment in this Workflow without asking again${when}, if deploying is the Workflow's only Action.`;
+}
+
 export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazyActionSpecArray(() => WORKFLOW_ACTION_IDS_V1.map((actionId): PreNormalizedActionSpec => {
   // Voice reaches the canonical Workflow Action owner and uses the shared Ask policy.
   const voice = true;
@@ -277,6 +305,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
           }
           const trigger = readRecord(request.trigger ?? readRecord(request.patch).trigger);
           return [
+            describeTriggerStandingApproval(actionId, request),
             trigger.kind === 'pluginEvent' && trigger.defaultApprovalProfileId === null
               ? 'Approving means this trigger runs by itself: its Runs act without asking first, even when strangers can write the text that starts them.' : null,
             request.termsAcceptance === undefined ? null

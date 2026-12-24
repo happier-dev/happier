@@ -1,5 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure } from '../actions/executor/types.js';
 import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '../actions/actionApprovalPolicy.js';
+import type { ActionId } from '../actions/actionIds.js';
 import { readActionFailureEnvelope } from '../actions/executor/actionFailureEnvelope.js';
 import { artifactSavedByFromActionContextV1 } from '../artifacts/artifactBinaryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -69,9 +70,14 @@ async function readApprovalEnvironment(input: EnvironmentApprovalRead & Readonly
 }
 
 /** Initial authoring choice only; saved consent and its readers never call this. */
-export function resolveInitialDeploymentApprovalV1(context: ActionExecutorContext): 'automatic' | 'ask' {
-  // A person who sets up the deploy has said yes to it, whichever Environment it names.
-  return artifactSavedByFromActionContextV1(context)?.kind === 'person' ? 'automatic' : 'ask';
+export function resolveInitialDeploymentApprovalV1(context: ActionExecutorContext, actionId: ActionId): 'automatic' | 'ask' {
+  // A person who sets up the deploy has said yes to it, whichever Environment it names. So has the person who said yes
+  // to an Agent's request to create it, because that question says so; an Agent's update has to name Automatic.
+  // `prepareWorkflowApprovedOperation` checks that yes before it is saved.
+  const { approvedActionReplay: replay, presentUserApproval: approval } = context;
+  return artifactSavedByFromActionContextV1(context)?.kind === 'person'
+    || (actionId === 'workflow.trigger.add' || actionId === 'account.apiTokens.create')
+      && replay && approval?.artifactId === replay.artifactId && approval.actionId === actionId ? 'automatic' : 'ask';
 }
 
 /** The same exact admitted metadata read serves CLI, daemon and UI policy preparation. */

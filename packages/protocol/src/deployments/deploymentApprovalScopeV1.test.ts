@@ -27,15 +27,27 @@ function environment(id: string, preview = false) {
 }
 
 describe('initial deployment approval', () => {
-  it('takes a person setting it up as the yes and leaves an agent on Ask', () => {
+  it('takes the person\'s yes to setting it up as the yes to its deploys, and leaves an unasked agent on Ask', () => {
+    const actionId = 'workflow.trigger.add' as const;
     expect(resolveInitialDeploymentApprovalV1({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-      runtimeAccountId: 'owner' })).toBe('automatic');
+      runtimeAccountId: 'owner' }, actionId)).toBe('automatic');
+    const agent = { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: 'owner' };
+    const approval = { artifactId: 'asked', actionId, requestId: 'request', inputDigest: 'digest', decidingAccountId: 'owner' };
+    expect(resolveInitialDeploymentApprovalV1({ ...agent, approvedActionReplay: { artifactId: 'asked' }, presentUserApproval: approval }, actionId)).toBe('automatic');
     for (const context of [
-      { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: 'owner' },
+      agent,
+      { ...agent, approvedActionReplay: { artifactId: 'asked' } },
+      { ...agent, approvedActionReplay: { artifactId: 'other' }, presentUserApproval: approval },
+      { ...agent, approvedActionReplay: { artifactId: 'asked' }, presentUserApproval: { ...approval, actionId: 'account.apiTokens.create' as const } },
       { surface: 'cli' as const, authority: 'present_user' as const, runtimeAccountId: 'owner',
         actionCaller: { kind: 'session' as const, sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } },
       { surface: 'ui' as const, authority: 'present_user' as const },
-    ]) expect(resolveInitialDeploymentApprovalV1(context)).toBe('ask');
+    ]) expect(resolveInitialDeploymentApprovalV1(context, actionId)).toBe('ask');
+    // Only creating it says what it does; an update has to name Automatic.
+    for (const update of ['workflow.trigger.update', 'account.apiTokens.update'] as const) {
+      expect(resolveInitialDeploymentApprovalV1({ ...agent, approvedActionReplay: { artifactId: 'asked' },
+        presentUserApproval: { ...approval, actionId: update } }, update)).toBe('ask');
+    }
   });
 });
 

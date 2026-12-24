@@ -6,6 +6,7 @@ import { prepareApiTokenDeploymentAuthoring } from './apiTokenDeploymentAuthorin
 import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { createActionExecutor } from '../actionExecutor.js';
+import { getActionSpec } from '../actionSpecs.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { AccountApiTokenSummaryV1Schema } from '../../auth/accountApiTokens.js';
 import { sealPrivateLabelV1, projectPrivateLabelForRecipientV1 } from '../../crypto/privateLabelV1.js';
@@ -105,7 +106,7 @@ describe('token Automatic authoring', () => {
       .rejects.toMatchObject({ code: 'credential_scope_denied' });
   });
 
-  it('creates a deploy token on Automatic for a person who names no mode, and leaves an update and an agent request on Ask', async () => {
+  it('creates a deploy token on Automatic for a person who names no mode or says yes to an agent\'s request, and leaves an update on Ask', async () => {
     const value = { tokenId: '11111111-1111-4111-8111-111111111111', deployment: { serverId: 'home', environmentId: 'staging' } };
     const artifactId = 'approved-default';
     const context: ActionExecutorContext = { ...person, authority: 'account_automation', actionCaller: { kind: 'agent' },
@@ -120,5 +121,20 @@ describe('token Automatic authoring', () => {
     const proposed = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.update', value, context });
     expect(proposed.body).toMatchObject({ deployment: { deployApproval: 'ask' } });
     expect(prepared.body.grant).toBeUndefined();
+    const asked = { ...value, label: 'CI', grant };
+    const agent = { ...person, authority: 'account_automation' as const, actionCaller: { kind: 'agent' as const } };
+    const unasked = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.create', value: asked, context: agent, host: labels });
+    expect(unasked.body).toMatchObject({ deployment: { deployApproval: 'ask' } });
+    const says = (input: object) => getActionSpec('account.apiTokens.create').approvalPresentation?.summary?.(input);
+    expect(says(asked)).toContain('Deploys to Environment staging without asking again.');
+    expect(says({ ...asked, deployment: { ...asked.deployment, deployApproval: 'ask' } })).not.toContain('without asking');
+    const saysOnUpdate = (deployApproval?: 'automatic') => getActionSpec('account.apiTokens.update').approvalPresentation?.summary?.({ ...value,
+      deployment: { ...value.deployment, ...(deployApproval ? { deployApproval } : {}) } }) ?? null;
+    expect(saysOnUpdate('automatic')).toContain('Deploys to Environment staging without asking again.');
+    expect(saysOnUpdate()).toBeNull();
+    const approved = await prepareApiTokenDeploymentAuthoring({ actionId: 'account.apiTokens.create', value: asked, host: labels,
+      context: { ...context, presentUserApproval: { ...context.presentUserApproval!, actionId: 'account.apiTokens.create',
+        inputDigest: computeActionInputApprovalDigestV1('account.apiTokens.create', asked) } } });
+    expect(approved.body).toMatchObject({ grant: { deployApproval: 'automatic' }, deployment: { deployApproval: 'automatic' } });
   });
 });
