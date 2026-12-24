@@ -276,7 +276,7 @@ describe('PostHog issue writes in the detail panel', () => {
 
   it('names an empty assignment directory and retries a failed read without writing', async () => {
     const boundary = providerBoundary([
-      { ...crudIssueRead, assignee: null }, queryIssueDetail, new Error('directory unavailable'),
+      { ...crudIssueRead, assignee: null }, queryIssueDetail, new Error('directory unavailable'), { results: [], next: null },
       { ...crudIssueRead, assignee: null }, queryIssueDetail, { results: [], next: null }, { results: [], next: null },
     ]);
     const page = await mountOverview('active', boundary, 'actions', true);
