@@ -3949,9 +3949,19 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.findByTestId('unsaved-plugin-notes')?.props.value).toBe('Arbitrary unsaved notes 📝');
             alert.mockClear();
             let expansion!: ReturnType<PluginUiHostApi['replacePageLocation']>;
+            // A workspace tab asks before every move of its router; a move that keeps the editor is not a departure.
+            const { router } = await import('expo-router');
+            const moved = vi.fn();
+            const tabRouter = (['push', 'replace'] as const).map(method => vi.spyOn(router, method)
+                .mockImplementation(href => { void runGuardedNavigation(() => { moved(href); }); }));
             await act(async () => { expansion = api.replacePageLocation('first/page', { backLocation: 'first', preserveUnsavedChanges: true }); });
             expect(alert).not.toHaveBeenCalled();
             await expect(expansion).resolves.toEqual({ subPath: 'first/page' });
+            await act(async () => { await api.replacePageLocation('first/console', { backLocation: 'first', preserveUnsavedChanges: true }); });
+            await act(async () => { await api.replacePageLocation('first/page', { backLocation: 'first', preserveUnsavedChanges: true }); });
+            expect(alert).not.toHaveBeenCalled();
+            expect(moved.mock.calls.flat()).toEqual(['first/page', 'first/console', 'first/page'].map(routePathFor));
+            for (const method of tabRouter) method.mockRestore();
             await act(async () => { setRoute(renderPage('first/page')); });
             await act(async () => { expect(await runGuardedNavigation(() => {}, 'history')).toBe(true); });
             expect(alert).not.toHaveBeenCalled();

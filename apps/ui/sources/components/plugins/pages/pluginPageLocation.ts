@@ -70,6 +70,8 @@ export type CreatePluginPageLocationOwnerInput<Route = string> = Readonly<{
     isCurrent: () => boolean;
     /** The existing host dirty decision runs before retiring a page-local target. */
     beforeReplace?: (options?: PluginSurfaceHostApiRequestOptions) => boolean | Promise<boolean>;
+    /** Runs a move that keeps the page's editor past the host's dirty decision: nothing is being left. */
+    retainEditor?: (navigate: () => void) => void;
     /** Same-realm native/RNW pages retain their editor; hosted documents are replaced. */
     allowPreservingReplacement?: boolean;
 }>;
@@ -183,10 +185,14 @@ export function createPluginPageLocationOwner<Route = string>(
             // still rewrites the route, because the view is part of where the reader is.
             if (changesLocation || viewChanged) {
                 const route = input.routePathFor(subPath, settledView);
-                if (changesLocation && opensDetail) input.pushLocation(route);
-                // Closing a detail returns to the list it was opened from, so Forward still leads to the detail.
-                // A preserving layout change stays a replacement: walking history would ask about the edits it keeps.
-                else if (!changesLocation || preserveUnsavedChanges || !input.returnToLocation?.(route)) input.replaceLocation(route);
+                const move = () => {
+                    if (changesLocation && opensDetail) input.pushLocation(route);
+                    // Closing a detail returns to the list it was opened from, so Forward still leads to the detail.
+                    // A preserving layout change stays a replacement: walking history would ask about the edits it keeps.
+                    else if (!changesLocation || preserveUnsavedChanges || !input.returnToLocation?.(route)) input.replaceLocation(route);
+                };
+                if (preserveUnsavedChanges && input.retainEditor) input.retainEditor(move);
+                else move();
             }
             notify();
             return { subPath };

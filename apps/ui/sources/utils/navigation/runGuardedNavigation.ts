@@ -131,19 +131,23 @@ export async function prepareMountedTabClose(tabId: string): Promise<boolean> {
     return admitted;
 }
 
+/** Moves a page that keeps its editor mounted. Its edits stay, so every navigation owner below admits this move unasked. */
+export function navigateRetainingDraft<T>(isDirtyRef: RefLike<boolean>, navigate: () => T): T {
+    const nested = guardsContinuing.has(isDirtyRef);
+    guardsContinuing.add(isDirtyRef);
+    try {
+        return navigate();
+    } finally {
+        if (!nested) guardsContinuing.delete(isDirtyRef);
+    }
+}
+
 export function runUnsavedChangesGuard(
     guard: ActiveUnsavedChangesGuard,
     navigate: () => void | Promise<void>,
     intent?: 'history',
 ): true | Promise<boolean> {
-    const continueNavigation = (continuation = navigate) => {
-        guardsContinuing.add(guard.isDirtyRef);
-        try {
-            return continuation();
-        } finally {
-            guardsContinuing.delete(guard.isDirtyRef);
-        }
-    };
+    const continueNavigation = (continuation = navigate) => navigateRetainingDraft(guard.isDirtyRef, continuation);
     if (guard.ignoreRef?.current || guardsContinuing.has(guard.isDirtyRef)) {
         const continuation = navigate();
         return continuation

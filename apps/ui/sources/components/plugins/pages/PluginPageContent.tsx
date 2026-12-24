@@ -31,6 +31,7 @@ import { NavigationLargeTitleProvider, useNavigationTitleChromeShowsTitle } from
 import { PluginPagePresentation } from './PluginPagePresentation';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
+import { navigateRetainingDraft } from '@/utils/navigation/runGuardedNavigation';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -270,8 +271,9 @@ export function PluginPageContent(props: Readonly<{
         isCurrent: () => pageIsMountedRef.current && accountLifetime?.isCurrent() !== false,
         beforeReplace: options => requestDeparture(() => pageIsMountedRef.current
             && accountLifetime?.isCurrent() === true && options?.signal?.aborted !== true),
+        retainEditor: navigate => navigateRetainingDraft(dirtyFact, navigate),
         allowPreservingReplacement,
-    }), [accountLifetime, allowPreservingReplacement, props.localId, props.pluginId, props.routePathFor, requestDeparture, router]);
+    }), [accountLifetime, allowPreservingReplacement, dirtyFact, props.localId, props.pluginId, props.routePathFor, requestDeparture, router]);
     locationOwnerRef.current = locationOwner;
     React.useEffect(() => () => locationOwner.dispose(), [locationOwner]);
     const pageIsLive = props.subPath !== null && !!page && page.disabledReason === null;
