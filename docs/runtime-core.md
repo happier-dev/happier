@@ -4745,9 +4745,12 @@ creation and native admission path enforce it. An existing Session reviewer
 continues with its current runtime policy.
 
 OpenCode server mode applies the same ceiling through its native permission
-config and Session rules, denying file-modification tools, Bash and native
-child Agents while retaining read tools. Session rules also apply on resume
-and external attach. A live ceiling change requires provider restart; ACP
+config and Session rules. OpenCode uses the last matching rule, so the rules
+start by denying every tool and then reopen only those known not to change
+files; a shell, child Agent or later tool stays denied under any name. This
+also hides MCP servers known only to OpenCode's own config. Happier's own tools
+keep the mode's answer, and the host decides each call to another registered
+server. Session rules also apply on resume and external attach. A live ceiling change requires provider restart; ACP
 keeps the typed `role_policy_unenforceable` refusal. This is 0.3 development
 source behavior; an already-running daemon needs its owner to reload it.
 
@@ -5147,6 +5150,17 @@ Codex's supported native configuration removes shell and other ambient execution
 tools, selects only matcher-approved MCP tools from the real server catalog, and
 excludes the native `functions` code-mode namespace so MCP resource built-ins
 cannot bypass the list. Its own WebSearch stays disabled unless listed.
+OpenCode server mode ends its Session rules with the list alone: a denied
+catch-all, the listed native tools and the host-selected MCP tools. A listed
+shell does not open its program runner, any listed file-changing tool opens all
+of them because OpenCode has one permission for them, and a scoped rule asks the
+host for each call. A V1 child Agent inherits only denials, so under a list it
+has no tools. Known fault: outside full access, a listed `Write` or `Task` is
+refused although the person allowed it, because OpenCode asks for it under
+another name; so is a listed read outside the working folder. OpenCode over ACP
+refuses a confined launch, except Read only with an empty list. Happier's own
+text tasks run that way, and a person's same choice behaves alike: OpenCode's
+read tools stay available there.
 Unsupported native surfaces refuse a confined launch rather than silently
 ignoring policy. These are source contracts, not a claim that an already-running
 daemon has loaded them; native runtime/model support must be verified at launch.

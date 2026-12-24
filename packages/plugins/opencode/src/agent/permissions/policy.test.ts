@@ -19,6 +19,58 @@ describe('OpenCode permission policy', () => {
     }
     expect(resolveOpenCodeStylePermissions('yolo', 'allow').write).toBe('allow');
   });
+  it('starts a workspace denial from a denied catch-all, so a tool under any other name stays denied', () => {
+    const rules = resolveOpenCodeStylePermissions('yolo', 'deny');
+    expect(Object.entries(rules)[0]).toEqual(['*', 'deny']);
+    expect(rules).toMatchObject({ webfetch: 'allow', skill: 'allow', external_directory: 'allow' });
+    // A stricter mode keeps its own answer for the tools that stay available.
+    expect(resolveOpenCodeStylePermissions('default', 'deny')).toMatchObject({ read: 'allow', webfetch: 'ask', external_directory: 'ask' });
+    expect(resolveOpenCodeStylePermissions('read-only', 'deny')).toMatchObject({ read: 'allow', webfetch: 'deny', external_directory: 'deny' });
+  });
+  it.each([['yolo', 'allow'], ['default', 'ask']] as const)('leaves other MCP servers to the host under a workspace denial in %s', (mode, happier) => {
+    const action = (name: string) => buildOpenCodeSessionScopedPermissionRuleset(mode, {
+      registrations: [{ originalName: 'happier', projectedName: 'session-happier' }, { originalName: 'docs', projectedName: 'session-docs' }],
+      requiredHappierServerName: 'session-happier',
+    }, undefined, { workspaceWrites: 'deny' }).findLast(rule => rule.permission === name)?.action;
+    expect({ happier: action('session-happier_*'), docs: action('session-docs_*') }).toEqual({ happier, docs: 'ask' });
+  });
+  it('grants a listed tool the mode\'s own answer and leaves a scoped one to the host', () => {
+    const actions = (mode: string, allowedTools: string[]) => Object.fromEntries(buildOpenCodeSessionScopedPermissionRuleset(mode, {
+      registrations: [], requiredHappierServerName: null,
+    }, undefined, { allowedTools, unlistedTools: 'deny' }).map(rule => [rule.permission, rule.action]));
+    expect(actions('yolo', ['Read(/work/**)', 'Bash(git:*)', 'Write', 'mcp__docs__*', '*'])).toEqual({
+      '*': 'deny', external_directory: 'allow', doom_loop: 'allow', read: 'ask', bash: 'ask', shell: 'ask', edit: 'allow', 'happier-session-*': 'deny',
+    });
+    expect(actions('yolo', ['Bash(git:*)', 'Bash'])).toMatchObject({ bash: 'allow', shell: 'allow' });
+    expect(actions('default', ['Bash'])).toMatchObject({ bash: 'ask' });
+    expect(actions('read-only', ['Bash(git:*)', 'Read'])).toMatchObject({ bash: 'deny', shell: 'deny', read: 'allow' });
+  });
+  it('opens MCP resource readers under a workspace denial, but under a tool list only when it names them', () => {
+    const reader = 'opencode_read_mcp_resource';
+    const answer = (toolPolicy: Parameters<typeof buildOpenCodeSessionScopedPermissionRuleset>[3]) =>
+      buildOpenCodeSessionScopedPermissionRuleset('yolo', { registrations: [], requiredHappierServerName: null }, undefined, toolPolicy)
+        .findLast(rule => rule.permission === reader || rule.permission === '*')?.action;
+    expect(answer({ workspaceWrites: 'deny' })).toBe('allow');
+    // A resource can hold private content, so reading alone does not put it on someone's list.
+    expect(answer({ allowedTools: ['Read'], unlistedTools: 'deny' })).toBe('deny');
+    expect(answer({ workspaceWrites: 'deny', allowedTools: ['Read'], unlistedTools: 'deny' })).toBe('deny');
+    expect(answer({ allowedTools: [reader], unlistedTools: 'deny' })).toBe('allow');
+  });
+  it('keeps a workspace denial above a listed shell', () => {
+    const rules = buildOpenCodeSessionScopedPermissionRuleset('yolo', { registrations: [], requiredHappierServerName: null },
+      undefined, { workspaceWrites: 'deny', allowedTools: ['Bash', 'Edit', 'Task', 'Read'], unlistedTools: 'deny' });
+    expect(rules.filter(rule => rule.action !== 'deny').map(rule => rule.permission)).toEqual(['external_directory', 'doom_loop', 'read']);
+  });
+  it('keeps a server\'s own tool denial above the list', () => {
+    const rules = buildOpenCodeSessionScopedPermissionRuleset('yolo', {
+      registrations: [{ originalName: 'docs', projectedName: 'session-docs', enabledTools: ['search', 'delete'] }], requiredHappierServerName: null,
+    }, { docs: { unlisted: 'allow', tools: { delete: 'off' } } }, { allowedTools: ['mcp__docs__*'], unlistedTools: 'deny' });
+    expect(rules.slice(-3)).toEqual([
+      { permission: 'session-docs_*', pattern: '*', action: 'deny' },
+      { permission: 'session-docs_search', pattern: '*', action: 'ask' },
+      { permission: 'session-docs_delete', pattern: '*', action: 'deny' },
+    ]);
+  });
   it('spawns with the composed default launch environment and retains native safe-tool approval', () => {
     const env = buildOpenCodeManagedLaunchEnvironment(undefined, 'default');
     const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.OPENCODE_PERMISSION)'], { env, encoding: 'utf8' });

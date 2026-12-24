@@ -1,6 +1,7 @@
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import type { OpenCodeToolPolicy } from '../../permissions/policy.js';
 import type { OpenCodeServerClient } from './openCodeServerClient.js';
 import type { OpenCodeMcpRegistrationResult, OpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import type { OpenCodeServerDialect } from './dialect.js';
@@ -17,7 +18,7 @@ export function createOpenCodeServerRuntime(params: Readonly<{
   client: OpenCodeServerClient;
   env?: Readonly<Record<string, string>>;
   permissionMode?: string | null;
-  workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
+  toolPolicy?: OpenCodeToolPolicy;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
   dialect?: OpenCodeServerDialect;
   providerModelId?: string;

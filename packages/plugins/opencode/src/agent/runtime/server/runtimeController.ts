@@ -77,7 +77,7 @@ import {
 import { completeOpenCodeTurnIfReady } from './turnCompletion.js';
 import { createOpenCodeHappierAuthoredProviderUserMessageIds } from './happierAuthoredProviderUserMessages.js';
 import type { OpenCodeRuntimeContext } from './runtimeContext.js';
-import { buildOpenCodeSessionScopedPermissionRuleset, readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
+import { buildOpenCodeSessionScopedPermissionRuleset, type OpenCodeToolPolicy, readOpenCodePermissionIntentChangeRefusal } from '../../permissions/policy.js';
 import type { OpenCodeRuntimeEvent, OpenCodeRuntimeScope } from './runtimeEvents.js';
 import type { OpenCodeServerDialect } from './dialect.js';
 import { normalizeSlashCommandName, readLeadingSlashCommandName } from '@happier-dev/plugin-sdk/sessions';
@@ -175,7 +175,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   client: OpenCodeServerClient;
   env?: Readonly<Record<string, string>>;
   permissionMode?: string | null;
-  workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
+  toolPolicy?: OpenCodeToolPolicy;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
   dialect?: OpenCodeServerDialect;
   providerModelId?: string;
@@ -185,7 +185,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   mcpProjection: OpenCodeSessionMcpProjection;
 }>): OpenCodeRuntimeTurnOperations & Pick<OpenCodeManagedServerTurnInterruptionSupervisor, 'observeManagedServiceSnapshot'> {
   const client = params.client;
-  const sessionPermissions = buildOpenCodeSessionScopedPermissionRuleset(params.permissionMode, params.mcpProjection, params.mcpToolPolicy, params.workspaceWrites);
+  const sessionPermissions = buildOpenCodeSessionScopedPermissionRuleset(params.permissionMode, params.mcpProjection, params.mcpToolPolicy, params.toolPolicy);
   const state = createOpenCodeServerRuntimeState();
   const foregroundToolTracker = createOpenCodeForegroundToolTracker();
   const messageHandlers = new Set<(message: OpenCodeRuntimeEvent) => void>();
@@ -1763,7 +1763,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     try {
       try {
         const approvalRequest = buildOpenCodePermissionApprovalRequest(ask, params.directory, params.mcpProjection, params.mcpToolPolicy,
-          await resolveOpenCodeProjectedMcpToolName(ask.permission, params.mcpProjection, params.mcpToolPolicy));
+          await resolveOpenCodeProjectedMcpToolName(ask.permission, params.mcpProjection, params.mcpToolPolicy), dialect);
         const decision = await params.ctx.sessions.current.permissions.requestDecision(
           approvalRequest,
           {

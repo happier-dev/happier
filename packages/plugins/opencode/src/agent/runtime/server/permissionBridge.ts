@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 import {
   AgentRuntimeJsonValueSchema,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -6,6 +8,7 @@ import type {
   InteractionTransientApprovalResultV1,
 } from '@happier-dev/plugin-sdk/interactions';
 
+import type { OpenCodeServerDialect } from './dialect.js';
 import type { OpenCodeServerPermissionReply } from './openCodeServerClient.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { canonicalizeOpenCodeProjectedMcpToolName, type OpenCodeSessionMcpProjection } from './mcpRegistration.js';
@@ -152,12 +155,15 @@ export function buildOpenCodePermissionApprovalRequest(
   mcpProjection?: OpenCodeSessionMcpProjection,
   policy?: AgentSessionOpenRequest['mcpToolPolicy'],
   resolvedToolName?: string,
+  dialect: OpenCodeServerDialect = 'v1',
 ): InteractionTransientApprovalAuthorRequestV1 {
   const toolName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
   // An MCP tool is its own extent. Otherwise it is what OpenCode would keep, when that covers this very request;
   // OpenCode asks again for anything its patterns miss. Its patterns count from the working folder, and a Run of
   // the same Session may work in another one.
   const kept = ask.sessionPatterns ?? [];
+  // The host decides a folder scope from the full path of the file this version will open.
+  const readPath = ask.permission === 'read' ? ask.toolInput?.[dialect === 'v1' ? 'filePath' : 'path'] : undefined;
   const sessionExtent = toolName.startsWith('mcp__') ? [toolName]
     : kept.length > 0 && ask.patterns.every((resource) => kept.some((pattern) => coversOpenCodeResource(pattern, resource)))
       ? kept.map((pattern) => `${toolName}(${pattern}) in ${directory}`) : undefined;
@@ -176,9 +182,11 @@ export function buildOpenCodePermissionApprovalRequest(
       // The call's own input is what will run. A shell request's resources are its parsed subcommands, and
       // V2 sends no metadata for them, so neither alone shows the command the person is approving.
       input: AgentRuntimeJsonValueSchema.parse({
+        ...(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+        // Written last: OpenCode ignores an input field it does not know, so such a field must not name the file.
         // The resources of a file change are the files, so the question and its row can name them.
         ...(ask.permission === 'edit' && ask.patterns.length > 0 ? { file_path: ask.patterns.join(', ') } : {}),
-        ...(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+        ...(typeof readPath === 'string' ? { file_path: resolve(directory, readPath) } : {}),
       }),
     },
     allowSessionPersistence: true,

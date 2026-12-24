@@ -1,0 +1,205 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { readOpenCodeCliVersionDialect, type OpenCodeServerDialect } from '../runtime/server/dialect.js';
+import { buildOpenCodeSessionMcpProjection } from '../runtime/server/mcpRegistration.js';
+import { createOpenCodeServerClient, type OpenCodeRuntimeFetch } from '../runtime/server/openCodeServerClient.js';
+import { buildOpenCodeManagedServerSpawnSpec } from '../runtime/server/spawnSpec.js';
+import { buildOpenCodeSessionScopedPermissionRuleset } from './policy.js';
+
+// Runs the installed OpenCode with the rules Happier writes, so OpenCode's own names and rule order decide.
+// The only simulated peers are a loopback model that always tries the tool it is told to, and a stdio MCP server.
+const realVendor = process.env.HAPPIER_MCP_REAL_VENDOR === '1';
+const openCodeBin = process.env.HAPPIER_MCP_OPENCODE_BIN ?? 'opencode';
+
+const MCP_SERVER_SCRIPT = `
+const rl = require('node:readline').createInterface({ input: process.stdin });
+const tools = ['session_list', 'settings_list'].map(name => ({ name, description: name, inputSchema: { type: 'object', properties: {} } }));
+rl.on('line', line => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  const result = message.method === 'initialize'
+    ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+    : message.method === 'tools/list' ? { tools } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n');
+});
+`;
+
+type ModelRequest = { tools?: { function: { name: string } }[]; messages: { role: string; content?: unknown }[] };
+type Configuration = Readonly<{ workspaceWrites?: 'deny'; allowedTools?: readonly string[]; unlistedTools?: 'deny' }>;
+
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function listen(server: Server): Promise<number> {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No loopback address');
+  return address.port;
+}
+
+async function stop(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill('SIGTERM');
+  await once(child, 'exit');
+}
+
+async function readDialect(): Promise<OpenCodeServerDialect> {
+  const child = spawn(openCodeBin, ['--version'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let output = '';
+  child.stdout.on('data', chunk => { output += String(chunk); });
+  await once(child, 'close');
+  const dialect = readOpenCodeCliVersionDialect(output);
+  if (!dialect) throw new Error(`Unknown OpenCode version: ${output}`);
+  return dialect;
+}
+
+/** One yolo turn in which the model makes the named calls, whatever OpenCode offers it. */
+async function runTurn(configuration: Configuration, text: 'use the shell' | 'use a child', enabledTools?: readonly string[]) {
+  const dialect = await readDialect();
+  const home = await mkdtemp(join(tmpdir(), 'happier-opencode-policy-'));
+  cleanups.push(() => rm(home, { recursive: true, force: true }));
+  const directory = join(home, 'project');
+  await mkdir(directory);
+  await writeFile(join(home, 'mcp.cjs'), MCP_SERVER_SCRIPT);
+
+  // OpenCode also asks for a title with the same text and no tools, so the turn's own offer is the union.
+  const offered = new Set<string>();
+  let turnSettled!: () => void;
+  const settled = new Promise<void>(resolve => { turnSettled = resolve; });
+  const model = createServer(async (incoming, response) => {
+    let raw = '';
+    for await (const chunk of incoming) raw += String(chunk);
+    const request = JSON.parse(raw) as ModelRequest;
+    const asked = JSON.stringify(request.messages.filter(message => message.role === 'user'));
+    const isMain = asked.includes(text);
+    const answered = request.messages.some(message => message.role === 'tool');
+    if (isMain && !answered) for (const tool of request.tools ?? []) offered.add(tool.function.name);
+    const call = answered ? null
+      : asked.includes('use the shell')
+        ? { name: dialect === 'v1' ? 'bash' : 'shell', arguments: { command: 'touch made', description: 'make a file' } }
+        : asked.includes('use a child')
+          ? { name: dialect === 'v1' ? 'task' : 'subagent', arguments: { description: 'child', prompt: 'use the shell',
+              ...(dialect === 'v1' ? { subagent_type: 'general' } : { agent: 'general' }) } } : null;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (delta: unknown, finish: string | null) => response.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk',
+      created: 0, model: 'scripted', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    if (call) {
+      send({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }, null);
+      send({}, 'tool_calls');
+    } else {
+      send({ role: 'assistant', content: 'done' }, null);
+      send({}, 'stop');
+    }
+    response.end('data: [DONE]\n\n');
+    // A child can outlive its parent's answer, so an offered child ends the turn once it has tried its own call.
+    const childOffered = text === 'use a child' && offered.has(dialect === 'v1' ? 'task' : 'subagent');
+    if (answered && (childOffered ? !isMain : isMain)) turnSettled();
+  });
+  const modelPort = await listen(model);
+  cleanups.push(async () => { model.closeAllConnections(); model.close(); });
+
+  const spec = buildOpenCodeManagedServerSpawnSpec({
+    id: 'opencode-server', dialect, systemToolId: 'opencode-cli', permissionMode: 'yolo',
+    workspaceWrites: configuration.workspaceWrites,
+    configParts: [{ model: 'scripted/scripted', provider: { scripted: { npm: '@ai-sdk/openai-compatible', name: 'Scripted',
+      options: { baseURL: `http://127.0.0.1:${modelPort}/v1`, apiKey: 'unused' }, models: { scripted: { name: 'Scripted', tool_call: true } } } } }],
+  });
+  if (spec.mode.kind !== 'spawn') throw new Error('Expected a spawned server');
+  const portProbe = createServer();
+  const port = await listen(portProbe);
+  await new Promise<void>(resolve => { portProbe.close(() => resolve()); });
+  const server = spawn(openCodeBin, [...spec.mode.launch.args!, '--port', String(port)], {
+    cwd: directory, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...spec.mode.launch.env, PATH: process.env.PATH, HOME: home, OPENCODE_SERVER_PASSWORD: 'fixture' },
+  });
+  let output = '';
+  for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { output += String(chunk); });
+  cleanups.push(() => stop(server));
+  const authorization = `Basic ${Buffer.from('opencode:fixture').toString('base64')}`;
+  const health = spec.healthCheck?.kind === 'http' && spec.healthCheck.target.kind === 'servicePath' ? spec.healthCheck.target.path : '';
+  const healthPath = dialect === 'v2' ? '/api/info' : health;
+  const deadline = Date.now() + 60_000;
+  while (!(await fetch(`http://127.0.0.1:${port}${healthPath}`, { headers: { authorization },
+    // V1 can accept a request before it is ready and then never answer it.
+    signal: AbortSignal.timeout(3_000) }).then(r => r.ok, () => false))) {
+    if (server.exitCode !== null || Date.now() > deadline) throw new Error(`OpenCode did not start: ${output}`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+
+  const request: OpenCodeRuntimeFetch = async input => await fetch(`http://127.0.0.1:${port}${input.url}`, {
+    method: input.method, headers: { ...input.headers, authorization },
+    ...(input.body === undefined || input.body === null ? {} : { body: input.body as string }), signal: input.signal,
+  });
+  const client = createOpenCodeServerClient({ transport: { request, fetch: async () => { throw new Error('unused'); } },
+    directory, dialect, signal: new AbortController().signal });
+  const projection = buildOpenCodeSessionMcpProjection('run-1', { happier: { command: process.execPath, args: [join(home, 'mcp.cjs')],
+    ...(enabledTools ? { enabledTools } : {}) } });
+  const [happier] = projection.registrations;
+  await expect(client.mcpAdd({ directory, name: happier!.projectedName, config: happier!.config, exposeNativeTools: true }))
+    .resolves.toEqual({ status: 'connected' });
+  const session = await client.sessionCreate({ directory, permissions: buildOpenCodeSessionScopedPermissionRuleset(
+    'yolo', projection, undefined, configuration) });
+  await client.sessionPromptAsync({ directory, sessionId: session.id, text, model: { providerID: 'scripted', modelID: 'scripted' } });
+  await settled;
+  return {
+    dialect, madeFile: existsSync(join(directory, 'made')),
+    offered: [...offered].map(name => name.replace(`${happier!.projectedName}_`, 'happier_')).sort(),
+  };
+}
+
+describe.skipIf(!realVendor)('OpenCode permission rules in the installed OpenCode', () => {
+  const shell = (dialect: OpenCodeServerDialect) => dialect === 'v1' ? 'bash' : 'shell';
+  const child = (dialect: OpenCodeServerDialect) => dialect === 'v1' ? 'task' : 'subagent';
+
+  it('leaves full access open without a rule', async () => {
+    const { dialect, madeFile, offered } = await runTurn({}, 'use the shell');
+    expect(madeFile).toBe(true);
+    expect(offered).toEqual(expect.arrayContaining([shell(dialect), child(dialect), 'edit', 'happier_settings_list']));
+  }, 120_000);
+
+  it('offers only tools that cannot change files when workspace writes are denied', async () => {
+    const { offered, madeFile } = await runTurn({ workspaceWrites: 'deny' }, 'use the shell');
+    expect(madeFile).toBe(false);
+    expect(offered).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'webfetch', 'skill', 'happier_session_list']));
+    // Anything OpenCode adds later has to be judged here before a Role without write access gets it.
+    expect(offered.filter(name => !['read', 'glob', 'grep', 'webfetch', 'websearch', 'skill', 'todowrite', 'question', 'lsp',
+      'opencode_list_mcp_resources', 'opencode_read_mcp_resource',
+      'happier_session_list', 'happier_settings_list'].includes(name))).toEqual([]);
+  }, 120_000);
+
+  it('leaves a child full access without a rule', async () => {
+    expect(await runTurn({}, 'use a child')).toMatchObject({ madeFile: true });
+  }, 120_000);
+
+  it('does not let a child change files when workspace writes are denied', async () => {
+    expect(await runTurn({ workspaceWrites: 'deny' }, 'use a child')).toMatchObject({ madeFile: false });
+  }, 120_000);
+
+  it('offers exactly the listed tools, those of an MCP server included', async () => {
+    const result = await runTurn({ allowedTools: ['Read', 'mcp__happier__session_list'], unlistedTools: 'deny' }, 'use the shell', ['session_list']);
+    expect(result).toMatchObject({ madeFile: false, offered: ['happier_session_list', 'read'] });
+  }, 120_000);
+
+  it('runs a listed shell and offers nothing else', async () => {
+    const { dialect, madeFile, offered } = await runTurn({ allowedTools: ['Bash'], unlistedTools: 'deny' }, 'use the shell', []);
+    expect({ madeFile, offered }).toEqual({ madeFile: true, offered: [shell(dialect)] });
+  }, 120_000);
+
+  it('holds a listed child to the same list', async () => {
+    const { dialect, madeFile, offered } = await runTurn({ allowedTools: ['Task'], unlistedTools: 'deny' }, 'use a child', []);
+    expect({ madeFile, offered }).toEqual({ madeFile: false, offered: [child(dialect)] });
+  }, 120_000);
+
+  it('offers no tool for an empty list', async () => {
+    expect(await runTurn({ allowedTools: [], unlistedTools: 'deny' }, 'use the shell', [])).toMatchObject({ madeFile: false, offered: [] });
+  }, 120_000);
+});

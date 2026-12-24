@@ -331,7 +331,10 @@ export async function createOpenCodeServerRuntimeAssembly(
         const naming = await params.mcpService.resolveToolNaming({ serverName: 'happier',
           toolNameMaxLength: readOpenCodeMcpToolNameBudget(required.projectedName) }, { signal: params.signal ?? params.ctx.abort.signal });
         if (naming) {
-          mcpServers = { ...(asRecord(mcpServers) ?? {}), happier: naming.launchConfig };
+          // The bridge registers its tools under these projected names, so the host's selection follows them.
+          mcpServers = { ...(asRecord(mcpServers) ?? {}), happier: { ...naming.launchConfig,
+            ...(required.enabledTools ? { enabledTools: naming.tools
+              .filter(tool => required.enabledTools!.includes(tool.originalName)).map(tool => tool.projectedName) } : {}) } };
           toolAliasPrefix = naming.aliasPrefix;
         }
       }
@@ -356,7 +359,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       env: params.env,
       permissionMode: params.permissionMode,
       dialect: dialectDetection.dialect,
-      workspaceWrites: configuration?.workspaceWrites,
+      toolPolicy: configuration,
       pinNativeAgent: noTools,
       ...(typeof providerConfigPart?.model === 'string' ? { providerModelId: providerConfigPart.model } : {}),
       readManagedServiceSnapshot: () => server.managedService.snapshot(),

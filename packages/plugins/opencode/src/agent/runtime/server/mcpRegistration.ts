@@ -24,6 +24,8 @@ export type OpenCodeMcpRegistration = Readonly<{
   originalName: string;
   projectedName: string;
   config: Readonly<Record<string, unknown>>;
+  /** The only tools a tool list leaves on this server, by the names it registers. */
+  enabledTools?: readonly string[];
   resolveToolName?: (projectedName: string) => Promise<string | null>;
   toolAliasPrefix?: string;
 }>;
@@ -101,6 +103,7 @@ function readEnvironment(value: unknown): Readonly<Record<string, string>> | nul
 
 function readOpenCodeMcpRegistrations(raw: unknown): readonly Readonly<{
   name: string;
+  enabledTools?: readonly string[];
   config: Readonly<Record<string, unknown>>;
 }>[] {
   const servers = asRecord(raw);
@@ -108,6 +111,7 @@ function readOpenCodeMcpRegistrations(raw: unknown): readonly Readonly<{
 
   const registrations: Array<Readonly<{
     name: string;
+    enabledTools?: readonly string[];
     config: Readonly<Record<string, unknown>>;
   }>> = [];
   for (const [rawName, rawConfig] of Object.entries(servers)) {
@@ -120,6 +124,7 @@ function readOpenCodeMcpRegistrations(raw: unknown): readonly Readonly<{
     const environment = readEnvironment(config?.env);
     registrations.push(Object.freeze({
       name,
+      ...(config?.enabledTools === undefined ? {} : { enabledTools: readStringArray(config.enabledTools) }),
       config: Object.freeze({
         type: 'local',
         enabled: true,
@@ -140,10 +145,11 @@ export function buildOpenCodeSessionMcpProjection(
 ): OpenCodeSessionMcpProjection {
   const identity = sanitizeOpenCodeMcpName(runtimeIdentity.trim());
   if (!identity) throw new Error('OpenCode MCP projection requires a runtime identity');
-  const registrations = readOpenCodeMcpRegistrations(raw).map(({ name, config }) => Object.freeze({
+  const registrations = readOpenCodeMcpRegistrations(raw).map(({ name, config, enabledTools }) => Object.freeze({
     originalName: name,
     projectedName: projectOpenCodeMcpName(identity, name),
     config,
+    ...(enabledTools ? { enabledTools } : {}),
     ...(resolveToolNames && toolAliasPrefix && name === 'happier' ? {
       toolAliasPrefix,
       resolveToolName: async (projectedName: string) => {

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cli/src/mcp/runtime/projectMcpToolNames';
 import { join } from 'node:path';
 
-import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
+import { buildOpenCodeSessionMcpProjection, readOpenCodeMcpToolNameBudget } from './mcpRegistration.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { AgentExecutionRunConversationEventV1, AgentExecutionRunRuntimeContextV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -276,6 +276,8 @@ describe('OpenCode server managed-service assembly', () => {
         { permission: 'edit', pattern: '*', action: 'deny' },
         { permission: 'bash', pattern: '*', action: 'deny' },
       ]));
+      // OpenCode takes the last match, and nothing after the denied catch-all may open another writing tool.
+      expect(sessionBody?.permission).toContainEqual({ permission: '*', pattern: '*', action: 'deny' });
       if ('updateConfiguration' in assembly.runtime) {
         await expect(assembly.runtime.updateConfiguration?.({ ...configuration, workspaceWrites: 'allow' }))
           .resolves.toMatchObject({ status: 'unsupported' });
@@ -539,6 +541,40 @@ describe('OpenCode server managed-service assembly', () => {
       }
     }
     expect(disconnected).toEqual([`/mcp/${registered!.name}/disconnect`]);
+  });
+
+  it('carries a tool list to the native Session, with the Happier tools under their registered names', async () => {
+    let permissions: { permission: string; action: string }[] = [];
+    const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213', managedServerRequest: async input => {
+      const path = input.pathAndQuery.split('?')[0];
+      const posted = input.body === undefined ? {} : JSON.parse(new TextDecoder().decode(input.body));
+      if (path === '/session') permissions = posted.permission;
+      const body = path === '/session' ? { id: 'oc-list' } : path === '/mcp' ? { [posted.name]: { status: 'connected' } } : {};
+      return { ok: true, status: 200, headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(body)).body };
+    } });
+    const long = 'plugin_' + 'long_name_'.repeat(9);
+    const launchConfig = { command: '/fixture/happier-mcp' };
+    const resolveToolNaming = createHappierMcpToolNamingResolver(launchConfig, async () => ['session_list', 'settings_list', long]);
+    const mcpServers = { happier: { ...launchConfig, enabledTools: ['session_list', long] },
+      docs: { command: '/fixture/docs', enabledTools: ['search'] } };
+    const assembly = await createOpenCodeServerRuntimeAssembly({ ctx, directory: '/repo', executionRunId: 'run-list',
+      endpoint: { mode: 'managed-spawn' }, permissionMode: 'yolo', mcpServers,
+      mcpService: { resolveServers: async () => [], resolveToolNaming },
+      request: { kind: 'create', runId: 'run-list', cwd: '/repo', input: { text: 'work' },
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {}, unlistedTools: 'deny',
+          allowedTools: ['Read', 'mcp__happier__session_list', `mcp__happier__${long}`, 'mcp__docs__search'] } } });
+    try {
+      const [happier, docs] = buildOpenCodeSessionMcpProjection('run-list', mcpServers).registrations;
+      const naming = (await resolveToolNaming({ serverName: 'happier',
+        toolNameMaxLength: readOpenCodeMcpToolNameBudget(happier!.projectedName) }))!;
+      const alias = naming.tools.find(tool => tool.originalName === long)!.projectedName;
+      expect(alias).not.toBe(long);
+      const open = permissions.filter(rule => rule.action !== 'deny').map(rule => rule.permission);
+      expect([...new Set(open)].sort()).toEqual(['doom_loop', 'external_directory', 'read', `${docs!.projectedName}_search`,
+        `${happier!.projectedName}_session_list`, `${happier!.projectedName}_${alias}`].sort());
+    } finally { await assembly.dispose(); }
   });
 
   it('carries open-request MCP policy to the real session permission transport', async () => {

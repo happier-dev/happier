@@ -1,7 +1,13 @@
 import type { AgentSessionOpenRequest } from './session.js';
-import { resolveAcpToolPermissionPolicy } from './projections.js';
+import { ACP_WRITE_LIKE_PERMISSION_KINDS, resolveAcpToolPermissionPolicy } from './projections.js';
 
 type Permission = ReturnType<typeof resolveAcpToolPermissionPolicy>[string];
+
+/** Native tools outside the mode maps that cannot change files. */
+const OTHER_NON_WRITING_PERMISSIONS = ['webfetch', 'websearch', 'codesearch', 'skill', 'todowrite', 'todoread', 'lsp',
+  'opencode_list_mcp_resources', 'opencode_read_mcp_resource'];
+/** Checks around a call, not tools: without the tool's own permission they open nothing. */
+const GUARD_PERMISSIONS: readonly string[] = ACP_WRITE_LIKE_PERMISSION_KINDS;
 
 export function sanitizeOpenCodeStyleMcpName(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -13,9 +19,17 @@ export function resolveOpenCodeStylePermissions(
 ): Readonly<Record<string, Permission>> {
   const permissions = resolveAcpToolPermissionPolicy(permissionMode);
   if (workspaceWrites !== 'deny') return permissions;
-  // Shell and native child Agents can also modify the workspace.
-  return { ...permissions, edit: 'deny', write: 'deny', patch: 'deny',
-    apply_patch: 'deny', multiedit: 'deny', bash: 'deny', task: 'deny' };
+  // The last matching rule decides, so the catch-all comes first and denies: a shell, child Agent or later tool
+  // stays denied under whatever name this version gives it. Tools that cannot change files keep the mode's answer.
+  const readOnly = resolveAcpToolPermissionPolicy('read-only');
+  return {
+    '*': 'deny',
+    ...Object.fromEntries(Object.entries(permissions).filter(([name]) => name !== '*').map(([name, action]) =>
+      [name, readOnly[name] === 'allow' || GUARD_PERMISSIONS.includes(name) ? action : 'deny'])),
+    ...Object.fromEntries(OTHER_NON_WRITING_PERMISSIONS.map(name => [name, permissions['*']!])),
+    // Named as well, because an environment policy merges into the person's config in that config's order.
+    patch: 'deny', apply_patch: 'deny', multiedit: 'deny',
+  };
 }
 
 export function buildOpenCodeStyleMcpPermissionEntries(

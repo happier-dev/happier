@@ -315,7 +315,14 @@ describe('activate', () => {
     await activation.dispose();
   });
 
-  it.each([undefined, 'deny'] as const)('opens detached ACP execution or refuses an unenforceable workspace ceiling (%s)', async workspaceWrites => {
+  it.each([
+    [undefined, undefined],
+    [{ workspaceWrites: 'deny' }, 'role_policy_unenforceable'],
+    [{ allowedTools: ['Read'], unlistedTools: 'deny' }, 'opencode_tool_restriction_unsupported_transport'],
+    [{ allowedTools: [], unlistedTools: 'deny' }, 'opencode_tool_restriction_unsupported_transport'],
+    // How Happier's own text tasks arrive, such as titles and commit messages.
+    [{ allowedTools: [], unlistedTools: 'deny', permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined],
+  ] as const)('opens detached ACP execution or refuses a restriction ACP cannot keep (%o)', async (restriction, refusal) => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = activation.registration('agents', 'opencode')?.factory;
     if (!factory) throw new Error('Expected OpenCode Agent factory');
@@ -338,7 +345,8 @@ describe('activate', () => {
       input: { text: 'Implement the change' },
       profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options: {}, ...(workspaceWrites ? { workspaceWrites } : {}) },
+        permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options: {}, ...restriction,
+        ...(restriction && 'allowedTools' in restriction ? { allowedTools: [...restriction.allowedTools] } : {}) },
       launchEnvironment: {
         values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp' },
         unset: [],
@@ -352,9 +360,10 @@ describe('activate', () => {
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
     expect(context).not.toHaveProperty('session');
-    if (workspaceWrites === 'deny') {
+    if (refusal) {
       await expect((runtime.sessions?.open as AgentConversationOpener)(request, context))
-        .rejects.toMatchObject({ code: 'role_policy_unenforceable' });
+        .rejects.toMatchObject({ code: refusal, ...('allowedTools' in restriction
+          ? { remediation: { kind: 'openSettings', path: '/settings/agents/opencode' } } : {}) });
       expect(openExecutionRunConversationV1).not.toHaveBeenCalled();
       await activation.dispose();
       return;

@@ -57,7 +57,7 @@ When you have **Full** access to someone else's Machine, Happier starts OpenCode
 OpenCode has two runtime paths in Happier:
 
 - **Server-native (default)**: Happier talks to the OpenCode server and session APIs directly. This is the normal path for new OpenCode sessions.
-- **ACP (legacy fallback)**: available when you explicitly switch OpenCode to ACP mode.
+- **ACP (legacy fallback)**: available when you explicitly switch OpenCode to ACP mode. Work limited to a list of tools, or by a Role that must not change files, needs server mode and is refused here.
 
 By default, Happier runs a **managed local OpenCode server** on the machine and reuses it across sessions. Advanced users can set an explicit OpenCode server URL in settings; when you do, Happier keeps using that explicit server for the session.
 

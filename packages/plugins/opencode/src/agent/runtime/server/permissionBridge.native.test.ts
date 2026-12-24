@@ -30,6 +30,20 @@ describe('OpenCode native tool approval bridge', () => {
     expect(formatPermissionRequestSummary({ toolName: request.subject.name, toolInput: request.subject.input }))
       .toBe('Run: git status');
   });
+  it.each([
+    ['v1', { filePath: 'notes/a.md' }],
+    ['v2', { path: '/work/a/notes/a.md' }],
+    // OpenCode ignores fields it does not know, so they must not name the file the host checks.
+    ['v1', { filePath: 'notes/a.md', path: '/other', file_path: '/other' }],
+    ['v2', { path: 'notes/a.md', filePath: '/other', file_path: '/other' }],
+  ] as const)('names the file a %s read will open from %o', (dialect, toolInput) => {
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: 'read', patterns: ['a.md'], metadata: {}, toolInput },
+      '/work/a', undefined, undefined, undefined, dialect).subject).toMatchObject({ name: 'read', input: { file_path: '/work/a/notes/a.md' } });
+  });
+  it('names the files of a change from its own request, not from an extra input field', () => {
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: 'edit', patterns: ['src/a.ts'], metadata: {},
+      toolInput: { path: 'src/a.ts', file_path: 'src/other.ts' } }, '/work/a').subject).toMatchObject({ input: { file_path: 'src/a.ts' } });
+  });
   it('translates native MCP aliases to the exact open-request server key', () => {
     const projection = buildOpenCodeSessionMcpProjection('session-a', {
       'docs.team__prod': { command: '/fixture/mcp' },
