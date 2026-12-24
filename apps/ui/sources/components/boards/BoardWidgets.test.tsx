@@ -179,6 +179,14 @@ describe('WorkBoard widgets', () => {
             dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
         expect(reopened.findHostByTestId('board-filters:b1.branch')?.props.accessibilityLabel).toBe('Branch: release');
     });
+    it('draws no chip for an input no widget has filled in or follows', async () => {
+        const b = boardStore(boardWith([placement(copy('unset'))]));
+        await b.store.refresh();
+        const screen = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[CHECKS]}
+            dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+        expect(screen.findHostByTestId('board-filters:b1.branch')).toBeNull();
+        expect(screen.findHostByTestId('board-filters:b1')).toBeNull();
+    });
     it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
         const placed = placement(copy('windowed'));
         const board = boardWith([placed], { [keyOf(placed)]: { x: 0, y: 0 } });

@@ -50,9 +50,11 @@ export function BoardWidgetFilters(props: Readonly<{
         ...readings.fields.map(field => field.slot),
         ...Object.keys(props.board.context ?? {}),
     ]);
-    // The editor can set a Board value before any widget follows it.
+    // A value one widget keeps for itself can become the Board's. An input nobody filled in is no fact to filter by:
+    // it is set at its widget first, so a new Board shows no row of empty chips.
     for (const { path } of editInputs.fields) {
-        if (!readings.fields.some(({ field }) => field.path === path)) slots.add(path);
+        if (!readings.fields.some(({ field }) => field.path === path)
+            && props.board.widgets?.some(({ instance }) => instance.bindings[path] !== undefined)) slots.add(path);
     }
     const pins = [...slots].flatMap(slot => {
         const title = readWidgetBindingFieldTitle(eligibleBySlot.get(slot) ?? slot, readings.fields.filter(field => field.slot === slot));
@@ -60,7 +62,7 @@ export function BoardWidgetFilters(props: Readonly<{
         // Somebody who may only look reads the filters that are set; an empty one says nothing.
         return !label && props.readOnly ? [] : [{ slot, text: label ? `${title}: ${label}` : title }];
     });
-    if (props.readOnly && pins.length === 0) return null;
+    if (pins.length === 0) return null;
     return <View testID={`board-filters:${props.board.id}`} style={styles.bar}>
         <View ref={editor.anchorRef} collapsable={false} style={styles.pins}>
             {pins.map(pin => props.readOnly ? <View key={pin.slot} style={styles.pin}><Text style={styles.label}>{pin.text}</Text></View> : <Pressable key={pin.slot} testID={`board-filters:${props.board.id}.${pin.slot}`}
