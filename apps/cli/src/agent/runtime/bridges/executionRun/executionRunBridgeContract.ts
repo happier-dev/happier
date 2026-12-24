@@ -83,7 +83,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
-  ): Promise<ExecutionRunObservedInputTurn | null>;
+  ): Promise<ExecutionRunObservedInputTurn | Readonly<{ refusedCode: string }> | null>;
   rebindWorkflowInputPermissionRequestStore(runId: string, params: Readonly<{
     workflowRunId: string;
     localInputId: string;

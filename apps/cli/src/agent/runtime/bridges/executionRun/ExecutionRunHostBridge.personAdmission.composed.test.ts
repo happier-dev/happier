@@ -153,6 +153,10 @@ it.each([
                 rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
             if (!result.ok) throw new Error(JSON.stringify(result));
             const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+            // A wait for a message ends when the message is refused, whether it began before or after that.
+            const waitForInput = async () => await actions.execute('execution.run.get', { sessionId, runId, waitForInputId: 'limited-input' }, {
+                surface: 'rpc', authority: 'present_user', runtimeAccountId, rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+            const waiting = limits.refused ? waitForInput() : null;
             try {
                 await enqueuePersonMessage(fixture, runId, 'limited-input');
                 if (limits.refused) {
@@ -161,6 +165,10 @@ it.each([
                         headers: { authorization: `Bearer ${fixture.credentials.token}` } })).json()).toMatchObject({ pending: [
                         { localId: 'limited-input', deliveryStatus: { status: 'blocked', runtimeIssueV1: { code: limits.refused } } }] }), { timeout: 30_000 });
                     expect(native.inputs).toEqual([]);
+                    for (const wait of [waiting, waitForInput()]) {
+                        const ended = await Promise.race([wait, new Promise(resolve => setTimeout(() => resolve('still waiting'), 5_000))]);
+                        expect(ended, JSON.stringify(ended)).toMatchObject({ ok: false, errorCode: limits.refused });
+                    }
                 } else {
                     await vi.waitFor(() => expect(native.inputs).toMatchObject([{ inputIds: ['limited-input'] }]), { timeout: 30_000 });
                     native.complete('Done');

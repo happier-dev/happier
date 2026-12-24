@@ -636,6 +636,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   /** Each Run's own transcript secret store: its launches register there, its writers mask with it. */
   private readonly runTranscriptSecrets = new Map<string, Map<string, number>>();
   private readonly runStateChangeWaiters = new Set<(runId: string) => void>();
+  private readonly inputRefusalWaiters = new Set<(runId: string, localId: string, code: string) => void>();
   private readonly voiceAgentManager: VoiceAgentManager;
   private executionRunProfileCatalog: ExecutionRunProfileContributionCatalog;
   private readonly resolveExecutionRunProfileCatalogOption:
@@ -1317,6 +1318,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }),
       isCurrent,
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
+      onInputRefused: (localId, code) => this.endWaitsForRefusedInput(runId, localId, code),
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
         if (bounded) return;
@@ -2669,7 +2671,38 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
-  ): Promise<ExecutionRunObservedInputTurn | null> {
+  ): Promise<ExecutionRunObservedInputTurn | Readonly<{ refusedCode: string }> | null> {
+    // A refused message gets no turn: its refusal ends the wait, also one from before the wait.
+    const ended = new AbortController();
+    let refuse!: (code: string) => void;
+    const refused = new Promise<Readonly<{ refusedCode: string }>>(resolve => { refuse = refusedCode => resolve({ refusedCode }); });
+    const onRefused = (refusedRunId: string, localId: string, code: string) => {
+      if (refusedRunId === runId && localId === localInputId) refuse(code);
+    };
+    this.inputRefusalWaiters.add(onRefused);
+    try {
+      void this.readRefusedInputCode(runId, localInputId).then(code => { if (code) refuse(code); });
+      return await Promise.race([refused,
+        this.waitForSettledInputTurn(runId, localInputId, signal ? AbortSignal.any([signal, ended.signal]) : ended.signal)]);
+    } finally {
+      this.inputRefusalWaiters.delete(onRefused);
+      ended.abort();
+    }
+  }
+
+  private endWaitsForRefusedInput(runId: string, localId: string, code: string): void {
+    for (const waiter of this.inputRefusalWaiters) waiter(runId, localId, code);
+  }
+
+  /** The code on the queue row of a message this Run refused earlier. */
+  private async readRefusedInputCode(runId: string, localInputId: string): Promise<string | null> {
+    const rows = await this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId).catch(() => []) ?? [];
+    const status = rows.find(row => row.localId === localInputId)?.deliveryStatus;
+    return status?.status === 'blocked' && status.reason === 'provider_rejected_before_acceptance'
+      ? status.runtimeIssueV1?.code ?? status.reason : null;
+  }
+
+  private async waitForSettledInputTurn(runId: string, localInputId: string, signal: AbortSignal): Promise<ExecutionRunObservedInputTurn | null> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const readSettledOrUnobservable = (): Readonly<{
       settled: boolean;
@@ -4466,6 +4499,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
+      onInputRefused: (refusedLocalId, code) => this.endWaitsForRefusedInput(runId, refusedLocalId, code),
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async input => {

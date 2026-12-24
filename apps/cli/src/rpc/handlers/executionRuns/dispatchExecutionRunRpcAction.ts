@@ -1035,6 +1035,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const observedInputTurn = parsed.waitForInputId
         ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal)
         : null;
+      if (observedInputTurn && 'refusedCode' in observedInputTurn) {
+        return { ok: false, errorCode: observedInputTurn.refusedCode, error: `The Run didn't take this message: ${observedInputTurn.refusedCode}` };
+      }
       const run = parsed.waitForOutput || parsed.waitForInputId
         ? await readObservedRun(parsed.runId, sessionId, opts, false)
         : admittedRun;
