@@ -299,6 +299,8 @@ export type ConnectedServiceAuthGroupSwitchResult =
         generation: number;
         groupExhausted: true;
         retryAtMs: number | null;
+        /** Earliest reset a provider named; absent when none did (a spent credit has no reset). */
+        resetsAtMs?: number;
         excluded: ConnectedServiceAuthGroupCandidateSelection['excluded'];
         diagnostics?: ConnectedServiceAuthGroupSwitchDecisionDiagnostics;
     }>
@@ -491,6 +493,20 @@ export function resolveEarliestRetryAtMs(excluded: ReadonlyArray<Readonly<{ retr
         earliest = earliest === null ? item.retryAtMs : Math.min(earliest, item.retryAtMs);
     }
     return earliest;
+}
+
+function resolveEarliestProviderReset(
+    excluded: ConnectedServiceAuthGroupCandidateSelection['excluded'],
+    states: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>,
+    nowMs: number,
+): Readonly<{ resetsAtMs?: number }> {
+    const resets = excluded.flatMap(({ profileId, retryAtMs }) => {
+        const state = states.get(profileId);
+        const reset = Math.max(state?.quotaExhaustedUntilMs ?? 0, state?.rateLimitedUntilMs ?? 0,
+            state?.capacityLimitedUntilMs ?? 0, state?.providerResetsAtMs ?? 0);
+        return reset > nowMs ? [Math.max(reset, retryAtMs ?? reset)] : [];
+    });
+    return resets.length > 0 ? { resetsAtMs: Math.min(...resets) } : {};
 }
 
 function buildSwitchDecisionDiagnostics(input: Readonly<{
@@ -2015,6 +2031,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     generation: loaded.generation,
                     groupExhausted: true,
                     retryAtMs: resolveEarliestRetryAtMs(selected.excluded),
+                    ...resolveEarliestProviderReset(selected.excluded, loaded.memberStatesByProfileId, this.deps.nowMs()),
                     excluded: selected.excluded,
                     diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace }),
                 } as const;
@@ -2206,6 +2223,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                                 generation: commitLoaded.generation,
                                 groupExhausted: true,
                                 retryAtMs: resolveEarliestRetryAtMs(retrySelected.excluded),
+                                ...resolveEarliestProviderReset(retrySelected.excluded, commitLoaded.memberStatesByProfileId, this.deps.nowMs()),
                                 excluded: retrySelected.excluded,
                                 diagnostics: buildSwitchDecisionDiagnostics({ decisionTrace: retrySelected.decisionTrace }),
                             } as const;

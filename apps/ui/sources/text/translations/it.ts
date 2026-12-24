@@ -18961,6 +18961,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Autenticazione agente recuperata",
     connectedServiceRuntimeAuthRecoveryCancelled: "Recupero autenticazione agente annullato",
     connectedServiceRuntimeAuthRecoveryStopped: "Ripristino del provider interrotto; nessun nuovo tentativo automatico",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Tutti gli account di questo pool sono esauriti. Quando uno avrà di nuovo credito, invia di nuovo il messaggio.",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Tutti gli account di questo pool sono esauriti. Il primo sarà di nuovo utilizzabile dal ${time}.`,
     eventActionOpenLink: "Apri link",
     eventActionVerifyAccount: "Verifica account",
     eventActionOpenCursorBilling: "Apri la fatturazione di Cursor",

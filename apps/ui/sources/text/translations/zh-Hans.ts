@@ -18239,6 +18239,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "智能体身份验证已恢复",
     connectedServiceRuntimeAuthRecoveryCancelled: "智能体身份验证恢复已取消",
     connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUp: "此账号池中的所有账号都已用尽。等其中一个恢复额度后，请重新发送消息。",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `此账号池中的所有账号都已用尽。最早可在 ${time} 再次使用其中一个。`,
     eventActionOpenLink: "打开链接",
     eventActionVerifyAccount: "验证帐号",
     eventActionOpenCursorBilling: "打开 Cursor 账单",

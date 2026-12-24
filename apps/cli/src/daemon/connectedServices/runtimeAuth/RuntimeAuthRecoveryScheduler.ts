@@ -866,12 +866,14 @@ function settleVisibleTransition(
   intent: RuntimeAuthRecoveryIntent,
   transition: Extract<RuntimeAuthRecoveryTransition, 'terminal' | 'recovered'>,
   reason: string,
+  nextRetryAtMs?: number,
 ): RuntimeAuthRecoveryIntent {
   if (!intent.attemptId || transitionRank(transition) <= transitionRank(intent.lastSettledTransition)) return intent;
   const transcriptEvent = buildRuntimeAuthRecoveryTranscriptEvent({
     status: transition === 'recovered' ? 'recovered' : 'cancelled',
     classification: intent.classification,
     attempt: intent.attemptCount,
+    nextRetryAtMs,
     terminal: true,
     reason,
   });
@@ -2007,7 +2009,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           lastError: disposition.reason,
           ...(disposition.multiProviderPoolRecoveryV1
             ? { multiProviderPoolRecoveryV1: disposition.multiProviderPoolRecoveryV1 } : {}),
-        }, 'terminal', disposition.reason);
+        }, 'terminal', disposition.reason, disposition.nextRetryAtMs);
         return { intent: terminal, result: terminal };
       },
     });

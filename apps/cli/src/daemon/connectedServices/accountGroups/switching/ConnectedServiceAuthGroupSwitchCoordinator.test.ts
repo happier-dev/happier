@@ -1964,6 +1964,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       generation: 1,
       groupExhausted: true,
       retryAtMs: 5_000,
+      resetsAtMs: 5_000,
       excluded: [
         { profileId: 'primary', reason: 'current_active' },
         { profileId: 'backup', reason: 'quota_exhausted', retryAtMs: 5_000 },

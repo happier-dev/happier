@@ -15492,6 +15492,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: '代理程式驗證已復原',
         connectedServiceRuntimeAuthRecoveryCancelled: '代理程式驗證復原已取消',
         connectedServiceRuntimeAuthRecoveryStopped: '供應商復原已停止；不會自動重試',
+        connectedServiceRuntimeAuthRecoveryPoolUsedUp: "此帳號池中的所有帳號都已用盡。等其中一個恢復額度後，請重新傳送訊息。",
+        connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `此帳號池中的所有帳號都已用盡。最早可在 ${time} 再次使用其中一個。`,
         eventActionOpenLink: '開啟連結',
         eventActionVerifyAccount: '驗證帳號',
         eventActionOpenCursorBilling: '開啟 Cursor 帳單',

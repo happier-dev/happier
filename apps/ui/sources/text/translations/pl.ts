@@ -18409,6 +18409,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Uwierzytelnianie agenta odzyskane",
     connectedServiceRuntimeAuthRecoveryCancelled: "Odzyskiwanie uwierzytelniania agenta anulowane",
     connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Wszystkie konta w tej puli są wyczerpane. Gdy któreś znów będzie mieć środki, wyślij wiadomość ponownie.",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Wszystkie konta w tej puli są wyczerpane. Pierwsze będzie znów dostępne od ${time}.`,
     eventActionOpenLink: "Otwórz link",
     eventActionVerifyAccount: "Zweryfikuj konto",
     eventActionOpenCursorBilling: "Otwórz rozliczenia Cursor",

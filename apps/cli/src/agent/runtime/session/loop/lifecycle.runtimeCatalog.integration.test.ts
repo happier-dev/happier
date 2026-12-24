@@ -4126,7 +4126,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false },
     { connected: false, acceptsFailure: false, recoveryUnavailable: false },
     { connected: false, acceptsFailure: true, recoveryUnavailable: true },
-  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable }) => {
+    // The refused account sits behind the model source, so the Agent can't name it.
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
+  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed }) => {
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-host-recovery-'));
     recoveryBoundary.outboxRoot = outboxRoot;
     try {
@@ -4140,6 +4142,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           policyAgentId: 'happier.agent.antigravity/antigravity',
           runPermissionModePromptLoopFn: runPermissionModePromptLoop,
         });
+        Object.assign(base.session, { getProjectKey: () => null });
         const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
           (mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts },
         );
@@ -4161,13 +4164,13 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
               { kind: 'turn-failed', turnId: request.delivery.turnId, diagnostic: {
                 code: 'provider_usage_limit', severity: 'error', message: 'Usage Limit Reached',
-                details: { v: 1, source: 'usage_limit', runtimeAuthClassification: {
+                details: { v: 1, source: 'usage_limit', ...(unnamed ? {} : { runtimeAuthClassification: {
                   kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.antigravity/antigravity-account',
                   profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
                   ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
                   ...(recoveryUnavailable ? { connectedServiceRecovery: 'unavailable' } : {}),
                   source: 'stable_provider_message', resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', rateLimits: null,
-                } },
+                } }) },
               } },
               { kind: 'runtime-ended', cause: 'providerEnded', retryable: false },
             ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: 'session-1', emittedAtMs: 1 }));
@@ -4192,7 +4195,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           const mutation = vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls
             .map(([value]) => value).find((value) => value.action === 'fail');
           if (!mutation || mutation.action !== 'fail') throw new Error('Missing accepted failure issue');
-          expect(body).toMatchObject({ classification: {
+          expect(body).toMatchObject({ [unnamed ? 'modelSourceFailure' : 'classification']: {
             runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
           } });
           reports.push(body);
@@ -4214,7 +4217,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         try { await run; } finally { terminate?.({ kind: 'killSession' }); await run; }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
-        expect(reports).toEqual(acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
+        expect(reports).toEqual(unnamed ? [expect.not.objectContaining({ classification: expect.anything() })] : acceptsFailure && !recoveryUnavailable ? [expect.objectContaining({ sessionId: 'session-1', classification: expect.objectContaining({
           serviceId: 'happier.agent.antigravity/antigravity-account', profileId: connected ? 'selected-profile' : null, groupId: connected ? 'selected-pool' : null,
           ...(connected ? { groupGeneration: 7, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } : {}),
         }) })] : []);

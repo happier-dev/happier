@@ -18757,6 +18757,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Agent-Authentifizierung wiederhergestellt',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Wiederherstellung der Agent-Authentifizierung abgebrochen',
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
+        connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Jedes Konto in diesem Pool ist aufgebraucht. Sobald eines wieder Guthaben hat, sende deine Nachricht noch einmal.",
+        connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Jedes Konto in diesem Pool ist aufgebraucht. Das erste ist ab ${time} wieder nutzbar.`,
         eventActionOpenLink: "Link öffnen",
         eventActionVerifyAccount: "Konto bestätigen",
         eventActionOpenCursorBilling: "Cursor-Abrechnung öffnen",

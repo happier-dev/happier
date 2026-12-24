@@ -729,7 +729,9 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   sessionId: string;
   switchesThisTurn?: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-  classification: ConnectedServiceRuntimeFailureClassification;
+  classification?: ConnectedServiceRuntimeFailureClassification;
+  /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
 }>) => Promise<
   | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
       recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }> }>
@@ -797,6 +799,7 @@ export function createDaemonControlApp({
   sshTunnels,
   handleConnectedServiceRuntimeAuthFailure,
   authorizeConnectedServiceRuntimeAuthFailure,
+  completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
   handleSessionConnectedServiceAuthSwitch,
@@ -915,6 +918,8 @@ export function createDaemonControlApp({
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
   }>) => Promise<unknown>;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
+    ConnectedServiceRuntimeFailureClassification | null;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -2456,7 +2461,12 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
-    let classification = sanitizeConnectedServiceRuntimeFailureClassification(body.classification);
+    const reported = body.modelSourceFailure
+      ? completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
+    if (reported === null) {
+      return { ok: true as const, result: { status: 'not_applicable' as const, reason: 'no_connected_service_binding' as const } };
+    }
+    let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     if (!classification) {
 
       return {
@@ -2711,7 +2721,8 @@ export function createDaemonControlApp({
         sessionId: z.string().check(z.minLength(1)),
         switchesThisTurn: z.optional(z.number().check(z.int(), z.nonnegative())),
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
-        classification: z.looseObject({
+        modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
+        classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,
           serviceId: z.string().check(z.minLength(1)),
           profileId: z.nullable(z.string()),
@@ -2720,7 +2731,7 @@ export function createDaemonControlApp({
           planType: z.nullable(z.string()),
           rateLimits: z.nullable(z.unknown()),
           source: z.enum(['structured_provider_error', 'stable_provider_message', 'provider_runtime_marker']),
-        }),
+        })),
       }),
       response: {
         200: z.object({
@@ -4848,6 +4859,7 @@ export function startDaemonControlServer({
   resolveSimulatorPreview,
   handleConnectedServiceRuntimeAuthFailure,
   authorizeConnectedServiceRuntimeAuthFailure,
+  completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
   handleSessionConnectedServiceAuthSwitch,
@@ -4966,6 +4978,8 @@ export function startDaemonControlServer({
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
   }>) => Promise<unknown>;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
+    ConnectedServiceRuntimeFailureClassification | null;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -5068,6 +5082,7 @@ export function startDaemonControlServer({
       resolveSimulatorPreview,
       handleConnectedServiceRuntimeAuthFailure,
       authorizeConnectedServiceRuntimeAuthFailure,
+      completeModelSourceRuntimeAuthFailure,
       resolveConnectedServiceRuntimeAuthResumePromptMode,
       runtimeAuthRecoveryScheduler,
       handleSessionConnectedServiceAuthSwitch,

@@ -302,6 +302,11 @@ function formatQuotaResetTime(timestampMs: number): string {
     }
 }
 
+/** A reset can be days away, so the day is part of it. */
+function formatAccountAvailableAgain(timestampMs: number): string {
+    return formatWithCachedDateTimeFormatter(new Date(timestampMs), [], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
 function formatConnectedServiceSwitchAttemptFailureText(event: Extract<AgentEvent, { type: 'connected-service-account-switch-attempt' }>): string {
     const diagnostic = 'diagnostic' in event ? event.diagnostic : undefined;
     const diagnosticPresentation = resolveConnectedServiceUxDiagnosticPresentation(diagnostic);
@@ -354,6 +359,11 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
         case 'recovered':
             return t('message.connectedServiceRuntimeAuthRecoveryRecovered');
         case 'cancelled':
+            if (event.reason === 'pool_used_up') {
+                return event.nextRetryAtMs
+                    ? t('message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil', { time: formatAccountAvailableAgain(event.nextRetryAtMs) })
+                    : t('message.connectedServiceRuntimeAuthRecoveryPoolUsedUp');
+            }
             return isConnectedServiceRuntimeAuthRecoveryCancellation(event.reason)
                 ? t('message.connectedServiceRuntimeAuthRecoveryCancelled')
                 : t('message.connectedServiceRuntimeAuthRecoveryStopped');

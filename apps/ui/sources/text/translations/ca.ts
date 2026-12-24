@@ -17554,6 +17554,8 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryRecovered: 'Autenticació de l’agent recuperada',
         connectedServiceRuntimeAuthRecoveryCancelled: 'Recuperació d\'autenticació de l’agent cancel·lada',
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
+        connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Tots els comptes d’aquest pool estan esgotats. Quan un torni a tenir crèdit, torna a enviar el missatge.",
+        connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Tots els comptes d’aquest pool estan esgotats. El primer es podrà tornar a fer servir a partir del ${time}.`,
         eventActionOpenLink: "Obre l’enllaç",
         eventActionVerifyAccount: "Verifica el compte",
         eventActionOpenCursorBilling: "Obre la facturació de Cursor",

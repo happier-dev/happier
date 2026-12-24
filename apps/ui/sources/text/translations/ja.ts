@@ -18864,6 +18864,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "エージェント認証が復旧しました",
     connectedServiceRuntimeAuthRecoveryCancelled: "エージェント認証の復旧がキャンセルされました",
     connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUp: "このプールのアカウントはすべて使い切られています。いずれかの残高が戻ったら、もう一度メッセージを送信してください。",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `このプールのアカウントはすべて使い切られています。最初のアカウントは ${time} から再び使えます。`,
     eventActionOpenLink: "リンクを開く",
     eventActionVerifyAccount: "アカウントを確認",
     eventActionOpenCursorBilling: "Cursor の請求ページを開く",

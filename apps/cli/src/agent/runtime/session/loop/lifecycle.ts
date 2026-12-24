@@ -76,7 +76,7 @@ import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agen
 import { NormalizedToolTurnChangeTracker } from '@/agent/tools/diff/normalizedToolTurnChangeTracker';
 import { createRepositoryCheckpointPromptLifecycle } from '@/agent/runtime/checkpoints/repositoryCheckpointPromptLifecycle';
 import { repositoryCheckpointPhaseUnavailable } from '@/scm/checkpoints/repositoryCheckpointPhase';
-import { notifyDaemonConnectedServiceTurnLifecycle } from '@/daemon/controlClient';
+import { notifyDaemonConnectedServiceRuntimeAuthFailure, notifyDaemonConnectedServiceTurnLifecycle } from '@/daemon/controlClient';
 import { classifySelectedConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
@@ -770,8 +770,19 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         readConnectedServiceChildSelectionsFromEnv(environment)?.values() ?? [],
         readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
       );
+      const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
+      if (!parsed && issue.source === 'usage_limit') {
+        try {
+          await notifyDaemonConnectedServiceRuntimeAuthFailure({
+            reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
+          }, { timeoutMs: null });
+        } catch {
+          logger.warn('[connected-services] Failed-turn report for the model source could not complete');
+        }
+        return;
+      }
       if (!parsed || parsed.connectedServiceRecovery === 'unavailable') return;
-      const classification = { ...parsed, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue) };
+      const classification = { ...parsed, runtimeIssueFingerprint };
       try {
         const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
           sessionId: params.session.sessionId,

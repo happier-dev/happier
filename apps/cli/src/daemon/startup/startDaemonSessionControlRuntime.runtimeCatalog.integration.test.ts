@@ -8236,13 +8236,12 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it.each([
-        { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
-            type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
-            fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
-        // Its runner reports the failed turn, and that recovery writes the notice.
-        { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
-    ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {
+    /** The real daemon around a Session on a pool of two keys; only the Home's saved pool and the vendor are substituted. */
+    const withSessionOnPool = async (ownSignIn: boolean, run: (pool: Readonly<{
+        staged: readonly unknown[]; readActive: () => string;
+        refuseCurrentAccount: (resetsAtMs?: number) => Promise<unknown>; reportFailedTurn: () => Promise<unknown>;
+        finishTurn: () => Promise<unknown>; readRecoveryStatus: () => string | undefined;
+    }>) => Promise<void>) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
@@ -8273,6 +8272,15 @@ describe('startDaemonSessionControlRuntime', () => {
                     return await readGroup();
                 },
             } })) as never);
+        const stubbedRecovery = handleConnectedServiceRuntimeAuthFailureForSessionMock.getMockImplementation()!;
+        const { handleConnectedServiceRuntimeAuthFailureForSession } = await vi.importActual<
+            typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
+        >('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(
+            handleConnectedServiceRuntimeAuthFailureForSession as never);
+        sendSessionMessageMock.mockReset();
+        sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false });
+        let turn = 0;
         const accountRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
@@ -8297,22 +8305,135 @@ describe('startDaemonSessionControlRuntime', () => {
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
                     serviceId: 'acme.accounts/keys', groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1 }]) } } : {}) });
             const dependencies = connectedAccountRequestAuthServiceDependenciesCapture.current;
-            if (!dependencies) throw new Error('Expected the daemon request-auth owner');
-            await dependencies.reportQuotaFailure({
+            const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
+            const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
+            const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+            /** The vendor refuses the pool's current key; the gateway reports it. */
+            const refuseCurrentAccount = async (resetsAtMs?: number) => await dependencies.reportQuotaFailure({
                 subject: { subjectId: 'agent-session:pool-session', parentSessionId: 'pool-session', isCurrent: () => true,
                     registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
-                resolved: { account: { service, accountId: 'first' }, group: { groupId: 'two-keys', generation: 1 }, credentialRevision },
+                resolved: { account: { service, accountId: active }, group: { groupId: 'two-keys', generation }, credentialRevision },
                 failure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
-                    providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } },
+                    providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' }, ...(resetsAtMs ? { resetAtMs: resetsAtMs } : {}) } },
                 signal: new AbortController().signal,
             });
-            expect(active).toBe('second');
-            await new Promise(resolve => setImmediate(resolve));
-            expect(staged).toEqual(notices);
+            /** The Session's process knows its turn failed on a usage limit, but not on which account. */
+            const reportFailedTurn = async () => {
+                turn += 1;
+                const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                    headers: { 'x-happier-daemon-token': 'control' },
+                    payload: { reportId: `report-${turn}`, sessionId: 'pool-session', modelSourceFailure: { runtimeIssueFingerprint: `limit-${turn}` } } });
+                expect(response.statusCode).toBe(200);
+                return response.json().result;
+            };
+            try {
+                await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn,
+                    finishTurn: async () => {
+                        const answered = { sessionId: 'pool-session', turnId: 'answered' };
+                        await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'task_started' });
+                        await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'assistant_message_end',
+                            terminalStatus: 'completed', providerAnswered: true });
+                    },
+                    readRecoveryStatus: () => controlServerInput.runtimeAuthRecoveryScheduler?.readForSession('pool-session')[0]?.status });
+            } finally {
+                await control.close();
+            }
         } finally {
+            handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(stubbedRecovery);
+            resetFetchSessionByIdCompatMock();
             createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(stubbedCoordinator);
             accountRead.mockRestore();
             await runtime.stopControlServer();
+        }
+    };
+
+    it.each([
+        { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
+            type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
+            fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
+        // Its runner reports the failed turn, and that recovery writes the notice.
+        { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
+    ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {
+        await withSessionOnPool(ownSignIn, async ({ staged, readActive, refuseCurrentAccount }) => {
+            await refuseCurrentAccount();
+            expect(readActive()).toBe('second');
+            await new Promise(resolve => setImmediate(resolve));
+            expect(staged).toEqual(notices);
+        });
+    });
+
+    const continuation = { idOrPrefix: 'pool-session', message: 'Continue where you left off',
+        pendingAdmissionMode: 'continuation_if_no_queued_user_input' };
+
+    it('sends the refused message again once its pool moved, and stops when every account is used up', async () => {
+        await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation));
+            // The turn's other reports find nothing new to recover.
+            expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
+
+            await refuseCurrentAccount();
+            expect(readActive()).toBe('second');
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs: null });
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(staged).toEqual([
+                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-account-switch', toProfileId: 'second' }) }),
+                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-runtime-auth-recovery',
+                    status: 'cancelled', terminal: true, reason: 'pool_used_up' }) }),
+            ]), { timeout: 5_000 });
+        });
+    });
+
+    it('tries each account once for a message, also when the first may be used again meanwhile, and names the earliest reset', async () => {
+        await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+            const resetsAtMs = Date.now() + 3 * 60 * 60_000;
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2.cooldownMs + 1_000);
+            try {
+                await refuseCurrentAccount(resetsAtMs);
+                expect(readActive()).toBe('first');
+                expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
+            } finally {
+                now.mockRestore();
+            }
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(staged).toEqual([
+                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-account-switch', toProfileId: 'second' }) }),
+                expect.objectContaining({ data: expect.objectContaining({ type: 'connected-service-runtime-auth-recovery',
+                    status: 'cancelled', terminal: true, reason: 'pool_used_up', nextRetryAtMs: resetsAtMs }) }),
+            ]), { timeout: 5_000 });
+
+            // The person's next message starts afresh.
+            await refuseCurrentAccount();
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up', resetsAtMs });
+        });
+    });
+
+    it('counts the recovery as done once the repeated message is answered', async () => {
+        await withSessionOnPool(false, async ({ refuseCurrentAccount, reportFailedTurn, finishTurn, readRecoveryStatus }) => {
+            await refuseCurrentAccount();
+            await reportFailedTurn();
+            expect(readRecoveryStatus()).toBe('resumed_awaiting_proof');
+            await finishTurn();
+            await vi.waitFor(() => expect(readRecoveryStatus()).toBe('recovered'));
+        });
+    });
+
+    it('leaves the refused message to the person who turned continuing off', async () => {
+        getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
+            settings: { usageLimitRecoverySettingsV1: { resumePromptMode: 'off' } } }) as never);
+        try {
+            await withSessionOnPool(false, async ({ readActive, refuseCurrentAccount, reportFailedTurn }) => {
+                await refuseCurrentAccount();
+                await reportFailedTurn();
+                expect(readActive()).toBe('second');
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            });
+        } finally {
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
         }
     });
 

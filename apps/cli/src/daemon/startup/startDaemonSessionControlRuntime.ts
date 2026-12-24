@@ -783,8 +783,11 @@ import {
   type TemporaryThrottleResumeSource,
 } from '../connectedServices/runtimeAuth/resolveInactiveTemporaryThrottleResumeSource';
 import type {
+  ConnectedServiceProviderOutcomeTarget,
   ConnectedServiceRuntimeFailureClassification,
 } from '../connectedServices/runtimeAuth/types';
+import { sanitizeConnectedServiceRuntimeFailureClassification } from '../connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { isConnectedServiceAuthGroupLimiterFailureKind } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedServicePredictiveSwitchGuard } from '../connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import type { PredictiveSoftSwitchCapability } from '../connectedServices/accountGroups/switching/predictiveSoftSwitchPolicy';
 import {
@@ -2737,6 +2740,27 @@ export async function startDaemonSessionControlRuntime(
     });
     return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group: request.group, ...result });
   });
+  // The latest refusal of a pool that pays for a Session's model. The Session's process can't name
+  // the account behind the pool, so its failed-turn report is completed from here.
+  const modelSourceRefusals = new WeakMap<TrackedSession, {
+    readonly classification: ConnectedServiceRuntimeFailureClassification;
+    reported: boolean;
+    continuedOn: ConnectedServiceProviderOutcomeTarget | null;
+    /** The accounts that already refused the message being worked on; each is tried once for it. */
+    readonly triedProfileIds: ReadonlySet<string>;
+    resetsAtMs: number | null;
+    /** No account was left to try for this message. */
+    usedUp: boolean;
+  }>();
+  const readEarliestTimeMs = (...times: ReadonlyArray<number | null | undefined>): number | null => {
+    const known = times.filter(time => typeof time === 'number' && time > Date.now()) as number[];
+    return known.length > 0 ? Math.min(...known) : null;
+  };
+  const readModelSourceRefusal = (sessionId: string, serviceId?: string) => {
+    const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+    const refusal = tracked ? modelSourceRefusals.get(tracked) ?? null : null;
+    return serviceId === undefined || refusal?.classification.serviceId === serviceId ? refusal : null;
+  };
   const switchAfterConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
       accountContext: RequesterSessionRuntimeContext | null;
@@ -2759,6 +2783,23 @@ export async function startDaemonSessionControlRuntime(
     const noticeSessionId = parentSessionId && !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
       .getBySessionId(parentSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey)
       ? parentSessionId : null;
+    const refusedSession = noticeSessionId
+      ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), noticeSessionId) : null;
+    const refusal = refusedSession && isConnectedServiceAuthGroupLimiterFailureKind(input.failure.reason)
+      ? sanitizeConnectedServiceRuntimeFailureClassification({
+          ...input.failure, kind: input.failure.reason, serviceId: serviceKey, profileId: input.failure.observedProfileId,
+          groupGeneration: input.failure.expectedFailureSource?.groupGeneration,
+          expectedCredentialRevision: input.failure.expectedFailureSource?.credentialRevision,
+          source: 'structured_provider_error',
+        }) : null;
+    if (refusedSession && refusal) {
+      const previous = modelSourceRefusals.get(refusedSession);
+      const earlier = previous?.usedUp && previous.reported ? undefined : previous;
+      modelSourceRefusals.set(refusedSession, { classification: refusal, reported: false, continuedOn: earlier?.continuedOn ?? null,
+        triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
+        resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs,
+          refusal.retryAfterMs == null ? null : Date.now() + refusal.retryAfterMs), usedUp: false });
+    }
     const coordinator = parentSessionId || accountContext
       ? await createSessionQualifiedAuthGroupSwitchCoordinator({
           sessionId: parentSessionId,
@@ -2769,6 +2810,7 @@ export async function startDaemonSessionControlRuntime(
           applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
           ...(noticeSessionId ? { emitEvent: (event) => {
             if (event.resultStatus !== 'switched') return;
+            if (refusedSession && event.toProfileId && modelSourceRefusals.get(refusedSession)?.triedProfileIds.has(event.toProfileId)) return;
             void commitConnectedServiceAccountSwitchSessionEventWithNotification({
               sessionId: noticeSessionId, event: { ...event, serviceId: serviceKey }, logContext: 'request-auth',
             }).catch(() => logger.warn('[DAEMON RUN] Pool switch notice could not be written to the Session'));
@@ -2779,10 +2821,18 @@ export async function startDaemonSessionControlRuntime(
         })
       : qualifiedRequestAuthGroupSwitchCoordinator;
     if (!coordinator) return null;
-    return await coordinator.switchAfterClassifiedFailure({
+    const moved = await coordinator.switchAfterClassifiedFailure({
       ...input.failure,
       serviceId: input.service,
     });
+    const refused = refusedSession ? modelSourceRefusals.get(refusedSession) : undefined;
+    if (refused && moved.status === 'no_eligible_member') {
+      refused.resetsAtMs = readEarliestTimeMs(refused.resetsAtMs, moved.resetsAtMs);
+      refused.usedUp = true;
+    } else if (refused && 'activeProfileId' in moved && moved.activeProfileId && refused.triedProfileIds.has(moved.activeProfileId)) {
+      refused.usedUp = true;
+    }
+    return moved;
   };
   let connectedAccountRequestAuthHttpPort: number | null = null;
   const requireConnectedAccountRequestAuthHttpPort = (): number => {
@@ -6524,6 +6574,7 @@ export async function startDaemonSessionControlRuntime(
         groupId: string | null;
         activeProfileId: string | null;
         generation: number | null;
+        credentialRevision?: ConnectedServiceProviderOutcomeTarget['credentialRevision'] | null;
         reason?: string;
       }>,
     ): Promise<ConnectedServiceAuthGroupGenerationApplyResult> => {
@@ -6554,6 +6605,13 @@ export async function startDaemonSessionControlRuntime(
               serviceId: restartInput.serviceId,
               failurePhase: 'session_lookup',
             });
+          }
+          // The pool pays for the model: the next request asks for the current account by itself.
+          if (readModelSourceRefusal(builderInput.sessionId, restartInput.serviceId)) {
+            const { serviceId, groupId, activeProfileId: profileId, generation, credentialRevision } = restartInput;
+            return { ok: true, mode: 'hot_apply',
+              ...(groupId && profileId && generation !== null && credentialRevision
+                ? { materializedTargetByServiceId: { [serviceId]: { serviceId, groupId, profileId, generation, credentialRevision } } } : {}) };
           }
           const sameProviderAccountFanout =
             builderInput.restartReason === 'same_provider_account_exhausted';
@@ -8959,6 +9017,8 @@ export async function startDaemonSessionControlRuntime(
     tracked,
     classification: liveClassification,
   }) => {
+    // The Agent's process never held a pool account that pays for its model.
+    if (readModelSourceRefusal(liveSessionId, liveClassification.serviceId)) return null;
     return await withSessionAccountContext(liveSessionId, async (accountContext) =>
       await withSessionAccountHome(accountContext, async () => {
         const agentId = resolveTrackedSessionCatalogAgentId(tracked);
@@ -9118,6 +9178,11 @@ export async function startDaemonSessionControlRuntime(
     // The runtime registry binds sessions by canonical qualified service key.
     const serviceId = liveClassification.serviceId;
     if (typeof serviceId !== 'string' || !serviceId) return null;
+    const refused = readModelSourceRefusal(liveSessionId, serviceId)?.classification;
+    if (refused?.profileId) {
+      return { serviceId: refused.serviceId, groupId: refused.groupId, profileId: refused.profileId,
+        generation: refused.groupGeneration ?? null, credentialRevision: refused.expectedCredentialRevision ?? null };
+    }
     const target =
       connectedServiceRuntimeRegistry.getBySessionId(liveSessionId);
     if (
@@ -9154,6 +9219,8 @@ export async function startDaemonSessionControlRuntime(
     }>,
   ): Promise<unknown> => {
     const admittedSource = input.sourceAuthorization?.status === 'authorized' ? input.sourceAuthorization : null;
+    const modelSourceRefusal = readModelSourceRefusal(input.sessionId, input.classification.serviceId);
+    if (modelSourceRefusal?.usedUp) return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs };
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
@@ -9532,6 +9599,16 @@ export async function startDaemonSessionControlRuntime(
           })
         )
           return result;
+        if (modelSourceRefusal) {
+          // The refused request already recorded the account and moved the pool for every Session on it.
+          if (result.status !== 'switch_attempted' || !('result' in result)) return result;
+          const moved = result.result;
+          if ((moved.status === 'switched' || moved.status === 'observed_generation') && moved.activeProfileId && moved.credentialRevision) {
+            modelSourceRefusal.continuedOn = { serviceId: modelSourceRefusal.classification.serviceId, profileId: moved.activeProfileId,
+              groupId: modelSourceRefusal.classification.groupId, groupGeneration: moved.generation, credentialRevision: moved.credentialRevision };
+          }
+          return result;
+        }
         if (
           input.recoveryInvocationSource !== 'scheduler_retry' &&
           input.classification.kind === 'usage_limit' &&
@@ -16601,6 +16678,12 @@ export async function startDaemonSessionControlRuntime(
         runConnectedServiceRuntimeAuthFailureRecovery,
       handleConnectedServiceUsageLimitWaitResumeCancel: async (input) =>
         await runtimeAuthRecoveryScheduler.cancelExact(input),
+      completeModelSourceRuntimeAuthFailure: ({ sessionId, runtimeIssueFingerprint }) => {
+        const refusal = readModelSourceRefusal(sessionId);
+        if (!refusal || refusal.reported) return null;
+        refusal.reported = true;
+        return { ...refusal.classification, runtimeIssueFingerprint };
+      },
       authorizeConnectedServiceRuntimeAuthFailure: ({ sessionId, classification }) =>
         authorizeConnectedServiceRuntimeAuthFailureSource({
           getChildren: () => Array.from(params.trackedSessionsByKey.values()),
@@ -16789,10 +16872,17 @@ export async function startDaemonSessionControlRuntime(
                 ) {
                   return;
                 }
+                // A finished turn answers for the account the pool had moved to.
+                const answeredTurn = input.event === 'assistant_message_end' && input.terminalStatus !== 'failed' && turnCustody.status === 'recorded'
+                  ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId) : null;
+                const continuedOn = answeredTurn ? modelSourceRefusals.get(answeredTurn)?.continuedOn : null;
+                if (answeredTurn) modelSourceRefusals.delete(answeredTurn);
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,
-                  ...(providerOutcome.status === 'unsupported'
+                  ...(continuedOn ? { providerOutcomeTargets: [
+                      ...(providerOutcome.status === 'verified' ? providerOutcome.targets : []), continuedOn] }
+                    : providerOutcome.status === 'unsupported'
                     ? {}
                     : {
                         providerOutcomeTargets:

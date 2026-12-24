@@ -104,6 +104,18 @@ describe('TranscriptEventRow', () => {
         expect(screen.getTextContent()).toContain(t('message.connectedServiceRuntimeAuthRecoveryStopped'));
         expect(screen.findByTestId('transcript-event-connected-service-runtime-auth-recovery')).toBeTruthy();
     });
+    it.each([
+        { nextRetryAtMs: undefined, key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUp' as const },
+        { nextRetryAtMs: Date.UTC(2026, 11, 28, 9, 30), key: 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil' as const },
+    ])('says that every account of the pool is used up, and from when one can be used again (%j)', async ({ nextRetryAtMs, key }) => {
+        const screen = await renderScreen(<TranscriptEventRow event={{
+            type: 'connected-service-runtime-auth-recovery', status: 'cancelled', serviceId: 'happier.provider.cliproxyapi/openrouter',
+            profileId: 'work', groupId: 'pool', terminal: true, reason: 'pool_used_up', ...(nextRetryAtMs ? { nextRetryAtMs } : {}),
+        }} />);
+        expect(screen.getTextContent()).toContain(key === 'message.connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil'
+            ? t(key, { time: new Date(nextRetryAtMs!).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) })
+            : t(key));
+    });
     it('keeps a guard stop intent quiet without claiming exit or freed memory before current settlement', async () => {
         const event = { type: 'message', message: 'Happier requested this session to stop. Resume it after it stops to continue.',
             sessionStopV1: { v: 1, status: 'requested', at: new Date(2026, 9, 10, 13, 40).getTime(), rule: 'idle_sessions', idleMs: 7_200_000, freedBytes: 820 * 1024 ** 2 } };

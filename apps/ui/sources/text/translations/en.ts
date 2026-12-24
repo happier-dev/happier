@@ -21111,6 +21111,8 @@ const enMessage = {
   connectedServiceRuntimeAuthRecoveryCancelled:
     'Agent authentication recovery cancelled',
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
+  connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Every account in this pool is used up. Once one has credit again, send your message again.",
+  connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Every account in this pool is used up. The first can be used again from ${time}.`,
   eventActionOpenLink: 'Open link',
   eventActionVerifyAccount: 'Verify account',
   eventActionOpenCursorBilling: 'Open Cursor billing',

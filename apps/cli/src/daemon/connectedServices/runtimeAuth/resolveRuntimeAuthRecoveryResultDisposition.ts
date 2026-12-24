@@ -43,7 +43,7 @@ export type RuntimeAuthRecoveryResultDisposition =
         nextRetryAtMs: number;
         reason: 'no_eligible_member' | 'quota_proof_unavailable' | 'awaiting_limit_reset';
     }>
-    | Readonly<{ kind: 'terminal'; reason: string; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
+    | Readonly<{ kind: 'terminal'; reason: string; nextRetryAtMs?: number; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
 
 function resolveEarliestFutureWaitCandidateMs(
     candidates: ReadonlyArray<number | null>,
@@ -101,6 +101,10 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
     if (outer?.status === 'multi_provider_pool_switched') {
         const pool = MultiProviderPoolRecoveryV1Schema.safeParse(outer.multiProviderPoolRecoveryV1);
         return { kind: 'retired', reason: outer.status, ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}) };
+    }
+    if (outer?.status === 'pool_used_up') {
+        const nextRetryAtMs = resolveEarliestFutureWaitCandidateMs([readNonNegativeNumber(outer.resetsAtMs)], input.nowMs);
+        return { kind: 'terminal', reason: 'pool_used_up', ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) };
     }
     if (outer?.status === 'multi_provider_pool_exhausted' || outer?.status === 'multi_provider_pool_blocked') {
         const pool = MultiProviderPoolRecoveryV1Schema.safeParse(outer.multiProviderPoolRecoveryV1);

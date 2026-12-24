@@ -18494,6 +18494,8 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryRecovered: "Аутентификация агента восстановлена",
     connectedServiceRuntimeAuthRecoveryCancelled: "Восстановление аутентификации агента отменено",
     connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUp: "Все аккаунты в этом пуле исчерпаны. Когда на одном из них снова появятся средства, отправьте сообщение ещё раз.",
+    connectedServiceRuntimeAuthRecoveryPoolUsedUpUntil: ({ time }: { time: string }) => `Все аккаунты в этом пуле исчерпаны. Первый снова станет доступен с ${time}.`,
     eventActionOpenLink: "Открыть ссылку",
     eventActionVerifyAccount: "Подтвердить аккаунт",
     eventActionOpenCursorBilling: "Открыть раздел оплаты Cursor",
