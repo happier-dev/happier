@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { getActionSpec } from '../actions/actionSpecs.js';
 import { buildAppendSystemPromptBaseV1 } from './buildAppendSystemPromptBaseV1.js';
 
 describe('buildAppendSystemPromptBaseV1', () => {
@@ -91,8 +92,12 @@ describe('buildAppendSystemPromptBaseV1', () => {
     });
 
     expect(withMemory).toContain('If the user asks you to remember or find something from past conversations');
-    expect(withMemory).toContain('use `memory_search` first');
-    expect(withMemory).toContain('use `memory_get_window`');
+    // Agents are offered `action_execute` by default, not a named tool per memory Action.
+    expect(withMemory).toContain('with the `action_execute` tool');
+    for (const actionId of ['memory.read', 'memory.search', 'memory.get_window'] as const) {
+      expect(withMemory).toContain(`\`${getActionSpec(actionId).id}\``);
+    }
+    expect(withMemory).not.toMatch(/memory_(read|search|get_window)/);
     expect(withoutMemory).toBe('BASE');
   });
 

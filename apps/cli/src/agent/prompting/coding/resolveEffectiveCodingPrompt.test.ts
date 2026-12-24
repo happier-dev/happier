@@ -534,8 +534,8 @@ describe('resolveEffectiveCodingPromptText', () => {
 
     expect(out).toContain('BASE');
     expect(out).toContain('If the user asks you to remember or find something from past conversations');
-    expect(out).toContain('use `memory_search` first');
-    expect(out).toContain('use `memory_get_window`');
+    expect(out).toContain('use `memory.search` first');
+    expect(out).toContain('use `memory.get_window`');
   });
 
   it('does not append repository tool-execution policy to Codex prompts', async () => {
