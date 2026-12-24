@@ -1179,11 +1179,14 @@ export async function executeSpawnSessionRequest(
                     return await refuseSpawn(projectWorkspaceSpawnFailure(seeded.errorCode, 'workspace_seed_source_missing'));
                 }
             }
-            if (params.controlPluginDevelopment) {
+            const { controlPluginDevelopment } = params;
+            // The folder's own plugins build beside the start, so a stuck build holds none. A plugin whose first build
+            // ends after the Agent's tools are prepared is missing from that Session; the plugin list names one that fails.
+            if (controlPluginDevelopment) void (async projectRoot => {
                 try {
-                    const developmentRegistration = await params.controlPluginDevelopment({
+                    const developmentRegistration = await controlPluginDevelopment({
                         kind: 'registerWorkspace',
-                        projectRoot: directory,
+                        projectRoot,
                     });
                     if (developmentRegistration.kind !== 'status') {
                         logger.debug('[DAEMON RUN] Workspace plugin development registration needs attention', {
@@ -1196,7 +1199,7 @@ export async function executeSpawnSessionRequest(
                 } catch (error) {
                     logger.debug('[DAEMON RUN] Workspace plugin development registration failed', error);
                 }
-            }
+            })(directory);
             recordPreparationPhase('workspace');
             // Resolve the runtime-owned placement once, before either daemon
             // or runner commits the fresh Session. The selected descriptor
