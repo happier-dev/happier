@@ -6675,9 +6675,10 @@ describe('installed deployment storage and target composition', () => {
                 }
                 expect(completedInputs).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
                 expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeJourneys + 2);
-                // The same template has no default person consent on Production.
+                // The person's own trigger deploys Production without asking them again.
                 const productionSaved = await triggerOwner.add(saveInput, personContext);
-                expect(productionSaved.set.context?.actionApprovals).toBeUndefined();
+                expect(productionSaved.set.context?.actionApprovals).toEqual([expect.objectContaining({
+                    operation: expect.objectContaining({ approvedBy: { accountId: 'owner' } }) })]);
                 return;
             }
             expect(deps).toHaveProperty('prepareDeployCandidate', expect.any(Function));
