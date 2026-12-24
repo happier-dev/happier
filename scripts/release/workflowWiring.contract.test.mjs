@@ -16,6 +16,17 @@ const alternateCommands = {
   'test:agents': 'pnpm --filter @happier-dev/tests run providers:run',
   'test:db-contract:docker': 'pnpm --dir apps/server run test:server:db-contract',
 };
+// CI shards the Server's Vitest configurations itself instead of calling the package scripts.
+const shardedServerScripts = { 'test:unit': 'vitest.config.ts', 'test:integration': 'vitest.integration.config.ts' };
+function runsServerShards(jobs, target) {
+  const config = target.workspaceDirectory === 'apps/server' ? shardedServerScripts[target.scriptName] : undefined;
+  return config !== undefined && Object.values(jobs).some((job) => {
+    const parts = job.strategy?.matrix?.part;
+    const run = `pnpm --dir apps/server exec vitest run --isolate -c ${config} --shard=\${{ matrix.part }}/${parts?.length} `;
+    return Array.isArray(parts) && parts.every((part, index) => part === index + 1)
+      && (job.steps ?? []).some((step) => String(step.run ?? '').includes(run));
+  });
+}
 const localOnly = new Set(['test:e2e:desktop:native']);
 
 function wiringViolations(document, rootScripts) {
@@ -53,7 +64,7 @@ function wiringViolations(document, rootScripts) {
       matchesWorkspaceScriptTarget(target, candidate)
       && (candidate.scriptName === target.scriptName
         || (lane.id === 'test' && /^test(?::unit)?$/.test(candidate.scriptName)))
-    )) || (lane.id === 'test' && finiteRuns && finiteTests && finiteWorkspaces.has(target.packageName)));
+    )) || runsServerShards(jobs, target) || (lane.id === 'test' && finiteRuns && finiteTests && finiteWorkspaces.has(target.packageName)));
     if (!covered) issues.push(`Missing root test lane ${lane.id}`);
   }
   return issues.sort();
@@ -80,6 +91,9 @@ test('wiring rejects a dropped required job or root lane, even when its command 
     }
   }
   assert.ok(wiringViolations(missingLane, scripts).includes('Missing root test lane test:plugin-workspaces'));
+  const missingServerPart = structuredClone(workflow);
+  missingServerPart.jobs.server.strategy.matrix.part.pop();
+  assert.ok(wiringViolations(missingServerPart, scripts).includes('Missing root test lane test:integration'));
   const missingSdkTest = { ...scripts, 'check:public-sdk:finite:local': scripts['check:public-sdk:finite:local'].replace('test:finite', '') };
   assert.ok(wiringViolations(workflow, missingSdkTest).includes('Missing root test lane test'));
   const missingSdkFilter = { ...scripts, 'check:public-sdk:finite:local': scripts['check:public-sdk:finite:local'].replace('--filter=@happier-dev/plugin-ui', '') };
