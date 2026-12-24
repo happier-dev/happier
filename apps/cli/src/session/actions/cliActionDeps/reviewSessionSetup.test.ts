@@ -1,0 +1,80 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { describe, expect, it, vi } from 'vitest';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { CliSessionActionTransport } from '../../transport/cliActionTransport';
+import { createCliReviewSessionSetupReader } from './reviewSessionSetup';
+
+const sessionId = 'c111111111111111111111111';
+const CODEX = 'agent:happier.agent.codex/codex';
+const CLAUDE = 'agent:happier.agent.claude/claude';
+const applied = { status: 'applied' as const, backendTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+  modelId: 'session-model', modelSelection: { agentTargetKey: CODEX, providerConnectionId: 'session-provider', modelId: 'session-model' },
+  connectedServices: null };
+const own: ActionExecutorContext = { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user' };
+const machine = { custodianAccountId: 'installed-account', machineId: 'machine', installationId: 'installation', role: 'owner' as const };
+
+/** Home and the Session's own host are the boundaries: one Session, stopped or running, and what it answers. */
+function createSessionHost(options: Readonly<{ active?: boolean; level?: 'owner' | 'edit'; selection?: unknown; resumeFails?: true }> = {}) {
+  const rawSession = createSessionRecordFixture({ id: sessionId, active: options.active ?? true, encryptionMode: 'plain',
+    metadata: JSON.stringify({ path: '/repo', machineId: 'machine', flavor: 'codex' }) });
+  let running = rawSession.active;
+  const asked: unknown[] = [];
+  const resolveTransportForSession = vi.fn(async () => ({ ok: true, sessionId, mode: 'plain', ctx: null, homeServerIdentityId: 'home',
+    accountEncryptionCurrentness: { mode: 'plain' }, rawSession: { ...rawSession, effectiveAccess: { level: options.level ?? 'owner' } },
+  }) as unknown as Awaited<ReturnType<CliSessionActionTransport['resolveTransportForSession']>>);
+  const read = createCliReviewSessionSetupReader({}, {
+    resolveTransportForSession,
+    readTransportSessionOwnerMetadata: () => ({ flavor: 'codex' }),
+    resumeInactiveSessionTransport: async () => {
+      if (options.resumeFails) return { ok: false, code: 'machine_offline', message: 'The computer is offline',
+        failureCause: { errorCode: 'machine_offline' } } as Awaited<ReturnType<CliSessionActionTransport['resumeInactiveSessionTransport']>>;
+      running = true;
+      return { ok: true };
+    },
+    callSessionRpcForTransport: async (_transport, method, request) => {
+      if (!running || method !== SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1) return { ok: false, errorCode: 'session_rpc_failed' };
+      asked.push(request);
+      const { turnId } = request as { turnId: string };
+      return { sessionId, turnId, selection: options.selection ?? applied };
+    },
+  });
+  return { read, asked, resolveTransportForSession };
+}
+
+describe('the setup a Review takes from its Session', () => {
+  it.each([true, false])('reads what the Session runs on from its own host (running: %s)', async active => {
+    const host = createSessionHost({ active });
+    await expect(host.read({ sessionId, agentTargetKeys: [CLAUDE, CODEX] }, own)).resolves.toEqual({ agentTargetKey: CODEX, selection: applied });
+    expect(host.asked).toHaveLength(1);
+  });
+  it('asks the Session nothing for reviewers on another Agent', async () => {
+    const host = createSessionHost();
+    await expect(host.read({ sessionId, agentTargetKeys: [CLAUDE] }, own)).resolves.toBeNull();
+    expect(host.asked).toEqual([]);
+  });
+  it.each([
+    ['a computer request', { ...own, machineAdmission: { ...machine, actorAccountId: 'other-account' } }],
+    ['a Workflow', { ...own, admittedHostWorkflowRequester: { ...machine, actorAccountId: 'other-account' } }],
+  ] as const)("reads nothing for another person's start through %s", async (_name, context) => {
+    const host = createSessionHost();
+    await expect(host.read({ sessionId, agentTargetKeys: [CODEX] }, context as ActionExecutorContext)).resolves.toBeNull();
+    expect(host.resolveTransportForSession).not.toHaveBeenCalled();
+  });
+  it('reads nothing from a Session shared by another person', async () => {
+    const host = createSessionHost({ level: 'edit' });
+    await expect(host.read({ sessionId, agentTargetKeys: [CODEX] }, own)).resolves.toBeNull();
+    expect(host.asked).toEqual([]);
+  });
+  it.each([
+    ['an answer for another Agent', { selection: { ...applied, backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }],
+    ['an answer it cannot read', { selection: { status: 'applied', modelId: 7 } }],
+  ])('reports an unconfirmed setup for %s', async (_name, options) => {
+    await expect(createSessionHost(options).read({ sessionId, agentTargetKeys: [CODEX] }, own))
+      .resolves.toEqual({ agentTargetKey: CODEX, selection: { status: 'unavailable' } });
+  });
+  it('carries why a stopped Session could not start', async () => {
+    await expect(createSessionHost({ active: false, resumeFails: true }).read({ sessionId, agentTargetKeys: [CODEX] }, own))
+      .resolves.toMatchObject({ agentTargetKey: CODEX, selection: { status: 'unavailable', failureCause: { errorCode: 'machine_offline' } } });
+  });
+});

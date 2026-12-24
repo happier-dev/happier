@@ -2655,6 +2655,13 @@ export type ActionExecutorDeps = Readonly<{
       /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
       acceptedStep?: Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
     }>) | AgentStartContextRefusalV1 | null>;
+  /**
+   * What the reviewed Session runs on now, for a person's or a Workflow's Review start with a reviewer that names no
+   * setup. Null when none of the named Agents is the Session's, and for another person's start or Session.
+   */
+  readReviewSessionSetup?: (args: Readonly<{ sessionId: string; serverId?: string | null; agentTargetKeys: readonly string[] }>,
+    context: ActionExecutorContext) => Promise<Readonly<{ agentTargetKey: string;
+      selection: import('../../sessions/agentStartSelectionV1.js').SessionAgentStartSelectionV1 }> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
   /**

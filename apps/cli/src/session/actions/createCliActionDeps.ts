@@ -88,6 +88,7 @@ import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
 import { createCliWorkflowFamily, type CliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
+import { createCliReviewSessionSetupReader } from './cliActionDeps/reviewSessionSetup';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
@@ -2387,6 +2388,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionHandoffStatusGet,
     sessionHandoffPrepareTargetResume,
     resolveAgentStartContext,
+    readReviewSessionSetup: createCliReviewSessionSetupReader(params, { callSessionRpcForTransport,
+      readTransportSessionOwnerMetadata, resolveTransportForSession, resumeInactiveSessionTransport }),
     readPersonSessionCrewStart: async (sessionId, context) => {
       const serverId = context.serverId ?? projectHomeId;
       const denied = await admitAccountStorage(serverId, context);

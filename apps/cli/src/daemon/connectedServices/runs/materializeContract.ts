@@ -1,4 +1,5 @@
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionStartSelectionUnavailableV1Schema, type SessionStartSelectionUnavailableReasonV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from 'zod/mini';
 import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -40,19 +41,10 @@ export const ConnectedServiceAppliedParentSelectionRequestSchema = z.strictObjec
     /** Startup-only proof from the accepted native open, never a read-time fallback. */
     initialEmpty: z.optional(z.literal(true)),
 });
-const ConnectedServiceAppliedParentSelectionUnavailableReasonSchema = z.enum([
-    'direct_custody', 'not_registered', 'validation_failed',
-]);
 export type ConnectedServiceAppliedParentSelectionUnavailableReason =
-    z.infer<typeof ConnectedServiceAppliedParentSelectionUnavailableReasonSchema>;
-export const ConnectedServiceAppliedParentSelectionUnavailableSchema = z.strictObject({
-    status: z.literal('unavailable'),
-    reason: z.optional(ConnectedServiceAppliedParentSelectionUnavailableReasonSchema),
-    /** The owner's typed refusal, passed through unchanged to a caller in another Session. */
-    failureCause: z.optional(ActionFailureCauseV1Schema),
-});
+    z.infer<typeof SessionStartSelectionUnavailableReasonV1Schema>;
 export const ConnectedServiceAppliedParentSelectionResultSchema = z.union([
-    ConnectedServiceAppliedParentSelectionUnavailableSchema,
+    SessionStartSelectionUnavailableV1Schema,
     z.strictObject({ status: z.literal('applied'), connectedServices: ConnectedServiceBindingsV2Schema }),
 ]);
 export type ConnectedServiceAppliedParentSelectionReader = (

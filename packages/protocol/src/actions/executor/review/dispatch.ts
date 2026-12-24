@@ -39,6 +39,7 @@ import type { JsonObject } from '../../../json/strictJsonValue.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
+import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
@@ -457,6 +458,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if ('refused' in transcriptAdmission) return transcriptAdmission.refused;
         const { transcript } = transcriptAdmission;
         if (transcript && !transcript.ok) return transcript;
+        // Reviewers that start apart from the Session name its setup here; an attached one takes it from its host.
+        if (sourceSessionId && !importInput && !reviewInput.reviewRound && (workflowComposition || detached)) {
+          const taken = await takeReviewSessionSetupV1({ reviewInput, deps, context: ctx, sessionId: sourceSessionId, serverId });
+          if (!taken.ok) return taken;
+          reviewInput = taken.reviewInput;
+        }
         if (workflowComposition) {
           const selectedConsents = new Map<string, { consent: NonNullable<ReviewStartInput['teamCredentialSessionBindingConsent']>;
             model: NonNullable<ReviewStartInput['teamCredentialModel']> }>();

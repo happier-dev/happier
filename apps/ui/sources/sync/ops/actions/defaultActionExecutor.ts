@@ -8,6 +8,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { openSessionAtHome } from './openSessionAtHome';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
+import { createReviewSessionSetupReader } from './reviewSessionSetup';
 import { mayVoiceApproveBySpokenConsent, projectVoiceApprovalGuidance, resolveVoiceApprovalGuidance, type VoiceApprovalGuidance } from './voiceActionApprovalAuthority';
 import { supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createUiPluginCollectionSharingActionDeps } from './pluginCollectionSharingActionDeps';
@@ -3106,6 +3107,11 @@ function deferActionPort<T>(create: () => T): () => T {
       const { crewRecipientChoicesV1 } = readAccountSettingsSnapshot();
       return readCrewRecipientChoicesForIdV1(crewRecipientChoicesV1, crewId);
     } : undefined,
+    readReviewSessionSetup: accountContext ? createReviewSessionSetupReader({
+      readTarget: (sessionId, signal) => readAccountSessionControlTarget(accountContext, sessionId, signal),
+      startStoppedSession: (stopped, context) => startStoppedSession(accountContext, stopped, context),
+      callSession: request => actionSessionRpc({ ...request, serverId: accountContext.serverId }, accountContext.accountLifetime.scope),
+    }) : undefined,
     readPersonSessionCrewStart: accountContext ? async (sessionId, context) => {
       assertExpectedActionAccount(accountContext, context);
       const opened = await readAccountSessionControlTarget(accountContext, sessionId, context.signal).catch(error => {

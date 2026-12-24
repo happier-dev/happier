@@ -4,7 +4,7 @@ import { registerExecutionRunHandlers } from '../../rpc/handlers/executionRuns';
 import { createMutableApiSessionClientFixture } from '../../testkit/backends/sessionFixtures';
 import { ProviderEnforcedPermissionHandler } from '../../agent/permissions/providerEnforced/handler';
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
-import { SessionAgentStartSelectionResponseV1Schema } from './agentStartSelectionRpc';
+import { SessionAgentStartSelectionResponseV1Schema } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -6,6 +6,7 @@ import { fetchSessionById, type RawSessionRecord } from '@/session/transport/htt
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { confirmSessionAgentStartSelectionV1, readSessionAgentStartSelectionResponseV1 } from '@happier-dev/protocol/sessions/agentStartSelectionV1';
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
 import type { AgentStartRunCallerBinding } from './resolveCliAgentStartContextV1';
 import type { CliSessionActionTransport } from '../transport/cliActionTransport';
@@ -89,6 +90,23 @@ export function projectCliRawSessionCallerFacts(
   };
 }
 
+/** What a Session, or the background Run it hosts, runs on now, asked of that Session's own host. */
+export async function readSessionAgentStartSelection(input: Readonly<{
+  transport: Extract<ResolveSessionTransportContextResult, { ok: true }>;
+  turnId: string;
+  runId?: string;
+  callSessionRpcForTransport: CliSessionActionTransport['callSessionRpcForTransport'];
+  signal?: AbortSignal;
+}>) {
+  const { transport, turnId, runId } = input;
+  try {
+    const response = await input.callSessionRpcForTransport(transport,
+      SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId, ...(runId ? { runId } : {}) }, input.signal, null);
+    input.signal?.throwIfAborted();
+    return readSessionAgentStartSelectionResponseV1(response, { sessionId: transport.sessionId, turnId });
+  } catch { input.signal?.throwIfAborted(); return null; }
+}
+
 /** Resolves Session caller facts, including the approved Session selector for Artifact publication. */
 export async function resolveCliActionCallerSession(params: Readonly<{
   context: ActionExecutorContext;
@@ -129,22 +147,12 @@ export async function resolveCliActionCallerSession(params: Readonly<{
     && typeof source.sourceTurnId === 'string' ? source.sourceTurnId : undefined;
   const readSelectionResponse = async (runId?: string) => {
     params.context.signal?.throwIfAborted();
-    if (!turnId || !params.callSessionRpcForTransport) return null;
-    try {
-      const response = await params.callSessionRpcForTransport(transport,
-        SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId, ...(runId ? { runId } : {}) }, params.context.signal, null);
-      params.context.signal?.throwIfAborted();
-      const { SessionAgentStartSelectionResponseV1Schema } = await import('./agentStartSelectionRpc');
-      const parsed = SessionAgentStartSelectionResponseV1Schema.safeParse(response);
-      return parsed.success && parsed.data.sessionId === sessionId && parsed.data.turnId === turnId ? parsed.data : null;
-    } catch { params.context.signal?.throwIfAborted(); return null; }
+    return turnId && params.callSessionRpcForTransport ? await readSessionAgentStartSelection({ transport, turnId, runId,
+      callSessionRpcForTransport: params.callSessionRpcForTransport, signal: params.context.signal }) : null;
   };
-  const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> => {
-    const selection = backendTarget ? (await readSelectionResponse())?.selection : undefined;
-    return !selection || !backendTarget || selection.status === 'applied'
-      && buildBackendTargetKeyV2(selection.backendTarget) !== buildBackendTargetKeyV2(backendTarget)
-      ? { status: 'unavailable' } : selection;
-  };
+  const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> =>
+    confirmSessionAgentStartSelectionV1(backendTarget ? (await readSelectionResponse())?.selection : null,
+      backendTarget ? buildBackendTargetKeyV2(backendTarget) : null);
   const caller = params.context.actionCaller;
   const callingRunId = params.context.runtimeRunId;
   const readCallingRun = !isBoundSession && caller?.kind === 'session' && callingRunId

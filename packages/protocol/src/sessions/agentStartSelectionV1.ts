@@ -1,0 +1,58 @@
+import { AgentStartSessionCallerV1Schema } from '../account/settings/agentStartSessionCallerV1.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { BackendTargetRefV2Schema, buildBackendTargetKeyV2, PersistedAgentTargetRefV1Schema } from '../backends/targets/backendTargetRefV2.js';
+import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { PersonalSessionModelRefSchema } from '../providers/selection/v2.js';
+import { SessionActionRpcOriginV1Schema } from '../rpc/socketWorkspaceSyncRoutingV1.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/resourceV1.js';
+import { z } from '../zodRuntimePolicy.js';
+
+const turnIdSchema = lazyZodSchema(() => SessionActionRpcOriginV1Schema.shape.sourceTurnId);
+// Validate closure before canonical legacy refinements: an intersection can
+// accept keys rejected by only one of its branches.
+const backendTargetSchema = lazyZodSchema(() => z.union([
+  z.pipe(z.strictObject(BackendTargetRefV2Schema.shape), BackendTargetRefV2Schema),
+  PersistedAgentTargetRefV1Schema,
+]));
+
+export const SessionStartSelectionUnavailableReasonV1Schema = z.enum(['direct_custody', 'not_registered', 'validation_failed']);
+export const SessionStartSelectionUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('unavailable'),
+  reason: z.optional(SessionStartSelectionUnavailableReasonV1Schema),
+  /** The owner's typed refusal, passed through unchanged to a caller in another Session. */
+  failureCause: z.optional(ActionFailureCauseV1Schema),
+}));
+
+/** What a Session runs on now, as its own host applied it: Agent, model, Provider and sign-ins. */
+export const SessionAgentStartSelectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  SessionStartSelectionUnavailableV1Schema,
+  z.strictObject({ status: z.literal('applied'), backendTarget: backendTargetSchema,
+    modelId: z.nullable(z.string()), modelSelection: z.optional(PersonalSessionModelRefSchema),
+    teamCredentialModel: z.optional(TeamCredentialProviderModelSelectionV1Schema),
+    connectedServices: z.nullable(ConnectedServiceBindingsV2Schema),
+    reasoningEffort: z.optional(z.strictObject({ optionId: z.string(), value: z.string() })) }),
+]));
+export type SessionAgentStartSelectionV1 = Readonly<z.infer<typeof SessionAgentStartSelectionV1Schema>>;
+
+/** `turnId` correlates the reply. `runId` names the background Run whose Agent asks; the Session's own Agent names none. */
+export const SessionAgentStartSelectionRequestV1Schema = lazyZodSchema(() => z.strictObject({ turnId: turnIdSchema,
+  runId: z.optional(z.string().check(z.minLength(1))) }));
+export const SessionAgentStartSelectionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: AgentStartSessionCallerV1Schema.shape.sessionId, turnId: turnIdSchema, selection: SessionAgentStartSelectionV1Schema,
+  /** Present exactly when the asked Run is held here: what it may not do. */
+  runLimits: z.optional(z.strictObject({ workspaceWrites: z.optional(z.literal('deny')), onlyTools: z.optional(z.array(z.string())) })),
+}));
+
+/** The Session host's answer to exactly this question, or null. */
+export function readSessionAgentStartSelectionResponseV1(response: unknown, asked: Readonly<{ sessionId: string; turnId: string }>):
+  Readonly<z.infer<typeof SessionAgentStartSelectionResponseV1Schema>> | null {
+  const parsed = SessionAgentStartSelectionResponseV1Schema.safeParse(response);
+  return parsed.success && parsed.data.sessionId === asked.sessionId && parsed.data.turnId === asked.turnId ? parsed.data : null;
+}
+
+/** A selection stands only for the Agent the Session's own record names. */
+export function confirmSessionAgentStartSelectionV1(selection: SessionAgentStartSelectionV1 | null | undefined, agentTargetKey: string | null): SessionAgentStartSelectionV1 {
+  return !selection || !agentTargetKey || selection.status === 'applied' && buildBackendTargetKeyV2(selection.backendTarget) !== agentTargetKey
+    ? { status: 'unavailable' } : selection;
+}
