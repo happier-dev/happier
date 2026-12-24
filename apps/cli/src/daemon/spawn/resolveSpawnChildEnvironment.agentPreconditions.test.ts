@@ -299,6 +299,37 @@ describe('daemon Agent preconditions', () => {
     expect(await readUnset([])).not.toContain('MOONSHOT_API_KEY');
   });
 
+  it.each<Readonly<{ picked: string; account?: true; provider?: true; key: string | undefined }>>([
+    { picked: 'nothing else', key: 'synthetic-preset-key' },
+    { picked: 'a connected account', account: true, key: undefined },
+    { picked: 'a Provider', provider: true, key: undefined },
+  ])('starts Claude on the Preset\'s saved key unless the Session has its own pick: $picked', async ({ account, provider, key }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir, fileName: process.platform === 'win32' ? 'claude.cmd' : 'claude',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 2.1.0\r\n' : "#!/bin/sh\necho '2.1.0'\n" });
+    const accountEnvironment = { CLAUDE_CODE_OAUTH_TOKEN: 'synthetic-account-token' };
+    const purpose = { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream' };
+    const resolved = await resolveSpawnChildEnvironment({
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'claude',
+      options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+      profileEnvironmentVariables: { ANTHROPIC_API_KEY: 'synthetic-preset-key', DEPLOY_TOKEN: 'synthetic-deploy-token' },
+      savedSecretEnvironmentNames: ['ANTHROPIC_API_KEY', 'DEPLOY_TOKEN'],
+      ...(account ? { connectedServiceAuth: { env: accountEnvironment, cleanupOnFailure: null, cleanupOnExit: null,
+        qualifiedPurposeBindingSnapshot: { purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account: {
+          service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' } } }] } } } : {}),
+      ...(provider ? { providerEnvironmentOverlay: [{ source: 'provider', name: 'ANTHROPIC_AUTH_TOKEN', value: 'synthetic-provider-token' }] } : {}),
+      daemonSpawnHooks: null, nativeAccountSettings: {},
+      processEnv: { HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir, HAPPIER_CLAUDE_PATH: cli,
+        HAPPIER_JS_RUNTIME_PATH: process.execPath },
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    });
+    if (!resolved.ok) throw new Error(`${resolved.errorCode}: ${resolved.errorMessage}`);
+    expect(resolved.extraEnvForChild.ANTHROPIC_API_KEY).toBe(key);
+    expect(resolved.extraEnvForChild).toMatchObject({ DEPLOY_TOKEN: 'synthetic-deploy-token', ...(account ? accountEnvironment : {}),
+      ...(provider ? { ANTHROPIC_AUTH_TOKEN: 'synthetic-provider-token' } : {}) });
+  });
+
   it('starts Pi with the DeepSeek Saved Secret selected by its launch profile', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
     onTestFinished(async () => await fixture.dispose());

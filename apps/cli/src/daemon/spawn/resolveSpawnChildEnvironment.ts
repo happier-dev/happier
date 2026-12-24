@@ -39,7 +39,7 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { picksAgentSignIn, prepareAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { hasAgentConnectedAccount, picksAgentSignIn, prepareAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
@@ -602,6 +602,19 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   } else {
     params.logDebug('[DAEMON RUN] No profile environment variables provided by caller; skipping profile env injection');
   }
+  const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
+  const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
+    && acceptedTeamBinding?.slot.kind === 'provider_model'
+    && acceptedTeamBinding.resourceId !== null
+    && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
+      || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
+  const hasConnectedAccountAuth = hasAgentConnectedAccount(selectedAgent,
+    params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot?.bindings);
+  const accountOrProviderPicked = params.providerBindingContext || params.providerEnvironmentOverlay?.length
+    || hasConnectedAccountAuth || hasAcceptedTeamPinnedInference;
+  if (accountOrProviderPicked) {
+    profileEnv = withoutReplacedPresetKeys([selectedAgent], profileEnv, params.savedSecretEnvironmentNames ?? []);
+  }
 
   const explicitEnvKeysForChild = Array.from(new Set<string>([
     ...readAccountSettingsEnvironmentOverrideKeys(params.processEnv),
@@ -619,19 +632,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
 
   let extraEnv = { ...expandedProfileEnv, ...literalAuthEnv };
   runtimeSelectionEnv = extraEnv;
-  const agentIdentity = selectedAgent?.identity;
-  const hasConnectedAccountAuth = agentIdentity && params.connectedServiceAuth?.qualifiedPurposeBindingSnapshot
-    ?.bindings.some(({ purpose }) => purpose.consumer.pluginId === agentIdentity.pluginId
-    && purpose.consumer.localId === agentIdentity.localId);
-  const acceptedTeamBinding = params.acceptedTeamCredentialBinding;
-  const hasAcceptedTeamPinnedInference = Boolean(params.options.existingSessionId
-    && acceptedTeamBinding?.slot.kind === 'provider_model'
-    && acceptedTeamBinding.resourceId !== null
-    && (acceptedTeamBinding.deliveryMode === 'brokered' || acceptedTeamBinding.deliveryMode === 'direct'
-      || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
   // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
-  const signInPicked = params.providerBindingContext || params.providerEnvironmentOverlay?.length || hasConnectedAccountAuth
-    || hasAcceptedTeamPinnedInference
+  const signInPicked = accountOrProviderPicked
     || picksAgentSignIn([selectedAgent], { plain: expandedProfileEnv, secretNames: params.savedSecretEnvironmentNames ?? [] });
   readsSignInAtStart = params.readsSignInAtStart ?? (!signInPicked && params.allowNativeAccountCredentials !== false
     && selectedAgentCredentialEnvironmentVariables.some(name => params.processEnv[name]?.trim()));

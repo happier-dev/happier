@@ -95,10 +95,13 @@ describe('validateSpawnProfileEnvironment', () => {
       .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
   });
 
-  it('rejects dynamic agent-owned keys in canonical V2 profiles at spawn', () => {
+  it.each([
+    ['takes a saved secret under', '', { ok: true, kind: 'slim' }],
+    ['refuses a written value for', 'written-value', { ok: false, reason: 'reserved_environment' }],
+  ])('%s an Agent-owned key in canonical V2 profiles at spawn', (_case, value, expected) => {
     // An Account editor can save this external key while its Agent is offline;
     // the native spawn owner has that Agent's declarations at the point of effect.
-    const offlineProfile = { ...slim, extraEnvironmentVariables: [{ name: 'THIRD_PARTY_AUTH', value: '' }],
+    const offlineProfile = { ...slim, extraEnvironmentVariables: [{ name: 'THIRD_PARTY_AUTH', value }],
       envVarRequirements: [{ name: 'THIRD_PARTY_AUTH', kind: 'secret' as const, required: true }] };
     expect(validateSpawnProfileEnvironment({
       rawSettings: {},
@@ -109,7 +112,7 @@ describe('validateSpawnProfileEnvironment', () => {
       } }], diagnostics: [], referenceGuardRevision: 4 },
       profileId: 'focused',
       reservedEnvironmentVariableNames: new Set(['THIRD_PARTY_AUTH']),
-    })).toMatchObject({ ok: false, reason: 'reserved_environment' });
+    })).toMatchObject(expected);
   });
 
   it('admits V2 declarations and preserves retained V1 compatibility', () => {

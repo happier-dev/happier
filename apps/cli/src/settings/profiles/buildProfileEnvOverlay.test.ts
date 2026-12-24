@@ -96,7 +96,7 @@ describe('buildProfileEnvOverlay', () => {
       profile: {
         v: SESSION_PRESET_BODY_VERSION, id: 'unsafe-requirement', name: 'Unsafe requirement',
         extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'safe' }],
-        envVarRequirements: [{ name: 'CODEX_API_KEY', kind: 'secret', required: true }],
+        envVarRequirements: [{ name: 'CODEX_API_KEY', kind: 'config', required: true }],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
         createdAt: 1, updatedAt: 1,
       },

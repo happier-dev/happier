@@ -165,17 +165,16 @@ describe('buildSlimProfileSave', () => {
             envVarRequirements: [{ name: 'OPENROUTER_API_KEY', kind: 'secret' as const, required: true }] };
         expect(buildSlimProfileSave(base, draft, Date.now, reserved))
             .toMatchObject({ status: 'success', profile: { envVarRequirements: draft.envVarRequirements } });
-        expect(buildSlimProfileSave(base, {
-            ...draft, envVarRequirements: [{ name: 'HAPPIER_PI_PROVIDER_API_KEY', kind: 'secret', required: true }],
-        }, Date.now, reserved)).toMatchObject({ status: 'error', field: 'extraEnvironmentVariables' });
     });
 
-    it('rejects static and dynamically reserved secret requirements without an environment row', () => {
-        for (const name of ['ANTHROPIC_API_KEY', 'ADAPTER_AUTH_TOKEN']) {
-            const draft = { name: 'Unsafe', description: '', extraEnvironmentVariables: [],
-                envVarRequirements: [{ name, kind: 'secret' as const, required: true }] };
-            expect(buildSlimProfileSave(base, draft, Date.now, new Set(['ADAPTER_AUTH_TOKEN'])))
-                .toMatchObject({ status: 'error', field: 'extraEnvironmentVariables' });
+    it.each(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'])('saves %s from a saved secret, but not as a written value or a setting of the computer', name => {
+        const reserved = getAllAgentProviderOwnedEnvironmentKeys(null);
+        const save = (value: string, kind: 'secret' | 'config' | null) => buildSlimProfileSave(base, { name: 'My Claude', description: '',
+            extraEnvironmentVariables: [{ name, value, isSecret: true }],
+            envVarRequirements: kind ? [{ name, kind, required: true }] : [] }, Date.now, reserved);
+        expect(save('', 'secret')).toMatchObject({ status: 'success', profile: { envVarRequirements: [{ name, kind: 'secret' }] } });
+        for (const refused of [save('typed-key', 'secret'), save('', 'config'), save('', null)]) {
+            expect(refused).toMatchObject({ status: 'error', field: 'extraEnvironmentVariables' });
         }
     });
 

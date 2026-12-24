@@ -5426,7 +5426,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
   const teamKey = 'sk-ant-team-shared-work';
   async function launchWithPickedAccount(input: Readonly<{ grant: 'served' | 'missing' | 'withheld';
-    pick?: 'account' | 'team direct' | 'team brokered'; runs?: true; subscriptionEndsAtMs?: number }>) {
+    pick?: 'account' | 'team direct' | 'team brokered'; runs?: true; subscriptionEndsAtMs?: number;
+    /** The start's Preset fills this name from a saved secret of the person who starts. */
+    presetKeyName?: string }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -5510,8 +5512,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         material: { kind: 'qualified_connected_account', credential: { v: 1, values: { token: teamKey } }, configuration: null,
           authenticationModeId: 'api-key' } } }, randomBytes });
     const teamPick = input.pick === 'team direct' || input.pick === 'team brokered';
+    const presetKey = { resourceId: 'preset-key', revision: 7 };
+    const presetGrant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId },
+      subject: { v: 1, kind: 'session', sessionId, machineId, installationId: identity.installationId,
+        credential: { kind: 'savedSecret', resourceId: presetKey.resourceId, resourceRevision: presetKey.revision } },
+      installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
+      content: { kind: 'savedSecret', value: 'the-preset-own-key' }, randomBytes });
     const grantRead = input.grant === 'withheld' ? { ok: true, grants: [], withheld: [{ subject: teamSubject, reason: 'access_removed' }] }
-      : { ok: true, grants: input.grant === 'missing' ? [] : [teamPick ? teamGrant : grant] };
+      : { ok: true, grants: input.grant === 'missing' ? [] : [teamPick ? teamGrant : grant, ...(input.presetKeyName ? [presetGrant] : [])] };
 
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
@@ -5578,6 +5586,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
           connectedServices: { v: 2, bindingsByServiceId: { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
+          ...(input.presetKeyName ? { secretReferenceOverlay: { v: 1 as const, bindings: { [input.presetKeyName]: {
+            ref: formatSharedSavedSecretRefV1(presetKey.resourceId), revision: presetKey.revision } } } } : {}),
           ...(teamPick ? { teamCredentialBindings: [{ v: 1 as const, slot: { kind: 'connected_service_purpose' as const, purpose: declaredOrigin.purpose },
             resourceId: team.resourceId, expectedResourceRevision: team.resourceRevision, deliveryMode, teamId: team.teamId }] } : {}),
           spawnActionContext: { externalActionExecutionAuthorization: authorization } },
@@ -5615,6 +5625,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
+  });
+
+  it("starts with the account another person picked, not with their Preset's key for the same Agent", async () => {
+    const { result, launched } = await launchWithPickedAccount({ grant: 'served', subscriptionEndsAtMs: Date.now() + 3_600_000,
+      presetKeyName: 'ANTHROPIC_API_KEY' });
+    expect(Object.values(launched ?? {}), JSON.stringify(result)).toContain(memberKey);
+    expect(Object.values(launched ?? {})).not.toContain('the-preset-own-key');
+    const other = await launchWithPickedAccount({ grant: 'served', presetKeyName: 'PROJECT_API_KEY' });
+    expect(other.launched?.PROJECT_API_KEY, JSON.stringify(other.result)).toBe('the-preset-own-key');
   });
 
   it("tells another person's Session when the sign-in it was lent ends", async () => {

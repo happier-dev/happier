@@ -96,6 +96,13 @@ describe.each(['session_owned', 'detached'] as const)('%s Run on a computer with
     expect(launch.unset).toContain('OPENAI_API_KEY');
     if (!team) expect(launch.values.CODEX_API_KEY).toBe('picked');
   });
+
+  it("uses a picked Provider, not the Preset's saved key, and keeps its other secrets", async () => {
+    const launch = await openRun(scope, async () => ({ ...binding, cleanup: async () => {} }),
+      { CODEX_API_KEY: 'the-preset-own-key', DEPLOY_TOKEN: 'deploy' });
+    expect(Object.keys(launch.values)).not.toContain('CODEX_API_KEY');
+    expect(launch.values.DEPLOY_TOKEN).toBe('deploy');
+  });
 });
 
 it('preserves a Run startup refusal when the provider resource fails to close', async () => {

@@ -45,6 +45,19 @@ export function numberSessionPresetName(name: string, copy: number): string {
   return name.slice(0, MAX_SESSION_PRESET_NAME_LENGTH - suffix.length).trimEnd() + suffix;
 }
 
+type LaunchProfileEnvironmentDeclaration = Readonly<{
+  extraEnvironmentVariables: readonly Readonly<{ name: string; value: string }>[];
+  envVarRequirements?: readonly Readonly<{ name: string; kind: 'secret' | 'config' }>[];
+}>;
+
+/** The names a Preset may not set. A saved secret may use an Agent's own key name; a written value never may. */
+function readReservedLaunchProfileNames(profile: LaunchProfileEnvironmentDeclaration, reserved: ReadonlySet<string>): ReadonlySet<string> {
+  const written = new Set(profile.extraEnvironmentVariables.filter(entry => entry.value !== '').map(entry => entry.name));
+  const secrets = new Set((profile.envVarRequirements ?? [])
+    .filter(entry => entry.kind === 'secret' && !written.has(entry.name)).map(entry => entry.name));
+  return new Set([...reserved].filter(name => !secrets.has(name)));
+}
+
 export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSetupBodyV1Schema, {
   v: z.literal(SESSION_PRESET_BODY_VERSION),
   id: LaunchProfileIdV2Schema,
@@ -63,12 +76,13 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSet
   updatedAt: z.number().check(z.nonnegative()),
 }).check(z.superRefine((profile, ctx) => {
   const seen = new Set<string>();
+  const routingNames = readReservedLaunchProfileNames(profile, LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1);
   profile.extraEnvironmentVariables.forEach((entry, index) => {
     if (seen.has(entry.name)) {
       ctx.addIssue({ code: 'custom', path: ['extraEnvironmentVariables', index, 'name'], message: 'Duplicate environment variable' });
     }
     seen.add(entry.name);
-    if (LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name)) {
+    if (routingNames.has(entry.name)) {
       ctx.addIssue({ code: 'custom', path: ['extraEnvironmentVariables', index, 'name'], message: 'Environment variable is owned by agent/provider routing' });
     }
   });
@@ -78,7 +92,7 @@ export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSet
       ctx.addIssue({ code: 'custom', path: ['envVarRequirements', index, 'name'], message: 'Duplicate environment requirement' });
     }
     requirementNames.add(entry.name);
-    if (LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name)) {
+    if (routingNames.has(entry.name)) {
       ctx.addIssue({ code: 'custom', path: ['envVarRequirements', index, 'name'], message: 'Environment requirement is owned by agent/provider routing' });
     }
   });
@@ -112,19 +126,17 @@ defineStoredReadProjection(StoredLaunchProfileV2Schema, () => z.pipe(
 ));
 
 export function validateLaunchProfileV2ReservedEnvironment(
-  profile: Readonly<{
-    extraEnvironmentVariables: readonly { name: string }[];
-    envVarRequirements?: readonly { name: string }[];
-  }>,
+  profile: LaunchProfileEnvironmentDeclaration,
   reservedEnvironmentVariableNames: ReadonlySet<string>,
 ): void {
+  const reserved = readReservedLaunchProfileNames(profile, reservedEnvironmentVariableNames);
   for (const entry of profile.extraEnvironmentVariables) {
-    if (reservedEnvironmentVariableNames.has(entry.name)) {
+    if (reserved.has(entry.name)) {
       throw new Error(`Profile environment variable ${entry.name} is reserved by the selected agent runtime`);
     }
   }
   for (const requirement of profile.envVarRequirements ?? []) {
-    if (reservedEnvironmentVariableNames.has(requirement.name)) {
+    if (reserved.has(requirement.name)) {
       throw new Error(`Profile environment requirement ${requirement.name} is reserved by the selected agent runtime`);
     }
   }

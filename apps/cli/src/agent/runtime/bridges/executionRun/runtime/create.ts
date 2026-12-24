@@ -38,7 +38,7 @@ import { readStoredCredentials } from '@/persistence';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import type { ExecutionRunLaunchAuthority } from '../requesterScope';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
@@ -548,11 +548,14 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     .map(registerSessionTranscriptSecret);
             }
             const composeIsolationEnvironment = async (connected: typeof connectedServicesEnv) => {
-                const prepared = { ...presetEnvironment.values, ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
                 const agents = [engineResolution.agent, credentialResolution.agent];
                 // An account that signs in something else than the Agent (none of its purposes) picks nothing here.
-                const picked = connected && connected.producedConnectedAccountPurposes?.length !== 0
-                    || providerLaunch?.providerBinding
+                const accountOrProviderPicked = connected && connected.producedConnectedAccountPurposes?.length !== 0
+                    || providerLaunch?.providerBinding;
+                const presetSecrets = accountOrProviderPicked
+                    ? withoutReplacedPresetKeys(agents, secretReferenceEnvironment, Object.keys(secretReferenceEnvironment)) : secretReferenceEnvironment;
+                const prepared = { ...presetEnvironment.values, ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...presetSecrets };
+                const picked = accountOrProviderPicked
                     || picksAgentSignIn(agents, { plain: presetEnvironment.values, secretNames: Object.keys(secretReferenceEnvironment) });
                 const processEnv = sessionProcessEnvironment();
                 const own = opts.launchAuthority === 'installed_account';

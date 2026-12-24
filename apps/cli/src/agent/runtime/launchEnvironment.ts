@@ -45,6 +45,29 @@ export function picksAgentSignIn(
         || readProviderNamesOfPickedLaunch(agents, {}).some(name => start.secretNames.includes(name));
 }
 
+/** Whether one of the start's connected accounts signs in this Agent, and not only a tool beside it. */
+export function hasAgentConnectedAccount(
+    agent: Readonly<{ identity?: Readonly<{ pluginId: string; localId: string }> }> | null | undefined,
+    bindings: readonly Readonly<{ purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }> }> }>[] | undefined,
+): boolean {
+    const identity = agent?.identity;
+    return identity !== undefined && (bindings ?? []).some(({ purpose: { consumer } }) =>
+        consumer.pluginId === identity.pluginId && consumer.localId === identity.localId);
+}
+
+/**
+ * An account or Provider picked for this start wins over the Preset's saved key for the same
+ * sign-in: the key stays out of the launch. Its other secrets stay.
+ */
+export function withoutReplacedPresetKeys(
+    agents: readonly (AgentSignInDeclaration | null | undefined)[],
+    environment: Readonly<Record<string, string>>,
+    secretNames: readonly string[],
+): Record<string, string> {
+    const signInNames = new Set(readProviderNamesOfPickedLaunch(agents, {}));
+    return Object.fromEntries(Object.entries(environment).filter(([name]) => !secretNames.includes(name) || !signInNames.has(name)));
+}
+
 /** Prepare the authored environment and the inherited names the Agent must never receive. */
 export function prepareAgentLaunchEnvironment(input: Readonly<{
     processEnv: ProcessEnvInput;
