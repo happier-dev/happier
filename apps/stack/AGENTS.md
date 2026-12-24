@@ -144,6 +144,14 @@ requires all three seat units to have exited and refuses on a live process
 reference or incomplete pathname census. The census inspects the remaining
 threads of a zombie leader. A holder or inconclusive task is identified by PID
 and unit.
+To move a running seat to a newer revision and keep its data, use
+`app-seat.sh refresh --owner=<lane> --target=<target> [--revision=<full-commit>] <label>`.
+It defaults to `refs/p03/generated-current`. An explicit commit must be published.
+Refresh keeps the Stack storage (database, env, Home identity and secrets), the ports,
+routes and service flags such as `--server-public-url`. It refuses outside consumers
+as stop does, then replaces the checkout and install and restarts the seat's service.
+Pending migrations apply through the server's normal start. A failed refresh
+leaves the seat's service down with its storage intact. Retry refresh, or stop the seat.
 On the returned target,
 use `journalctl --user -u app-seat-<label>-metro.service -n 100 --no-pager` for App
 or the corresponding `app-seat-<label>-server.service` for Home. Existing seats

@@ -35,6 +35,8 @@ if (program === '--check') {
     workerModule('proc/proc.mjs'),
   ]);
   const [, mode, label] = args;
+  // Refresh reinstalls a running seat under the same startup grant as start.
+  const operation = env.HAPPIER_QA_SEAT_OPERATION === 'refresh' ? 'refresh' : 'start';
   const appSeatUnit = `app-seat-${label}-${mode === 'app' ? 'metro' : 'server'}.service`;
   // SSH's output reader disappears with the session. Observe that write end
   // without writing to it or consuming the bundle / Home-cut reply on stdin.
@@ -70,7 +72,7 @@ sys.exit(0 if events[3] & (select.POLLERR | select.POLLHUP) else 1)
     result = await runHostAdmittedTask({
       ...diskRequest, appSeatUnit, env, signal: controller.signal,
       queueFirst: env.HAPPIER_QA_SEAT_QUEUE_FIRST === '1',
-    }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', 'start', targetHome, ...args], {
+    }, (admittedEnv, signal) => runCommand('bash', ['-c', program, 'app-seat', operation, targetHome, ...args], {
       env: admittedEnv, signal, stdio: 'inherit', ownedProcessGroup: true, forwardParentSignals: false,
     }));
     if (result.error) throw result.error;

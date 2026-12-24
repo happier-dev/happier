@@ -14,6 +14,7 @@ usage() {
     "       Home seats accept --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL" \
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
+    "       $0 refresh --owner=LANE --target=NAME [--revision=FULL_COMMIT] LABEL" \
     "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
     "       $0 placement [--target=NAME] [--only=home|app]" \
     "       Home owner: on the seat's target, HAPPIER_STACK_STORAGE_DIR=<target home>/stack-state" \
@@ -27,21 +28,24 @@ worker=$(<"$here/app-seat-worker.sh")
 mode=app target_override= owner=
 case "${1-}" in
   -h|--help) usage; exit 0 ;;
-  start|app|home|list|stop|placement|reclaim-ports) mode=$1; shift ;;
+  start|app|home|list|stop|refresh|placement|reclaim-ports) mode=$1; shift ;;
 esac
 args=()
 home_ui=false
 home_env=()
 http_origin='https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?'
 orphan_stacks=()
-only=both home_peer= app_peer= home_stack= checkout_action= queue_first=
+only=both home_peer= app_peer= home_stack= checkout_action= queue_first= refresh_revision=
 while (($#)); do
   case "$1" in
     --target=*) target_override=${1#*=} ;;
     --target) shift; [[ $# -gt 0 ]] || fail 'Missing target'; target_override=$1 ;;
     --owner=*) owner=${1#*=} ;;
     --owner) shift; [[ $# -gt 0 ]] || fail 'Missing owner'; owner=$1 ;;
-    --queue-first) [[ $mode == start ]] || fail 'Use --queue-first with start'; queue_first='HAPPIER_QA_SEAT_QUEUE_FIRST=1 ' ;;
+    --queue-first) [[ $mode == start || $mode == refresh ]] || fail 'Use --queue-first with start or refresh'; queue_first='HAPPIER_QA_SEAT_QUEUE_FIRST=1 ' ;;
+    --revision=*)
+      [[ $mode == refresh && ${1#*=} =~ ^[0-9a-f]{40}$ ]] || fail 'Use --revision=FULL_COMMIT with refresh'
+      refresh_revision=${1#*=} ;;
     --only=home|--only=app) [[ $mode == start || $mode == placement ]] || fail 'Use --only with start or placement'; only=${1#*=} ;;
     --home=*) [[ $mode == start ]] || fail 'Use --home with start'; home_peer=${1#*=} ;;
     --home-stack=*) [[ $mode == start ]] && valid_label "${1#*=}" || fail 'Pass a named Home Stack with --home-stack'; home_stack=${1#*=} ;;
@@ -81,17 +85,18 @@ remote() {
   local -a ssh_args=(-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none)
   if [[ $ssh_config != - ]]; then ssh_args+=(-F "$ssh_config"); fi
   local command arg program=$worker
-  if [[ $1 == start || $1 == stop ]]; then
+  if [[ $1 == start || $1 == stop || $1 == refresh ]]; then
     printf -v program 'HAPPIER_QA_CHECKOUT_PATHNAMES=%s\nHAPPIER_QA_SEAT_CONSUMERS=%s\n%s' \
       "$(shell_quote "$(<"$here/../utils/proc/process_pathnames.mjs")")" \
       "$(shell_quote "$(<"$here/app-seat-consumers.mjs")")" "$worker"
   fi
-  if [[ $1 == start ]]; then
-    local arrival_env=
+  if [[ $1 == start || $1 == refresh ]]; then
+    local arrival_env= operation_env=
+    if [[ $1 == refresh ]]; then operation_env='HAPPIER_QA_SEAT_OPERATION=refresh '; fi
     if [[ -n ${HAPPIER_COMMIT_GATE_ARRIVED_AT-} ]]; then
       arrival_env="HAPPIER_COMMIT_GATE_ARRIVED_AT=$(shell_quote "$HAPPIER_COMMIT_GATE_ARRIVED_AT") "
     fi
-    command="${queue_first}${arrival_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
+    command="${queue_first}${arrival_env}${operation_env}node --input-type=module -e $(shell_quote "$(<"$here/app-seat-admission.mjs")") -- $(shell_quote "$executor_dir") $(shell_quote "$disk_floor") $(shell_quote "$program")"
     shift
   else
     ssh_args+=(-n)
@@ -105,9 +110,10 @@ remote() {
 }
 
 start_at_source_cut() {
-  local expected=$1 selector=$2
+  local expected=$1 selector=$2 operation=start
   shift 2
-  coproc SEAT_CUT { remote start "$@"; }
+  if [[ $1 == refresh ]]; then operation=refresh; shift; fi
+  coproc SEAT_CUT { remote "$operation" "$@"; }
   local worker_pid=$SEAT_CUT_PID reply=${SEAT_CUT[1]} output=${SEAT_CUT[0]} marker cut
   if ! IFS= read -r -u "$output" marker || [[ $marker != "$expected" ]]; then
     exec {reply}>&-
@@ -134,6 +140,28 @@ if [[ $mode == reclaim-ports ]]; then
   target=$(node "$placement" registered "$target_override")
   IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir <<< "$target"
   remote reclaim-ports "$target_home" "${orphan_stacks[@]}" -- "$@"
+  exit
+fi
+if [[ $mode == refresh ]]; then
+  [[ $# == 1 && -n "$target_override" ]] && valid_label "$owner" && valid_label "$1" ||
+    fail 'Use refresh --owner=LANE --target=NAME [--revision=FULL_COMMIT] LABEL'
+  selection=$(node "$placement" registered "$target_override")
+  IFS=$'\t' read -r target ssh_host ssh_config target_home executor_dir <<< "$selection"
+  disk_floor=-
+  seat=$(remote list "$target_home" "$owner" "$1") || fail "Could not read seat $1 on $target"
+  [[ -n "$seat" ]] || fail "No seat $1 owned by $owner on $target"
+  IFS=$'\t' read -r _ seat_mode _ _ home_url app_url _ <<< "$seat"
+  refresh_args=("$target_home" "$owner" "$seat_mode" "$1" "${refresh_revision:-current}")
+  if [[ -z "$refresh_revision" ]]; then
+    result=$(start_at_source_cut HSTACK_SEAT_GENERATED_CUT --generated-current refresh "${refresh_args[@]}")
+  else
+    result=$(remote refresh "${refresh_args[@]}" < /dev/null)
+  fi
+  read -r source_marker revision <<< "${result##*$'\n'}"
+  [[ $source_marker == SOURCE && $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Seat worker returned no refreshed revision'
+  if [[ $home_url != - ]]; then curl -fsS "$home_url/health" >/dev/null; printf 'HOME %s\n' "$home_url"; fi
+  if [[ $app_url != - ]]; then curl -fsS "$app_url/" >/dev/null; printf 'APP %s\n' "$app_url"; fi
+  printf 'TARGET %s\nSOURCE %s overlay=none\n' "$target" "$revision"
   exit
 fi
 if [[ $mode == list || $mode == stop ]]; then
