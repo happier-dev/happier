@@ -170,7 +170,7 @@ describe('plugin page anatomy through the shared page owners', () => {
   it('measures a narrow page row\'s detail in the type it draws, so a time that cannot fit beside the label moves beneath instead of wrapping', () => {
     const value = 'Oct 22, 2026, 12:23 PM';
     const mount = mountPage(<PublicUi.ItemGroup title="Incoming messages">
-      <PublicUi.Item testID="time-row" title="Support group" subtitle="Could not deliver to the Session" detail={value} />
+      <PublicUi.Item testID="time-row" title="Support group" detail={value} />
     </PublicUi.ItemGroup>);
     try {
       const row = mount.container.querySelector<HTMLElement>('[data-testid="time-row"]')!;
@@ -178,6 +178,10 @@ describe('plugin page anatomy through the shared page owners', () => {
       act(() => handler(row)!({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 52 } } }));
       const measured = Array.from(row.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))
         .find(node => handler(node) && node.textContent === value)!;
+      const measure = (width: number) => act(() => Array.from(row.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))
+        .filter(node => handler(node)).forEach(node => handler(node)!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 20 } } })));
+      // Both fit beside each other, so the value stands on the title's line.
+      measure(60);
       const drawn = Array.from(row.querySelectorAll<HTMLElement>('div'))
         .find(node => node.textContent === value && node.children.length === 0 && !node.closest('[aria-hidden="true"]'))!;
       const measuredText = measured.querySelector<HTMLElement>('div') ?? measured;
@@ -185,6 +189,11 @@ describe('plugin page anatomy through the shared page owners', () => {
       expect(drawn.style.fontSize).not.toBe('');
       expect(measuredText.style.fontSize).toBe(drawn.style.fontSize);
       expect(measuredText.style.lineHeight).toBe(drawn.style.lineHeight);
+      const lineOf = (text: string) => Array.from(row.querySelectorAll<HTMLElement>('div'))
+        .find(node => node.textContent === text && node.children.length === 0 && !node.closest('[aria-hidden="true"]'))!.parentElement;
+      expect(lineOf(value)).not.toBe(lineOf('Support group'));
+      measure(180);
+      expect(lineOf(value)).toBe(lineOf('Support group'));
     } finally { mount.unmount(); }
   });
 
