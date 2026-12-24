@@ -575,8 +575,8 @@ model TeamMembership {
     usageSharingLevel     String               @default("none")
     usageSharingIncludesOutside Boolean        @default(false)
     /// Private labels (`teamUsageNamesV1`) for the member and the Team's owners and admins; null when the choice doesn't cover them.
-    usageProjectNames     String?              @db.LongText
-    usageSessionTitles    String?              @db.LongText
+    usageProjectNames     String?              @db.Text
+    usageSessionTitles    String?              @db.Text
     /// When the member's App last wrote them. Null: it owes them.
     usageNamesAt          DateTime?
     createdAt             DateTime             @default(now())

@@ -62,7 +62,7 @@ export type HomeIdentityActionResultById = {
         v: 1;
         canRemove: boolean;
         impact: ActionDtoShape_65d00592a55df842;
-        blockers: ('account_would_lose_login' | 'directory_source_in_use' | 'external_group_binding_in_use' | 'home_authentication_policy_unavailable' | 'identity_connection_in_use' | 'managed_membership_in_use' | 'team_authentication_policy_in_use' | 'team_authentication_policy_unavailable')[];
+        blockers: ('account_would_lose_login' | 'directory_source_in_use' | 'external_group_binding_in_use' | 'home_authentication_policy_unavailable' | 'identity_connection_in_use' | 'team_authentication_policy_in_use' | 'team_authentication_policy_unavailable')[];
         connection: ActionDtoShape_fe4d653813d78224;
     };
     readonly "home.identity.connections.remove": ActionDtoShape_b69d3911302995d7;

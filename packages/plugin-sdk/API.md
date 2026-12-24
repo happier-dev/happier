@@ -3059,6 +3059,7 @@
 | `./protocol` | `DesignLintResultV1Schema` | value | any |
 | `./protocol` | `DiscussionMessageContentV1` | type | any |
 | `./protocol` | `DiscussionMessagePartV1` | type | any |
+| `./protocol` | `EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID` | value | any |
 | `./protocol` | `EnvVarRequirement` | type | any |
 | `./protocol` | `EnvVarRequirementInput` | type | any |
 | `./protocol` | `EnvironmentVariableBindingV1` | type | any |
@@ -3241,6 +3242,8 @@
 | `./protocol` | `SessionPullRequestLatestUpdateV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestLinkV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestUpdateEventKindV1Schema` | value | any |
+| `./protocol` | `SessionPullRequestVisitorTextV1` | type | any |
+| `./protocol` | `SessionPullRequestVisitorTextV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestWatchBindingReadV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestWatchBindingV1Schema` | value | any |
 | `./protocol` | `SessionPullRequestWatchModeV1` | type | any |

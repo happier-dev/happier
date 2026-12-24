@@ -696,7 +696,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "providers.defaults.set",
   "providers.legacy.prepare",
   "providers.models.cancel_load",
-  "providers.models.experimental.confirm",
   "providers.models.load",
   "providers.models.manual.add",
   "providers.models.manual.remove",
@@ -3342,9 +3341,6 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly models: Readonly<{
       readonly cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.cancel_load">>;
-      readonly experimental: Readonly<{
-        readonly confirm: (input: PublicActionInputById["providers.models.experimental.confirm"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.experimental.confirm">>;
-      }> ;
       readonly list: (input: PublicActionInputById["providers.models.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.list">>;
       readonly load: (input: PublicActionInputById["providers.models.load"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"providers.models.load">>;
       readonly manual: Readonly<{
@@ -7095,9 +7091,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         models: {
           cancelLoad: (input: PublicActionInputById["providers.models.cancel_load"], options?: ActionExecutionOptions) => execute("providers.models.cancel_load", input, options),
-          experimental: {
-            confirm: (input: PublicActionInputById["providers.models.experimental.confirm"], options?: ActionExecutionOptions) => execute("providers.models.experimental.confirm", input, options),
-          },
           list: (input: PublicActionInputById["providers.models.list"], options?: ActionExecutionOptions) => execute("providers.models.list", input, options),
           load: (input: PublicActionInputById["providers.models.load"], options?: ActionExecutionOptions) => execute("providers.models.load", input, options),
           manual: {

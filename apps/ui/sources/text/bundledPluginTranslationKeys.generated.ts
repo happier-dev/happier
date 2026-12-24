@@ -1235,8 +1235,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.page.unlinkAction'
     | 'plugins.channels.page.unlinkAutomationDescription'
     | 'plugins.channels.page.unlinkConfirm'
-    | 'plugins.channels.page.unlinkConfirmDescription'
-    | 'plugins.channels.page.unlinkConfirmTitle'
     | 'plugins.channels.page.unlinkFailedTitle'
     | 'plugins.channels.page.unlinkRouterDescription'
     | 'plugins.channels.page.unlinkSection'
@@ -1275,7 +1273,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.selection.unlinkConfirm'
     | 'plugins.channels.selection.unlinkTitle'
     | 'plugins.channels.selection.working'
-    | 'plugins.channels.session.actionFailed'
     | 'plugins.channels.session.approvals'
     | 'plugins.channels.session.attentionBindingDisabled'
     | 'plugins.channels.session.attentionConnectionDeleting'
@@ -1322,7 +1319,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.settings.connections.subtitle'
     | 'plugins.channels.settings.conversations'
     | 'plugins.channels.settings.conversationsCount'
-    | 'plugins.channels.settings.conversationsCountOne'
     | 'plugins.channels.settings.conversationsDescription'
     | 'plugins.channels.settings.conversationsLoading'
     | 'plugins.channels.settings.conversationsMore'
@@ -1330,14 +1326,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.settings.conversationsNoneYet'
     | 'plugins.channels.settings.description'
     | 'plugins.channels.settings.openChannels'
-    | 'plugins.channels.surface.acceptLossFailedTitle'
-    | 'plugins.channels.surface.acceptPossibleLoss'
-    | 'plugins.channels.surface.acceptPossibleLossConfirm'
-    | 'plugins.channels.surface.acceptPossibleLossConfirmDescription'
-    | 'plugins.channels.surface.acceptPossibleLossConfirmTitle'
-    | 'plugins.channels.surface.acceptedPossibleLossDescription'
-    | 'plugins.channels.surface.acceptedPossibleLossTitle'
-    | 'plugins.channels.surface.acceptingPossibleLoss'
     | 'plugins.channels.surface.alertDestination'
     | 'plugins.channels.surface.anotherConnectionAction'
     | 'plugins.channels.surface.anotherConnectionDescription'
@@ -1351,11 +1339,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingApprovalProfile'
     | 'plugins.channels.surface.bindingApprovalProfileAccount'
     | 'plugins.channels.surface.bindingApprovalProfileChoose'
-    | 'plugins.channels.surface.bindingApprovalProfileExternal'
     | 'plugins.channels.surface.bindingApprovalProfileSaved'
     | 'plugins.channels.surface.bindingApprovalProfileUnavailable'
-    | 'plugins.channels.surface.bindingApprovalUnavailableRequest'
-    | 'plugins.channels.surface.bindingApprovalUnavailableSession'
     | 'plugins.channels.surface.bindingAudienceDirect'
     | 'plugins.channels.surface.bindingAudienceShared'
     | 'plugins.channels.surface.bindingConnectionUnavailable'
@@ -1398,7 +1383,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateConversation'
     | 'plugins.channels.surface.bindingCreateCreated'
     | 'plugins.channels.surface.bindingCreateDeliveryMode'
-    | 'plugins.channels.surface.bindingCreateDescription'
     | 'plugins.channels.surface.bindingCreateEndpoint'
     | 'plugins.channels.surface.bindingCreateEndpointCandidates'
     | 'plugins.channels.surface.bindingCreateEndpointFallback'
@@ -1425,7 +1409,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateNoConnection'
     | 'plugins.channels.surface.bindingCreateNotReadyDescription'
     | 'plugins.channels.surface.bindingCreateNotReadyTitle'
-    | 'plugins.channels.surface.bindingCreatePairingAttempts'
     | 'plugins.channels.surface.bindingCreatePairingCancel'
     | 'plugins.channels.surface.bindingCreatePairingChallengeDetails'
     | 'plugins.channels.surface.bindingCreatePairingChallengeTitle'
@@ -1549,7 +1532,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreateTargetNotVerifiedTitle'
     | 'plugins.channels.surface.bindingCreateTargetSearch'
     | 'plugins.channels.surface.bindingCreateTargetSearchPlaceholder'
-    | 'plugins.channels.surface.bindingCreateTitle'
     | 'plugins.channels.surface.bindingCreateUnavailableBotDescription'
     | 'plugins.channels.surface.bindingCreateUnavailableDescription'
     | 'plugins.channels.surface.bindingCreateUnavailableTitle'
@@ -1597,8 +1579,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingEditNewSessionUnavailableTitle'
     | 'plugins.channels.surface.bindingEditNotFoundDescription'
     | 'plugins.channels.surface.bindingEditNotFoundTitle'
-    | 'plugins.channels.surface.bindingEditPolicyClampedDescription'
-    | 'plugins.channels.surface.bindingEditPolicyClampedTitle'
     | 'plugins.channels.surface.bindingEditQuotaIncompatibleDescription'
     | 'plugins.channels.surface.bindingEditQuotaIncompatibleTitle'
     | 'plugins.channels.surface.bindingEditReadUnavailableDescription'
@@ -1641,7 +1621,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingInputModeCapability'
     | 'plugins.channels.surface.bindingPolicySection'
     | 'plugins.channels.surface.bindingPolicySectionDescription'
-    | 'plugins.channels.surface.bindingProviderFilterFallback'
     | 'plugins.channels.surface.bindingSaveUnknownDescription'
     | 'plugins.channels.surface.bindingSaveUnknownTitle'
     | 'plugins.channels.surface.bindingTargetAutomation'
@@ -1650,14 +1629,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingTargetThreadRouter'
     | 'plugins.channels.surface.bindingUpdated'
     | 'plugins.channels.surface.bindingsErrorDescription'
-    | 'plugins.channels.surface.bindingsLiveUpdatesEndedDescription'
     | 'plugins.channels.surface.bindingsLiveUpdatesEndedTitle'
     | 'plugins.channels.surface.bindingsRefreshing'
     | 'plugins.channels.surface.bindingsResourceBindingInvalid'
     | 'plugins.channels.surface.bindingsResourceContentTypeInvalid'
     | 'plugins.channels.surface.bindingsResourceInvalidJson'
     | 'plugins.channels.surface.bindingsResourceShapeInvalid'
-    | 'plugins.channels.surface.bindingsStaleDescription'
     | 'plugins.channels.surface.bindingsStaleTitle'
     | 'plugins.channels.surface.cancel'
     | 'plugins.channels.surface.connectAppContinue'
@@ -1669,9 +1646,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionBeingRemovedDescription'
     | 'plugins.channels.surface.connectionBeingRemovedTitle'
     | 'plugins.channels.surface.connectionCreatedAwaitingBinding'
-    | 'plugins.channels.surface.connectionDeleteConfirm'
-    | 'plugins.channels.surface.connectionDeleteConfirmDescription'
-    | 'plugins.channels.surface.connectionDeleteConfirmTitle'
     | 'plugins.channels.surface.connectionDeleted'
     | 'plugins.channels.surface.connectionDetailsTitle'
     | 'plugins.channels.surface.connectionFix'
@@ -1680,7 +1654,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionPaused'
     | 'plugins.channels.surface.connectionPolicyTitle'
     | 'plugins.channels.surface.connectionRetest'
-    | 'plugins.channels.surface.connectionRetestFailedDescription'
     | 'plugins.channels.surface.connectionRetestFailedTitle'
     | 'plugins.channels.surface.connectionRetestNotReadyTitle'
     | 'plugins.channels.surface.connectionRetestReadyDescription'
@@ -1695,7 +1668,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.connectionReviewReplayCheckpointed'
     | 'plugins.channels.surface.connectionReviewReplayNone'
     | 'plugins.channels.surface.connectionReviewReplaySession'
-    | 'plugins.channels.surface.connectionReviewSummary'
     | 'plugins.channels.surface.connectionReviewTitle'
     | 'plugins.channels.surface.connectionSourceChangedDescription'
     | 'plugins.channels.surface.connectionSourceChangedTitle'
@@ -1725,15 +1697,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.day'
     | 'plugins.channels.surface.days'
     | 'plugins.channels.surface.delete'
-    | 'plugins.channels.surface.deleteDescription'
     | 'plugins.channels.surface.deleteFailedDescription'
     | 'plugins.channels.surface.deleteFailedTitle'
     | 'plugins.channels.surface.deleteFinalizing'
-    | 'plugins.channels.surface.deleteFinalizingDescription'
     | 'plugins.channels.surface.deleteRecoveryRequired'
-    | 'plugins.channels.surface.deleteStopPendingDescription'
-    | 'plugins.channels.surface.deleteStopPendingTitle'
-    | 'plugins.channels.surface.deleteTitle'
     | 'plugins.channels.surface.deleteUnknownDescription'
     | 'plugins.channels.surface.deleteUnknownTitle'
     | 'plugins.channels.surface.deleting'
@@ -1777,8 +1744,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.deliveryResolutionPartialExplanation'
     | 'plugins.channels.surface.deliveryResolutionReadFailedDescription'
     | 'plugins.channels.surface.deliveryResolutionReadFailedTitle'
-    | 'plugins.channels.surface.deliveryResolutionRetryAfterUnarchive'
-    | 'plugins.channels.surface.deliveryResolutionRetrying'
     | 'plugins.channels.surface.deliveryResolutionRowName'
     | 'plugins.channels.surface.deliveryResolutionSentAt'
     | 'plugins.channels.surface.deliveryResolutionThreadId'
@@ -1803,27 +1768,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.enabled'
     | 'plugins.channels.surface.enabledPolicy'
     | 'plugins.channels.surface.enabledPolicyDescription'
-    | 'plugins.channels.surface.endpointRepairFailedTitle'
-    | 'plugins.channels.surface.endpointRetargetOwed'
-    | 'plugins.channels.surface.endpointRetargetOwedDescription'
-    | 'plugins.channels.surface.endpointRetargetOwedTitle'
     | 'plugins.channels.surface.errorDescription'
     | 'plugins.channels.surface.errorTitle'
     | 'plugins.channels.surface.githubWorkflowPermissionRefusal'
     | 'plugins.channels.surface.historyGap'
-    | 'plugins.channels.surface.historyGapApplicationAdmissionLostDescription'
     | 'plugins.channels.surface.historyGapBaselineAccept'
     | 'plugins.channels.surface.historyGapBaselineAccepting'
-    | 'plugins.channels.surface.historyGapBaselineConfirm'
-    | 'plugins.channels.surface.historyGapBaselineConfirmDescription'
-    | 'plugins.channels.surface.historyGapBaselineConfirmTitle'
     | 'plugins.channels.surface.historyGapBaselineFailedDescription'
     | 'plugins.channels.surface.historyGapBaselineFailedTitle'
     | 'plugins.channels.surface.historyGapBaselineUnknownDescription'
     | 'plugins.channels.surface.historyGapBaselineUnknownTitle'
-    | 'plugins.channels.surface.historyGapBeforeTimeDescription'
     | 'plugins.channels.surface.historyGapProviderHistoryUnavailableDescription'
-    | 'plugins.channels.surface.historyGapReportedAt'
     | 'plugins.channels.surface.historyGapTitle'
     | 'plugins.channels.surface.historyGapUnknownReportedAt'
     | 'plugins.channels.surface.homeAppApproving'
@@ -1855,7 +1810,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.ingressAttentionDescription'
     | 'plugins.channels.surface.ingressAttentionLoadMore'
     | 'plugins.channels.surface.ingressAttentionLoading'
-    | 'plugins.channels.surface.ingressAttentionOccurrenceConflict'
     | 'plugins.channels.surface.ingressAttentionReadFailedDescription'
     | 'plugins.channels.surface.ingressAttentionReadFailedTitle'
     | 'plugins.channels.surface.ingressAttentionRetry'
@@ -1870,33 +1824,22 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.ingressDropAutomatedSender'
     | 'plugins.channels.surface.ingressDropSenderNotAllowed'
     | 'plugins.channels.surface.ingressDropUnverifiedSender'
-    | 'plugins.channels.surface.ingressOccurrenceConflict'
-    | 'plugins.channels.surface.ingressOccurrenceConflictDescription'
-    | 'plugins.channels.surface.ingressOccurrenceConflictTitle'
     | 'plugins.channels.surface.intakeOffDescription'
     | 'plugins.channels.surface.intakeOffTitle'
     | 'plugins.channels.surface.intakeTurnOn'
     | 'plugins.channels.surface.inviteDescription'
     | 'plugins.channels.surface.inviteTitle'
-    | 'plugins.channels.surface.liveUpdatesEndedDescription'
     | 'plugins.channels.surface.liveUpdatesEndedTitle'
     | 'plugins.channels.surface.loadingConnections'
-    | 'plugins.channels.surface.loadingDescription'
     | 'plugins.channels.surface.loadingTitle'
     | 'plugins.channels.surface.machinePlacementPausedAssigned'
     | 'plugins.channels.surface.machinePlacementPollBlocked'
-    | 'plugins.channels.surface.machinePlacementRetargetOwed'
-    | 'plugins.channels.surface.machinePlacementStopUnconfirmed'
     | 'plugins.channels.surface.maximumObservationAge'
     | 'plugins.channels.surface.maximumObservationAgeDescription'
     | 'plugins.channels.surface.maximumObservationAgeInput'
     | 'plugins.channels.surface.minute'
     | 'plugins.channels.surface.minutes'
-    | 'plugins.channels.surface.observationAgeInvalid'
-    | 'plugins.channels.surface.observationAgeRange'
     | 'plugins.channels.surface.oldTransportStopUnconfirmed'
-    | 'plugins.channels.surface.oldTransportStopUnconfirmedDescription'
-    | 'plugins.channels.surface.oldTransportStopUnconfirmedTitle'
     | 'plugins.channels.surface.openInChannels'
     | 'plugins.channels.surface.ownAppTitle'
     | 'plugins.channels.surface.pairingThreadInParent'
@@ -1908,7 +1851,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.pollRetryDue'
     | 'plugins.channels.surface.pollRetryDueDescription'
     | 'plugins.channels.surface.pollRetryDueTitle'
-    | 'plugins.channels.surface.pollRetryFailedDescription'
     | 'plugins.channels.surface.pollRetryFailedTitle'
     | 'plugins.channels.surface.pollRetryUnknownDescription'
     | 'plugins.channels.surface.pollRetryUnknownTitle'
@@ -1950,7 +1892,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.providerPreparationUnavailableDescription'
     | 'plugins.channels.surface.providerPreparationUnavailableTitle'
     | 'plugins.channels.surface.providerSelectionInvalidDescription'
-    | 'plugins.channels.surface.providerSetupAction'
     | 'plugins.channels.surface.providerSetupDescription'
     | 'plugins.channels.surface.providerSetupDescriptionFirst'
     | 'plugins.channels.surface.providerSetupHostUnsupportedDescription'
@@ -1977,8 +1918,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.refresh'
     | 'plugins.channels.surface.refreshing'
     | 'plugins.channels.surface.reload'
-    | 'plugins.channels.surface.repairEndpointRetarget'
-    | 'plugins.channels.surface.repairingEndpointRetarget'
     | 'plugins.channels.surface.resolverRefusedTitle'
     | 'plugins.channels.surface.resolverUnsupportedDescription'
     | 'plugins.channels.surface.resolverUnsupportedTitle'
@@ -2029,8 +1968,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.routerRoutesTitle'
     | 'plugins.channels.surface.routerTargetSummary'
     | 'plugins.channels.surface.save'
-    | 'plugins.channels.surface.saveFailedDescription'
-    | 'plugins.channels.surface.saveFailedTitle'
     | 'plugins.channels.surface.saveUnknownDescription'
     | 'plugins.channels.surface.saveUnknownTitle'
     | 'plugins.channels.surface.saved'
@@ -8537,6 +8474,44 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.check.sitemap_mismatch.why'
     | 'plugins.seo.check.structured_data_fields.title'
     | 'plugins.seo.check.structured_data_fields.why'
+    | 'plugins.seo.failure.analytics_result_unavailable'
+    | 'plugins.seo.failure.bing_access_denied'
+    | 'plugins.seo.failure.bing_connection_required'
+    | 'plugins.seo.failure.bing_unavailable'
+    | 'plugins.seo.failure.cloud_credential_missing'
+    | 'plugins.seo.failure.crux_unavailable'
+    | 'plugins.seo.failure.growth_placement_unavailable'
+    | 'plugins.seo.failure.gsc_access_denied'
+    | 'plugins.seo.failure.gsc_connection_required'
+    | 'plugins.seo.failure.gsc_deploy_not_found'
+    | 'plugins.seo.failure.gsc_invalid_date'
+    | 'plugins.seo.failure.gsc_invalid_response'
+    | 'plugins.seo.failure.gsc_rate_limited'
+    | 'plugins.seo.failure.gsc_unavailable'
+    | 'plugins.seo.failure.invalid_provider_response'
+    | 'plugins.seo.failure.placement_conflict'
+    | 'plugins.seo.failure.psi_unavailable'
+    | 'plugins.seo.failure.rate_limited'
+    | 'plugins.seo.failure.reconnect_required'
+    | 'plugins.seo.failure.scheduled_posts_pending'
+    | 'plugins.seo.failure.seo_account_storage_unavailable'
+    | 'plugins.seo.failure.seo_cloud_crawl_unavailable'
+    | 'plugins.seo.failure.seo_crawl_not_found'
+    | 'plugins.seo.failure.seo_deploy_watcher_unavailable'
+    | 'plugins.seo.failure.seo_history_machine_unavailable'
+    | 'plugins.seo.failure.seo_indexnow_cloud_unavailable'
+    | 'plugins.seo.failure.seo_invalid_indexnow_key'
+    | 'plugins.seo.failure.seo_invalid_keyword_target'
+    | 'plugins.seo.failure.seo_invalid_site_url'
+    | 'plugins.seo.failure.seo_invalid_target_url'
+    | 'plugins.seo.failure.seo_keyword_list_not_found'
+    | 'plugins.seo.failure.seo_local_lab_failed'
+    | 'plugins.seo.failure.seo_move_machine_unsupported'
+    | 'plugins.seo.failure.seo_site_not_found'
+    | 'plugins.seo.failure.seo_trigger_environment_required'
+    | 'plugins.seo.failure.seo_trigger_gsc_required'
+    | 'plugins.seo.failure.seo_trigger_workspace_required'
+    | 'plugins.seo.failure.site_address_disallowed'
     | 'plugins.seo.pageChange.became_error'
     | 'plugins.seo.pageChange.became_noindex'
     | 'plugins.seo.pageChange.became_redirect'
@@ -8637,7 +8612,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.buildAListWithAgent'
     | 'plugins.seo.ui.campaigns'
     | 'plugins.seo.ui.cancel'
-    | 'plugins.seo.ui.cancelTheScheduledSocialPosts'
     | 'plugins.seo.ui.change'
     | 'plugins.seo.ui.changeAccount'
     | 'plugins.seo.ui.changeDataforseoAccount'
@@ -9025,7 +8999,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.rendering'
     | 'plugins.seo.ui.replies'
     | 'plugins.seo.ui.retry'
-    | 'plugins.seo.ui.returnedAnUnreadableResponse'
     | 'plugins.seo.ui.reviewWhichCrawlersTheSite'
     | 'plugins.seo.ui.robotsTxtDisallowsCrawling'
     | 'plugins.seo.ui.runALabAudit'
@@ -9131,13 +9104,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.theReadFailed'
     | 'plugins.seo.ui.theSamePostFromLinking'
     | 'plugins.seo.ui.theSamePostLinkingA'
-    | 'plugins.seo.ui.theSiteCouldNotBe'
     | 'plugins.seo.ui.theSiteCouldNotBeMoved'
     | 'plugins.seo.ui.theSiteDidNotServe'
     | 'plugins.seo.ui.theSitemapDisappeared'
     | 'plugins.seo.ui.thereIsNoEarlierCrawl'
     | 'plugins.seo.ui.thisCrawl'
-    | 'plugins.seo.ui.thisMachineCannotWatchThe'
     | 'plugins.seo.ui.thisSiteCouldNotBe'
     | 'plugins.seo.ui.thisSiteHasNoSitemap'
     | 'plugins.seo.ui.timeToFirstByte'
@@ -10117,6 +10088,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prGlance.unavailable.sourceMissingMany'
     | 'plugins.triage.prGlance.unavailable.sourceRefused'
     | 'plugins.triage.prGlance.unavailable.title'
+    | 'plugins.triage.prGlance.visitorText.ask'
+    | 'plugins.triage.prGlance.visitorText.question'
+    | 'plugins.triage.prGlance.visitorText.run'
+    | 'plugins.triage.prGlance.visitorText.title'
     | 'plugins.triage.prGlance.watch.exhausted'
     | 'plugins.triage.prGlance.watch.fixing'
     | 'plugins.triage.prGlance.watch.fixingRound'
@@ -12817,8 +12792,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.page.unlinkAction",
   "plugins.channels.page.unlinkAutomationDescription",
   "plugins.channels.page.unlinkConfirm",
-  "plugins.channels.page.unlinkConfirmDescription",
-  "plugins.channels.page.unlinkConfirmTitle",
   "plugins.channels.page.unlinkFailedTitle",
   "plugins.channels.page.unlinkRouterDescription",
   "plugins.channels.page.unlinkSection",
@@ -12857,7 +12830,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.selection.unlinkConfirm",
   "plugins.channels.selection.unlinkTitle",
   "plugins.channels.selection.working",
-  "plugins.channels.session.actionFailed",
   "plugins.channels.session.approvals",
   "plugins.channels.session.attentionBindingDisabled",
   "plugins.channels.session.attentionConnectionDeleting",
@@ -12904,7 +12876,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.settings.connections.subtitle",
   "plugins.channels.settings.conversations",
   "plugins.channels.settings.conversationsCount",
-  "plugins.channels.settings.conversationsCountOne",
   "plugins.channels.settings.conversationsDescription",
   "plugins.channels.settings.conversationsLoading",
   "plugins.channels.settings.conversationsMore",
@@ -12912,14 +12883,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.settings.conversationsNoneYet",
   "plugins.channels.settings.description",
   "plugins.channels.settings.openChannels",
-  "plugins.channels.surface.acceptLossFailedTitle",
-  "plugins.channels.surface.acceptPossibleLoss",
-  "plugins.channels.surface.acceptPossibleLossConfirm",
-  "plugins.channels.surface.acceptPossibleLossConfirmDescription",
-  "plugins.channels.surface.acceptPossibleLossConfirmTitle",
-  "plugins.channels.surface.acceptedPossibleLossDescription",
-  "plugins.channels.surface.acceptedPossibleLossTitle",
-  "plugins.channels.surface.acceptingPossibleLoss",
   "plugins.channels.surface.alertDestination",
   "plugins.channels.surface.anotherConnectionAction",
   "plugins.channels.surface.anotherConnectionDescription",
@@ -12933,11 +12896,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingApprovalProfile",
   "plugins.channels.surface.bindingApprovalProfileAccount",
   "plugins.channels.surface.bindingApprovalProfileChoose",
-  "plugins.channels.surface.bindingApprovalProfileExternal",
   "plugins.channels.surface.bindingApprovalProfileSaved",
   "plugins.channels.surface.bindingApprovalProfileUnavailable",
-  "plugins.channels.surface.bindingApprovalUnavailableRequest",
-  "plugins.channels.surface.bindingApprovalUnavailableSession",
   "plugins.channels.surface.bindingAudienceDirect",
   "plugins.channels.surface.bindingAudienceShared",
   "plugins.channels.surface.bindingConnectionUnavailable",
@@ -12980,7 +12940,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateConversation",
   "plugins.channels.surface.bindingCreateCreated",
   "plugins.channels.surface.bindingCreateDeliveryMode",
-  "plugins.channels.surface.bindingCreateDescription",
   "plugins.channels.surface.bindingCreateEndpoint",
   "plugins.channels.surface.bindingCreateEndpointCandidates",
   "plugins.channels.surface.bindingCreateEndpointFallback",
@@ -13007,7 +12966,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateNoConnection",
   "plugins.channels.surface.bindingCreateNotReadyDescription",
   "plugins.channels.surface.bindingCreateNotReadyTitle",
-  "plugins.channels.surface.bindingCreatePairingAttempts",
   "plugins.channels.surface.bindingCreatePairingCancel",
   "plugins.channels.surface.bindingCreatePairingChallengeDetails",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle",
@@ -13131,7 +13089,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreateTargetNotVerifiedTitle",
   "plugins.channels.surface.bindingCreateTargetSearch",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder",
-  "plugins.channels.surface.bindingCreateTitle",
   "plugins.channels.surface.bindingCreateUnavailableBotDescription",
   "plugins.channels.surface.bindingCreateUnavailableDescription",
   "plugins.channels.surface.bindingCreateUnavailableTitle",
@@ -13179,8 +13136,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingEditNewSessionUnavailableTitle",
   "plugins.channels.surface.bindingEditNotFoundDescription",
   "plugins.channels.surface.bindingEditNotFoundTitle",
-  "plugins.channels.surface.bindingEditPolicyClampedDescription",
-  "plugins.channels.surface.bindingEditPolicyClampedTitle",
   "plugins.channels.surface.bindingEditQuotaIncompatibleDescription",
   "plugins.channels.surface.bindingEditQuotaIncompatibleTitle",
   "plugins.channels.surface.bindingEditReadUnavailableDescription",
@@ -13223,7 +13178,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingInputModeCapability",
   "plugins.channels.surface.bindingPolicySection",
   "plugins.channels.surface.bindingPolicySectionDescription",
-  "plugins.channels.surface.bindingProviderFilterFallback",
   "plugins.channels.surface.bindingSaveUnknownDescription",
   "plugins.channels.surface.bindingSaveUnknownTitle",
   "plugins.channels.surface.bindingTargetAutomation",
@@ -13232,14 +13186,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingTargetThreadRouter",
   "plugins.channels.surface.bindingUpdated",
   "plugins.channels.surface.bindingsErrorDescription",
-  "plugins.channels.surface.bindingsLiveUpdatesEndedDescription",
   "plugins.channels.surface.bindingsLiveUpdatesEndedTitle",
   "plugins.channels.surface.bindingsRefreshing",
   "plugins.channels.surface.bindingsResourceBindingInvalid",
   "plugins.channels.surface.bindingsResourceContentTypeInvalid",
   "plugins.channels.surface.bindingsResourceInvalidJson",
   "plugins.channels.surface.bindingsResourceShapeInvalid",
-  "plugins.channels.surface.bindingsStaleDescription",
   "plugins.channels.surface.bindingsStaleTitle",
   "plugins.channels.surface.cancel",
   "plugins.channels.surface.connectAppContinue",
@@ -13251,9 +13203,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionBeingRemovedDescription",
   "plugins.channels.surface.connectionBeingRemovedTitle",
   "plugins.channels.surface.connectionCreatedAwaitingBinding",
-  "plugins.channels.surface.connectionDeleteConfirm",
-  "plugins.channels.surface.connectionDeleteConfirmDescription",
-  "plugins.channels.surface.connectionDeleteConfirmTitle",
   "plugins.channels.surface.connectionDeleted",
   "plugins.channels.surface.connectionDetailsTitle",
   "plugins.channels.surface.connectionFix",
@@ -13262,7 +13211,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionPaused",
   "plugins.channels.surface.connectionPolicyTitle",
   "plugins.channels.surface.connectionRetest",
-  "plugins.channels.surface.connectionRetestFailedDescription",
   "plugins.channels.surface.connectionRetestFailedTitle",
   "plugins.channels.surface.connectionRetestNotReadyTitle",
   "plugins.channels.surface.connectionRetestReadyDescription",
@@ -13277,7 +13225,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.connectionReviewReplayCheckpointed",
   "plugins.channels.surface.connectionReviewReplayNone",
   "plugins.channels.surface.connectionReviewReplaySession",
-  "plugins.channels.surface.connectionReviewSummary",
   "plugins.channels.surface.connectionReviewTitle",
   "plugins.channels.surface.connectionSourceChangedDescription",
   "plugins.channels.surface.connectionSourceChangedTitle",
@@ -13307,15 +13254,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.day",
   "plugins.channels.surface.days",
   "plugins.channels.surface.delete",
-  "plugins.channels.surface.deleteDescription",
   "plugins.channels.surface.deleteFailedDescription",
   "plugins.channels.surface.deleteFailedTitle",
   "plugins.channels.surface.deleteFinalizing",
-  "plugins.channels.surface.deleteFinalizingDescription",
   "plugins.channels.surface.deleteRecoveryRequired",
-  "plugins.channels.surface.deleteStopPendingDescription",
-  "plugins.channels.surface.deleteStopPendingTitle",
-  "plugins.channels.surface.deleteTitle",
   "plugins.channels.surface.deleteUnknownDescription",
   "plugins.channels.surface.deleteUnknownTitle",
   "plugins.channels.surface.deleting",
@@ -13359,8 +13301,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.deliveryResolutionPartialExplanation",
   "plugins.channels.surface.deliveryResolutionReadFailedDescription",
   "plugins.channels.surface.deliveryResolutionReadFailedTitle",
-  "plugins.channels.surface.deliveryResolutionRetryAfterUnarchive",
-  "plugins.channels.surface.deliveryResolutionRetrying",
   "plugins.channels.surface.deliveryResolutionRowName",
   "plugins.channels.surface.deliveryResolutionSentAt",
   "plugins.channels.surface.deliveryResolutionThreadId",
@@ -13385,27 +13325,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.enabled",
   "plugins.channels.surface.enabledPolicy",
   "plugins.channels.surface.enabledPolicyDescription",
-  "plugins.channels.surface.endpointRepairFailedTitle",
-  "plugins.channels.surface.endpointRetargetOwed",
-  "plugins.channels.surface.endpointRetargetOwedDescription",
-  "plugins.channels.surface.endpointRetargetOwedTitle",
   "plugins.channels.surface.errorDescription",
   "plugins.channels.surface.errorTitle",
   "plugins.channels.surface.githubWorkflowPermissionRefusal",
   "plugins.channels.surface.historyGap",
-  "plugins.channels.surface.historyGapApplicationAdmissionLostDescription",
   "plugins.channels.surface.historyGapBaselineAccept",
   "plugins.channels.surface.historyGapBaselineAccepting",
-  "plugins.channels.surface.historyGapBaselineConfirm",
-  "plugins.channels.surface.historyGapBaselineConfirmDescription",
-  "plugins.channels.surface.historyGapBaselineConfirmTitle",
   "plugins.channels.surface.historyGapBaselineFailedDescription",
   "plugins.channels.surface.historyGapBaselineFailedTitle",
   "plugins.channels.surface.historyGapBaselineUnknownDescription",
   "plugins.channels.surface.historyGapBaselineUnknownTitle",
-  "plugins.channels.surface.historyGapBeforeTimeDescription",
   "plugins.channels.surface.historyGapProviderHistoryUnavailableDescription",
-  "plugins.channels.surface.historyGapReportedAt",
   "plugins.channels.surface.historyGapTitle",
   "plugins.channels.surface.historyGapUnknownReportedAt",
   "plugins.channels.surface.homeAppApproving",
@@ -13437,7 +13367,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.ingressAttentionDescription",
   "plugins.channels.surface.ingressAttentionLoadMore",
   "plugins.channels.surface.ingressAttentionLoading",
-  "plugins.channels.surface.ingressAttentionOccurrenceConflict",
   "plugins.channels.surface.ingressAttentionReadFailedDescription",
   "plugins.channels.surface.ingressAttentionReadFailedTitle",
   "plugins.channels.surface.ingressAttentionRetry",
@@ -13452,33 +13381,22 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.ingressDropAutomatedSender",
   "plugins.channels.surface.ingressDropSenderNotAllowed",
   "plugins.channels.surface.ingressDropUnverifiedSender",
-  "plugins.channels.surface.ingressOccurrenceConflict",
-  "plugins.channels.surface.ingressOccurrenceConflictDescription",
-  "plugins.channels.surface.ingressOccurrenceConflictTitle",
   "plugins.channels.surface.intakeOffDescription",
   "plugins.channels.surface.intakeOffTitle",
   "plugins.channels.surface.intakeTurnOn",
   "plugins.channels.surface.inviteDescription",
   "plugins.channels.surface.inviteTitle",
-  "plugins.channels.surface.liveUpdatesEndedDescription",
   "plugins.channels.surface.liveUpdatesEndedTitle",
   "plugins.channels.surface.loadingConnections",
-  "plugins.channels.surface.loadingDescription",
   "plugins.channels.surface.loadingTitle",
   "plugins.channels.surface.machinePlacementPausedAssigned",
   "plugins.channels.surface.machinePlacementPollBlocked",
-  "plugins.channels.surface.machinePlacementRetargetOwed",
-  "plugins.channels.surface.machinePlacementStopUnconfirmed",
   "plugins.channels.surface.maximumObservationAge",
   "plugins.channels.surface.maximumObservationAgeDescription",
   "plugins.channels.surface.maximumObservationAgeInput",
   "plugins.channels.surface.minute",
   "plugins.channels.surface.minutes",
-  "plugins.channels.surface.observationAgeInvalid",
-  "plugins.channels.surface.observationAgeRange",
   "plugins.channels.surface.oldTransportStopUnconfirmed",
-  "plugins.channels.surface.oldTransportStopUnconfirmedDescription",
-  "plugins.channels.surface.oldTransportStopUnconfirmedTitle",
   "plugins.channels.surface.openInChannels",
   "plugins.channels.surface.ownAppTitle",
   "plugins.channels.surface.pairingThreadInParent",
@@ -13490,7 +13408,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.pollRetryDue",
   "plugins.channels.surface.pollRetryDueDescription",
   "plugins.channels.surface.pollRetryDueTitle",
-  "plugins.channels.surface.pollRetryFailedDescription",
   "plugins.channels.surface.pollRetryFailedTitle",
   "plugins.channels.surface.pollRetryUnknownDescription",
   "plugins.channels.surface.pollRetryUnknownTitle",
@@ -13532,7 +13449,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.providerPreparationUnavailableDescription",
   "plugins.channels.surface.providerPreparationUnavailableTitle",
   "plugins.channels.surface.providerSelectionInvalidDescription",
-  "plugins.channels.surface.providerSetupAction",
   "plugins.channels.surface.providerSetupDescription",
   "plugins.channels.surface.providerSetupDescriptionFirst",
   "plugins.channels.surface.providerSetupHostUnsupportedDescription",
@@ -13559,8 +13475,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.refresh",
   "plugins.channels.surface.refreshing",
   "plugins.channels.surface.reload",
-  "plugins.channels.surface.repairEndpointRetarget",
-  "plugins.channels.surface.repairingEndpointRetarget",
   "plugins.channels.surface.resolverRefusedTitle",
   "plugins.channels.surface.resolverUnsupportedDescription",
   "plugins.channels.surface.resolverUnsupportedTitle",
@@ -13611,8 +13525,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.routerRoutesTitle",
   "plugins.channels.surface.routerTargetSummary",
   "plugins.channels.surface.save",
-  "plugins.channels.surface.saveFailedDescription",
-  "plugins.channels.surface.saveFailedTitle",
   "plugins.channels.surface.saveUnknownDescription",
   "plugins.channels.surface.saveUnknownTitle",
   "plugins.channels.surface.saved",
@@ -20119,6 +20031,44 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.check.sitemap_mismatch.why",
   "plugins.seo.check.structured_data_fields.title",
   "plugins.seo.check.structured_data_fields.why",
+  "plugins.seo.failure.analytics_result_unavailable",
+  "plugins.seo.failure.bing_access_denied",
+  "plugins.seo.failure.bing_connection_required",
+  "plugins.seo.failure.bing_unavailable",
+  "plugins.seo.failure.cloud_credential_missing",
+  "plugins.seo.failure.crux_unavailable",
+  "plugins.seo.failure.growth_placement_unavailable",
+  "plugins.seo.failure.gsc_access_denied",
+  "plugins.seo.failure.gsc_connection_required",
+  "plugins.seo.failure.gsc_deploy_not_found",
+  "plugins.seo.failure.gsc_invalid_date",
+  "plugins.seo.failure.gsc_invalid_response",
+  "plugins.seo.failure.gsc_rate_limited",
+  "plugins.seo.failure.gsc_unavailable",
+  "plugins.seo.failure.invalid_provider_response",
+  "plugins.seo.failure.placement_conflict",
+  "plugins.seo.failure.psi_unavailable",
+  "plugins.seo.failure.rate_limited",
+  "plugins.seo.failure.reconnect_required",
+  "plugins.seo.failure.scheduled_posts_pending",
+  "plugins.seo.failure.seo_account_storage_unavailable",
+  "plugins.seo.failure.seo_cloud_crawl_unavailable",
+  "plugins.seo.failure.seo_crawl_not_found",
+  "plugins.seo.failure.seo_deploy_watcher_unavailable",
+  "plugins.seo.failure.seo_history_machine_unavailable",
+  "plugins.seo.failure.seo_indexnow_cloud_unavailable",
+  "plugins.seo.failure.seo_invalid_indexnow_key",
+  "plugins.seo.failure.seo_invalid_keyword_target",
+  "plugins.seo.failure.seo_invalid_site_url",
+  "plugins.seo.failure.seo_invalid_target_url",
+  "plugins.seo.failure.seo_keyword_list_not_found",
+  "plugins.seo.failure.seo_local_lab_failed",
+  "plugins.seo.failure.seo_move_machine_unsupported",
+  "plugins.seo.failure.seo_site_not_found",
+  "plugins.seo.failure.seo_trigger_environment_required",
+  "plugins.seo.failure.seo_trigger_gsc_required",
+  "plugins.seo.failure.seo_trigger_workspace_required",
+  "plugins.seo.failure.site_address_disallowed",
   "plugins.seo.pageChange.became_error",
   "plugins.seo.pageChange.became_noindex",
   "plugins.seo.pageChange.became_redirect",
@@ -20219,7 +20169,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.buildAListWithAgent",
   "plugins.seo.ui.campaigns",
   "plugins.seo.ui.cancel",
-  "plugins.seo.ui.cancelTheScheduledSocialPosts",
   "plugins.seo.ui.change",
   "plugins.seo.ui.changeAccount",
   "plugins.seo.ui.changeDataforseoAccount",
@@ -20607,7 +20556,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.rendering",
   "plugins.seo.ui.replies",
   "plugins.seo.ui.retry",
-  "plugins.seo.ui.returnedAnUnreadableResponse",
   "plugins.seo.ui.reviewWhichCrawlersTheSite",
   "plugins.seo.ui.robotsTxtDisallowsCrawling",
   "plugins.seo.ui.runALabAudit",
@@ -20713,13 +20661,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.theReadFailed",
   "plugins.seo.ui.theSamePostFromLinking",
   "plugins.seo.ui.theSamePostLinkingA",
-  "plugins.seo.ui.theSiteCouldNotBe",
   "plugins.seo.ui.theSiteCouldNotBeMoved",
   "plugins.seo.ui.theSiteDidNotServe",
   "plugins.seo.ui.theSitemapDisappeared",
   "plugins.seo.ui.thereIsNoEarlierCrawl",
   "plugins.seo.ui.thisCrawl",
-  "plugins.seo.ui.thisMachineCannotWatchThe",
   "plugins.seo.ui.thisSiteCouldNotBe",
   "plugins.seo.ui.thisSiteHasNoSitemap",
   "plugins.seo.ui.timeToFirstByte",
@@ -21699,6 +21645,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prGlance.unavailable.sourceMissingMany",
   "plugins.triage.prGlance.unavailable.sourceRefused",
   "plugins.triage.prGlance.unavailable.title",
+  "plugins.triage.prGlance.visitorText.ask",
+  "plugins.triage.prGlance.visitorText.question",
+  "plugins.triage.prGlance.visitorText.run",
+  "plugins.triage.prGlance.visitorText.title",
   "plugins.triage.prGlance.watch.exhausted",
   "plugins.triage.prGlance.watch.fixing",
   "plugins.triage.prGlance.watch.fixingRound",

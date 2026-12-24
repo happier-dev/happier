@@ -3406,6 +3406,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/teams/teamRolesV1': () => import('../../teams/teamRolesV1.js'),
     '@happier-dev/protocol/teams/teamSeatsV1': () => import('../../teams/teamSeatsV1.js'),
     '@happier-dev/protocol/teams/teamShareableResourceKindV1': () => import('../../teams/teamShareableResourceKindV1.js'),
+    '@happier-dev/protocol/teams/teamUsageNamesV1': () => import('../../teams/teamUsageNamesV1.js'),
     '@happier-dev/protocol/teams/teamUsageSharingV1': () => import('../../teams/teamUsageSharingV1.js'),
     '@happier-dev/protocol/telemetryRequestOrigin': () => import('../../telemetryRequestOrigin.js'),
     '@happier-dev/protocol/terminal': () => import('../../terminal/index.js'),

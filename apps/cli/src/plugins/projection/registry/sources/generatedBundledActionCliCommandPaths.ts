@@ -845,7 +845,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"providers.models.source_visibility.set","path":["providers","models","source_visibility","set"],"visibility":"canonical","pattern":["providers","models","source_visibility","set"]},
   {"actionId":"providers.models.visibility.reset","path":["providers","models","visibility","reset"],"visibility":"canonical","pattern":["providers","models","visibility","reset"]},
   {"actionId":"providers.models.visibility.bulk","path":["providers","models","visibility","bulk"],"visibility":"canonical","pattern":["providers","models","visibility","bulk"]},
-  {"actionId":"providers.models.experimental.confirm","path":["providers","models","experimental","confirm"],"visibility":"canonical","pattern":["providers","models","experimental","confirm"]},
   {"actionId":"providers.models.load","path":["providers","models","load"],"visibility":"canonical","pattern":["providers","models","load"]},
   {"actionId":"providers.models.cancel_load","path":["providers","models","cancel_load"],"visibility":"canonical","pattern":["providers","models","cancel_load"]},
   {"actionId":"providers.models.unload","path":["providers","models","unload"],"visibility":"canonical","pattern":["providers","models","unload"]},
