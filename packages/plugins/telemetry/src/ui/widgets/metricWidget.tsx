@@ -84,7 +84,7 @@ function projectTrend(metric: TrendMetric, trend: TrendResult): MetricRead {
     value: metric.field === 'uniqueActors' ? trend.uniqueActors : trend.totalEvents,
     series: trend.buckets.length < 2 ? null : {
       id: metric.value,
-      label: metric.label,
+      label: metric.value,
       points: trend.buckets.map(bucket => ({ id: String(bucket.at), x: bucket.at, y: bucket[metric.field] })),
     },
     compare: null,

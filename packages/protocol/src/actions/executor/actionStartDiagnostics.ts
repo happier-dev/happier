@@ -27,7 +27,7 @@ export async function measureActionStartPhaseV1<T>(context: ActionExecutorContex
 /** A producer's typed cause rides the refusal unchanged. */
 export function actionStartTargetUnavailableV1(context: ActionExecutorContext | undefined,
   phase: ActionStartPhaseV1, reason: WorkflowTargetUnavailableReasonV1, failureCause?: ActionFailureCauseV1): Readonly<{
-    ok: false; errorCode: 'target_unavailable' | AgentStartBaselineSelectionErrorV1['code']; error: string;
+    ok: false; errorCode: 'target_unavailable'; error: string;
     details: Readonly<{ code: 'target_unavailable'; reason: WorkflowTargetUnavailableReasonV1 }>;
     failureCause?: ActionFailureCauseV1;
   }> {
@@ -37,7 +37,11 @@ export function actionStartTargetUnavailableV1(context: ActionExecutorContext | 
 }
 
 /** The starter runs on a Team credential that can't be passed on. Says so in the words a plain Run start uses. */
-export function agentStartTeamCredentialUnavailableV1(context: ActionExecutorContext | undefined): ReturnType<typeof actionStartTargetUnavailableV1> {
+export function agentStartTeamCredentialUnavailableV1(context: ActionExecutorContext | undefined): Readonly<
+  Omit<ReturnType<typeof actionStartTargetUnavailableV1>, 'errorCode'> & { errorCode: AgentStartBaselineSelectionErrorV1['code'] }> {
   const { code, message } = new AgentStartBaselineSelectionErrorV1();
   return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable'), errorCode: code, error: message };
 }
+
+/** Why a caller's start context can't be read. */
+export type AgentStartContextRefusalV1 = ReturnType<typeof actionStartTargetUnavailableV1 | typeof agentStartTeamCredentialUnavailableV1>;

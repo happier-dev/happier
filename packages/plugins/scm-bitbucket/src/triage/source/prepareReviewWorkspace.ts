@@ -65,7 +65,7 @@ export function buildBitbucketComparisonSource(input: Readonly<{
     locator: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: input.repositoryKey,
       number: Number(entryId), ...input.revision, sourceAction: {
         action: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff },
-        input: { v: 1, instance: input.instance, lastKnownLocator: input.lastKnownLocator,
+        input: { v: 1, instance: input.instance, ...(input.lastKnownLocator ? { lastKnownLocator: input.lastKnownLocator } : {}),
           localRef: { kindId, collisionScope, entryId }, comparison: input.revision },
       } },
   };

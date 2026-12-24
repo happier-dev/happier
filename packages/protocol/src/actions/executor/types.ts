@@ -11,7 +11,7 @@ import type { SessionRunnerRuntimeRefreshActionInputV1 } from '../../sessions/co
 import type { QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import type { BrowserProfileLoginsImportV1, BrowserProfileLoginsImportResultV1 } from '../../browser/profile/loginsV1.js';
 import type { MediaAnnotationActionRequestV1 } from '../mediaAnnotationAction.js';
-import type { actionStartTargetUnavailableV1 } from './actionStartDiagnostics.js';
+import type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
 import type { SessionActivityViewV1 } from '../../sessions/awareness/action.js';
 import type { DeploymentTransportActionIdV1, DeploymentActionInputV1, DeploymentActionOutputV1,
   DeploymentPrepareInputV1, DeploymentPrepareResultV1,
@@ -2645,7 +2645,7 @@ export type ActionExecutorDeps = Readonly<{
     }>) => Promise<(AgentStartContextV1 & Readonly<{
       /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
       acceptedStep?: Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
-    }>) | ReturnType<typeof actionStartTargetUnavailableV1> | null>;
+    }>) | AgentStartContextRefusalV1 | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
   /**

@@ -12,7 +12,7 @@ import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, type AgentStartContextRefusalV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 
 /** Host-produced identity; never accepted from an Action's input payload. */
 export type AgentStartRunCallerBinding =
@@ -63,7 +63,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   attachedReviewRoleId?: string;
   runCaller?: AgentStartRunCallerBinding | null;
   recordActionStartDiagnostic?: ActionExecutorContext['recordActionStartDiagnostic'];
-}>): AgentStartContextV1 | ReturnType<typeof actionStartTargetUnavailableV1> {
+}>): AgentStartContextV1 | AgentStartContextRefusalV1 {
   const ceiling = input.callerPermissionMode ? parseAgentPermissionIntentV1Alias(input.callerPermissionMode) : null;
   const runCaller = input.runCaller;
   const backgroundRun = runCaller && 'hostSessionId' in runCaller ? runCaller : null;

@@ -436,10 +436,10 @@ export function createTargetActionExecutor(deps: Readonly<{
           // A database refusal is a returned value. It keeps its reason under the redaction every failure gets.
           const returned = publicResult.status === 'executed' && action
             ? projectReturnedDatabaseFailureV1(action.qualifiedId, action.input, publicResult.value) : undefined;
-          const refusal = returned && action ? projectTargetActionFailure(
+          const refusal = returned && redactedAction ? projectTargetActionFailure(
             { status: 'failed', code: returned.errorCode, message: returned.error },
-            redactFailureText ? value => redactFailureText(action, value) : undefined,
-            { input: action.input, secretInputPaths: action.secretInputPaths ?? [], rawConfidentiality: deps.rawDiagnosticConfidentiality },
+            redactFailureText ? value => redactFailureText(redactedAction, value) : undefined,
+            { input: redactedAction.input, secretInputPaths: redactedAction.secretInputPaths ?? [], rawConfidentiality: deps.rawDiagnosticConfidentiality },
           ) : undefined;
           const execution = returned && refusal?.status === 'failed'
             ? { ok: false as const, errorCode: refusal.code, error: refusal.message,

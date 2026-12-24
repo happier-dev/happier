@@ -5,6 +5,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -83,6 +84,7 @@ export function createRequesterActionsHostExecutor(
             credentials: requester.credentials,
             readCredentials: async () => await requester.isCurrent() ? requester.credentials : null,
             savedSecretOperationContext: requester,
+            serverId: options.serverId ?? configuration.activeServerId,
             serverApiUrl: requester.serverHttpBaseUrl,
             resolveAuthenticatedAccountId: undefined,
             actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {

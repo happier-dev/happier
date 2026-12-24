@@ -1,4 +1,3 @@
-import type { ScmPullRequestChangedFilesPageV1 } from '@happier-dev/plugin-sdk/scm';
 import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 import type { TriageConfiguredSourceInstanceV1, TriageSourceEntryLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -12,6 +11,8 @@ import type { AzureProjectedChangedFileRowV1 } from './projection.js';
 import { AZURE_CHANGES_PAGE_SIZE_V1, readAzureIterationChangesPage, type AzureDetailReadDependenciesV1 } from './reads.js';
 
 const FULL_COMMIT = /^[a-f0-9]{40}$/;
+
+type ComparisonPage = Extract<AzureIterationChangesResultV1, { kind: 'changedFiles' }>;
 type Revision = Readonly<{ baseOid: string; headOid: string }>;
 
 /** The comparison a Review of this pull request captures, or null while Azure DevOps names no exact commits. */
@@ -86,7 +87,7 @@ export async function readAzureComparison(input: Readonly<{
     position = page.value.next;
   }
 
-  const rows = files.map((file): ScmPullRequestChangedFilesPageV1['rows'][number] => ({
+  const rows = files.map((file): ComparisonPage['rows'][number] => ({
     path: file.path, status: comparisonStatus(file.changeType), diffAvailable: false,
     evidence: { state: 'unavailable', reason: 'provider_patch_missing' },
     ...(file.truncated ? { truncated: true } : {}),

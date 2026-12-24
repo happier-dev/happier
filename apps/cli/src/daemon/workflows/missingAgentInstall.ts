@@ -83,7 +83,7 @@ export async function observeForRunStart<Host extends Materialization>(input: Re
     leaf: Parameters<Check>[0], context: Parameters<Check>[1], signal: AbortSignal | undefined): ReturnType<Check> => {
     let installing = installs.get(missing.agentId);
     if (!installing) installs.set(missing.agentId, installing = installMissingAgent({ agentId: missing.agentId, transport,
-      ...(signal ? { signal } : {}) }).then(installed => installed.ok ? input.observe() : { errorCode: installed.errorCode }));
+      ...(signal ? { signal } : {}) }).then(async installed => installed.ok ? await input.observe() : { errorCode: installed.errorCode }));
     const installed = await installing;
     if ('errorCode' in installed) return { ...missing, errorCode: installed.errorCode };
     return await installed.effects.resolveTargetAvailability(leaf, context);

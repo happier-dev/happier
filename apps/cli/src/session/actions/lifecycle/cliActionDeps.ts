@@ -67,7 +67,7 @@ export function createCliSessionLifecycleActionDeps(
   /** Someone else's Machine runs their Session without this sign-in, so their Resume waits at the Home, as a message would. */
   const waitsForSessionStart = async ({ transport, resumed, context, actionRequestId, signal }: Readonly<{
     transport: ResolvedSessionTransport; resumed: Extract<InactiveSessionResumeResult, { ok: false }>;
-    context?: ActionExecutorContext; actionRequestId?: string; signal?: AbortSignal;
+    context?: ActionExecutorContext; actionRequestId?: string | null; signal?: AbortSignal;
   }>): Promise<boolean> => {
     const metadata = readTransportSessionOwnerMetadata(transport);
     const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
