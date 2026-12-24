@@ -36,16 +36,15 @@ export function useOpenTelemetryRegressionWorkflow(
     try {
       const { serverId } = lifetime.scope;
       const deploymentEnvironment = { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id };
-      const eventSeed = subjectStarterEventSeed('deploymentSucceeded', {
-        deploymentEnvironment,
-        controllerMachineId: environment.controllerMachineId ?? environment.telemetryMachineId ?? undefined,
-      });
+      const machineId = environment.controllerMachineId ?? environment.telemetryMachineId ?? undefined;
+      const eventSeed = subjectStarterEventSeed('deploymentSucceeded', { deploymentEnvironment, controllerMachineId: machineId });
       const inputs = { configuration: { serverId, environmentId: environment.id } };
       // A shared check starts on the Environment's controller; its comparison reaches the collector's Machine by itself.
       const shareable = environment.capabilities.manage === true && environment.controllerMachineId != null;
       const route = await preparePluginWorkflowTemplateDraft({
         accountLifetime: lifetime,
         workflow: REGRESSION_WORKFLOW,
+        ...(machineId ? { machineId } : {}),
         seed: { inputValues: inputs, triggers: { project: null, rows: [], inputs }, ...(eventSeed ? { eventSeed } : {}),
           shareDeployTrigger: true,
           scheduleEnvironment: shareable ? { ...deploymentEnvironment, serverId: environment.serverId } : null },

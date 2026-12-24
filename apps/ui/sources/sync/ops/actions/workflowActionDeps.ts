@@ -122,11 +122,10 @@ import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol
 import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readMachineWorkflowPluginSource } from '../machineWorkflowPluginSource';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
@@ -428,19 +427,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const machineId = resolveUiAccountActionFallbackMachineId(account);
             if (!machineId) return [];
             if (workflow !== undefined) {
-                const target = parseWorkflowDefinitionRefV1(workflow);
-                if (target?.kind !== 'plugin') return [];
-                const response = await machineRpcWithServerScope({
-                    machineId, serverId: account.serverId, accountId: account.accountId, signal,
-                    method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-                    payload: { machineId, selection: 'workflowSource', workflowSource: target.contribution },
-                });
+                const source = await readMachineWorkflowPluginSource({ machineId, serverId: account.serverId,
+                    accountId: account.accountId, workflow, signal });
                 account.assertCurrent();
-                const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(response).projection;
-                const selected = projection.familiesById.workflows?.entriesById[buildQualifiedPluginContributionKey(target.contribution)];
-                return selected?.pluginId ? [projectWorkflowPluginSourceV1({
-                    pluginId: selected.pluginId, pluginVersion: selected.pluginVersion, definition: selected.definition,
-                }, createPluginLocalizedTextResolver({ projection: null }))] : [];
+                return source ? [source] : [];
             }
             const entry = await loadDaemonMergedProjectionCacheEntry({ machineId, serverId: account.serverId,
                 accountLifetime: account.accountLifetime, reuseFreshReady: true, sections: ['familiesById.workflows'] });

@@ -83,7 +83,11 @@ export async function preparePluginWorkflowTemplateDraft(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'triggers' | 'eventSeed' | 'scheduleEnvironment' | 'shareDeployTrigger'>;
-}> & (Readonly<{ workflow: string }> | Readonly<{
+}> & (Readonly<{
+    workflow: string;
+    /** The subject's own Machine, for a person with no Machine of their own that offers this Workflow. */
+    machineId?: string;
+}> | Readonly<{
     source: Pick<WorkflowPluginSourceV1, 'title' | 'description' | 'definition'>;
     name?: string;
 }>)) {
@@ -93,7 +97,10 @@ export async function preparePluginWorkflowTemplateDraft(input: Readonly<{
     const source = 'source' in input ? input.source : await (async () => {
         const { listWorkflowDefinitions } = await import('./workflowDefinitionActions');
         const result = await listWorkflowDefinitions({ workflow: input.workflow, accountLifetime, signal });
-        return result.pluginWorkflows?.[0];
+        const own = result.pluginWorkflows?.[0];
+        if (own || !input.machineId || !accountLifetime.isCurrent()) return own;
+        const { readMachineWorkflowPluginSource } = await import('@/sync/ops/machineWorkflowPluginSource');
+        return readMachineWorkflowPluginSource({ ...accountLifetime.scope, machineId: input.machineId, workflow: input.workflow, signal });
     })();
     signal?.throwIfAborted();
     if (!source || !accountLifetime.isCurrent()) return null;

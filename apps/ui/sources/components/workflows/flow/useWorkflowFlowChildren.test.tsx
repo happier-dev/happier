@@ -105,6 +105,27 @@ describe('use a plugin workflow template', () => {
             payload: { selection: 'workflowSource', workflowSource: { pluginId: plugin.pluginId, localId: 'check' } },
         });
     });
+
+    it('reads it from the named shared Machine for a person with no Machine of their own', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const drafts = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the fixture Account to be active');
+        const state = storage.getState();
+        const own = state.machines['machine-1']!;
+        const shared = { ...own, access: { ...own.access!, custodian: { accountId: 'other-account', displayName: 'Other' } } };
+        storage.setState({ machines: { ...state.machines, [shared.id]: shared },
+            machineListByServerId: { ...state.machineListByServerId, [lifetime.scope.serverId]: [shared] } });
+        const before = machineRpc.mock.calls.length;
+        expect(await drafts.preparePluginWorkflowTemplateDraft({ workflow: workflowRef, accountLifetime: lifetime })).toBeNull();
+        expect(machineRpc.mock.calls).toHaveLength(before);
+
+        const route = await drafts.preparePluginWorkflowTemplateDraft({ workflow: workflowRef, machineId: shared.id, accountLifetime: lifetime });
+        expect(drafts.readWorkflowDefinitionDraftSeed(route!.params.definitionDraftSeedId, lifetime.scope)).toMatchObject({
+            name: plugin.title, definition: child });
+        expect(machineRpc.mock.calls.slice(before).map(call => call[0])).toEqual([expect.objectContaining({
+            machineId: shared.id, accountId: lifetime.scope.accountId })]);
+    });
 });
 
 describe('editor Flow child read lifetime', () => {
