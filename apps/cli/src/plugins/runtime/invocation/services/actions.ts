@@ -109,6 +109,7 @@ export type PluginActionsServiceSeed = Readonly<{
     /** The canonical admitted parent, projected once by the target invocation owner. */
     reviewedParent?: import('@happier-dev/protocol/actions/actionExecutor').HostReviewedParentV1;
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
+    actionInput?: PluginInvocationServicesSeed['actionInput'];
     currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
     finiteOperation?: PluginInvocationServicesSeed['finiteOperation'];
@@ -1086,11 +1087,17 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && readInitiatingActionCallerV1(source?.actionCaller)?.kind === 'session'
             ? source?.executeHostReviewedChildAction : undefined;
         const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
-        // A saved trigger keeps consent only from the person's own press. A replayed approval
-        // doesn't say who approved, so it never counts as this Account's consent.
+        // A saved trigger keeps consent only when the person confirmed exactly this call in the
+        // plugin's own open page. HTML an agent wrote arrives as the App itself, without that page,
+        // and a replayed approval doesn't say who approved, so neither counts.
         const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
+        const confirmedCall = params.seed.reviewedParent?.actionId === ACTION_INVOKE_ACTION_ID_V1
+            && isJsonObject(params.seed.reviewedParent.input) ? params.seed.reviewedParent.input : undefined;
         const triggerPerson = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && reviewedParent
-            && params.seed.reviewedParentByPress
+            && source?.mountedHostedUiEffect && !source.approvedActionReplay?.artifactId && !params.seed.currentIntentParent
+            && confirmedCall && sameStrictJsonValue(confirmedCall.action,
+                { pluginId: params.seed.plugin.id, localId: params.seed.contribution?.id })
+            && sameStrictJsonValue(confirmedCall.input, params.seed.actionInput)
             ? requesterBinding ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : source?.runtimeAccountId : null;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
