@@ -147,6 +147,8 @@ export function createPluginUiTranslationRuntime(params: Readonly<{
         reads: Map<string, ResourceRead>;
         desiredLocale: string;
         committedLocale: string | null;
+        /** Language `bundle` was really read in; null while it holds only a fallback. */
+        bundleLocale: string | null;
         bundle: TranslationBundle;
     };
     let projection = params.projection;
@@ -178,10 +180,25 @@ export function createPluginUiTranslationRuntime(params: Readonly<{
             for (const [pluginId, copy] of copies) {
                 if (sameSource(copy.projection, next, pluginId)) {
                     copy.projection = next;
+                    // A read that failed while its Machine was away is due again.
+                    for (const [resourceId, entry] of copy.reads) {
+                        if (!entry.unavailable) continue;
+                        copy.reads.delete(resourceId);
+                        copy.committedLocale = null;
+                    }
                     continue;
                 }
                 copy.controller.abort();
                 copies.delete(pluginId);
+                const version = copy.projection.installedPackagesById[pluginId]?.version;
+                if (copy.bundleLocale && version && next.installedPackagesById[pluginId]?.version === version
+                    && next.translationsByPluginId[pluginId]) {
+                    // Another place now supplies the same plugin version: its
+                    // words stay on screen until the new copy has been read.
+                    copies.set(pluginId, {
+                        ...copy, projection: next, controller: new AbortController(), reads: new Map(), committedLocale: null,
+                    });
+                }
                 publish(pluginId);
             }
         },
@@ -193,7 +210,7 @@ export function createPluginUiTranslationRuntime(params: Readonly<{
             if (!copy) {
                 copy = {
                     projection, controller: new AbortController(), reads: new Map(),
-                    desiredLocale: locale, committedLocale: null, bundle: readInlineTranslationBundle(projection, pluginId, locale),
+                    desiredLocale: locale, committedLocale: null, bundleLocale: null, bundle: readInlineTranslationBundle(projection, pluginId, locale),
                 };
                 copies.set(pluginId, copy);
             }
@@ -231,7 +248,12 @@ export function createPluginUiTranslationRuntime(params: Readonly<{
             const [english, preferred] = await Promise.all([read('en'), locale === 'en' ? Promise.resolve(null) : read(locale)]);
             if (disposed || active.controller.signal.aborted || copies.get(pluginId) !== active
                 || active.desiredLocale !== locale || active.committedLocale === locale) return;
-            const bundle = english || preferred ? Object.freeze({ ...english, ...preferred }) : EMPTY_TRANSLATION_BUNDLE;
+            const ownResourceId = refs?.[locale];
+            const unavailable = typeof ownResourceId === 'string' && active.reads.get(ownResourceId)?.unavailable === true;
+            const bundle = unavailable && active.bundleLocale === locale ? active.bundle
+                : english || preferred ? Object.freeze({ ...english, ...preferred }) : EMPTY_TRANSLATION_BUNDLE;
+            if (!unavailable) active.bundleLocale = locale;
+            else if (active.bundleLocale !== locale) active.bundleLocale = null;
             const copyChanged = !shallow(active.bundle, bundle);
             if (copyChanged) active.bundle = bundle;
             active.committedLocale = locale;

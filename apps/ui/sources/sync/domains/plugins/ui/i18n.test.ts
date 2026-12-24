@@ -428,6 +428,35 @@ describe('plugin translation Resource demand', () => {
         runtime.dispose();
     });
 
+    it('keeps the shown language while a computer hands over the same plugin version, and reads again once its copy can be reached', async () => {
+        const at = (version: string): PluginUiProjectionModel => ({ ...createProjection(), installedPackagesById: {
+            [pluginId]: { id: pluginId, version, enabled: true } as PluginUiProjectionModel['installedPackagesById'][string],
+        } });
+        let title: string | null = 'Prüfung';
+        const runtime = createPluginUiTranslationRuntime({ projection: at('1.0.0'), readResourceBytes: async () =>
+            title === null ? null : bytes({ 'review.title': title }) });
+        const hook = await renderHook(({ projection }: { projection: PluginUiProjectionModel }) => {
+            React.useLayoutEffect(() => { runtime.setProjection(projection); }, [projection]);
+            return usePluginLocalizedTextResolver({ projection, runtime, locale: 'de' })(pluginId, keyed);
+        }, { initialProps: { projection: at('1.0.0') } });
+        try {
+            expect(hook.getCurrent()).toBe('Prüfung');
+            title = null;
+            const handedOver = at('1.0.0');
+            await hook.rerender({ projection: handedOver });
+            expect(hook.getCurrent()).toBe('Prüfung');
+            title = 'Prüfung vom Rechner';
+            await hook.rerender({ projection: { ...handedOver } });
+            expect(hook.getCurrent()).toBe('Prüfung vom Rechner');
+            title = null;
+            await hook.rerender({ projection: at('2.0.0') });
+            expect(hook.getCurrent()).toBe('Author fallback');
+        } finally {
+            await hook.unmount();
+            runtime.dispose();
+        }
+    });
+
     it('retains active copy across unrelated projection changes and reads future locales from the current projection', async () => {
         const projection = createProjection();
         const refreshed = { ...projection };
