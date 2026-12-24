@@ -328,7 +328,7 @@ async function persistConfig(path, config, repoRoot = resolve(dirname(fileURLToP
 async function main() {
   const requestedArgv = process.argv.slice(2);
   const sshShortcut = requestedArgv[0] === 'ssh';
-  const argv = sshShortcut ? ['exec', ...requestedArgv.slice(1), '--tty', '--', 'bash', '-l'] : requestedArgv;
+  const argv = sshShortcut ? ['exec', ...requestedArgv.slice(1), '--', 'bash', '-l'] : requestedArgv;
   const { wrapperArgs, remoteCommandArgs } = splitCommandArguments(argv);
   const { flags, kv } = parseArgs(wrapperArgs);
   const json = wantsJson(wrapperArgs, { flags });
@@ -374,7 +374,7 @@ async function main() {
         '  hstack dev-targets sync-service start [--detached] [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service status [--stack=NAME] [--repo=ABSOLUTE_SOURCE --targets=NAME,...]',
         '  hstack dev-targets sync-service stop [--stack=NAME]',
-        '  hstack dev-targets exec NAME|auto [--cwd=PATH] [--env=KEY=VALUE]... [--flush] [--tty] [--stack=NAME] -- COMMAND [ARG...]',
+        '  hstack dev-targets exec NAME|auto [--cwd=PATH] [--env=KEY=VALUE]... [--stack=NAME] -- COMMAND [ARG...]',
         '  hstack dev-targets ssh NAME [--stack=NAME]',
         '  hstack dev-targets host prepare NAME...|--all-linux [--toolchain] [--create-user=NAME --home=PATH] [--tailscale --tailscale-authkey-stdin] [--lockdown[=tailscale-only|ssh-public]] [--auto-updates] [--grow-root] [--no-sleep] [--passwordless-sudo] [--passwordless-provisioning] [--fleet-ssh] [--disk-tmp] [--inotify] [--stack=NAME]',
         '    --inspect-ssh reads effective sshd policy and journal rejection counts only; --ssh-log-since=TIME selects the observation window.',
@@ -823,25 +823,24 @@ async function main() {
     if (remoteCommandArgs.length === 0) {
       throw new Error('[dev-targets] exec requires COMMAND [ARG...] (normally after --)');
     }
+    if (flags.has('--tty') || flags.has('--flush')) {
+      throw new Error('[dev-targets] exec no longer takes --tty or --flush: `hstack dev-targets ssh NAME` gives a terminal, and every run starts from the files as they are now');
+    }
     let result;
     const target = requestedTarget === 'auto' ? null : requireTarget(loaded.config.targets, requestedTarget, command);
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-    if (!target || (process.platform !== 'win32' && target.platform !== 'windows')) {
-      if (!target && (flags.has('--flush') || flags.has('--tty') || wrapperArgs.some((arg) => arg === '--env' || arg.startsWith('--env=')))) {
-        throw new Error('[dev-targets] auto execution does not accept --flush, --tty, or --env; choose an exact target for those controls');
-      }
-      const launcher = resolve(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec-exact');
-      const launcherArgs = target ? [
-        '--allow-target', `--target=${target.name}`,
-        ...(flags.has('--tty') ? ['--tty'] : []),
+    if (!sshShortcut && (!target || (process.platform !== 'win32' && target.platform !== 'windows'))) {
+      const { commandExecution, targets } = loaded.config;
+      const somewhere = commandExecution?.mode !== 'local' && targets.length > 0 ? ['--worker'] : [];
+      const child = spawnForegroundCommand(resolve(repoRoot, 'apps', 'stack', 'bin', 'hstack-exec'), [
+        `--workers=${loaded.path}`,
+        ...(target ? [`--target=${target.name}`] : somewhere),
         `--cwd=${kv.get('--cwd') ?? '.'}`,
         ...Object.entries(parseRemoteEnvironment(wrapperArgs)).map(([key, value]) => `--env=${key}=${value}`),
-      ] : [];
-      // The native owner performs the one mandatory synchronization barrier;
-      // the legacy --flush spelling does not add a second flush here.
-      const child = spawnForegroundCommand(launcher, [...launcherArgs, '--', ...remoteCommandArgs], {
-        cwd: target ? repoRoot : resolve(repoRoot, kv.get('--cwd') ?? '.'),
-        env: { ...process.env, HAPPIER_EXEC_CONFIG_PATH: loaded.path },
+        '--', ...remoteCommandArgs,
+      ], {
+        cwd: repoRoot,
+        env: process.env,
         stdio: 'inherit',
         ownedProcessGroup: true,
       });
@@ -853,8 +852,7 @@ async function main() {
         });
       });
     } else {
-      // Windows origins and targets require the cross-platform SSH adapter;
-      // POSIX-origin command routing uses the native execution owner above.
+      // A terminal, and Windows on either side, go through the ssh adapter into the synchronized copy.
       const { runDevTargetCommand } = await import('./utils/dev_targets/executor.mjs');
       result = await runDevTargetCommand({
         target,
@@ -863,8 +861,7 @@ async function main() {
         commandArgs: remoteCommandArgs,
         cwd: kv.get('--cwd') ?? '.',
         environment: parseRemoteEnvironment(wrapperArgs),
-        ...(flags.has('--flush') ? { flush: true } : {}),
-        tty: flags.has('--tty'),
+        tty: sshShortcut,
         env: process.env,
       });
     }

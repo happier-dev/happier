@@ -390,8 +390,10 @@ run_there() {
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
   esac
   # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
-  node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), auto = c.commandExecution?.targets;
-    for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null",
+  node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
+      auto = targets ?? (target && [target]),
+      own = [process.env.HOME + "/.ssh/config", "/dev/null"].find(require("fs").existsSync);
+    for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || own,
       t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers" || exit 1
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}

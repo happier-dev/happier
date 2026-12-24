@@ -1,6 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -721,7 +721,7 @@ test('dev-targets placement upgrades v1 safely, preserves policy while editing t
   }
 });
 
-test('dev-targets status, sync, and exec share the moving mirror with a pre-launch flush and no command queue', async () => {
+test('dev-targets status, sync and ssh use the moving mirror, exec the launcher', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-dev-targets-exec-'));
   // Transport behavior needs an admitted fake worker, independent of current compiler envelopes.
   const compilerMemory = resolveHeavyweightMemoryFloorKiB('compilation');
@@ -734,7 +734,6 @@ test('dev-targets status, sync, and exec share the moving mirror with a pre-laun
       [
         '#!/bin/sh',
         'printf "mutagen|%s|%s\\n" "$MUTAGEN_DATA_DIRECTORY" "$*" >> "$DEV_TARGET_COMMAND_LOG"',
-        'if [ "$1 $2" = "sync flush" ] && [ -n "${DEV_TARGET_FLUSH_WAIT-}" ]; then : > "$DEV_TARGET_FLUSH_WAIT"; trap \'exit 0\' TERM; while [ ! -f "$DEV_TARGET_FLUSH_WAIT.release" ]; do sleep 0.02; done; fi',
         'if [ "$1 $2" = "sync list" ]; then',
         '  case "$*" in *json*) printf \'[{"name":"happier-linux","paused":false,"status":"watching","successfulCycles":4,"alpha":{"connected":true,"scanned":true},"beta":{"connected":true,"scanned":true}}]\\n\' ;; *) printf "happier-linux|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|4|ok|0|0\\n" ;; esac',
         'fi',
@@ -775,6 +774,8 @@ test('dev-targets status, sync, and exec share the moving mirror with a pre-laun
       PATH: `${binDir}:${process.env.PATH}`,
       // This fixture starts a fresh caller, even when its test runner is remote.
       HAPPIER_DEV_TARGET_EXECUTION: '',
+      HSTACK_RUNNING: '',
+      CI: '',
       DEV_TARGET_COMMAND_LOG: logPath,
     };
 
@@ -785,64 +786,21 @@ test('dev-targets status, sync, and exec share the moving mirror with a pre-laun
     const synced = await run(['sync', 'linux', '--stack=repo-test'], root, commandEnv);
     assert.equal(synced.sync.flushed, true);
 
+    // adb needs no files of the checkout, so the launcher only passes it on.
     await writeFile(logPath, '');
-    const executed = await runRaw(
-      [
-        'exec',
-        'linux',
-        '--stack=repo-test',
-        '--cwd=apps/cli',
-        '--env=CI=1',
-        '--',
-        'cat',
-        '--json',
-        'needle',
-      ],
-      root,
-      commandEnv,
-    );
-    assert.equal(executed.code, 0, executed.stderr);
+    for (const separator of [['--'], []]) {
+      const executed = await runRaw(['exec', 'linux', '--stack=repo-test', ...separator, 'adb', '--json', 'needle'], root, commandEnv);
+      assert.equal(executed.code, 0, executed.stderr);
+    }
     const executionLog = await readFile(logPath, 'utf8');
-    assert.match(executionLog, /mutagen\|.*\/mutagen\/data\|sync list happier-linux/);
-    assert.match(executionLog, /sync flush happier-linux/);
-    assert.equal(executionLog.match(/sync flush happier-linux/g)?.length, 1);
-    assert.ok(executionLog.indexOf('sync flush happier-linux') < executionLog.lastIndexOf('ssh|'));
-    assert.match(executionLog, /ssh\|.*happier-stack-linux.*apps\/cli.*CI.*cat.*--json.*needle/);
-    assert.doesNotMatch(executionLog, /remote_dependency_bootstrap\.mjs/);
+    assert.equal(executionLog.match(/ssh\|.*happier-stack-linux.* adb --json needle/g)?.length, 2, executionLog);
+    assert.doesNotMatch(executionLog, /mutagen\|/, 'a run does not wait for synchronization');
 
-    await writeFile(logPath, '');
-    const typechecked = await runRaw(
-      [
-        'exec',
-        'linux',
-        '--stack=repo-test',
-        '--cwd=packages/scm-forge-adapter',
-        '--',
-        'corepack',
-        'yarn',
-        '-s',
-        'typecheck',
-      ],
-      root,
-      commandEnv,
-    );
-    assert.equal(typechecked.code, 0, typechecked.stderr);
-    const typecheckLog = await readFile(logPath, 'utf8');
-    const bootstrapIndex = typecheckLog.indexOf('remote_dependency_bootstrap.mjs');
-    const typecheckIndex = typecheckLog.lastIndexOf('typecheck');
-    assert.ok(bootstrapIndex >= 0, typecheckLog);
-    assert.ok(typecheckIndex > bootstrapIndex, typecheckLog);
-    assert.match(typecheckLog, /ssh\|.*\/home\/dev\/happier.*remote_dependency_bootstrap\.mjs/);
-    assert.match(typecheckLog, /ssh\|.*packages\/scm-forge-adapter.*corepack.*yarn.*typecheck/);
-
-    await writeFile(logPath, '');
-    const yarnStyleExecution = await runRaw(
-      ['exec', 'linux', '--stack=repo-test', 'cat', '--json', 'needle'],
-      root,
-      commandEnv,
-    );
-    assert.equal(yarnStyleExecution.code, 0, 'the repo-local Yarn 1 shortcut may consume the -- separator');
-    assert.match(await readFile(logPath, 'utf8'), /ssh\|.*cat.*--json.*needle/);
+    for (const option of ['--tty', '--flush']) {
+      const refused = await runRaw(['exec', 'linux', '--stack=repo-test', option, '--', 'adb'], root, commandEnv);
+      assert.equal(refused.code, 1);
+      assert.match(refused.stderr, /dev-targets ssh NAME/);
+    }
 
     await writeFile(logPath, '');
     const shell = await runRaw(['ssh', 'linux', '--stack=repo-test'], root, commandEnv);
@@ -860,55 +818,12 @@ test('dev-targets status, sync, and exec share the moving mirror with a pre-laun
     assert.equal(invalidEnvironment.code, 1);
     assert.match(invalidEnvironment.stderr, /--env requires KEY=VALUE/);
 
-    await writeFile(logPath, '');
-    const primaryOnly = await runRaw(
-      ['exec', 'linux', '--stack=repo-test', '--', 'git', 'status'],
-      root,
-      commandEnv,
-    );
-    assert.equal(primaryOnly.code, 1, 'explicit target execution must not move Git to the mirror');
-    assert.equal(await readFile(logPath, 'utf8'), '', 'reject Git before synchronization or transport');
-
     const failed = await runRaw(
-      ['exec', 'linux', '--stack=repo-test', '--', 'false'],
+      ['exec', 'linux', '--stack=repo-test', '--', 'adb'],
       root,
       { ...commandEnv, DEV_TARGET_SSH_EXIT: '7' },
     );
     assert.equal(failed.code, 7, 'remote command exit status must be preserved');
-
-    const flushWait = join(root, 'flush-wait');
-    const cancelling = spawn(process.execPath, [script, 'exec', 'linux', '--stack=repo-test', '--', 'cat', 'cancel-probe'], {
-      env: {
-        ...process.env,
-        ...commandEnv,
-        HAPPIER_STACK_HOME_DIR: join(root, 'home'),
-        HAPPIER_STACK_STORAGE_DIR: root,
-        HAPPIER_STACK_REPO_DIR: '',
-        HAPPIER_STACK_ENV_FILE: '',
-        HAPPIER_STACK_DISABLE_STACK_ENV_AUTOLOAD: '1',
-        DEV_TARGET_FLUSH_WAIT: flushWait,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    cancelling.stdout.resume();
-    cancelling.stderr.resume();
-    const cancellationResult = new Promise((resolveExit) => cancelling.once('exit', (code, signal) => resolveExit({ code, signal })));
-    const cancellationClosed = new Promise((resolveClose) => cancelling.once('close', resolveClose));
-    try {
-      let reachedFlush = false;
-      for (let attempt = 0; attempt < 750; attempt += 1) {
-        try { await readFile(flushWait); reachedFlush = true; break; } catch {}
-        await new Promise((resolveWait) => setTimeout(resolveWait, 20));
-      }
-      assert.equal(reachedFlush, true, 'the real named CLI must reach its pre-launch barrier');
-      cancelling.kill('SIGTERM');
-      assert.deepEqual(await cancellationResult, { code: 130, signal: null });
-    } finally {
-      await writeFile(`${flushWait}.release`, 'release');
-      if (cancelling.exitCode == null && cancelling.signalCode == null) cancelling.kill('SIGTERM');
-      await cancellationResult;
-      await cancellationClosed;
-    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

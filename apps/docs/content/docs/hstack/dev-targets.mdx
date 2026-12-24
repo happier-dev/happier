@@ -485,14 +485,13 @@ host that stops answering exits within about 3.5 minutes instead of holding dead
 listeners. Actual transport loss or their owner's stop still closes them. This leaves one connection per forward owner,
 rather than one new authenticated connection for every readiness probe.
 
-The convenience command is a thin wrapper over the existing exact-target executor:
+For a terminal in the synchronized copy on a target:
 
 ```bash
 hstack dev-targets ssh linux-worker-a --stack=repo-dev
-hstack dev-targets exec linux-worker-a --tty --stack=repo-dev -- bash -l
 ```
 
-Both use the configured target, source-sync barrier, and execution transport.
+It waits until your latest edits have arrived there.
 If the mirror is unavailable, inspect `dev-targets show linux-worker-a --stack=repo-dev`
 for its SSH configuration file and alias, then connect directly:
 
@@ -970,40 +969,27 @@ claim.
 
 ## Run heavy commands on a target
 
-### In the synchronized copy
-
-Once synchronization is active, through a Stack or the independent synchronization service,
-run a command in the copy at `repoDir`:
-
 ```bash
-hstack dev-targets status linux
-hstack dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages
 hstack dev-targets exec linux --cwd=apps/cli -- pnpm run test
 hstack dev-targets exec linux --env=CI=1 -- pnpm run typecheck
+hstack dev-targets exec auto -- pnpm run typecheck
 ```
 
-- Edits made before the command starts are there when it starts. Later edits can still arrive while it runs.
+This copies the files as they are now, open edits included, into a new folder on the target, runs the command
+there, prints its output and deletes the folder. It needs no running synchronization.
+
+- Files the command writes do not come back, and are gone afterwards.
 - Everything after `--` belongs to the command. Its exit status is returned, and `Ctrl-C` stops it on the target.
 - `--cwd` is relative to the repository root. `--env=KEY=VALUE` can be repeated; other local variables are not sent.
-- Use `--tty` only for a command that needs an interactive terminal.
-- Commands start in parallel, without a queue. Edit, format and commit on your own computer: synchronization
-  can overwrite source changes made in the copy.
+- A target starts a run when it has enough free memory and disk. `auto` picks the freest of
+  `commandExecution.targets`; without targets the command runs on your own computer.
+- For a terminal, use `hstack dev-targets ssh linux`. On a Windows target, `exec` still runs in the
+  synchronized copy.
+
+In the 0.3 checkout, `./apps/stack/bin/hstack-exec --target=linux -- pnpm --dir apps/cli run typecheck` does the
+same without the Stack command.
 
 `hstack dev-targets sync linux` waits for synchronization without starting a command.
-
-### In a folder of its own (0.3 development)
-
-`hstack-exec` in the 0.3 checkout needs no running synchronization:
-
-```bash
-./apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contract
-./apps/stack/bin/hstack-exec --target=linux-worker-a -- pnpm --dir apps/cli run typecheck
-```
-
-It copies the files as they are now, open edits included, into a new folder on the worker, runs the command
-there, prints its output and deletes the folder. Files the command writes do not come back. A worker starts
-a run when it has enough free memory and disk. `--worker` picks the freest of `commandExecution.targets`;
-without `--worker` or `--target` the command runs on your own computer.
 
 ## Keep synchronization independent of Stack
 

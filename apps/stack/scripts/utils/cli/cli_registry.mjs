@@ -133,7 +133,7 @@ export function gethstackRegistry() {
       rootUsage: [
         'hstack dev-targets add|remove|list|show|doctor|status|sync|path [--stack=NAME]',
         'hstack dev-targets add NAME --host HOST --user USER [--repo-dir PATH] [--cli-home-dir PATH] [--stack NAME]',
-        'hstack dev-targets exec NAME [--cwd PATH] [--env KEY=VALUE]... [--flush] [--tty] [--stack NAME] -- COMMAND [ARG...]',
+        'hstack dev-targets exec NAME [--cwd PATH] [--env KEY=VALUE]... [--stack NAME] -- COMMAND [ARG...]',
       ],
       description: 'Provision, configure, and use Mutagen-backed remote development targets',
     },

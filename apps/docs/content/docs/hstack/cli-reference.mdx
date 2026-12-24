@@ -40,7 +40,7 @@ Remote development targets:
 - Preflight: `hstack dev-targets doctor [name] [--stack=<name>]`
 - Managed Lima capacity: `hstack dev-targets capacity show <name> [--stack=<name>]`, `hstack dev-targets capacity set <name> shared|dedicated [--shared-cpus=<count> --shared-memory-gib=<GiB> --dedicated-cpus=<count> --dedicated-memory-gib=<GiB>] [--force] [--stack=<name>]`
 - Synchronization: `hstack dev-targets status|sync <name> [--stack=<name>]`, or `hstack dev-targets sync-service start [--detached]|status|stop [--stack=<name>]`
-- Remote execution: `hstack dev-targets exec <name>|auto [--cwd=<repo-relative-path>] [--env=KEY=VALUE]... [--flush] [--tty] [--stack=<name>] -- <command> [args...]`
+- Remote execution: `hstack dev-targets exec <name>|auto [--cwd=<repo-relative-path>] [--env=KEY=VALUE]... [--stack=<name>] -- <command> [args...]`
 - Remove: `hstack dev-targets remove <name> [--stack=<name>]`
 
 See: [Remote development targets](/hstack/dev-targets).
