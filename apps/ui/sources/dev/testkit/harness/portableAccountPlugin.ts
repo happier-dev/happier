@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/protocol/plugins/availability';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import { validatePublicPluginManifestPolicy } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
@@ -309,7 +310,7 @@ async function preparePortableAccountPluginForTest(input: PortableAccountPluginF
         projection = {
             ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1,
             installedPackagesById: { [input.manifest.id]: PluginProjectionInstalledPackageV2Schema.parse({
-                id: input.manifest.id, displayName: input.manifest.displayName, version: input.manifest.version,
+                id: input.manifest.id, displayName: resolvePluginLocalizedStringV2Text(input.manifest.displayName), version: input.manifest.version,
                 enabled: true, source: { kind: 'localPath', locator: input.manifest.id },
             }) },
             actionsById: Object.fromEntries(projectedActions.map(action => [`${input.manifest.id}/${action.id}`, action])),

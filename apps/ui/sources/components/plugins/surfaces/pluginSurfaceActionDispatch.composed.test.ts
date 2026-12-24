@@ -1,4 +1,6 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -541,6 +543,19 @@ function publishClientActionAvailabilityFixture(
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
         } }],
     } });
+}
+
+/** The daemon entry plus the files Design declares as its own, such as its translations. */
+async function designDaemonFiles(manifest: Parameters<typeof ingestPluginManifestV2>[0]) {
+    const { readFile } = await import('node:fs/promises');
+    const normalized = ingestPluginManifestV2(manifest);
+    if (!normalized.ok) throw new Error('Expected the authored Design manifest to ingest');
+    const files: Record<string, string | Uint8Array> = { '.happier-plugin-build/daemon.js': 'export function activate() {}' };
+    for (const resource of normalized.manifest.contributes.resources) {
+        if ('path' in resource && typeof resource.path === 'string') files[resource.path] =
+            await readFile(new URL(`../../../../../../packages/plugins/design/${resource.path}`, import.meta.url));
+    }
+    return files;
 }
 
 function createClientActionActivation(input: Readonly<{
@@ -1100,7 +1115,7 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
     });
     await publishMachineInventoryForTest({ serverId: home.id, accountId }, [createMachineFixture({
         id: machineId, storageMode: 'e2ee', dataEncryptionKey: boundary.machine.dataEncryptionKey,
-        access: boundary.machine.access, installationId,
+        access: boundary.machine.access, installationId, activeAt: Date.now(),
         metadata: createMachineMetadataFixture({ installationPublicKey: Buffer.from(boundary.machine.installationPublicKey!, 'base64').toString('base64url') }),
         installationPublicKey: boundary.machine.installationPublicKey,
     })]);
@@ -1730,7 +1745,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         const { createTargetActionCurrentIntentAdapter } = await import('../../../../../cli/src/session/actions/approvals/targetActionCurrentIntent');
         const { createPluginUiPrivatePresentationHost } = await import('./pluginUiPrivatePresentationHost');
         const home = rpcHomes.get('server-client-action')!;
-        const lifetime = clientAccountLifetime(home.id);
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
         const addressed = change === 'addressed-default' || change === 'addressed-ask';
         const askStop = change === 'ask-stop';
         const programmaticAsk = change === 'programmatic-ask';
@@ -2321,15 +2336,14 @@ async function publishManageMachine(
 }
 
 describe('cold mounted caller Actions through the executable dispatcher', () => {
-    it.each(['issueClose', 'issueReopen'] as const)('acquires an unprojected same-plugin source mutation before confirmation (%s)', async mutation => {
-        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
-        const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } = await import('../../../../../../packages/plugins/scm-github/src/triage/contribution');
-        const { GithubIssueCloseInputV1Schema, GithubIssueReopenInputV1Schema, GithubIssueDeltaResultV1Schema } = await import('../../../../../../packages/plugins/scm-github/src/triage/mutations/contracts');
-        const { GITHUB_CONNECTED_ACCOUNT_PURPOSE } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
+    it.each(['connectionDelete', 'bindingDelete'] as const)('acquires an unprojected same-plugin mutation before confirmation (%s)', async mutation => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
+        const { CONVERSATION_MANAGEMENT_ACTION_IDS_V1, ConversationBindingDeleteInputV1Schema, ConversationBindingDeleteResultV1Schema,
+            ConversationConnectionDeleteInputV1Schema, ConversationConnectionDeleteResultV1Schema } = await import('@happier-dev/channels-protocol/v1');
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
-        if (!normalized.ok) throw new Error('GitHub manifest must ingest');
-        const identity = { pluginId: PLUGIN_MANIFEST.id, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1[mutation] };
+        if (!normalized.ok) throw new Error('Channels manifest must ingest');
+        const identity = { pluginId: PLUGIN_MANIFEST.id, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1[mutation] };
         const declaration = normalized.manifest.contributes.actions.find(action => action.id === identity.localId)!;
         const accountLifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
         await publishManageMachine(accountLifetime.scope, 'machine-1');
@@ -2340,19 +2354,16 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             execution: declaration.execution, dangerLevel: declaration.dangerLevel,
             confirmation: declaration.confirmation, confirmationWhen: declaration.confirmationWhen,
             readOnly: declaration.readOnly, sessionTarget: declaration.sessionTarget,
-            occurrenceId: 'github:71', executionOrigin });
+            occurrenceId: 'channels:71', executionOrigin });
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             actionsById: { [buildQualifiedPluginContributionKey(identity)]: action } });
         const mountedProjection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({ v: 2, generation: 1 }), 'web');
-        const target = { v: 1, instance: { v: 1, instance: { source: { pluginId: identity.pluginId, localId: 'github-forge' },
-            sourceInstanceId: '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70' },
-            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: {
-                service: { pluginId: identity.pluginId, localId: 'github-account' }, accountId: 'account-1' } },
-            localInstanceKey: 'github.com', configuration: { v: 1, token: 'github-configuration-token-v1' } },
-            localRef: { kindId: 'issue', collisionScope: 'github:1424792902', entryId: '64' }, routingToken: 'happier-dev/triage-qa-sandbox' };
-        const value = mutation === 'issueClose' ? GithubIssueCloseInputV1Schema.parse({ ...target, stateReason: 'completed' })
-            : GithubIssueReopenInputV1Schema.parse(target);
-        const result = GithubIssueDeltaResultV1Schema.parse({ kind: 'uncertain' });
+        const rowId = '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70';
+        const [value, result] = mutation === 'connectionDelete'
+            ? [ConversationConnectionDeleteInputV1Schema.parse({ connectionId: rowId, expectedRevision: 1 }),
+                ConversationConnectionDeleteResultV1Schema.parse({ kind: 'deletePending', connectionId: rowId, revision: 2, authorityEpoch: 1, acceptedPossibleLoss: false })]
+            : [ConversationBindingDeleteInputV1Schema.parse({ bindingId: rowId, expectedRevision: 1 }),
+                ConversationBindingDeleteResultV1Schema.parse({ kind: 'deletionPending' })];
         clientActionSchemasByQualifiedId.set(buildQualifiedPluginContributionKey(identity), {
             inputSchema: declaration.inputSchema, outputSchema: declaration.resultSchema });
         const writes: unknown[] = [];
@@ -2367,16 +2378,16 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
                 const wire = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload);
                 expect(wire.qualifiedActionId).toBe(buildQualifiedPluginContributionKey(identity));
-                expect(wire.expectedContributorOccurrenceId).toBe('github:71');
+                expect(wire.expectedContributorOccurrenceId).toBe('channels:71');
                 writes.push(wire.input);
                 return { ok: true, result };
             }
             throw new Error(`Unexpected RPC: ${request.method}`);
         });
         const controller = await renderHook(() => useBoundPluginSurfaceController({ facts: {
-            pluginId: identity.pluginId, contributionId: 'github-triage-detail', surfaceId: 'source-issue64',
+            pluginId: identity.pluginId, contributionId: 'channels', surfaceId: 'channels-page',
             placement: 'appSurface', platform: 'web', channel: 'internal', machineId: 'machine-1',
-            serverId: accountLifetime.scope.serverId, occurrenceId: 'github:71', executionOrigin, accountLifetime,
+            serverId: accountLifetime.scope.serverId, occurrenceId: 'channels:71', executionOrigin, accountLifetime,
             actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: identity.pluginId }),
             interactionEnabled: true, daemonInteractionEnabled: true, pluginUiProjection: mountedProjection,
             resolveContributedAction: createPluginUiProjectedActionResolver(mountedProjection.actionsById),
@@ -2642,7 +2653,9 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
         const sourceReadSurfaces = normalizedGithub.manifest.contributes.actions
             .find(action => action.id === GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks)!.surfaces;
         const githubDeclarations = normalizedGithub.manifest.contributes.actions.map(action =>
-            action.id === sourceReadAction ? { ...action, surfaces: sourceReadSurfaces } : action);
+            action.id === sourceReadAction ? { ...action, surfaces: sourceReadSurfaces }
+                // The Account runs GitHub's link itself; here the Machine owns the write as it owns the read above.
+                : action.id === GITHUB_TRIAGE_ACTION_IDS_V1.linkSession ? { ...action, execution: { target: 'daemon' as const } } : action);
         const githubActions = Object.fromEntries(githubDeclarations.filter(action =>
             action.id === GITHUB_TRIAGE_ACTION_IDS_V1.linkSession || action.id === sourceReadAction).map(action => {
             const projected = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction({ pluginId: githubManifest.id, localId: action.id }),
@@ -2806,7 +2819,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
         const machineProjection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
             ...published,
             installedPackagesById: { ...published.installedPackagesById, [pluginId]: {
-                id: pluginId, displayName: PLUGIN_MANIFEST.displayName, version: PLUGIN_MANIFEST.version,
+                id: pluginId, displayName: resolvePluginLocalizedStringV2Text(PLUGIN_MANIFEST.displayName), version: PLUGIN_MANIFEST.version,
                 enabled: true, source: { kind: 'local', locator: '/plugins/triage' },
                 occurrenceId: 'pr54-triage-machine-current', executionOrigin: triageOrigin,
             } },
@@ -3114,8 +3127,8 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
                     return total;
                 }, 0));
                 const coverage = await inspector.post('Profiler.takePreciseCoverage');
-                const compiler = coverage.result.find(script => script.functions.some(fn => fn.functionName === 'createAjv'));
-                compilationCounts.push(compiler?.functions.filter(fn => fn.functionName === 'createAjv')
+                const compiler = coverage.result.find(script => script.functions.some(fn => fn.functionName === 'compileJsonSchemaEngine'));
+                compilationCounts.push(compiler?.functions.filter(fn => fn.functionName === 'compileJsonSchemaEngine')
                     .reduce((total, fn) => total + (fn.ranges[0]?.count ?? 0), 0) ?? 0);
                 const generatedSources = await Promise.all([...scripts].map(async scriptId => (
                     await inspector.post('Debugger.getScriptSource', { scriptId })
@@ -3137,7 +3150,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
                 display: { locator: testkitLocator(), scopeLabel: 'example/repository' },
             })).toMatchObject({ code: 'plugin_action_input_schema_invalid', diagnostics: ['plugin_action_input_schema_invalid'] });
             const invalidInputCoverage = await inspector.post('Profiler.takePreciseCoverage');
-            expect(invalidInputCoverage.result.flatMap(script => script.functions).filter(fn => fn.functionName === 'createAjv')
+            expect(invalidInputCoverage.result.flatMap(script => script.functions).filter(fn => fn.functionName === 'compileJsonSchemaEngine')
                 .reduce((total, fn) => total + (fn.ranges[0]?.count ?? 0), 0)).toBe(0);
             // V8 omits unexecuted scripts. A genuine fresh compile outside the
             // measured dispatches proves that zero is an observed cost rather
@@ -3145,7 +3158,7 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             await inspector.post('Profiler.takePreciseCoverage');
             expect(compilePluginJsonSchema({ type: 'null', title: `Fresh mounted schema cost control: ${placement}` })(null)).toBe(true);
             const control = await inspector.post('Profiler.takePreciseCoverage');
-            expect(control.result.flatMap(script => script.functions).filter(fn => fn.functionName === 'createAjv')
+            expect(control.result.flatMap(script => script.functions).filter(fn => fn.functionName === 'compileJsonSchemaEngine')
                 .reduce((total, fn) => total + (fn.ranges[0]?.count ?? 0), 0)).toBeGreaterThan(0);
             if (placement === 'Account') expect(received).toHaveLength(3);
             else expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)).toHaveLength(3);
@@ -3423,7 +3436,10 @@ describe('cold mounted caller Actions through the executable dispatcher', () => 
             invokeContributedAction: request => executeCurrentUiContextContributedAction(request, {
                 execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: request.context,
             }),
-            approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'before-ui-approval' }; },
+            approvalsCreate: async ({ request, prepareNewRequest }) => {
+                stored = await prepareNewRequest?.('before-ui-approval') ?? request;
+                return { artifactId: 'before-ui-approval', request: stored };
+            },
             approvalsGet: async () => stored,
             approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
             isApprovalExecutionOriginCurrent: async () => true,
@@ -6363,9 +6379,9 @@ describe('Account Action placement through the executable dispatcher', () => {
                     failureCause: readActionFailureCauseV1(result.failureCause) });
                 return result.ok ? result.result : result;
             } });
-        const fixture = await runWithServerHttpBaseUrl(home.serverUrl, () => createAuthoredAdmittedPluginRuntimeFixture({
+        const fixture = await runWithServerHttpBaseUrl(home.serverUrl, async () => createAuthoredAdmittedPluginRuntimeFixture({
             plugins: [{ manifest: { ...manifest, contributes: { ...manifest.contributes, workflows: [] } },
-                files: { '.happier-plugin-build/daemon.js': 'export function activate() {}' },
+                files: await designDaemonFiles(manifest),
                 instantiateCommittedModule: () => ({ activate }) }],
             async resolveContributes(happyHomeDir) {
                 return createResolvedContributionRegistry(projectLoadedPluginContributes({
@@ -6728,8 +6744,8 @@ describe('Account Action placement through the executable dispatcher', () => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const lifetime = clientAccountLifetime();
         const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
         const mountedMachineId = 'offline-design-mount';
         const selectedMachineId = 'selected-design-runner';
         const identity = { pluginId: manifest.id, localId: DESIGN_ACTION_IDS.assetsRemoveBackground };
@@ -6741,7 +6757,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         // runtime. No Action response, inference service or domain service is mocked.
         const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
             plugins: [{ manifest: { ...manifest, contributes: { ...manifest.contributes, workflows: [] } },
-                files: { '.happier-plugin-build/daemon.js': 'export function activate() {}' },
+                files: await designDaemonFiles(manifest),
                 instantiateCommittedModule: () => ({ activate }) }],
             async resolveContributes(happyHomeDir) {
                 return createResolvedContributionRegistry(projectLoadedPluginContributes({
@@ -7316,7 +7332,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 ...surfaceContext(), machineId: 'provider-machine', serverId: accountLifetime.scope.serverId,
                 occurrenceId: selected.custodyId,
                 accountExecutionOrigin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
-                accountLifetime, interactionEnabled: true, daemonInteractionEnabled: false,
+                accountLifetime, interactionEnabled: true, daemonInteractionEnabled: placement === 'mounted native read',
                 daemonReachable: machineAvailable, pluginUiProjection: projection,
             } }) : null;
             if (controller) onTestFinished(() => controller.dispose());
@@ -9269,6 +9285,15 @@ describe('native image references delivered by Actions', () => {
     );
 });
 
+/** The Home's answers to a removal. Its review first reads what locks when the member leaves; only the removal is an effect. */
+function teamMemberRemovalPort(membershipId: string, effects: unknown[]): NonNullable<ActionExecutorDeps['homeDomainAction']> {
+    return async request => {
+        if (request.actionId === 'teams.members.get') return teamMembershipFixture({ id: membershipId });
+        effects.push(request);
+        return { status: 'removed', membershipId };
+    };
+}
+
 async function runMountedHomeApproval(custody: PluginSourceCustodyV1, retireBeforeReplay = false, entityDrop = false, waived = false) {
     let stored: ApprovalRequest | null = null;
     let currentCustody = custody;
@@ -9282,10 +9307,7 @@ async function runMountedHomeApproval(custody: PluginSourceCustodyV1, retireBefo
     // public dispatcher, policy, Artifact transitions and replay remain real.
     const deps = {
         readActionsSettings: () => settings,
-        homeDomainAction: async (request) => {
-            effects.push(request);
-            return { status: 'removed', membershipId: 'membership-1' };
-        },
+        homeDomainAction: teamMemberRemovalPort('membership-1', effects),
         approvalsCreate: async ({ request }) => {
             stored = ApprovalRequestV2Schema.parse(request);
             return { artifactId: 'approval-home-1' };
@@ -9361,7 +9383,7 @@ it.each(['Design Home', 'unissued selection', 'mismatched operand'] as const)(
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const home = rpcHomes.get('server-client-action')!;
-        const lifetime = clientAccountLifetime();
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
         const surface = surfaceContext();
         const action = { pluginId: surface.pluginId, localId: 'read-source' };
         const picked = { serverId: lifetime.scope.serverId, sessionId: 'picked-source' };
@@ -9673,7 +9695,7 @@ describe('plugin-surface action branch selection', () => {
             const deps = {
                 readActionsSettings: () => settings,
                 // Home transport and Artifact persistence are the system boundaries.
-                homeDomainAction: async (request) => { effects.push(request); return { status: 'removed', membershipId: 'member-1' }; },
+                homeDomainAction: teamMemberRemovalPort('member-1', effects),
                 approvalsCreate: async ({ request }) => { approvals.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'child-approval' }; },
             } satisfies Partial<ActionExecutorDeps>;
             const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
