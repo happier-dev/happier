@@ -13,7 +13,6 @@ import {
   teamMembershipFixture,
   teamSummaryFixture,
 } from '@/dev/testkit';
-import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -253,18 +252,6 @@ describe('Team usage on a Home without plans', () => {
     expect(text(screen)).not.toContain('$1.00');
     answer();
     await vi.waitFor(() => expect(ids(screen)).not.toContain('team-shared-usage-refreshing'));
-    await screen.unmount();
-  });
-
-  it('asks again when the same person’s sign-in is renewed while the page is open', async () => {
-    const serverId = await home(ADMIN);
-    let amount = 1;
-    harness.answer(serverId, SHARED_PATH, { select: () => ({ body: { members: [member({ accountId: 'account-nora', days: [amount] })] } }) });
-    const screen = await usagePage(serverId);
-    await vi.waitFor(() => expect(text(screen)).toContain('$1.00'));
-    amount = 5;
-    await act(async () => { await harness.switchAccount(serverId, 'account-nora', { token: createAccountTokenForTests('account-nora', { expiresAtSeconds: 4_102_444_801 }) }); });
-    await vi.waitFor(() => expect(text(screen)).toContain('$5.00'));
     await screen.unmount();
   });
 

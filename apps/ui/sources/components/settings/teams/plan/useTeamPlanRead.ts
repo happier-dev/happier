@@ -80,21 +80,10 @@ let credentialWatcherInstalled = false;
 function ensureCredentialWatcher(): void {
   if (credentialWatcherInstalled) return;
   credentialWatcherInstalled = true;
-  subscribeHomeCredentialChange((event, { accountLeft }) => {
+  subscribeHomeCredentialChange((event) => {
     const serverId = resolveServerProfileScopeIdForIdentifier(event.serverId);
     const entries = entriesByServer.get(serverId);
     if (!entries) return;
-    if (!accountLeft) {
-      // The same Account signed in again: what it read stays, and a page showing it asks again.
-      for (const entry of [...entries]) {
-        entry.inFlight?.abort();
-        entry.inFlight = null;
-        entry.pendingReload = false;
-        entry.stale = true;
-        if (entry.listeners.size > 0) startSharedRead(entry, true);
-      }
-      return;
-    }
     entriesByServer.delete(serverId);
     for (const entry of [...entries]) {
       entry.inFlight?.abort();
