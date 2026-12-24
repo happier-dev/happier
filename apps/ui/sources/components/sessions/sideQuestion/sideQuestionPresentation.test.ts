@@ -5,7 +5,9 @@ import {
   canContinueSideQuestionAsSideChat,
   joinSideQuestionCaption,
   presentSideQuestionContext,
+  presentSideQuestionFailure,
   presentSideQuestionFix,
+  presentSideQuestionRefusal,
   resolveSideQuestionFix,
 } from './sideQuestionPresentation';
 
@@ -124,6 +126,14 @@ describe('side question fix', () => {
         presentSideQuestionFix(fix as never),
       ),
     ).toEqual(['Ask again', 'Try again', 'Sign in', 'Change who answers']);
+  });
+});
+
+describe('side question failure line', () => {
+  it('says there is no answer when nobody can tell whether the question ran, because asking changes nothing', () => {
+    const lost = { code: 'outcome_unknown' };
+    expect(presentSideQuestionFailure({ phase: 'failed', failure: lost })).toBe('This side question couldn’t be answered.');
+    expect(presentSideQuestionRefusal({ ok: false, errorCode: lost.code, error: lost.code })).toBe('This side question couldn’t be answered.');
   });
 });
 

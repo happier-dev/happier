@@ -15,7 +15,6 @@ import { resolveComposerCardContentInsetX } from '@/components/sessions/agentInp
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readSideQuestionAnswer } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { readExecutionRunModelId } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
 import { useRunAnsweringEngine } from '@/components/sessions/runs/useRunAnsweringEngine';
@@ -42,7 +41,6 @@ import {
   useEnsureSidechainsLoaded,
 } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
-import type { SideQuestionStatus } from '@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus';
 import { useSessionSidechainMessages } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -53,6 +51,7 @@ import {
   canContinueSideQuestionAsSideChat,
   joinSideQuestionCaption,
   presentSideQuestionContext,
+  presentSideQuestionFailure,
   presentSideQuestionRefusal,
   resolveSideQuestionFix,
   type SideQuestionFix,
@@ -284,17 +283,6 @@ function SideQuestionOfflineLine(props: Readonly<{ serverId: string | null; mach
   );
 }
 
-/** The Run's own failure sentence; offline has its own line (it names the Machine). */
-function presentFailureLine(status: SideQuestionStatus): string | null {
-  if (status.phase === 'stopped') return t('sideQuestion.stopped');
-  if (status.phase !== 'failed') return null;
-  // The Run owner's typed cause, through the one Run failure presenter.
-  return (
-    presentExecutionRunFailure(status.failure)?.message ??
-    t('sideQuestion.failed')
-  );
-}
-
 function SideQuestionBody(
   props: Pick<SideQuestionSurfaceProps, 'sessionId' | 'serverId' | 'canWrite'> & Readonly<{ sideQuestion: SessionSideQuestionRun; frame: SurfaceFrame }>,
 ) {
@@ -447,7 +435,7 @@ function SideQuestionBody(
       onPress={continueAsSideChat}
     />
   );
-  const failureLine = presentFailureLine(status) ?? privateAnswer?.failure ?? null;
+  const failureLine = presentSideQuestionFailure(status) ?? privateAnswer?.failure ?? null;
   const dismissLabel = status.dismissStops
     ? t('sideQuestion.stopAndDismiss')
     : t('sideQuestion.dismiss');

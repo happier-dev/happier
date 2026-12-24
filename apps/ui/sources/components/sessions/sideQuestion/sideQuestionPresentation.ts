@@ -1,12 +1,14 @@
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExecutionRunLifecycleV1 } from '@happier-dev/protocol/execution/runs/executionRunLifecycleV1';
 import { LlmTaskRunnerResolutionWireV1Schema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
+import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type {
   SideQuestionFailure,
   SideQuestionPhase,
+  SideQuestionStatus,
 } from '@/sync/domains/session/subagents/sideQuestions/sideQuestionStatus';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -33,7 +35,19 @@ export function presentSideQuestionRefusal(refusal: ActionExecuteFailure): strin
   if (runner.success && !runner.data.ok) {
     return t(runner.data.reason === 'no_ready_agent' ? 'llmTaskRunner.noReadyAgent' : 'llmTaskRunner.noMatchingModel');
   }
+  if (isActionOutcomeUnknownErrorCodeV1(refusal.errorCode)) return t('sideQuestion.failed');
   return resolveActionExecutionErrorMessage(refusal, t('sideQuestion.failed'));
+}
+
+/**
+ * Why a question that started has no answer; offline has its own line (it names the Machine). A question changes
+ * nothing, so one whose end was lost is simply asked again rather than "check before trying again".
+ */
+export function presentSideQuestionFailure(status: Pick<SideQuestionStatus, 'phase' | 'failure'>): string | null {
+  if (status.phase === 'stopped') return t('sideQuestion.stopped');
+  if (status.phase !== 'failed') return null;
+  if (!status.failure || isActionOutcomeUnknownErrorCodeV1(status.failure.code)) return t('sideQuestion.failed');
+  return presentExecutionRunFailure(status.failure)?.message ?? t('sideQuestion.failed');
 }
 
 /**
