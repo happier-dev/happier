@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/cli-common/plugins/errors';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { configuration } from '@/configuration';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -44,6 +44,7 @@ import type {
     PluginInvocationSurface,
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -1085,9 +1086,16 @@ export function createPluginInvocationActionsService(params: Readonly<{
             && readInitiatingActionCallerV1(source?.actionCaller)?.kind === 'session'
             ? source?.executeHostReviewedChildAction : undefined;
         const executeReviewedChild = executeLocalServiceDetail ?? executeSessionPublication;
+        // A saved trigger keeps consent only from the person's own press. A replayed approval
+        // doesn't say who approved, so it never counts as this Account's consent.
+        const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
+        const triggerPerson = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID && reviewedParent
+            && params.seed.reviewedParentByPress
+            ? requesterBinding ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : source?.runtimeAccountId : null;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({
             parent: reviewedParent,
             context: executionContext,
+            ...(triggerPerson ? { approvedBy: { accountId: triggerPerson } } : {}),
             requesterCustodySource: source,
             // Contribution refs already have their canonical action.invoke
             // envelope. The shared issuer owns target preparation, not this adapter.

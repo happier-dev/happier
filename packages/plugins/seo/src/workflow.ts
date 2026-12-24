@@ -13,6 +13,7 @@ export const crawlAfterDeploy: Omit<PluginWorkflowContributionV1, 'id'> = {
         version: 1, defaults: {},
         inputs: [
             { name: 'siteId', valueType: 'string', required: true },
+            { name: 'serverId', valueType: 'string', required: false },
             { name: 'environmentId', valueType: 'string', required: true },
             { name: 'indexNowEnabled', valueType: 'boolean', required: false },
         ],

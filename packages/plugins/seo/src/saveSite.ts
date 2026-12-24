@@ -57,6 +57,8 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             display: { name: `Crawl after deploy · ${site.displayName}`, description: null },
             target: { kind: 'inline', definition: crawlAfterDeploy.definition },
             inputs: { siteId: site.id, serverId: site.serverId, environmentId, indexNowEnabled: Boolean(site.indexNowKey) },
+            // Turning this on is the person's consent; without it an outside event asks before every crawl.
+            actionApproval: 'automatic',
             ...hosted,
             trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion, sourceConfig, displayLabel,
                 observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: binding.materializationRef },
@@ -77,7 +79,12 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } },
         };
     }
-    const result = await actions.execute('workflow.trigger.add', input, { signal });
+    const result = await actions.execute('workflow.trigger.add', input, { signal }).catch((error: unknown) => {
+        // Nobody pressed Save, so nobody consented: keep the site and let each crawl ask.
+        if (input.actionApproval !== 'automatic' || !(error instanceof PluginError) || error.code !== 'approval_required') throw error;
+        const { actionApproval: _consent, ...asking } = input;
+        return actions.execute('workflow.trigger.add', asking, { signal });
+    });
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     if (!result.triggerId) throw new PluginError({ code: 'seo_trigger_id_unavailable' });
     return { automationId: result.set.automationId, triggerId: result.triggerId,

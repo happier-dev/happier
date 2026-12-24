@@ -221,7 +221,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
             onSelect={chooseCloudSecret} /> : null}
         <Field label="IndexNow key" issue={keyValid ? undefined : 'Use 8 to 128 letters, digits or dashes.'}
           description={keyLocation
-            ? `Serve the key at ${keyLocation} so IndexNow can confirm the site is yours.`
+            ? `Serve the key at ${keyLocation} so IndexNow can confirm the site is yours.${wantsDeployCrawl ? ' Changed pages are submitted after each deploy.' : ''}`
             : 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.'}>
           <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
             autoCapitalize="none" autoCorrect={false} />
