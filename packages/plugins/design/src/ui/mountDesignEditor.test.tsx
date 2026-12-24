@@ -3114,7 +3114,8 @@ describe('Studio tools on a brand-new Work', () => {
                 // New Session can't be sent empty, so it opens with the brief.
                 prompt: expect.stringContaining('A bolder hero'),
                 postCreateAction: { action: { pluginId: 'happier.design', localId: DESIGN_ACTION_IDS.panelStart },
-                    sessionIdPath: 'sessionId', input: expect.objectContaining({
+                    // What the person sends is the brief, also when they rewrote it in New Session.
+                    sessionIdPath: 'sessionId', promptPath: 'brief', input: expect.objectContaining({
                         runId: expect.any(String), brief: 'A bolder hero', target,
                         engines: ['agent:happier.agent.claude/claude', 'agent:happier.agent.codex/codex'],
                     }) },

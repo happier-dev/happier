@@ -16,7 +16,7 @@ import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPan
 import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { DesignPanelKeepSchema } from '../artifacts/designExplore.js';
+import { DesignPanelKeepSchema, readDesignPanelSentBrief } from '../artifacts/designExplore.js';
 import { resolveDesignPanelKeep } from './designMixActions.js';
 
 const pinnedArtifact = {
@@ -145,10 +145,11 @@ export const designPanelStartAction = {
                 }
             }
             const parsed = panelInputs.safeParse(fields);
-            if (!parsed.success) {
+            const brief = readDesignPanelSentBrief(parsed.data?.brief ?? '');
+            if (!parsed.success || !brief) {
                 throw new PluginError({ code: 'invalid_input', message: 'Choose a Design brief, target and at least one engine.' });
             }
-            const { brief, mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine } = parsed.data;
+            const { mode = DEFAULT_DESIGN_EXPLORATION_MODE, target, system, evidence, engines, judgeEngine } = parsed.data;
             if ([target, ...(system ? [system] : []), ...(evidence ?? [])]
                 .some(artifact => artifact.ref.serverId !== serverId)) {
                 throw new PluginError({ code: session ? 'session_target_unavailable' : 'design_content_unavailable',

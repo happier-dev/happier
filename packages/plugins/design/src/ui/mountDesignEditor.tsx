@@ -115,6 +115,7 @@ import {
   designFormatRows, designMarkupHandoff, designPanelFrames, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
+import { designPanelNewSessionPrompt } from '../artifacts/designExplore.js';
 import type { DesignSocialDraft } from './designStudioRoutes.js';
 import { say, sayCount } from './designText.js';
 
@@ -2776,10 +2777,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!project || !input.hostApi?.openNewSession) throw new Error(say('plugins.design.ui.chooseWhereThisPanelRuns', 'Choose where this panel runs.'));
       await input.hostApi.openNewSession({
         placement: { kind: 'exactTarget', serverId: input.serverId, machineId: project.machineId, directory: project.directory },
-        prompt: `The Design panel draws designs for this brief on the Board. Wait until I choose one.\n\n${request.brief}`,
+        prompt: designPanelNewSessionPrompt(request.brief),
         postCreateAction: {
           action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
-          input: panelInput, sessionIdPath: 'sessionId',
+          // The person can still rewrite the brief there: what they send is what is drawn.
+          input: panelInput, sessionIdPath: 'sessionId', promptPath: 'brief',
         },
       }, options);
       if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.continueInNewSessionTo', 'Continue in New Session to start this panel.'));

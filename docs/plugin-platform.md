@@ -11054,7 +11054,8 @@ effective press separately from the saved defaults the draft can edit.
 
 In 0.3 development source, a mounted plugin can declare one optional
 `postCreateAction` on `openNewSession`. The declaration contains a qualified
-`action`, an `input` JSON object and the `sessionIdPath` in that object.
+`action`, an `input` JSON object and the `sessionIdPath` in that object. An
+optional `promptPath` names the field that receives the text the person sent.
 New Session retains the intent with the seeded draft's device-local state.
 The host records the seeding plugin and source contribution from its binding.
 When the person submits the draft and creation returns the Session ID, the

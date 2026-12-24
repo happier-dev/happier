@@ -15020,7 +15020,8 @@ development Protocol, SDK and UI source for the new field. The common
 `session.authoring.open` Action retains its existing closed seed contract and
 older draft supplements may omit the field. The inspected `../0.2` frontier
 at `ba3670d22d5` has no corresponding Plugin UI host request module. The
-additive supplement field needs no migration or wire epoch change.
+additive supplement field needs no migration or wire epoch change. The same
+holds for its optional `promptPath`: drafts without it keep the plugin's text.
 
 The same mounted seed may name the calling plugin's own skills in `skills`,
 as local ids. The host qualifies them and writes them into the draft's existing

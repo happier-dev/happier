@@ -664,6 +664,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const { DESIGN_STUDIO_ID } = await import('../../../../../../../packages/plugins/design/src/ui/designPage');
     const { designPanelStartInput } = await import('../../../../../../../packages/plugins/design/src/ui/designWorkIntents');
     const { designPanelStartAction } = await import('../../../../../../../packages/plugins/design/src/actions/designPanelActions');
+    const { designPanelNewSessionPrompt } = await import('../../../../../../../packages/plugins/design/src/artifacts/designExplore');
     const confirmationTitle = designPanelStartAction.confirmation?.title;
     const reviewTitle = typeof confirmationTitle === 'string' ? confirmationTitle : confirmationTitle?.fallback;
     if (!reviewTitle) throw new Error('Expected the authored Design panel confirmation');
@@ -680,6 +681,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const panelInput = designPanelStartInput({ brief: 'A bolder hero',
       ref: { serverId: scope.serverId, artifactId: 'new-design-work' }, revision: { headerVersion: 1, bodyVersion: 4 },
       frame: { frameId, frameRevision: work.frames[frameId]!.frameRevision }, engines });
+    const sentPrompt = designPanelNewSessionPrompt('A calmer hero');
     const workflowRequests: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>> = [];
     const invokedSessions: unknown[] = [];
     const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
@@ -713,7 +715,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       newSessionPush.mockClear();
       expect(await open({ placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'm1', directory: '/tmp' },
         postCreateAction: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
-          input: panelInput, sessionIdPath: 'sessionId' } })).toBeNull();
+          input: panelInput, sessionIdPath: 'sessionId', promptPath: 'brief' } })).toBeNull();
       const route = newSessionPush.mock.calls[0]?.[0];
       if (!route || typeof route !== 'object' || !('params' in route) || !route.params || typeof route.params !== 'object'
           || !('draftId' in route.params) || typeof route.params.draftId !== 'string') throw new Error('Expected the authored Design draft route');
@@ -721,12 +723,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const draft = readNewSessionDraftFromRepository({ scope, draftId });
       expect(draft).toMatchObject({ selectedMachineId: 'm1', selectedPath: '/tmp',
         postCreateAction: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_STUDIO_ID,
-          intent: { input: panelInput, sessionIdPath: 'sessionId' } } });
+          intent: { input: panelInput, sessionIdPath: 'sessionId', promptPath: 'brief' } } });
       expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
       expect(invokedSessions).toEqual([]);
       if (!draft?.selectedMachineId || !draft.selectedPath) throw new Error('Expected the placement authored by openNewSession');
       const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({ draftId, draftScope: scope,
         targetServerId: scope.serverId, selectedMachineId: draft.selectedMachineId, selectedPath: draft.selectedPath,
+        // The person rewrites the brief before sending it.
+        promptStore: createNewSessionPromptStore(sentPrompt),
       }) as never));
       unmountHook = () => hook.unmount();
       modalShowSpy.mockClear();
@@ -746,7 +750,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       expect(invokedSessions, JSON.stringify({ alerts: modalAlertSpy.mock.calls,
         confirmationDialogs: modalShowSpy.mock.calls.map(([dialog]) => dialog.chrome?.testID),
         retainedIntent: !!readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction,
-      })).toEqual([{ value: { ...panelInput, sessionId: created.sessionId },
+      })).toEqual([{ value: { ...panelInput, brief: sentPrompt, sessionId: created.sessionId },
         targets: expect.objectContaining({ targets: [{ serverId: scope.serverId, sessionId: created.sessionId }] }), scope }]);
       const selectedEngines = engines.map(engine => {
         const parsed = parseWorkflowLiteralEngineSelectionV1(engine);
@@ -757,6 +761,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const [workflowRequest] = workflowRequests;
       expect(workflowRequest?.runId).toBe(panelInput.runId);
       expect(workflowRequest?.executionTarget?.kind).toBe('session');
+      expect<unknown>(workflowRequest?.inputs?.request).toMatchObject({ brief: 'A calmer hero' });
       expect<unknown>(workflowRequest?.inputs?.target).toEqual(panelInput.target);
       expect<unknown>(workflowRequest?.inputs?.engines).toEqual(selectedEngines);
       expect<unknown>(workflowRequest?.inputs?.publication).toEqual(expect.objectContaining({
@@ -1180,7 +1185,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             account, resolveFallbackMachineId: () => 'm1', transport: relay,
           });
           const { pluginId, contributionLocalId } = postCreateAction;
-          const input = bindPluginUiNewSessionPostCreateActionV1(postCreateAction.intent, 'sess_new');
+          const input = bindPluginUiNewSessionPostCreateActionV1(postCreateAction.intent, 'sess_new', 'hello');
           const executeLink = (caller: Parameters<typeof createPluginActionCallerContext>[0]) => execute({
             actionId: ACTION_INVOKE_ACTION_ID_V1, input,
             context: { ...createPluginActionCallerContext(caller), surface: 'ui', serverId: account.serverId,

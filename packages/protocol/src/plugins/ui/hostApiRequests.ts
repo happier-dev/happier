@@ -848,22 +848,31 @@ export const PluginUiNewSessionCreationReviewV1Schema = lazyZodSchema(() => z.st
   body: PluginLocalizedStringV2Schema,
 }));
 
+function isWritableInputPath(input: z.infer<typeof PluginUiJsonObjectV1Schema>, path: string) {
+  return readInputPath(writeInputPath(input, path, null), path) === null;
+}
+
 const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictObject({
   action: asProtocolZod(PluginUiQualifiedActionReferenceV1Schema),
   input: PluginUiJsonObjectV1Schema,
   /** Dot-separated Action input path that receives the settled Session ID. */
   sessionIdPath: InputPathSchema,
-}).check(z.refine(intent =>
-  readInputPath(writeInputPath(intent.input, intent.sessionIdPath, null), intent.sessionIdPath) === null,
+  /** Action input path that receives the text the person sent, which they may have edited in the draft. */
+  promptPath: z.optional(InputPathSchema),
+}).check(z.refine(intent => isWritableInputPath(intent.input, intent.sessionIdPath),
   { message: 'The Action input path must address a writable field.', path: ['sessionIdPath'] },
+), z.refine(intent => intent.promptPath === undefined || isWritableInputPath(intent.input, intent.promptPath),
+  { message: 'The Action input path must address a writable field.', path: ['promptPath'] },
 )));
 
 /** Bind the admitted intent without mutating the draft input. */
 export function bindPluginUiNewSessionPostCreateActionV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   sessionId: string,
+  sentPrompt: string,
 ) {
-  return { action: intent.action, input: writeInputPath(intent.input, intent.sessionIdPath, sessionId) };
+  const input = intent.promptPath === undefined ? intent.input : writeInputPath(intent.input, intent.promptPath, sentPrompt);
+  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
 }
 
 const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({

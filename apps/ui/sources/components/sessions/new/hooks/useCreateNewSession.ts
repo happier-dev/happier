@@ -931,6 +931,7 @@ export function useCreateNewSession(params: Readonly<{
         // A name the person typed wins over a TITLE directive, as in Session admission.
         const typedSessionName = current.getSessionName?.() ?? current.authoringDraft?.sessionName;
         const submittedSessionName = typedSessionName || (opts?.initialTitle ?? typedSessionName);
+        const submittedPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
         const submittedInstructionsDraft = current.getInstructionsDraft
             ? current.getInstructionsDraft() : current.authoringDraft?.instructionsDraft;
         let submittedPromptStack = current.getInstructionsPromptStack
@@ -968,7 +969,7 @@ export function useCreateNewSession(params: Readonly<{
                 actionRequestId = randomUUID();
                 const failure = await createDefaultActionExecutor().execute(
                     'action.invoke',
-                    bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId),
+                    bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId, submittedPrompt),
                     // Send is the person's press for a plugin's own Action, so it runs as theirs: asked only what a press of
                     // that Action asks, with later questions going to them. Another plugin's Action keeps the plugin as its caller.
                     { ...(seededAction.intent.action.pluginId === seededAction.pluginId

@@ -46,6 +46,18 @@ function pinnedFrameKey({ ref, revision, frameId, frameRevision }: PinnedFrame) 
 const EXPLORE_REQUEST = `The person wants new designs side by side. Start a Design panel with the Action ${DESIGN_PLUGIN_ID}/${DESIGN_ACTION_IDS.panelStart}. `
     + 'Pass this mode, previous and, if present, keep, this sessionId, their exact message as note, and a new runId. Leave project files as they are.';
 
+/** New Session opens with this line above the brief, so its Agent leaves the drawing to the panel. */
+const NEW_SESSION_PANEL_LINE = 'The Design panel draws designs for this brief on the Board. Wait until I choose one.';
+
+export function designPanelNewSessionPrompt(brief: string) {
+    return `${NEW_SESSION_PANEL_LINE}\n\n${brief}`;
+}
+
+/** The brief in what the person sent, without the line above it when they left that there. */
+export function readDesignPanelSentBrief(sent: string) {
+    return (sent.startsWith(NEW_SESSION_PANEL_LINE) ? sent.slice(NEW_SESSION_PANEL_LINE.length) : sent).trim();
+}
+
 export function designExploreDispatchContext(value: DesignExploreAttachmentValue) {
     const context = { request: EXPLORE_REQUEST, ...value };
     if (value.parts.length === 0) return context;
