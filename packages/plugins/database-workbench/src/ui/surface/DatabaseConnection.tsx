@@ -343,7 +343,7 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
     {sharedNames ? <Text value={t('plugins.database.connect.sharedWith', 'Shared with {teams}', { teams: sharedNames })} /> : null}
     {canShare ? <><TeamField teams={teams} value={teamId} onChange={setTeamId} />
     {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
-    <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2}
+    <SelectionTiles testID="database-team-login" density="compact" maximumColumns={2} minimumTileWidth={220}
       accessibilityLabel={t('plugins.database.connect.teamGets', 'What the Team gets')}
       value={login} onChange={setLogin} options={[
         { id: 'read-only', icon: 'shield', title: t('plugins.database.connect.teamReadOnly', 'A read-only login'),
