@@ -38,6 +38,8 @@ vi.mock('@/configuration', async importOriginal => {
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareHostReviewedChildrenV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleApproval';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SessionWorkspaceReturnPreviewV1Schema } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
@@ -200,6 +202,26 @@ describe('createCliActionDeps External Session bindings', () => {
       } } },
     ] });
     if (!prepared || !('children' in prepared) || !prepared.executeAdmittedAction) throw new Error('Return was not admitted');
+    // Pressing "Bring back…" makes a review and changes nothing; only an own Ask on opening Projects asks first.
+    const readReviewRequired = async (actions: Record<string, unknown>) => {
+      const admission = await prepareHostReviewedChildrenV1({ actionId: 'session.workspace.return.prepare',
+        input: { sessionId: 'c1111111111111111111111111', machineId: 'original' },
+        deps: { ...deps, prepareHostReviewedChildren: async () => ({ children: prepared.children }) },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'return-review',
+          serverId: 'home', runtimeAccountId: 'account-1', externalActionTarget: { kind: 'machine', machineId: 'original' },
+          externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified',
+            binding: { accountId: 'account-1', custodianAccountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 1 },
+              serverIdentityId: 'home', machineId: 'original', installationId: 'installation',
+              actionId: 'session.workspace.return.prepare', requestId: 'return-review',
+              target: { kind: 'machine', machineId: 'original' }, accountEncryptionMode: 'plain',
+              admittedMachineRole: 'manage', requestEnvelopeDigest: 'A'.repeat(43) } }),
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions }) },
+        executeChild: async () => { throw new Error('Unexpected child effect during review'); },
+        admitCredentialScope: async () => null, approvalReplay: false, isSameHome: () => true });
+      return 'reviewRequired' in admission ? admission.reviewRequired : admission;
+    };
+    expect(await readReviewRequired({})).toBe(false);
+    expect(await readReviewRequired({ 'projects.open': { approvalRequiredSurfaces: ['ui'] } })).toBe(true);
     const runtimeAccountId = 'admitted-return-account'; // Deliberately differs from hosting credentials.
     const actionContext = { surface: 'cli' as const, authority: 'present_user' as const,
       actionRequestId: 'return-request', runtimeAccountId,

@@ -10,6 +10,7 @@ import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedAc
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import { resolveApprovalSurface } from '../actionApprovalSurface.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveProfiledActionsSettingsV1 } from '../approvalProfiles.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -249,8 +250,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const childSettings = readChildPolicyContext().actionsSettings;
     const answeredByCreation = childSettings && isManagedMachineEnrollmentStepWithoutAccessV1(childId, newComputerIdentity)
       && readExplicitActionApprovalPreferenceV1(childId, childSettings, context, scope?.approvalScope) !== true;
-    // The person chose the Project's files on the Start they just pressed; only their own Ask on opening Projects asks again.
-    const childContext = childId === 'projects.open' && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    // The person chose the Project's files on the Start they just pressed, and "Bring back…" opens them only to show the
+    // changes before anything is applied. Only their own Ask on opening Projects asks again.
+    const childContext = childId === 'projects.open'
+      && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1)
       && context.surface === 'ui' && context.authority === 'present_user'
       ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
