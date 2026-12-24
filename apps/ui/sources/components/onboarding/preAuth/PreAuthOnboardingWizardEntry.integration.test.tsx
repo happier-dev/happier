@@ -12,6 +12,7 @@ import type { StorageState } from '@/sync/store/types';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { cancelHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
 import type { IModal } from '@/modal';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
@@ -279,6 +280,7 @@ vi.mock('@/sync/domains/server/serverRuntime', () => ({
         generation: 1,
     }),
     getActiveServerHomeCarrier: () => null,
+    getActiveServerCertificateEndpoint: () => null,
     subscribeActiveServer: () => () => {},
 }));
 
@@ -536,225 +538,111 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         act(() => {
             storage.setState(previousStorageState, true);
         });
+        cancelHomeArrival();
         standardCleanup();
         resetRuntimeFetch();
     });
 
-    it('creates an anonymous account from the desktop Welcome workflow', async () => {
+    /** Presses "new account" on the desktop Welcome; the wait and any failure then live on that button. */
+    async function createAccountFromWelcome(
+        answers: Readonly<Record<string, () => Response>>,
+        signal: AbortSignal = new AbortController().signal,
+    ) {
         reactNativeState.width = 1100;
         reactNativeState.height = 720;
         serverFetchMock.mockImplementation(async (path: string) => (
-            path === '/v1/features'
-                ? new Response(JSON.stringify(buildWelcomeFeaturesResponse()), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : path === '/v1/auth'
-                ? new Response(JSON.stringify({ token: 'account-token' }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : path === '/v1/account/encryption'
-                ? new Response(JSON.stringify({ mode: 'plain', updatedAt: 0 }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : new Response(null, { status: 404 })
+            path === '/v1/features' ? Response.json(buildWelcomeFeaturesResponse())
+                : answers[path]?.() ?? new Response(null, { status: 404 })
         ));
-
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        const findOffer = () => {
+            const options = screen.find((candidate) => (
+                candidate.props.authEntryOptions != null
+                && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
+            ))!.props;
+            const projected = options.authEntryOptions.authenticationActions.find(
+                (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
+            );
+            const target = options.authEntryOptions.homeTarget;
+            return projected && target ? { options, projected, target } : null;
+        };
+        await vi.waitFor(() => expect(findOffer()).not.toBeNull());
+        const { options, projected, target } = findOffer()!;
+        let finished!: Promise<void>;
+        act(() => {
+            finished = options.onContinueWithHomeAuthentication({
+                ...projected, authority: { purpose: 'home', target }, intendedHome: target,
+            }, { signal });
+        });
+        return { screen, finished };
+    }
 
-        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard')).toBeTruthy());
+    const savedPlainAccount = [
+        // A Plain Account keeps its registered generated key as historical custody.
+        { token: 'account-token', secret: expect.any(String), custody: 'historical' },
+        { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge' },
+    ] as const;
+
+    it('creates an anonymous account from the desktop Welcome workflow', async () => {
+        const { screen, finished } = await createAccountFromWelcome({
+            '/v1/auth': () => Response.json({ token: 'account-token' }),
+            '/v1/account/encryption': () => Response.json({ mode: 'plain', updatedAt: 0 }),
+        });
         expect(screen.findByTestId('unauth-shell-route-welcome')).toBeTruthy();
         expect(screen.findByTestId('unauth-shell-workflow-pane')).toBeTruthy();
-
-        const panel = screen.find((candidate) => (
-            candidate.props.authEntryOptions != null
-            && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
-        ));
-        if (!panel) throw new Error('Expected welcome decision panel');
-        const projected = panel.props.authEntryOptions.authenticationActions.find(
-            (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
-        );
-        if (!projected || !panel.props.authEntryOptions.homeTarget) throw new Error('Expected exact Home provision action');
-        await act(async () => {
-            await panel.props.onContinueWithHomeAuthentication({
-                ...projected,
-                authority: { purpose: 'home', target: panel.props.authEntryOptions.homeTarget },
-                intendedHome: panel.props.authEntryOptions.homeTarget,
-            }, { signal: new AbortController().signal });
-        });
-        await flushHookEffects();
-
+        await vi.waitFor(() => expect(authMock.loginWithCredentials).toHaveBeenCalledWith(...savedPlainAccount));
+        // Home is outside this suite; without it the button keeps waiting.
+        act(() => cancelHomeArrival());
+        await act(async () => { await finished; });
         expect(modalAlertMock).not.toHaveBeenCalled();
-        await vi.waitFor(() => {
-            expect(authMock.loginWithCredentials).toHaveBeenCalledWith(
-                // A Plain Account keeps its registered generated key as historical custody.
-                { token: 'account-token', secret: expect.any(String), custody: 'historical' },
-                { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge' },
-            );
-        });
     });
 
     it('surfaces raced signup policy and requests a capability refresh instead of a generic failure', async () => {
-        reactNativeState.width = 1100;
-        reactNativeState.height = 720;
-        serverFetchMock.mockImplementation(async (path: string) => (
-            path === '/v1/features'
-                ? new Response(JSON.stringify(buildWelcomeFeaturesResponse()), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : path === '/v1/auth'
-                ? new Response(JSON.stringify({ error: 'signup-disabled' }), {
-                    status: 403,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : new Response(null, { status: 404 })
-        ));
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
-
-        const panel = screen.find((candidate) => (
-            candidate.props.authEntryOptions != null
-            && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
-        ));
-        if (!panel) throw new Error('Expected welcome decision panel');
-        const projected = panel.props.authEntryOptions.authenticationActions.find(
-            (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
-        );
-        if (!projected || !panel.props.authEntryOptions.homeTarget) throw new Error('Expected exact Home provision action');
-        const presentAuthenticationProblem = vi.fn();
         const countFeatureFetches = () => serverFetchMock.mock.calls.filter(([path]) => path === '/v1/features').length;
-        const featureFetchesBeforeSignup = countFeatureFetches();
-        await act(async () => {
-            await panel.props.onContinueWithHomeAuthentication({
-                ...projected,
-                authority: { purpose: 'home', target: panel.props.authEntryOptions.homeTarget },
-                intendedHome: panel.props.authEntryOptions.homeTarget,
-            }, { signal: new AbortController().signal, presentAuthenticationProblem });
+        let featureFetchesAtSignup = 0;
+        const { finished } = await createAccountFromWelcome({
+            '/v1/auth': () => {
+                featureFetchesAtSignup = countFeatureFetches();
+                return Response.json({ error: 'signup-disabled' }, { status: 403 });
+            },
         });
-        await flushHookEffects({ cycles: 2, turns: 2 });
-
-        await vi.waitFor(() => expect(presentAuthenticationProblem).toHaveBeenCalledWith(
-            expect.objectContaining({ kind: 'sign_in_failed', body: 'errors.signupDisabled' })));
+        await vi.waitFor(() => expect(readHomeArrival()).toMatchObject({ phase: 'failed', message: 'errors.signupDisabled' }));
+        await vi.waitFor(() => expect(countFeatureFetches()).toBeGreaterThan(featureFetchesAtSignup));
+        const failed = readHomeArrival();
+        act(() => { if (failed.phase === 'failed') failed.abandon(); });
+        await act(async () => { await finished; });
         expect(modalAlertMock).not.toHaveBeenCalled();
-        expect(countFeatureFetches()).toBeGreaterThan(featureFetchesBeforeSignup);
-        expect(authMock.login).not.toHaveBeenCalled();
+        expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
     });
 
     it('retries encryption-mode resolution without provisioning a second account after authentication succeeded', async () => {
-        reactNativeState.width = 1100;
-        reactNativeState.height = 720;
         let encryptionModeAttempts = 0;
-        modalAlertAsyncMock.mockImplementation(async (
-            _title: string,
-            _message?: string,
-            buttons?: Array<{ text?: string; style?: string; onPress?: () => void }>,
-        ) => {
-            buttons?.find((button: { text?: string }) => button.text === 'common.retry')?.onPress?.();
+        const { finished } = await createAccountFromWelcome({
+            '/v1/auth': () => Response.json({ token: 'account-token' }),
+            '/v1/account/encryption': () => (encryptionModeAttempts += 1) === 1
+                ? new Response(null, { status: 503 }) : Response.json({ mode: 'plain', updatedAt: 0 }),
         });
-        serverFetchMock.mockImplementation(async (path: string) => {
-            if (path === '/v1/features') {
-                return new Response(JSON.stringify(buildWelcomeFeaturesResponse()), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                });
-            }
-            if (path === '/v1/auth') {
-                return new Response(JSON.stringify({ token: 'retained-account-token' }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                });
-            }
-            if (path === '/v1/account/encryption') {
-                encryptionModeAttempts += 1;
-                return encryptionModeAttempts === 1
-                    ? new Response(null, { status: 503 })
-                    : new Response(JSON.stringify({ mode: 'plain', updatedAt: 0 }), {
-                        status: 200,
-                        headers: { 'Content-Type': 'application/json' },
-                    });
-            }
-            return new Response(null, { status: 404 });
-        });
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
-        const panel = screen.find((candidate) => (
-            candidate.props.authEntryOptions != null
-            && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
-        ));
-        if (!panel) throw new Error('Expected welcome decision panel');
-        const projected = panel.props.authEntryOptions.authenticationActions.find(
-            (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
-        );
-        if (!projected || !panel.props.authEntryOptions.homeTarget) throw new Error('Expected exact Home provision action');
-        const request = {
-            ...projected,
-            authority: { purpose: 'home', target: panel.props.authEntryOptions.homeTarget },
-            intendedHome: panel.props.authEntryOptions.homeTarget,
-        };
-
-        await act(async () => {
-            await panel.props.onContinueWithHomeAuthentication(request, { signal: new AbortController().signal });
-        });
-
+        await vi.waitFor(() => expect(readHomeArrival().phase).toBe('failed'));
+        expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
+        const failed = readHomeArrival();
+        act(() => { if (failed.phase === 'failed') failed.retry(); });
+        await vi.waitFor(() => expect(authMock.loginWithCredentials).toHaveBeenCalledWith(...savedPlainAccount));
         expect(serverFetchMock.mock.calls.filter(([path]) => path === '/v1/auth')).toHaveLength(1);
-        expect(serverFetchMock.mock.calls.filter(([path]) => path === '/v1/account/encryption')).toHaveLength(2);
-        expect(authMock.loginWithCredentials).toHaveBeenCalledWith(
-            { token: 'retained-account-token', secret: expect.any(String), custody: 'historical' },
-            { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge' },
-        );
-        expect(modalAlertAsyncMock).toHaveBeenCalledWith('settingsAccount.accountServiceOAuth.errors.unavailable.title', 'settingsAccount.accountServiceOAuth.errors.unavailable.body', [
-            expect.objectContaining({ text: 'common.retry' }),
-            expect.objectContaining({ text: 'common.cancel', style: 'cancel' }),
-        ]);
+        expect(encryptionModeAttempts).toBe(2);
+        act(() => cancelHomeArrival());
+        await act(async () => { await finished; });
     });
 
     it('releases retained generated-key material when the journey aborts during mode recovery', async () => {
-        reactNativeState.width = 1100;
-        reactNativeState.height = 720;
-        serverFetchMock.mockImplementation(async (path: string) => (
-            path === '/v1/features'
-                ? new Response(JSON.stringify(buildWelcomeFeaturesResponse()), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-                : path === '/v1/auth'
-                    ? new Response(JSON.stringify({ token: 'cancelled-account-token' }), {
-                        status: 200,
-                        headers: { 'Content-Type': 'application/json' },
-                    })
-                    : path === '/v1/account/encryption'
-                        ? new Response(null, { status: 503 })
-                        : new Response(null, { status: 404 })
-        ));
-        modalAlertAsyncMock.mockImplementation(() => new Promise<void>(() => {}));
-
-        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
-        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
-        const panel = screen.find((candidate) => (
-            candidate.props.authEntryOptions != null
-            && typeof candidate.props.onContinueWithHomeAuthentication === 'function'
-        ));
-        if (!panel) throw new Error('Expected welcome decision panel');
-        const projected = panel.props.authEntryOptions.authenticationActions.find(
-            (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
-        );
-        if (!projected || !panel.props.authEntryOptions.homeTarget) throw new Error('Expected exact Home provision action');
         const controller = new AbortController();
-        const launch = panel.props.onContinueWithHomeAuthentication({
-            ...projected,
-            authority: { purpose: 'home', target: panel.props.authEntryOptions.homeTarget },
-            intendedHome: panel.props.authEntryOptions.homeTarget,
-        }, { signal: controller.signal });
-
-        await vi.waitFor(() => expect(modalAlertAsyncMock).toHaveBeenCalledTimes(1));
-        controller.abort();
-        await launch;
+        const { finished } = await createAccountFromWelcome({
+            '/v1/auth': () => Response.json({ token: 'cancelled-account-token' }),
+            '/v1/account/encryption': () => new Response(null, { status: 503 }),
+        }, controller.signal);
+        await vi.waitFor(() => expect(readHomeArrival().phase).toBe('failed'));
+        act(() => controller.abort());
+        await act(async () => { await finished; });
 
         expect(authMock.loginWithCredentials).not.toHaveBeenCalled();
         expect(generatedAsyncBytes).toHaveLength(1);
