@@ -9,6 +9,7 @@ import { logger } from '@/ui/logger';
 import {
   removeSessionMarker,
   removeSessionMarkerIfOwned,
+  updateSessionMarkerActiveTurn,
 } from '../sessionRegistry';
 import { stageObservedExit } from './stageObservedExit';
 import type { OrphanedDeadDaemonSession } from './reattachFromMarkers';
@@ -27,6 +28,8 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   isSessionAlreadyRunning?: (sessionId: string) => Promise<boolean>;
   /** The respawn owner holds this Session (a respawn or its terminal settlement is pending). */
   isSessionRespawnPending?: (sessionId: string) => boolean;
+  /** That respawn adopts the dead runner's Agent and completes its turn. */
+  isSessionAgentKept?: (sessionId: string) => boolean;
   retireTerminalControlServiceability?: (marker: OrphanedDeadDaemonSession) => Promise<void>;
   isShuttingDown?: () => boolean;
   now?: () => number;
@@ -71,7 +74,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
     }
     return !isShuttingDown();
   };
-  const stageEvidence = async (evidence: readonly OrphanedDeadDaemonSession[]): Promise<boolean> => {
+  const stageEvidence = async (evidence: readonly OrphanedDeadDaemonSession[], markerStays = false): Promise<boolean> => {
     for (const marker of evidence) {
       if (isShuttingDown()) return false;
       await stageObservedExit({
@@ -83,7 +86,12 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         hostLost: true,
         observedAt: now(),
         enqueueExactTurnEnd: (mutation) => params.apiMachine.enqueueDaemonTerminalExactTurnEnd(mutation),
-        releaseMarkerEvidence: async () => undefined,
+        releaseMarkerEvidence: async ({ turnId }) => {
+          if (markerStays && turnId) {
+            await updateSessionMarkerActiveTurn({ trackingKey: marker.trackingKey, sessionId: marker.sessionId,
+              activeTurnId: null, expectedActiveTurnId: turnId });
+          }
+        },
       });
     }
     return true;
@@ -95,7 +103,11 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       if (isShuttingDown()) return;
       // A dead runner whose Session is being respawned is not orphaned: the respawn adopts
       // its held Agent and turn, or its terminal settlement ends them. Its evidence is retained.
-      if (params.isSessionRespawnPending?.(sessionId)) return;
+      // A respawn with a new Agent never answers that turn, so only the turn ends here.
+      if (params.isSessionRespawnPending?.(sessionId)) {
+        if (params.isSessionAgentKept?.(sessionId) === false) await stageEvidence(evidence, true);
+        return;
+      }
       // Retained evidence can outlive startup and a subsequent Session resume.
       // Reuse the current runner owner before capturing terminal authority.
       if (evidence.some((marker) => marker.recoveredLiveSession === true)

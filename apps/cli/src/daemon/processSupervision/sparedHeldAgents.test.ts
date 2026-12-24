@@ -24,6 +24,7 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
     const ended: string[] = [];
     const endedTurns: (string | null)[] = [];
     const spawned: SpawnSessionOptions[] = [];
+    const handedOverFrom: unknown[] = [];
     const custody = createSparedHeldAgentCustody({
         ownerRemainder: { end: async owner => { ended.push(owner.kind === 'session' ? owner.sessionId : 'other'); return { status: 'complete', outcomes: [] }; } },
         endTurn: async tracked => { endedTurns.push(tracked.activeTurnId ?? null); },
@@ -36,7 +37,7 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
         enabled: true, maxRestarts: 3, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
         isSessionAlreadyRunning: () => false,
         spawnSession: async options => { spawned.push(options); return { type: 'success' }; },
-        onRespawnSuccess: ({ sessionId }) => custody.handOver(sessionId, replacement),
+        onRespawnSuccess: ({ sessionId }) => { handedOverFrom.push(custody.handOver(sessionId, replacement)); },
         onRespawnTerminal: async ({ sessionId }) => { await custody.end(sessionId); },
         logDebug: () => {}, logWarn: () => {},
         ...overrides,
@@ -51,7 +52,7 @@ function scenario(overrides: Partial<Parameters<typeof createSessionRunnerRespaw
         return manager.handleUnexpectedExit(runner, { reason: 'process-exited', code: 1, signal: null });
     };
     const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 5)); await manager.awaitTerminalSettlement('cs1'); };
-    return { ended, endedTurns, spawned, manager, crash, settle, custody, replacement };
+    return { ended, endedTurns, spawned, handedOverFrom, manager, crash, settle, custody, replacement };
 }
 
 describe('spared held Agent custody through the respawn owner', () => {
@@ -94,6 +95,8 @@ describe('spared held Agent custody through the respawn owner', () => {
         expect(run.spawned.map(options => options.adoptSessionHolder)).toEqual(Array.from({ length: 2 }, () => (
             { socketPath: held.socketPath, holderPid: held.holderPid, agentPid: held.agentPid, turnId: 'turn-7' })));
         expect(run.ended).toEqual([]);
+        // The turn is still on the first runner's record, not on the replacement's.
+        expect(run.handedOverFrom).toEqual([legacyPidSessionTrackingKey(4100)]);
     });
 
     it.each([
@@ -255,6 +258,27 @@ describe('spared held Agent custody through the respawn owner', () => {
         expect(restored).toEqual(['controller']);
         await custody.endStranded(tracked);
         expect(released).toEqual(['controller']);
+    });
+
+    // The Agent keeps the model address of its launch, and these addresses are listeners of the runner's
+    // launch: they close with the runner, so a new runner that adopted the Agent could never reach the model.
+    it.each([
+        ['a Connected Account', { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'connected_account' } } }, false],
+        ['a brokered Team account', { teamCredentialBindings: [{ slot: { kind: 'provider_model' }, resourceId: 'r1', deliveryMode: 'brokered' }] }, false],
+        ['a brokered Team account restored from a marker', { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', deliveryMode: 'brokered' } } }, false],
+        ['a saved gateway', { providerBindingMetadataV1: { runtimeBindingBasis: { deployment: { kind: 'managedLocal' } } } }, false],
+        ['a Team key the Agent holds itself', { teamCredentialBindings: [{ slot: { kind: 'provider_model' }, resourceId: 'r1', deliveryMode: 'direct' }] }, true],
+        ['a saved service with its own address', { providerBindingMetadataV1: { runtimeBindingBasis: { deployment: { kind: 'external' } } } }, true],
+        ['the Agent\'s own sign-in', {}, true],
+    ] as const)('keeps the Agent for the respawn only while its model address lives on (%s)', async (_source, options, kept) => {
+        const run = scenario();
+        const runner = { trackingKey: legacyPidSessionTrackingKey(4100), pid: 4100, happySessionId: 'cs1', startedBy: 'daemon', processStartTimeMs: Date.now() - 1_000,
+            reattachedFromDiskMarker: true, activeTurnId: 'turn-7', heldAgentsV1: [held],
+            spawnOptions: { directory: '/tmp/work', ...options } as unknown as SpawnSessionOptions } as TrackedSession;
+        expect(await run.crash(runner)).toBe('scheduled');
+        await run.settle();
+        // The Session goes on either way; without the Agent it starts a new one.
+        expect(run.spawned.map(spawned => spawned.adoptSessionHolder?.agentPid ?? null)).toEqual([kept ? held.agentPid : null]);
     });
 
     it('spares nothing when the holder is not the recorded adoptable one', async () => {

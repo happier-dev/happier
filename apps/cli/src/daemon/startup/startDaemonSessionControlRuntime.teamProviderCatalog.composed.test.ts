@@ -67,6 +67,7 @@ import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/sess
 import { authorizeResolvedAgentNativeExecLaunchForHost, issueAgentNativeLaunchQualifierForHost, spawnAuthorizedHostExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createSessionHolderSocketPath, requireSessionHolderExecutablePath, spawnSessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 
 await vi.hoisted(async () => {
   const path = new URL('../../../../ui/sources/dev/vitestRnShim.ts', import.meta.url).href;
@@ -480,6 +481,51 @@ it.each(['gateway', 'pool'] as const)('lets a surviving runner reopen the shared
   expect(opened).toHaveBeenCalledWith('team', 'resource', 'shared');
   expect(JSON.stringify(await turn())).not.toContain('team_credential_binding_not_current');
 });
+
+it.skipIf(process.platform === 'win32').each(['brokered', 'direct'] as const)(
+  'ends the Agent with its crashed runner only when the Team model address ends there too (%s)', async deliveryMode => {
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const listener = createServer((_request, response) => response.end('model'));
+  await new Promise<void>(done => listener.listen(0, '127.0.0.1', done));
+  onTestFinished(() => { listener.close(); });
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw new Error('Missing model listener');
+  const modelAddress = `http://127.0.0.1:${address.port}`;
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
+    processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '300000' },
+    openTeamCredentialProviderBinding: async input => ({ providerBinding: {
+      source: { kind: 'team_resource', resourceId: input.resourceId, resourceRevision: input.expectedResourceRevision },
+      upstream: { protocol: 'openai-responses', normalizedUrl: modelAddress, credential: 'apiKey' },
+      model: { id: input.modelId, name: 'Shared model' }, materialization: { v: 1, kind: 'spawnEnv' },
+    }, environmentOverlay: [], additionalRedactionValues: [],
+      // A brokered address is this launch's listener; a direct one is the service's own.
+      cleanup: async () => { if (deliveryMode === 'brokered') await new Promise<void>(done => { listener.close(() => done()); listener.closeAllConnections(); }); } }),
+  });
+  const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team', deliveryMode,
+    expectedResourceRevision: 2, providerModelSelection: { agentTargetKey, modelId: 'shared' } };
+  h.tracked.spawnOptions = { ...h.tracked.spawnOptions!, teamCredentialBindings: [binding] };
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => String(url).endsWith(`/v2/sessions/${h.sessionId}`)
+    ? { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain', metadata: '{}', acceptedTeamCredentialBinding: binding }) } }
+    : get(url, options));
+  await expect(h.dispatch({ kind: 'provider_broker.binding.open', requestId: 'open', resourceId: 'resource', expectedResourceRevision: 2,
+    agentTargetKey, modelId: 'shared' })).resolves.toMatchObject({ ok: true });
+  expect(await (await nativeFetch(modelAddress)).text()).toBe('model');
+  const socketPath = createSessionHolderSocketPath();
+  const agent = spawnSessionHolderChild({ executablePath: requireSessionHolderExecutablePath(), socketPath,
+    command: process.execPath, args: ['-e', 'process.stdin.resume()'], role: 'primary' });
+  await new Promise<void>((done, reject) => { agent.once('spawn', done); agent.once('error', reject); });
+  expect(await agent.request({ op: 'meta', value: { role: 'primary' } })).toMatchObject({ ok: true });
+  const agentPid = agent.pid!;
+  h.tracked.heldAgentsV1 = [{ role: 'primary', socketPath, holderPid: agent.holderPid!, agentPid }];
+  agent.detach();
+  const alive = () => { try { process.kill(agentPid, 0); return true; } catch { return false; } };
+  onTestFinished(() => { if (alive()) process.kill(agentPid, 'SIGKILL'); });
+  await h.daemon.onChildExited(h.tracked.pid, { reason: 'process-exited', code: 1, signal: null });
+  // An Agent kept on a closed address could never answer again.
+  const answers = await nativeFetch(modelAddress).then(() => true, () => false);
+  expect({ answers, agentKept: alive() }).toEqual({ answers: deliveryMode === 'direct', agentKept: deliveryMode === 'direct' });
+}, 60_000);
 
 it('projects a late Team Provider config into the admitted guest Session native home', async () => {
   const agentTargetKey = 'agent:happier.agent.kimi/kimi';

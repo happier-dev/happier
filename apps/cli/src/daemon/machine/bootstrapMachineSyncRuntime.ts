@@ -669,6 +669,8 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   isSessionAlreadyRunning: (sessionId: string) => Promise<boolean>;
   /** Orphan settlement leaves a Session the respawn owner holds to it. */
   isSessionRespawnPending?: (sessionId: string) => boolean;
+  /** Without a kept Agent, nobody answers the turn the dead runner left. */
+  isSessionAgentKept?: (sessionId: string) => boolean;
   readStartingTrackedSessions?: Parameters<typeof reconcileDaemonSessionStarting>[0]['readTrackedSessions'];
   loadLocalSessionMetadataForHandoff: (sessionId: string) => Promise<SessionHandoffLocalMetadataSource | null>;
   beforeShutdown: () => Promise<void>;
@@ -2694,6 +2696,7 @@ export async function bootstrapMachineSyncRuntime(
             orphanedDeadDaemonSessions: pendingOrphanedSessions,
             isSessionAlreadyRunning: params.isSessionAlreadyRunning,
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
+            ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),
             isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
             ...(params.credentials ? { retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
               // No exit callback is left for this runner, so the servers it started end with its Session here.

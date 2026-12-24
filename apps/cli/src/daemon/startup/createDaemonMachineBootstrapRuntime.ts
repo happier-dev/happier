@@ -253,6 +253,7 @@ export function createDaemonMachineBootstrapRuntime(
     prestartSessionHost?: BootstrapRuntime['prestartSessionHost'];
     isSessionAlreadyRunning: BootstrapRuntime['isSessionAlreadyRunning'];
     isSessionRespawnPending?: BootstrapRuntime['isSessionRespawnPending'];
+    isSessionAgentKept?: BootstrapRuntime['isSessionAgentKept'];
     readStartingTrackedSessions?: BootstrapRuntime['readStartingTrackedSessions'];
     loadLocalSessionMetadataForHandoff: BootstrapRuntime['loadLocalSessionMetadataForHandoff'];
     resolveHostedSessionWorkingDirectory?: (sessionId: string) => Promise<string | null>;
@@ -1143,6 +1144,7 @@ export function createDaemonMachineBootstrapRuntime(
     prestartSessionHost: params.prestartSessionHost,
     isSessionAlreadyRunning: params.isSessionAlreadyRunning,
     ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
+    ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),
     readStartingTrackedSessions: params.readStartingTrackedSessions,
     loadLocalSessionMetadataForHandoff: params.loadLocalSessionMetadataForHandoff,
     beforeShutdown: async () => {

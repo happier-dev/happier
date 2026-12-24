@@ -15,7 +15,7 @@ import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPrefli
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { createSparedHeldAgentCustody, sessionAgentRunsInManagedTarget, type HeldAgentOwner, type SessionTargetRelayRecovery } from '@/daemon/processSupervision/sparedHeldAgents';
+import { createSparedHeldAgentCustody, sessionAgentRunsInManagedTarget, usesBrokeredTeamModel, type HeldAgentOwner, type SessionTargetRelayRecovery } from '@/daemon/processSupervision/sparedHeldAgents';
 import { reachHeldTargetAgent, restoreSessionTargetRelay, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
@@ -1584,6 +1584,7 @@ export async function startDaemonSessionControlRuntime(
     stopRequesterSessionForHandoff: (sessionId: string, expectedSpawnNonce: string) => Promise<'stopped' | 'already_inactive' | 'failed'>;
     isSessionAlreadyRunning: (sessionId: string) => Promise<boolean>;
     isSessionRespawnPending: (sessionId: string) => boolean;
+    isSessionAgentKept: (sessionId: string) => boolean;
     restartStaleSessionRunnersAfterDaemonStart: () => ReturnType<typeof restartStaleRunnersAfterDaemonStart>;
     hasPendingRunnerRestarts: () => boolean;
     sessionRunnerStatus: Readonly<{
@@ -6044,8 +6045,14 @@ export async function startDaemonSessionControlRuntime(
         params.trackedSessionsByKey.values(),
         sessionId,
       );
-      // The accepted runner owns the spared Agent now, and takes it over.
-      sparedHeldAgents.handOver(sessionId, next);
+      // The accepted runner owns the spared Agent now, and takes it over with its turn, which the
+      // dead runner's record gives up: a later connection would end it there as cut off.
+      const turnRecord = sparedHeldAgents.handOver(sessionId, next);
+      if (turnRecord) {
+        void updateSessionMarkerActiveTurn({ trackingKey: turnRecord, sessionId, activeTurnId: null }).catch((error) => {
+          logger.debug('[DAEMON RUN] Failed to clear the handed-over turn from the dead runner marker', error);
+        });
+      }
       runnerRespawnScheduledSessions.delete(previousTrackingKey);
       params.connectedServicesRestartRequestedSessions.delete(previousTrackingKey);
       const cycle = runnerTerminalCycleBySessionId.get(sessionId);
@@ -8549,14 +8556,15 @@ export async function startDaemonSessionControlRuntime(
   });
   // A runner that ended while no daemon watched it (its own crash, or the previous daemon's
   // death took it) and whose Agent is still held: the same spare, respawn and adoption as a
-  // crash this daemon observes. Startup never waits on it; a held, not yet adopted Agent is a
-  // known state.
+  // crash this daemon observes. An Agent that can't be kept is ended and the respawn starts a
+  // new one; the settlement on connection ends its cut-off turn. Startup never waits on it; a held, not yet adopted Agent is a known state.
   for (const tracked of params.startupTerminalRecovery?.heldAgentRespawnCandidates ?? []) {
     void (async () => {
       const spared = await sparedHeldAgents.spare(tracked);
-      if (!spared) return;
-      tracked.sparedHeldAgentV1 = { ...spared.held, ...(spared.turnId ? { turnId: spared.turnId } : {}) };
-      spared.handOff();
+      if (spared) {
+        tracked.sparedHeldAgentV1 = { ...spared.held, ...(spared.turnId ? { turnId: spared.turnId } : {}) };
+        spared.handOff();
+      } else await sparedHeldAgents.endStranded(tracked);
       await handleRunnerUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
     })().catch((error) => {
       logger.warn('[DAEMON RUN] Held Agent of an ended runner was not handed to respawn', {
@@ -13514,19 +13522,10 @@ export async function startDaemonSessionControlRuntime(
   // pinned to the resource revision it opened at. Absent: never opened here.
   const sessionBrokeredTeamEndpointCurrentness = new WeakMap<TrackedSession, 'current' | 'not_current'>();
   const readSessionBrokeredTeamEndpoint = (tracked: TrackedSession | null | undefined): RunnerSessionBrokeredTeamEndpoint => {
-    const options = tracked?.spawnOptions;
-    if (!tracked || !options) return 'not_brokered';
-    const reattached = tracked.reattachedFromDiskMarker === true;
-    const binding = options.teamCredentialBindings?.find((candidate) => candidate.slot.kind === 'provider_model');
-    const selection = options.modelSelection;
-    // Markers retain the qualified model selection without the launch binding sidecar.
-    const brokered = binding
-      ? binding.resourceId !== null && binding.deliveryMode === 'brokered'
-      : reattached && selection?.v === 2 && selection.ref.source === 'team_resource' && selection.ref.deliveryMode === 'brokered';
-    if (!brokered) return 'not_brokered';
+    if (!tracked || !usesBrokeredTeamModel(tracked)) return 'not_brokered';
     // A runner retained across a daemon restart still holds its predecessor's endpoint.
     return sessionBrokeredTeamEndpointCurrentness.get(tracked)
-      ?? (reattached ? 'not_current' : 'current');
+      ?? (tracked.reattachedFromDiskMarker === true ? 'not_current' : 'current');
   };
   type ManagedRunBindingOpen = Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'provider_managed.binding.open' }>;
   type ManagedRunBindingProof = Omit<ManagedRunBindingOpen, 'kind' | 'requestId'>;
@@ -18004,6 +18003,7 @@ export async function startDaemonSessionControlRuntime(
     },
     isSessionAlreadyRunning,
     isSessionRespawnPending: (sessionId) => sessionRunnerRespawnManager.hasPendingRespawn(sessionId),
+    isSessionAgentKept: (sessionId) => sparedHeldAgents.isKept(sessionId),
     hasPendingRunnerRestarts: () => versionRuntimeRefreshAttemptHandoff.hasPending()
       || params.connectedServicesRestartRequestedSessions.size > 0
       || sessionRunnerRespawnManager.hasPendingTerminalSettlements()

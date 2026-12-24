@@ -439,6 +439,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
     // Its exit is still being settled by this daemon, which then hands the held Agent to the respawn.
     { ownership: 'exit-settling', expectedEnds: [] },
     { ownership: 'respawn-pending', expectedEnds: [] },
+    { ownership: 'respawn-pending, new Agent', expectedEnds: ['turn-1'] },
   ] as const)('ends a dead runner turn and the servers it left on reconnect only when nobody owns it ($ownership)', async ({ ownership, expectedEnds }) => {
     await withConfiguredDaemonTestHome({ prefix: 'orphan-turn-owner-' }, async ({ homeDir }) => {
       const sessionId = 'c222222222222222222222222';
@@ -490,7 +491,8 @@ describe('Pending recovery after Machine endpoint publication', () => {
           spawnSessionForInternalResume: async () => { throw new Error('Reconciliation must not launch a new runner'); },
           spawnSession: async () => { throw new Error('Reconciliation must not start a Session'); },
           stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => respawned,
-          isSessionRespawnPending: () => ownership === 'respawn-pending' && !respawned,
+          isSessionRespawnPending: () => ownership.startsWith('respawn-pending') && !respawned,
+          isSessionAgentKept: () => ownership === 'respawn-pending',
           retireSessionRunnerOwnedManagedServices: async ended => {
             if (endingFails) { endingFails = false; throw new Error('Fixture servers cannot be ended'); }
             await servers.retireSessionRunnerOwnedProjections({ sessionId: ended });
@@ -514,10 +516,11 @@ describe('Pending recovery after Machine endpoint publication', () => {
           return;
         }
         // The respawned runner answers the same turn; the dead runner's record no longer names it.
-        await updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: null });
+        // With a new Agent nobody answers it: it was ended above, and only once.
+        if (ownership !== 'respawn-pending, new Agent') await updateSessionMarkerActiveTurn({ trackingKey, sessionId, activeTurnId: null });
         respawned = true;
         await onConnect();
-        expect(endedTurns).toEqual([]);
+        expect(endedTurns).toEqual(expectedEnds);
         expect(serverAlive()).toBe(true);
       } finally {
         if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');

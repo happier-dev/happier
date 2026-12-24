@@ -234,6 +234,7 @@ import {
     startDaemonSessionControlRuntime as startDaemonSessionControlRuntimeRaw,
 } from './startDaemonSessionControlRuntime';
 import { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
+import { createSessionHolderSocketPath, requireSessionHolderExecutablePath, spawnSessionHolderChild } from '@/subprocess/supervision/sessionHolder';
 import { startDaemonControlServer } from '../controlServer';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import type { ExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
@@ -14829,6 +14830,75 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32').each([
+        ['starts a Session anew when its runner died without a daemon and took the model address along', false],
+        ['leaves the turn of a runner that died without a daemon to its kept Agent', true],
+    ] as const)('%s', async (_name, kept) => {
+        const sessionId = `session-dead-runner-${kept ? 'kept' : 'ended'}-agent`;
+        const socketPath = createSessionHolderSocketPath();
+        const agent = spawnSessionHolderChild({ executablePath: requireSessionHolderExecutablePath(), socketPath,
+            command: process.execPath, args: ['-e', 'process.stdin.resume()'], role: 'primary' });
+        await new Promise<void>((resolve, reject) => { agent.once('spawn', resolve); agent.once('error', reject); });
+        expect(await agent.request({ op: 'meta', value: { role: 'primary' } })).toMatchObject({ ok: true });
+        const agentPid = agent.pid!;
+        const heldAgent = { role: 'primary' as const, socketPath, holderPid: agent.holderPid!, agentPid };
+        agent.detach();
+        const alive = () => { try { process.kill(agentPid, 0); return true; } catch { return false; } };
+        onTestFinished(() => { if (alive()) process.kill(agentPid, 'SIGKILL'); });
+        const pid = 2_147_482_997;
+        const trackingKey = legacyPidSessionTrackingKey(pid);
+        const registry = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+        await registry.writeSessionMarker({ trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon', activeTurnId: 'turn-cut-off', heldAgentsV1: [heldAgent] });
+        onTestFinished(() => registry.removeSessionMarker(trackingKey));
+        updateSessionMarkerActiveTurnMock.mockImplementation(async (...args: unknown[]) =>
+            await registry.updateSessionMarkerActiveTurn(args[0] as Parameters<typeof registry.updateSessionMarkerActiveTurn>[0]));
+        onTestFinished(() => { updateSessionMarkerActiveTurnMock.mockImplementation(async () => true); });
+        vi.mocked(executeSpawnSessionRequest).mockClear();
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-ended-model-address',
+            credentials: { token: 'token-daemon', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
+            api: {} as never,
+            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null,
+            getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            // The daemon connects to its Home only after this startup.
+            getApiMachineForSessions: () => null,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+            startupTerminalRecovery: {
+                disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [],
+                heldAgentRespawnCandidates: [{
+                    trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+                    reattachedFromDiskMarker: true, activeTurnId: 'turn-cut-off', heldAgentsV1: [heldAgent],
+                    spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                        ...(kept ? {} : { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', agentTargetKey: 'agent:happier.agent.claude/claude',
+                            modelId: 'shared', endpointTemplateId: 'api', purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } } } }) },
+                }],
+            },
+            beforeShutdown: vi.fn(), onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(),
+            processEnv: { HAPPIER_DAEMON_SESSION_RESPAWN_BASE_DELAY_MS: '50', HAPPIER_DAEMON_SESSION_RESPAWN_JITTER_MS: '0' },
+        });
+        try {
+            await vi.waitFor(() => expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+            const launch = JSON.stringify(vi.mocked(executeSpawnSessionRequest).mock.calls[0]?.[0]);
+            expect(launch).toContain(sessionId);
+            // Only a kept Agent still answers the cut-off turn; a new runner's own Agent never does.
+            expect(launch.includes('adoptSessionHolder')).toBe(kept);
+            expect(alive()).toBe(kept);
+            if (kept) {
+                // The dead runner's record gives that turn up, or a later connection ends it.
+                await vi.waitFor(async () => expect((await registry.readSessionMarker(trackingKey))?.activeTurnId).toBeUndefined());
+                expect(await registry.readSessionMarker(trackingKey)).not.toBeNull();
+            } else {
+                expect(runtime.isSessionAgentKept(sessionId)).toBe(false);
+                // Its end is still to be reported.
+                expect((await registry.readSessionMarker(trackingKey))?.activeTurnId).toBe('turn-cut-off');
+            }
+        } finally {
+            await runtime.stopControlServer();
+        }
+    }, 30_000);
+
     it('stops a disconnected terminal host when its missing control descriptor fences Resume', async () => {
         const sessionId = 'session-exact-live-terminal';
         const attachment = await writeTerminalHostAttachmentInfo({
@@ -20437,7 +20507,10 @@ describe('startDaemonSessionControlRuntime', () => {
         vi.mocked(executeSpawnSessionRequest).mockClear();
         let releaseSpawn!: () => void;
         const spawnMayFinish = new Promise<void>(resolve => { releaseSpawn = resolve; });
+        let reportSpawn!: () => void;
+        const spawnStarted = new Promise<void>(resolve => { reportSpawn = resolve; });
         vi.mocked(executeSpawnSessionRequest).mockImplementationOnce(async () => {
+            reportSpawn();
             await spawnMayFinish;
             return { type: 'success', sessionId: 'sess-connected-service-restart' };
         });
@@ -20497,21 +20570,20 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(connectedServicesRestartRequestedSessions.has(legacyPidSessionTrackingKey(9999))).toBe(false);
         expect(runtime.hasPendingRunnerRestarts()).toBe(true);
 
-        await vi.waitFor(() => {
-            expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
-                options: expect.objectContaining({
-                    existingSessionId: 'sess-connected-service-restart',
-                    backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
-                    connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
-                    connectedServices: {
-                        v: 2,
-                        bindingsByServiceId: {
-                            'happier.agent.gemini/gemini-account': { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
-                        },
+        await spawnStarted;
+        expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
+            options: expect.objectContaining({
+                existingSessionId: 'sess-connected-service-restart',
+                backendTarget: { kind: 'backend', backendId: 'gemini', sourceKind: 'built_in' },
+                connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
+                connectedServices: {
+                    v: 2,
+                    bindingsByServiceId: {
+                        'happier.agent.gemini/gemini-account': { source: 'connected', selection: 'profile', profileId: 'gemini-backup' },
                     },
-                }),
-            }));
-        });
+                },
+            }),
+        }));
 
         releaseSpawn();
         await vi.waitFor(() => expect(runtime.hasPendingRunnerRestarts()).toBe(false));
@@ -20559,13 +20631,20 @@ describe('startDaemonSessionControlRuntime', () => {
         });
 
         // The host ended A (its planned restart); the host process and B live on.
+        const spawnStarted = new Promise<void>(resolve => {
+            vi.mocked(executeSpawnSessionRequest).mockImplementationOnce(async () => {
+                resolve();
+                return { type: 'success', sessionId: 'sess-hosted-a' };
+            });
+        });
         await runtime.onChildExited(hostPid, { reason: 'process-exited', code: 0, signal: null, trackingKey: a.trackingKey });
         expect(trackedSessionsByKey.get(b.trackingKey)).toBe(b);
         expect(trackedSessionsByKey.has(a.trackingKey)).toBe(false);
         expect(connectedServicesRestartRequestedSessions.has(a.trackingKey)).toBe(false);
-        await vi.waitFor(() => expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
+        await spawnStarted;
+        expect(executeSpawnSessionRequest).toHaveBeenCalledWith(expect.objectContaining({
             options: expect.objectContaining({ existingSessionId: 'sess-hosted-a' }),
-        })));
+        }));
         await vi.waitFor(() => expect(runtime.hasPendingRunnerRestarts()).toBe(false));
         expect(b.hostedSession!.end).not.toHaveBeenCalled();
         expect(a.hostedSession!.end).not.toHaveBeenCalled();

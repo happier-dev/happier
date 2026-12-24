@@ -1,5 +1,6 @@
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import type { TrackedSession } from '@/daemon/types';
+import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { resolveTrackedSessionExitSettlementEvidence } from '@/daemon/sessions/resolveTrackedSessionExitSettlementEvidence';
 import { probeAdoptableSessionHolder, stopDetachedLocalSessionHolder, type SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { logger } from '@/ui/logger';
@@ -21,6 +22,25 @@ export function sessionAgentRunsInManagedTarget(owner: HeldAgentOwner): boolean 
 export function usesConnectedAccountModel(owner: Pick<TrackedSession, 'spawnOptions'>): boolean {
     const selection = owner.spawnOptions?.modelSelection;
     return selection?.v === 2 && selection.ref.source === 'connected_account';
+}
+
+/** Whether the Session's model runs through a brokered Team tunnel of this Machine's daemon. */
+export function usesBrokeredTeamModel(owner: Pick<TrackedSession, 'spawnOptions' | 'reattachedFromDiskMarker'>): boolean {
+    const binding = owner.spawnOptions?.teamCredentialBindings?.find(candidate => candidate.slot.kind === 'provider_model');
+    if (binding) return binding.resourceId !== null && binding.deliveryMode === 'brokered';
+    // Markers retain the qualified model selection without the launch binding sidecar.
+    const selection = owner.reattachedFromDiskMarker === true ? owner.spawnOptions?.modelSelection : undefined;
+    return selection?.v === 2 && selection.ref.source === 'team_resource' && selection.ref.deliveryMode === 'brokered';
+}
+
+/**
+ * A held Agent keeps the model address of its launch. For a Connected Account, a brokered Team
+ * account and a saved gateway that address is a listener which closes with the runner.
+ */
+function modelAddressEndsWithRunner(owner: Pick<TrackedSession, 'spawnOptions' | 'reattachedFromDiskMarker'>): boolean {
+    return usesConnectedAccountModel(owner)
+        || owner.spawnOptions?.providerBindingMetadataV1?.runtimeBindingBasis?.deployment.kind === 'managedLocal'
+        || usesBrokeredTeamModel(owner);
 }
 
 export type SessionTargetRelayRecovery =
@@ -70,7 +90,7 @@ export function createSparedHeldAgentCustody(input: Readonly<{
         serveRelay?(tracked: TrackedSession, recovery: SessionTargetRelayRecovery): Promise<(() => void) | null>;
     }>;
 }>) {
-    type Spared = Pick<TrackedSession, 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>
+    type Spared = Pick<TrackedSession, 'trackingKey' | 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>
         & Readonly<{ held: SessionHeldAgentV1; placedOwner: TrackedSession | null }>;
     const spared = new Map<string, Spared>();
     /** Relays served again for runners this daemon reattached, by tracked Session: released when that runner exits. */
@@ -133,14 +153,14 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             const pending = own || !sessionId ? undefined : spared.get(sessionId);
             const held = own ?? pending?.held;
             const placed = sessionAgentRunsInManagedTarget(tracked);
-            if (!held || !sessionId) return null;
+            if (!held || !sessionId || modelAddressEndsWithRunner(tracked)) return null;
             const canRecover = placed
                 ? await isHeldAgentAlive(tracked, held)
                 : await probe(held, { acceptExitedTail: true });
             if (!canRecover) return null;
             if (pending) return Object.freeze({ held, turnId: pending.activeTurnId ?? null, handOff: () => undefined, abandon: async () => undefined });
             const evidence = resolveTrackedSessionExitSettlementEvidence(tracked);
-            spared.set(sessionId, { pid: evidence.pid, sessionRunnerPid: evidence.sessionRunnerPid,
+            spared.set(sessionId, { trackingKey: tracked.trackingKey, pid: evidence.pid, sessionRunnerPid: evidence.sessionRunnerPid,
                 happySessionId: sessionId, activeTurnId: evidence.activeTurnId, held, placedOwner: placed ? tracked : null });
             logger.infoFile('[DAEMON RUN] Sparing the held Agent of a crashed runner for its respawn', { sessionId, pid: tracked.pid });
             let settled = false;
@@ -158,17 +178,20 @@ export function createSparedHeldAgentCustody(input: Readonly<{
         /**
          * The respawn's new runner was accepted. The Agent is on its record from here, also before
          * the runner reports it: if it ends without taking the Agent over, its exit spares the
-         * Agent again and a Stop ends it.
+         * Agent again and a Stop ends it. Returns the runner whose record still holds the Agent's
+         * turn: the first one that died, however many replacements ended before this one.
          */
-        handOver(sessionId: string, runner: TrackedSession | null): void {
+        handOver(sessionId: string, runner: TrackedSession | null): SessionTrackingKey | null {
             const entry = spared.get(sessionId);
-            if (!entry || !runner) return;
+            if (!entry) return null;
+            if (!runner) return entry.trackingKey;
             spared.delete(sessionId);
-            if (runner.heldAgentsV1?.length) return;
+            if (runner.heldAgentsV1?.length) return entry.trackingKey;
             // The previous placement's relay ended with its runner.
             const { relaySocketPath: _relaySocketPath, ...held } = entry.held;
             runner.heldAgentsV1 = [held];
             input.persistHeldAgents?.(runner);
+            return entry.trackingKey;
         },
         /**
          * A final runner exit with no spare releases any surviving local primary Agent.
@@ -190,6 +213,8 @@ export function createSparedHeldAgentCustody(input: Readonly<{
             await input.target.end(tracked, held);
             logger.infoFile('[DAEMON RUN] Ended the target-held Agent of a reattached runner that left without it', { sessionId: tracked.happySessionId });
         },
+        /** Whether a crashed runner's Agent waits for this Session's next runner, with its turn. */
+        isKept: (sessionId: string): boolean => spared.has(sessionId),
         end,
     });
 }

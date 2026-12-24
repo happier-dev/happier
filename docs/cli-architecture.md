@@ -9233,6 +9233,10 @@ channels and exits when the holder closes that connection.
     another process reports a typed contention error. Close it there and use
     Resume again to keep the same native Session.
   - OpenCode runs a local HTTP server and retains its existing process sweep.
+  - An Agent whose model address closes with its runner is never spared: a Connected
+    Account model, a brokered Team account or a saved gateway. It is ended and the
+    respawn starts a new one with a new address (`modelAddressEndsWithRunner` in
+    `sparedHeldAgents.ts`), also when the runner ended while no daemon ran.
 - Adopting runtimes learn it from the Session host service `adoptsHeldAgent`
   (set while the runner holds the adopt token). Pi then joins turn output that
   arrives before any turn it began as one provider-started turn. Claude, whose
