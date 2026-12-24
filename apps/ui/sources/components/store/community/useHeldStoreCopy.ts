@@ -23,8 +23,8 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
 }
 
 /**
- * The Account's own earlier copy of the open listing, which Use then updates instead of adding a second one. Null when
- * it already holds this version.
+ * The Account's own copy of the open listing: at this version its button opens it, at an earlier one it updates it, so
+ * nobody adds a second one by accident.
  */
 export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{ artifactId: string; version: string }> | null {
     const payload = item?.payload;
@@ -39,7 +39,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
             if (artifact.rawHeader?.kind !== updatable.artifactKind || !readArtifactAccessCapabilities(artifact).isOwner) continue;
             const source = readStoreCopySource(artifact);
             if (source?.sourceId !== item.summary.sourceId || source.itemId !== item.summary.itemId) continue;
-            if (source.version === updatable.version) return { loaded, artifactId: null, version: null };
+            if (source.version === updatable.version) return { loaded, artifactId: artifact.id, version: source.version };
             earlier ??= { artifactId: artifact.id, version: source.version };
         }
         return { loaded, artifactId: earlier?.artifactId ?? null, version: earlier?.version ?? null };

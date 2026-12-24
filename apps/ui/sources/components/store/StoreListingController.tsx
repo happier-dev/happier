@@ -53,6 +53,7 @@ import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
 import { openStoreWorkflowDraft, storeWorkflowNeedsChoices } from './community/storeWorkflowDraft';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useHeldStoreCopy } from './community/useHeldStoreCopy';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
@@ -259,7 +260,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const heldCopy = useHeldStoreCopy(read.item, recipient !== null);
+    const storedCopy = useHeldStoreCopy(read.item, recipient !== null);
+    // What Use just made here, for the kinds whose copies don't say which listing they came from.
+    const listingKey = JSON.stringify([recipient, reference]);
+    const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
+    const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
+    const heldCopy = made?.listingKey === listingKey && made.version === openedVersion ? made : storedCopy;
+    const holdsThisVersion = heldCopy !== null && heldCopy.version === openedVersion;
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -293,14 +300,19 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
         </>,
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
             provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
-                ? t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
+                ? holdsThisVersion ? `${t('capabilities.store.added')} · ${heldCopy.version}`
+                    : t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
                 ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
                     ? storeWorkflowNeedsChoices(item.payload) ? 'capabilities.store.community.listing.useWorkflowFillIn'
                         : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
             ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
                 likes={item.summary.adoption?.likes ?? null} /> } : {}),
-            primary: { label: content?.actionLabel ?? t(heldCopy ? 'common.update' : 'common.use'), onPress: async () => {
+            primary: { label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : holdsThisVersion ? 'common.open' : 'common.update'), onPress: async () => {
                 const { payload } = item;
+                if (!content && heldCopy && holdsThisVersion) {
+                    openRoute(artifactViewRoute(heldCopy.artifactId));
+                    return null;
+                }
                 if (!isAdoptableStoreArtifact(payload)) return null;
                 const source = { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: payload.version };
                 const lifetime = captureActiveServerAccountScopeLifetime();
@@ -332,10 +344,11 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     openRoute(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: source }, lifetime.scope.serverId));
                 }
                 // An installed pack says Added from its own copy, so Uninstall brings Use back.
-                return payload.kind === 'asset' ? null : { itemId, then: 'stay' as const };
+                if (payload.kind !== 'asset') setMade({ listingKey, artifactId: itemId, version: payload.version });
+                return null;
             } },
         }) } : {}),
-    }), [content, engagement, heldCopy, kind, likeInFooter, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [content, engagement, heldCopy, holdsThisVersion, kind, likeInFooter, listingKey, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

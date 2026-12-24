@@ -65,7 +65,7 @@ export const PluginSourcesScreen = React.memo(function PluginSourcesScreen() {
         <View style={styles.page} testID="settings.plugins.sources">
             <SettingsPageHeader {...(detailPushed ? {} : { description: t('settingsPlugins.sourceAdministration.subtitle') })} />
             <View style={[styles.body, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
-                <PageContentColumn>
+                <PageContentColumn style={styles.column}>
                     <ListPresentationProvider value="page" pageInsets="contained">
                         <RegistrySourcesView enabled={focused && presented} pageSheet selection={selection} testID="settings.plugins.sources.registries" />
                     </ListPresentationProvider>
@@ -79,4 +79,6 @@ const styles = StyleSheet.create((theme) => ({
     page: { flex: 1, minHeight: 0 },
     // The registries sit a step under the header's purpose line.
     body: { flex: 1, minHeight: 0, paddingTop: theme.space.s16 },
+    // An open source stands beside its list; each scrolls inside the page's height.
+    column: { flex: 1, minHeight: 0 },
 }));

@@ -453,6 +453,12 @@ it('updates the copy a person already has from its listing, and asks before losi
     const [first] = await readBack();
     expect(first?.markdown).toBe('Review the release.');
 
+    // Its listing then opens that copy instead of adding a second one, also when the listing is opened again.
+    const { router } = await import('expo-router');
+    expect(await press('1')).toContain(`${copy('capabilities.store.added')} · 1`);
+    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+    expect(await readBack()).toHaveLength(1);
+
     // The Updates page finds the newer version of that copy and leads to its listing.
     answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
         summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Release review' },
@@ -460,7 +466,6 @@ it('updates the copy a person already has from its listing, and asks before losi
         versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
     const { StoreUpdatesScreen } = await import('./updates/StoreUpdatesScreen');
     const { buildStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
-    const { router } = await import('expo-router');
     const reviewUpdate = async (expected: boolean) => {
         const updates = await renderScreen(<StoreUpdatesScreen />);
         const row = `store.updates.copy.${first!.id}`;
