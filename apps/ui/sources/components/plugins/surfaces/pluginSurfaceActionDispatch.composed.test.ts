@@ -16266,3 +16266,75 @@ describe('mounted person-only Action admission', () => {
         } finally { host.dispose?.(); await activation.composition.unload(); }
     });
 });
+
+describe('an Action that the pressed plugin Action starts', () => {
+    it.each([
+        { from: 'the plugin page', savedAsk: false, asks: false },
+        { from: 'a host control', savedAsk: false, asks: false },
+        { from: 'the plugin page', savedAsk: true, asks: true },
+        { from: 'an Agent', savedAsk: false, asks: true },
+        // Nobody pressed these, although they run on the App's own surface.
+        { from: 'an Automation', savedAsk: false, asks: true },
+        { from: 'the plugin page while it is not in front', savedAsk: false, asks: true },
+        { from: 'the plugin itself', savedAsk: false, asks: true },
+    ] as const)('asks unless the person pressed it: $from (saved Ask: $savedAsk)', async ({ from, savedAsk, asks }) => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const accountLifetime = account.accountLifetime;
+        const start = { pluginId: CALLER_PLUGIN_ID, localId: 'start-entry' };
+        clientActionSchemasByQualifiedId.set(buildQualifiedPluginContributionKey(start), { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(buildQualifiedPluginContributionKey(start)); });
+        const storage = getStorage();
+        const previous = storage.getState();
+        if (savedAsk) storage.setState(state => ({ ...state, settings: { ...state.settings,
+            actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                [`${CALLER_PLUGIN_ID}/actions/start-entry`]: { approvalRequiredSurfaces: ['ui'] } } }) } }));
+        // As Triage declares both: the person's own press runs, everyone else is asked.
+        const declared = { dangerLevel: 'writesLocal' as const, confirmationWhen: { presentUserUi: false } };
+        const run = createClientActionActivation({ ...declared, accountPlacement: true, invokingUi: true, accountLifetime,
+            surfaces: ['ui', 'agent', 'plugin'], accountHandler: async (_input, context) => context.ui!.executeAction(start, {}) });
+        const machineAction = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(start), ...declared,
+            scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'], confirmation: { title: 'Start a session on this entry?' } });
+        const sent = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({
+            supported: true, result: { ok: true, result: { started: true } } }));
+        let asked = 0;
+        nestedActionConfirmation.onShow = approve => { asked += 1; approve(); };
+        const agent = from === 'an Agent';
+        const program = agent || from === 'an Automation';
+        // A plugin's board source, for example, calls Actions while the App loads its tasks.
+        const direct = from === 'the plugin itself';
+        const machineId = CLIENT_ACTION_ORIGIN.materializationRef.machineId;
+        await run.composition.reconcile([run.activation]);
+        try {
+            expect(await dispatchPluginSurfaceAction({
+                action: direct ? start : { pluginId: run.action.pluginId, localId: run.action.id }, input: {}, clientAction: {},
+                pluginUiProjection: run.projection, actionAccountLifetime: accountLifetime,
+                invocationSurface: agent ? 'agent' : direct ? 'plugin' : 'ui',
+                ...(direct ? { originSurface: 'ui' as const, callerPluginId: CALLER_PLUGIN_ID, invocation: {
+                    kind: 'clientPluginAction' as const, clientActionBinding: {
+                        pluginId: CALLER_PLUGIN_ID, contributionLocalId: run.action.id, occurrenceId: run.action.occurrenceId! } } } : {}),
+                ...(from === 'the plugin page' ? { activeMountedUi: true as const } : {}),
+                ...(from.startsWith('the plugin page') ? { callerPluginId: CALLER_PLUGIN_ID,
+                    callerContributionLocalId: 'inspector-app', callerBinding: mountedCallerBinding({ machineId }) } : {}),
+                resolveContributedAction: identity => identity.localId === start.localId
+                    ? machineAction : resolveExactClientAction(run.action)(identity),
+                contributedAction: { machineId, serverId: accountLifetime.scope.serverId, accountLifetime, execute: sent },
+                hostAction: { execute: vi.fn(), context: { serverId: accountLifetime.scope.serverId,
+                    ...(program ? { authority: 'account_automation', surface: agent ? 'agent' : 'ui' } : { authority: 'present_user', surface: 'ui' }) } },
+                // The run itself; only the start it makes is under test.
+                requestCurrentIntent: async request => {
+                    if (direct) asked += 1;
+                    return { status: 'approved', fingerprint: request.fingerprint };
+                },
+            })).toEqual({ ok: true, result: { started: true } });
+            expect(asked).toBe(asks ? 1 : 0);
+            expect(sent).toHaveBeenCalledOnce();
+            expect(sent.mock.calls[0]?.[1].presentUserIntent).toBe(asks ? 'confirmed' : undefined);
+        } finally {
+            nestedActionConfirmation.onShow = null;
+            storage.setState(previous);
+            await run.composition.unload();
+        }
+    });
+});

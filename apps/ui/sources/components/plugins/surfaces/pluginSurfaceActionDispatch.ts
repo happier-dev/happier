@@ -389,6 +389,8 @@ export type PluginSurfaceActionCurrentIntentPresenter = (
 const claimPressedSessionSend = Symbol('claimPressedSessionSend');
 /** The Action around this host call runs from its own plugin's active UI, on this Account. */
 const ownMountedActionEffect = Symbol('ownMountedActionEffect');
+/** The Action around this call runs because the person pressed it, on its own page or a control of the App. */
+const startedByPersonPress = Symbol('startedByPersonPress');
 
 function readActionFileSource(input: unknown) {
     return isPluginActionInputRecord(input) ? FileUploadSourceV1Schema.safeParse(input.source).data : undefined;
@@ -412,6 +414,7 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     }>;
     [claimPressedSessionSend]?: ReturnType<typeof createConfirmedSessionSendClaimV1>;
     [ownMountedActionEffect]?: true;
+    [startedByPersonPress]?: true;
     /** Containing Action admission proof; routing custody only, never child execution context. */
     admittedParentSessionTargetsV1?: ActionResolvedSessionTargetsV1;
     /** Existing host Account admission, independent of a selected Machine. */
@@ -895,6 +898,7 @@ function clientActionExecuteAction(
                 action,
                 ...(input[claimPressedSessionSend]
                     ? { [claimPressedSessionSend]: input[claimPressedSessionSend] } : {}),
+                ...(input[startedByPersonPress] ? { [startedByPersonPress]: true as const } : {}),
                 ...(actionInput === undefined ? {} : { input: actionInput }),
                 ...(options?.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                 ...(hostAction === undefined ? {} : { hostAction }),
@@ -1259,6 +1263,15 @@ function isActiveOwnMountedAction(
         && isOwnActivePage(input, identity, context);
 }
 
+/**
+ * The Action that the person pressed in this App calls this one. As on the Machine, this one's
+ * own policy decides as the same press (docs/actions.md, owner 2026-11-15, option A).
+ */
+function continuesPersonPress(input: DispatchPluginSurfaceActionInput, action: PluginUiActionProjection): boolean {
+    return input[startedByPersonPress] === true && !input.resourceCaller && action.personOnly !== true
+        && action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen;
+}
+
 async function captureOwnMountedDeclarationAuthority(
     serverId: string,
     mountScope: ServerAccountScope,
@@ -1285,6 +1298,14 @@ async function contributedInvocationAuthority(
         return PLUGIN_ACTION_CALLER_AUTHORITY;
     }
     if (input.hostAction?.context?.authority) return input.hostAction.context.authority;
+    return signedInInvocationAuthority(input, targetServerId);
+}
+
+/** What the signed-in Account on this Action's Home may decide itself on this surface. */
+async function signedInInvocationAuthority(
+    input: DispatchPluginSurfaceActionInput,
+    targetServerId?: string | null,
+): Promise<ActionRequiredAuthority> {
     const serverId = (targetServerId ?? input.contributedAction?.serverId ?? input.hostAction?.context?.serverId)?.trim();
     const surface = input.invocationSurface ?? 'ui';
     if (!serverId) return resolveInvocationAuthority({
@@ -1448,6 +1469,8 @@ async function settleDaemonActionPresentUserIntent(
         } catch (error) {
             return clientActionPreparationFailure(error);
         }
+    } else if (continuesPersonPress(input, projectedAction)) {
+        declarationAuthority = await signedInInvocationAuthority({ ...input, invocationSurface });
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
         invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {
@@ -1817,6 +1840,8 @@ async function executeClientContributedAction(
     const hostContext = input.hostAction?.context;
     const activeOwnMountedUi = (projectedAction.execution.target === 'account' || projectedAction.personOnly === true)
         && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
+    // Read before this call takes the plugin's own authority below.
+    const pressedOnOwnPage = isOwnActivePage(input, identity, hostContext);
     const hostTarget = hostContext?.externalActionTarget;
     const mountedMachineBinding = input.contributedAction;
     const explicitMachine = mountedMachineBinding !== undefined || hostTarget?.kind === 'machine'
@@ -1875,6 +1900,8 @@ async function executeClientContributedAction(
             const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId, mountScope, input.signal);
             automationAccount = mounted.account;
             declarationAuthority = mounted.authority;
+        } else if (continuesPersonPress(input, projectedAction)) {
+            declarationAuthority = await signedInInvocationAuthority({ ...input, invocationSurface: 'ui' }, authority.serverId);
         }
         if (needsAutomationAdmission) {
             let port = automationContext.actionAutomationPort;
@@ -2131,6 +2158,7 @@ async function executeClientContributedAction(
                                 ? { actionFile: input.actionFile } : {}),
                             ...(claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             ...(activeOwnMountedUi ? { [ownMountedActionEffect]: true as const } : {}),
+                            ...(ownUiPress || pressedOnOwnPage ? { [startedByPersonPress]: true as const } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
                             ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent
@@ -2263,7 +2291,8 @@ async function executeClientContributedAction(
                     } : undefined;
                 const clientCapability = accountCapability && input.readObservation ? undefined
                     : createClientActionUi({ ...input, hostAction: nestedHostAction,
-                        [claimPressedSessionSend]: claimSend }, current, signal, accountUiContext);
+                        [claimPressedSessionSend]: claimSend,
+                        [startedByPersonPress]: ownUiPress || pressedOnOwnPage ? true : undefined }, current, signal, accountUiContext);
                 const releaseCapability = () => {
                     try { clientCapability?.dispose(); } finally {
                         if (accountCapability) {

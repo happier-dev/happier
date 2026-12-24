@@ -233,6 +233,52 @@ describe('mounted caller admission through the real contributed Action RPC', () 
         } finally { await fixture.dispose(); }
     });
 
+    it('decides a Machine Action reached through the person\'s press as that press, and still asks for an Agent', async () => {
+        const pluginId = 'acme.starter';
+        const machineId = 'machine-1';
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{
+                manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { actions: [
+                    { id: 'start', title: 'Start a session', scopes: ['global'], surfaces: ['ui', 'agent', 'plugin'],
+                        placementBindings: [], dangerLevel: 'writesLocal', confirmation: { title: 'Start a session?' },
+                        confirmationWhen: { presentUserUi: false }, execution: { target: 'daemon' } },
+                    { id: 'run', title: 'Run the chosen setup', scopes: ['global'], surfaces: ['ui', 'agent'],
+                        placementBindings: [], dangerLevel: 'safe', execution: { target: 'client',
+                            client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } },
+                ] } }),
+                files: { 'daemon.mjs': 'let starts = 0; export function activate(api) { api.actions.register("start", () => ({ starts: ++starts })); }' },
+            }],
+            runtimeOptions: { resolveCurrentMachineId: () => machineId },
+        });
+        try {
+            const handlers = new Map<string, RpcHandler>();
+            const asked = vi.fn(async () => ({ status: 'unavailable' as const, code: 'nobody_answered' }));
+            registerDaemonContributionRegistryProjectionHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+                resolveRuntimeRegistry: async () => fixture.registry,
+                resolveInstalledPackages: async () => [],
+                resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: 'srv_starter-home', machineId }),
+                requestCurrentIntent: asked,
+            });
+            const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE);
+            const occurrenceId = fixture.registry.readPluginOccurrenceId?.(pluginId);
+            const sourceCustody = fixture.registry.readPluginSourceCustody?.(pluginId);
+            const materializationRef = fixture.registry.resolveCurrentPluginMaterializationRef?.(pluginId);
+            if (!handler || !occurrenceId || !sourceCustody || !materializationRef) throw new Error('Expected the admitted plugin');
+            const run = (executionSurface: 'ui' | 'agent', callerAuthority: 'present_user' | 'account_automation') => handler({
+                machineId, qualifiedActionId: `${pluginId}/start`, expectedContributorOccurrenceId: occurrenceId,
+                executionSurface, input: {}, invocation: { kind: 'clientPluginAction', clientActionBinding: {
+                    pluginId, contributionLocalId: 'run', occurrenceId, sourceCustody, materializationRef,
+                } },
+            }, { signal: new AbortController().signal, callerAuthority });
+            expect(await run('ui', 'present_user')).toEqual({ ok: true, result: { starts: 1 } });
+            expect(asked).not.toHaveBeenCalled();
+            // An Agent that starts the same Action, and a program without the person, are not that press.
+            expect(await run('agent', 'present_user')).toMatchObject({ ok: false });
+            expect(await run('ui', 'account_automation')).toMatchObject({ ok: false });
+            expect(await run('ui', 'present_user')).toEqual({ ok: true, result: { starts: 2 } });
+        } finally { await fixture.dispose(); }
+    });
+
     it.each(['succeeded', 'failed'] as const)('keeps confirmed live-only Channels consent in the mount when its Before Run %s', async state => {
         const pluginId = 'happier.channels';
         const localId = 'binding/set-enabled-v1';

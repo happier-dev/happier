@@ -1590,7 +1590,11 @@ admits only the pressed Action and that Action's own host effects (for example
 Triage Save defaults writing a Profile). When its plugin reaches another
 contributed Action, such as the selected Tasks source for Create, Edit or Status,
 that Action's own policy decides as the person's UI press in
-`executeContributedAction`. A Happier-task write is direct by declaration. A
+`executeContributedAction`. The App applies the same rule before it sends such
+a call to a Machine, so it doesn't ask about a start its declaration lets a
+person make directly. An Agent, an Automation, a page that isn't in front and a
+plugin that calls by itself are never that press. A
+Happier-task write is direct by declaration. A
 designed confirmation (Linear, GitHub), an explicit Contextual UI or Trusted
 plugins Ask, all ask. Off on either row refuses before any effect. A review
 admitted before a later Off still finishes; Off applies from the next press.
