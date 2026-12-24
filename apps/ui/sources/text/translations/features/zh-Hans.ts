@@ -4775,6 +4775,14 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             redoRequest: '在你提出建议后文档已更改。能否基于当前版本重新提出建议？',
             outsideSelection: '也会更改所选范围之外的文本。',
         },
+        designProposal: {
+            title: ({ name }) => `${name} 的提案`,
+            meta: ({ count, n }) => `${count} 处更改 · 基于修订版 ${n}`,
+            acceptedByYou: ({ count, n, name }) => `你接受了 ${count} 处更改 · 已保存为 ${name} 的修订版 ${n}`,
+            accepted: ({ count, n, name }) => `已接受 ${count} 处更改 · 已保存为 ${name} 的修订版 ${n}`,
+            declinedByYou: ({ name }) => `你拒绝了提案 · ${name} 未变更`,
+            declined: ({ name }) => `提案已被拒绝 · ${name} 未变更`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "zh-Hans">;
 
 return { artifactsBrowserTranslations };

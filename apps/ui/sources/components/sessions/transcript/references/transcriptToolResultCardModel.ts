@@ -1,6 +1,8 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isTranscriptSessionBoardItemReplyCallV1 } from '@happier-dev/protocol/sessions/board';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { SKILL_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import { BOT_TEMPLATE_DRAFT_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
@@ -8,7 +10,7 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isMemoryWriteActionV1, MemoryMutationResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionToolResultCandidates } from './happierActionToolResult';
+import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionExecuteActionId, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionReference';
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
@@ -27,6 +29,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
         case WORKFLOW_TRIGGER_ADD_ACTION_ID: return 'automation-draft';
     }
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
+    if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
     if (readTranscriptBrowserActionIdentity({ toolName: tool.name, input: tool.input })) return 'browser';
@@ -52,6 +55,28 @@ export function readTranscriptArtifactUpdateReference(tool: ToolCall) {
         };
     }
     return null;
+}
+
+/** An agent proposes a Design change through the Action itself, or through the command the open design publishes for it. */
+function isDesignProposalCall(tool: ToolCall, actionId: string | null): boolean {
+    if (actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID) {
+        return readTranscriptDesignProposalOutputs(tool).some(output => isRecord(output) && 'designName' in output && 'changeCount' in output);
+    }
+    return readHappierActionExecuteActionId(tool.name, tool.input, isDesignProposalCreateActionId) !== null;
+}
+
+function isDesignProposalCreateActionId(id: string): id is string {
+    const action = parseQualifiedPluginActionId(id);
+    return action?.pluginId === DESIGN_PLUGIN_ID && action.localId === DESIGN_ACTION_IDS.proposalsCreate;
+}
+
+/** What the call returned, out of the Action and page-command envelopes; the card parses it with Design's own schema. */
+export function readTranscriptDesignProposalOutputs(tool: ToolCall): readonly unknown[] {
+    if (tool.state !== 'completed') return [];
+    return readHappierActionToolResultCandidates(tool.result, tool.input).flatMap(candidate => {
+        const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
+        return isRecord(output) && 'value' in output ? [output, output.value] : [output];
+    });
 }
 
 export function readTranscriptMemoryMutationReference(tool: ToolCall) {

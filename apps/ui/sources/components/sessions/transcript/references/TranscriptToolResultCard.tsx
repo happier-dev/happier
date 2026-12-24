@@ -20,6 +20,7 @@ import { DeploySuggestionCheckResult } from '@/components/tools/renderers/system
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
 const McpAppToolResult = React.lazy(() => import('./McpAppToolResult'));
+const DesignProposalActionResultReference = React.lazy(() => import('./DesignProposalActionResultReference'));
 
 /** A tool's result is a reply block, outside both its own disclosure and tool groups. */
 export function TranscriptToolResultCard(props: Readonly<{
@@ -44,6 +45,9 @@ export function TranscriptToolResultCard(props: Readonly<{
         case 'template-draft': return <BotTemplateDraftCard tool={props.tool} />;
         case 'memory-mutation': return <MemoryMutationActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'artifact-update': return <ArtifactUpdateActionResultReference tool={props.tool} serverId={props.serverId} />;
+        case 'design-proposal': return <React.Suspense fallback={null}>
+            <DesignProposalActionResultReference tool={props.tool} contentDemand={contentDemand} />
+        </React.Suspense>;
         case 'automation-draft': return <AutomationDraftActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'workflow-run': return <WorkflowRunActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'workflow-definition': return <WorkflowDefinitionActionResultReference tool={props.tool} serverId={props.serverId} />;

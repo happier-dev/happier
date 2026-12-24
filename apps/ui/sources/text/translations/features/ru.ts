@@ -4883,6 +4883,14 @@ const artifactsBrowserTranslations = { ru: {
             redoRequest: 'Документ изменился после вашего предложения. Можете предложить правку заново для текущей версии?',
             outsideSelection: 'Также меняет текст за пределами выделения.',
         },
+        designProposal: {
+            title: ({ name }) => `Предложение для ${name}`,
+            meta: ({ count, n }) => `Изменений: ${count} · на основе ревизии ${n}`,
+            acceptedByYou: ({ count, n, name }) => `Вы приняли изменения (${count}) · сохранено как ревизия ${n}, ${name}`,
+            accepted: ({ count, n, name }) => `Принято изменений: ${count} · сохранено как ревизия ${n}, ${name}`,
+            declinedByYou: ({ name }) => `Вы отклонили предложение · ${name} без изменений`,
+            declined: ({ name }) => `Предложение отклонено · ${name} без изменений`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ru">;
 
 return { artifactsBrowserTranslations };

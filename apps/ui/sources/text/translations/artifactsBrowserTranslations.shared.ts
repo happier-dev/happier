@@ -417,6 +417,15 @@ export type ArtifactsBrowserTranslations = Readonly<{
         redoRequest: string;
         outsideSelection: string;
     }>;
+    /** A Design proposal in the chat that made it, and what became of it. */
+    designProposal: Readonly<{
+        title: (params: Readonly<{ name: string }>) => string;
+        meta: (params: Readonly<{ count: number; n: number }>) => string;
+        acceptedByYou: (params: Readonly<{ count: number; n: number; name: string }>) => string;
+        accepted: (params: Readonly<{ count: number; n: number; name: string }>) => string;
+        declinedByYou: (params: Readonly<{ name: string }>) => string;
+        declined: (params: Readonly<{ name: string }>) => string;
+    }>;
 }>;
 
 
@@ -839,5 +848,13 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             askRedo: 'Ask to redo',
             redoRequest: 'The document changed after your suggestion. Could you suggest it again on the current version?',
             outsideSelection: 'Also changes text outside the selection.',
+        },
+        designProposal: {
+            title: ({ name }) => `Proposal for ${name}`,
+            meta: ({ count, n }) => `${count === 1 ? '1 change' : `${count} changes`} · based on revision ${n}`,
+            acceptedByYou: ({ count, n, name }) => `You accepted ${count === 1 ? '1 change' : `${count} changes`} · saved as revision ${n} of ${name}`,
+            accepted: ({ count, n, name }) => `${count === 1 ? '1 change' : `${count} changes`} accepted · saved as revision ${n} of ${name}`,
+            declinedByYou: ({ name }) => `You declined the proposal · ${name} is unchanged`,
+            declined: ({ name }) => `Proposal declined · ${name} is unchanged`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "en">;

@@ -4879,6 +4879,14 @@ const artifactsBrowserTranslations = { it: {
             redoRequest: 'Il documento è cambiato dopo il tuo suggerimento. Puoi riproporlo sulla versione attuale?',
             outsideSelection: 'Modifica anche il testo fuori dalla selezione.',
         },
+        designProposal: {
+            title: ({ name }) => `Proposta per ${name}`,
+            meta: ({ count, n }) => `${count === 1 ? '1 modifica' : `${count} modifiche`} · basata sulla revisione ${n}`,
+            acceptedByYou: ({ count, n, name }) => `Hai accettato ${count === 1 ? '1 modifica' : `${count} modifiche`} · salvato come revisione ${n} di ${name}`,
+            accepted: ({ count, n, name }) => `Modifiche accettate: ${count} · salvato come revisione ${n} di ${name}`,
+            declinedByYou: ({ name }) => `Hai rifiutato la proposta · ${name} non è cambiato`,
+            declined: ({ name }) => `Proposta rifiutata · ${name} non è cambiato`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "it">;
 
 return { artifactsBrowserTranslations };

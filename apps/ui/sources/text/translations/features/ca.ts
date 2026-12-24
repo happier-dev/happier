@@ -4871,6 +4871,14 @@ const artifactsBrowserTranslations = { ca: {
             redoRequest: 'El document ha canviat després del teu suggeriment. Pots tornar-lo a suggerir sobre la versió actual?',
             outsideSelection: 'També canvia text fora de la selecció.',
         },
+        designProposal: {
+            title: ({ name }) => `Proposta per a ${name}`,
+            meta: ({ count, n }) => `${count === 1 ? '1 canvi' : `${count} canvis`} · basada en la revisió ${n}`,
+            acceptedByYou: ({ count, n, name }) => `Has acceptat ${count === 1 ? '1 canvi' : `${count} canvis`} · desat com a revisió ${n} de ${name}`,
+            accepted: ({ count, n, name }) => `Canvis acceptats: ${count} · desat com a revisió ${n} de ${name}`,
+            declinedByYou: ({ name }) => `Has rebutjat la proposta · ${name} no ha canviat`,
+            declined: ({ name }) => `Proposta rebutjada · ${name} no ha canviat`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ca">;
 
 return { artifactsBrowserTranslations };

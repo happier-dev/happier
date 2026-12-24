@@ -4830,6 +4830,14 @@ const artifactsBrowserTranslations = { ja: {
             redoRequest: '提案のあとでドキュメントが変更されました。現在のバージョンでもう一度提案してもらえますか？',
             outsideSelection: '選択範囲外のテキストも変更します。',
         },
+        designProposal: {
+            title: ({ name }) => `${name} への提案`,
+            meta: ({ count, n }) => `${count} 件の変更 · リビジョン ${n} に基づく`,
+            acceptedByYou: ({ count, n, name }) => `${count} 件の変更を承認しました · ${name} のリビジョン ${n} として保存済み`,
+            accepted: ({ count, n, name }) => `${count} 件の変更が承認されました · ${name} のリビジョン ${n} として保存済み`,
+            declinedByYou: ({ name }) => `提案を却下しました · ${name} は変わっていません`,
+            declined: ({ name }) => `提案は却下されました · ${name} は変わっていません`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ja">;
 
 return { artifactsBrowserTranslations };
