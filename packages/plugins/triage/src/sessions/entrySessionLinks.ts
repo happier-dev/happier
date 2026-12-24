@@ -54,7 +54,28 @@ type LinkCollections = Pick<CorpusCollectionsV1, 'sessionLinks'>;
 export type TriageEntrySessionLinkDisplayV1 = Readonly<{
     locator: TriageEntryLocatorV1;
     scopeLabel: string;
+    title?: string;
+    designation?: string;
 }>;
+
+/** The display facts of one present observation. */
+export function projectTriageEntrySessionLinkDisplay(present: Readonly<{
+    locator: TriageEntryLocatorV1;
+    snapshot: Readonly<{ scopeLabel: string; title: string; designation?: string }>;
+}>): TriageEntrySessionLinkDisplayV1 {
+    const { scopeLabel, title, designation } = present.snapshot;
+    return { locator: present.locator, scopeLabel, title, ...(designation === undefined ? {} : { designation }) };
+}
+
+/**
+ * The first title of a Session made for one entry ("#17 Totals regress"). Several entries have no
+ * title in common, so their Session keeps its automatic name.
+ */
+export function triageEntrySessionTitle(displays: readonly (TriageEntrySessionLinkDisplayV1 | undefined)[]): string | undefined {
+    const [display] = displays;
+    if (displays.length !== 1 || display?.title === undefined) return undefined;
+    return display.designation === undefined ? display.title : `${display.designation} ${display.title}`;
+}
 
 /**
  * The display path frozen into the link.

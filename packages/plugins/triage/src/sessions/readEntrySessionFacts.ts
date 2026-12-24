@@ -12,6 +12,7 @@ import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
 import type { TriageHandoffStartInputV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
+import { projectTriageEntrySessionLinkDisplay } from './entrySessionLinks.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
 
 export type TriageEntrySessionSourceFactsV1 = SurfaceContext['targetedContributions'] | Readonly<{
@@ -98,7 +99,7 @@ export async function readTriageEntrySessionFactsV1(
     return {
         key: triageEntryRowKey(selected.entryRef), entryRef: selected.entryRef,
         sourceInstance: { source: selected.entryRef.source, sourceInstanceId: selected.sourceInstanceId },
-        display: { locator: present.locator, scopeLabel: present.snapshot.scopeLabel },
+        display: projectTriageEntrySessionLinkDisplay(present),
         presentation: buildTriageEntryAttachmentPresentation({ title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
         lastKnownLocator: present.locator,
         linkedSessionIds: detail.linkedSessions.map((link) => link.sessionId),

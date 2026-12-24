@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 
+import { testkitEntryRef, testkitLocator } from '../corpus/testkit/observations.test-support.js';
 import {
     readTriageActionExecutionPlacementV1,
     resolveTriageActionCheckoutV1,
@@ -108,6 +109,27 @@ describe('where a pressed action runs', () => {
             placement: { kind: 'exactTarget', serverId: 'server-9', machineId: 'machine-9' },
             directoryIntent: { kind: 'managed' },
         }]);
+    });
+
+    it('names the new Session draft after its one entry, and leaves several to the automatic name', async () => {
+        const seeds: TriageNewSessionSeedV1[] = [];
+        const open = (entryIds: readonly string[]) => requestTriageNewSessionAuthoringV1({
+            version: () => ({ methods: ['openNewSession'] }),
+            openNewSession: async seed => { seeds.push(seed); },
+            selectActionInput: async () => { throw new Error('No prepared checkout is required'); },
+        }, {
+            entries: entryIds.map(entryId => {
+                const entryRef = { ...testkitEntryRef(), entryId };
+                return { entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
+                    presentation: { label: 'Totals regress' },
+                    display: { locator: testkitLocator(), scopeLabel: 'example/repository', title: 'Totals regress', designation: `#${entryId}` } };
+            }),
+            promptText: 'Look into this', profileId: null, checkoutIntent: 'none', placement: null,
+        });
+        await open(['17']);
+        await open(['17', '18']);
+        expect(seeds[0]).toMatchObject({ sessionName: '#17 Totals regress' });
+        expect(seeds[1]).not.toHaveProperty('sessionName');
     });
 
     it.each([true, false])('opens the composer with Work and a managed directory (one exact Machine: %s)', async exact => {

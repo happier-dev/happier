@@ -1,5 +1,6 @@
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
+import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import type { TriageEntrySessionStartRequestV1 } from '../../sessions/entrySessionStartController.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../header/newSessionDestination.js';
@@ -76,10 +77,7 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
         entries.push(Object.freeze({
             key,
             entryRef: row.entryRef,
-            display: {
-                locator: observation.locator,
-                scopeLabel: observation.snapshot.scopeLabel,
-            },
+            display: projectTriageEntrySessionLinkDisplay(observation),
             sourceInstance: {
                 source: row.entryRef.source,
                 sourceInstanceId: selected.sourceInstanceId,

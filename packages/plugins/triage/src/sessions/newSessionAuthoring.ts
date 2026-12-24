@@ -5,6 +5,7 @@ import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/sess
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
 import type { TriageActionCheckoutResolutionV1, TriageActionExecutionPlacementV1 } from './actionLaunch.js';
 import type { TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
+import { triageEntrySessionTitle } from './entrySessionLinks.js';
 import { projectTriagePreparedWorkspaceSelectionInputV1 } from '../ui/header/newSessionDestination.js';
 import { projectTriageNewSessionFailureV1, requestTriageNewSessionSeed, type TriageNewSessionSeedV1, type TriageNewSessionSeedHostV1, type TriageNewSessionSeedResultV1 } from '../ui/header/newSessionSeedCommand.js';
 import type { TriageEntryAttachmentDraftV1 } from '../composer/mutationPlan.js';
@@ -36,7 +37,8 @@ export function triageSessionCreationReviewV1(action: TriageActionV1): TriageNew
     };
 }
 
-type AuthoringEntry = Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'sourceInstance' | 'presentation' | 'lastKnownLocator' | 'reviewWorkspace'>;
+type AuthoringEntry = Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'sourceInstance' | 'presentation' | 'lastKnownLocator' | 'reviewWorkspace'>
+    & Partial<Pick<TriageEntrySessionStartRequestV1, 'display'>>;
 
 /** A prepared PR checkout has one source revision and one working directory. */
 export function canShareTriageNewSessionCheckoutV1(checkout: TriageActionCheckoutResolutionV1, entryCount: number): boolean {
@@ -117,6 +119,7 @@ export async function requestTriageNewSessionAuthoringV1(
             ?? (input.checkoutIntent === 'preparedReviewWorkspace' ? undefined : placement?.directoryIntent);
         if (input.requestId !== undefined) input.onRequest?.(input.requestId);
         const entry = input.linkEntry;
+        const sessionName = triageEntrySessionTitle(input.entries.map(({ display }) => display));
         return await requestTriageNewSessionSeed(host, {
             ...(entry === undefined ? {} : { postCreateAction: {
                 action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 },
@@ -126,6 +129,7 @@ export async function requestTriageNewSessionAuthoringV1(
                 },
                 sessionIdPath: 'sessionId',
             } }),
+            ...(sessionName === undefined ? {} : { sessionName }),
             ...(delivery.kind === 'compose' && delivery.text !== undefined ? { prompt: delivery.text } : {}),
             ...(input.actionDefault === undefined ? {} : { actionDefault: input.actionDefault }),
             ...(input.creationReview === undefined ? {} : { creationReview: input.creationReview }),

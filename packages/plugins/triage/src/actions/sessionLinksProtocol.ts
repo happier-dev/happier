@@ -47,6 +47,9 @@ const triageText = defineProtocolString({
 export const TriageEntrySessionLinkDisplayV1Schema = defineProtocolObject({
     locator: TriageEntryLocatorV1Schema,
     scopeLabel: triageText,
+    /** What a Session made for this entry is called; the link itself keeps neither. */
+    title: triageText.optional(),
+    designation: triageText.optional(),
 }, { policy: 'closed' });
 
 export const TriageLinkEntryToSessionInputV1Schema = defineProtocolObject({

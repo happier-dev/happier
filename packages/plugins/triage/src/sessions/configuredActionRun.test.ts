@@ -747,9 +747,11 @@ describe('configured action execution through the shared Session owner', () => {
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
         } });
         const result = await runTriageConfiguredHandoffV1(host as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0],
-            input.handoff, { entries: [entry], signal: new AbortController().signal });
+            input.handoff, { entries: [{ ...entry, display: { ...entry.display, title: 'Repair the issue', designation: '#17' } }],
+                signal: new AbortController().signal });
         expect(result.handoff, JSON.stringify(result)).toMatchObject({ kind: 'sendResult', session: { serverId: 'server-a', sessionId: 'saved-no-folder' } });
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
+            title: '#17 Repair the issue',
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' }, agentTarget,
             directory: { kind: 'managed' }, profileId: 'saved-profile',
         });

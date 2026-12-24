@@ -410,6 +410,35 @@ describe('startEntrySession', () => {
         }
     });
 
+    it.each([
+        { name: 'its number and title', facts: { title: 'Totals regress', designation: '#17' }, title: '#17 Totals regress' },
+        { name: 'its title alone when it has no number', facts: { title: 'Totals regress' }, title: 'Totals regress' },
+    ])('names a new Session after its entry: $name', async ({ facts, title }) => {
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        await startEntrySession(deps(createTestkitCorpusCollections(), invoker), {
+            entryRef: testkitEntryRef(),
+            display: { ...TESTKIT_LINK_DISPLAY, ...facts },
+            workspaceMode: 'reference_only',
+            destination: { kind: 'new', creationKey: 'creation-key-a', spawn: TESTKIT_SPAWN_REQUEST,
+                materialization: { kind: 'referenceOnly', directory: '/projects/example' } },
+        });
+        expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({ title });
+    });
+
+    it('leaves a Session for several entries to its automatic name', async () => {
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        const display = { ...TESTKIT_LINK_DISPLAY, title: 'Totals regress', designation: '#17' };
+        const attachment = (entryId: string) => ({ entryRef: { ...testkitEntryRef(), entryId }, display,
+            sourceInstanceId: testkitConfiguredInstance().instance.sourceInstanceId, title: display.title });
+        await startEntrySession(deps(createTestkitCorpusCollections(), invoker), {
+            entryRef: testkitEntryRef(), display, workspaceMode: 'reference_only',
+            destination: { kind: 'new', creationKey: 'creation-key-a', spawn: TESTKIT_SPAWN_REQUEST,
+                materialization: { kind: 'referenceOnly', directory: '/projects/example' } },
+            delivery: { text: 'Fix both', attachments: [attachment(testkitEntryRef().entryId), attachment('18')], idempotencyKey: 'send-a' },
+        });
+        expect(invoker.callsFor('session.spawn_new')[0]?.input).not.toHaveProperty('title');
+    });
+
     /**
      * The start owner, not its callers, constructs the canonical structured
      * input from the resolved Prompt Library body and entry attachment. Spawn

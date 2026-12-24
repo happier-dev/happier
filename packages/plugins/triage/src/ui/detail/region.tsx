@@ -49,6 +49,7 @@ import type {
 import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } from '@happier-dev/triage-protocol/v1';
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
+import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { readTriageComparisonSource } from './readComparison.js';
 import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
@@ -1184,7 +1185,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const display = React.useMemo(() => (
     observation === null
       ? null
-      : { locator: observation.locator, scopeLabel: observation.snapshot.scopeLabel }
+      : projectTriageEntrySessionLinkDisplay(observation)
   ), [observation]);
   const workflowSubject = header.workflowSubject;
   const subjectRuns = detail?.kind === 'ready' && (workflowSubject === 'issue' || workflowSubject === 'pullRequest')

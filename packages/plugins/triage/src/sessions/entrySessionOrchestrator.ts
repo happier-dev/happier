@@ -13,7 +13,7 @@ import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedComma
 
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
-import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
+import { triageEntrySessionTitle, type TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import {
     deliverEntrySessionInput,
     type TriageEntrySessionDeliveryOutcomeV1,
@@ -55,8 +55,8 @@ type SessionSpawnInput = PluginActionInputById['session.spawn_new'];
  *
  * `creationKey` and `directory` are owned here so one start has exactly one
  * identity and one working directory. The three below are structurally absent
- * because a Triage start is routing, not Session authoring: a title the reader
- * never typed, startup instructions this plugin does not own, and a second
+ * because a Triage start is routing, not Session authoring: a caller's own title
+ * (this owner names the Session after its entry), startup instructions this plugin does not own, and a second
  * checkout draft competing with the source-owned preparation.
  *
  * Neither legacy `initialMessage` nor caller-supplied `initialInput` is
@@ -481,7 +481,7 @@ export async function resumeEntrySessionStart(
             entryRef: input.entryRef,
             display: input.display,
             destination: { kind: 'new', creationKey: pending.creationKey, spawn: {
-                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery),
+                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery, input.display),
                 creationKey: pending.creationKey,
             } },
             workspace: pending.workspace,
@@ -580,12 +580,16 @@ function entrySpawnSelection(
     directory: string | Readonly<{ kind: 'managed' }>,
     orchestrate: true | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
+    display: TriageEntrySessionLinkDisplayV1 | undefined,
 ): SessionSpawnInput {
+    const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
+        ? delivery.attachments.map(attachment => attachment.display) : [display]);
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
     const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
         ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
+        ...(title === undefined ? {} : { title }),
     }));
     if (orchestrate !== true) return selection;
     return {
@@ -669,7 +673,7 @@ export async function startEntrySession(
 
     const workspace = materializationWorkspaceFacts(resolved.materialization);
     const spawnInput: SessionSpawnInput = {
-        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery),
+        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery, request.display),
         creationKey: destination.creationKey,
     };
     return completeEntrySessionDestination(deps, {
