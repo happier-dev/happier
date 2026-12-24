@@ -402,6 +402,7 @@ export type BundledPluginTranslationKey =
     | 'newSession.factoryCloud.title'
     | 'newSession.factoryCloud.waiting'
     | 'newSession.factoryCloud.workspaceRequired'
+    | 'plugin.channels.description'
     | 'plugins.agent.cursor.actions.cloud-environments'
     | 'plugins.analytics-views.actions.board-place'
     | 'plugins.analytics-views.actions.create'
@@ -1514,6 +1515,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.historyGapReportedAt'
     | 'plugins.channels.surface.historyGapTitle'
     | 'plugins.channels.surface.historyGapUnknownReportedAt'
+    | 'plugins.channels.surface.homeAppApproving'
+    | 'plugins.channels.surface.homeAppCancelled'
+    | 'plugins.channels.surface.homeAppConflict'
+    | 'plugins.channels.surface.homeAppDescription'
+    | 'plugins.channels.surface.homeAppFailed'
+    | 'plugins.channels.surface.homeAppFailedTitle'
+    | 'plugins.channels.surface.homeAppFinishing'
+    | 'plugins.channels.surface.homeAppNeedsAlwaysOn'
     | 'plugins.channels.surface.hour'
     | 'plugins.channels.surface.hours'
     | 'plugins.channels.surface.ingressAttentionActionsUnavailable'
@@ -1563,6 +1572,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.oldTransportStopUnconfirmedDescription'
     | 'plugins.channels.surface.oldTransportStopUnconfirmedTitle'
     | 'plugins.channels.surface.openInChannels'
+    | 'plugins.channels.surface.ownAppTitle'
     | 'plugins.channels.surface.pairingThreadInParent'
     | 'plugins.channels.surface.pollBlocked'
     | 'plugins.channels.surface.pollBlockedDescription'
@@ -6927,6 +6937,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "newSession.factoryCloud.title",
   "newSession.factoryCloud.waiting",
   "newSession.factoryCloud.workspaceRequired",
+  "plugin.channels.description",
   "plugins.agent.cursor.actions.cloud-environments",
   "plugins.analytics-views.actions.board-place",
   "plugins.analytics-views.actions.create",
@@ -8039,6 +8050,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.historyGapReportedAt",
   "plugins.channels.surface.historyGapTitle",
   "plugins.channels.surface.historyGapUnknownReportedAt",
+  "plugins.channels.surface.homeAppApproving",
+  "plugins.channels.surface.homeAppCancelled",
+  "plugins.channels.surface.homeAppConflict",
+  "plugins.channels.surface.homeAppDescription",
+  "plugins.channels.surface.homeAppFailed",
+  "plugins.channels.surface.homeAppFailedTitle",
+  "plugins.channels.surface.homeAppFinishing",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn",
   "plugins.channels.surface.hour",
   "plugins.channels.surface.hours",
   "plugins.channels.surface.ingressAttentionActionsUnavailable",
@@ -8088,6 +8107,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.oldTransportStopUnconfirmedDescription",
   "plugins.channels.surface.oldTransportStopUnconfirmedTitle",
   "plugins.channels.surface.openInChannels",
+  "plugins.channels.surface.ownAppTitle",
   "plugins.channels.surface.pairingThreadInParent",
   "plugins.channels.surface.pollBlocked",
   "plugins.channels.surface.pollBlockedDescription",

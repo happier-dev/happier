@@ -1462,6 +1462,7 @@
 | `./agents/runtime` | `ForkSurfaceV1` | type | daemon |
 | `./agents/runtime` | `GoalControlFailure` | type | daemon |
 | `./agents/runtime` | `HandoffAvailabilityRequestV1` | type | daemon |
+| `./agents/runtime` | `HandoffAvailabilityV1` | type | daemon |
 | `./agents/runtime` | `HandoffExistingStateRequestV1` | type | daemon |
 | `./agents/runtime` | `HandoffExportRequestV1` | type | daemon |
 | `./agents/runtime` | `HandoffExportResultV1` | type | daemon |
@@ -5234,5 +5235,6 @@
 | `./webhooks` | `PluginWebhookTestFixture` | type | any |
 | `./webhooks` | `PluginWebhookVerifier` | type | any |
 | `./webhooks` | `SLACK_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
+| `./webhooks` | `SLACK_HOME_APP_INSTALLATION_V1` | value | any |
 | `./webhooks` | `decodePluginWebhookActionRawBody` | value | any |
 | `./webhooks` | `definePluginWebhookTestFixture` | value | any |
