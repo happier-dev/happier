@@ -58,6 +58,11 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const measuredIntervals = props.slice.howYouWork?.intervals;
   const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const agentTime = intervals ? formatUsageDurationCompact(intervals.agentTimeMs) : null;
+  // Until the Session activity it comes from has answered, Agent time keeps its place in the row; it leaves it only when
+  // that read ends without one.
+  const activityRead = props.slice.sources.find(source => source.source === 'how_you_work')?.status;
+  const agentTimeReading = agentTime === null && props.slice.pending
+    && (activityRead === undefined || activityRead === 'pending' || activityRead === 'not_loaded');
   const elapsedTime = intervals ? formatUsageDurationCompact(intervals.elapsedBusyMs) : null;
   const elapsedCaption = elapsedTime === null || elapsedTime === agentTime ? undefined : t('usage.board.page.elapsedTime', { time: elapsedTime });
   // The caption above already names the period; the headline's sentence says only what the figure leaves out.
@@ -145,7 +150,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     else if (column === 'agent') {
       // The query chooses the statistic; asynchronous arrivals only replace its value. An unanswered duration never
       // temporarily becomes Active days.
-      if (!agentTimeAbove) stats.push({ id: 'agent', label: t('usage.board.page.agentTime'), value: agentTime, caption: elapsedCaption });
+      if (!agentTimeAbove) stats.push({ id: 'agent', label: t('usage.board.page.agentTime'),
+        ...(agentTimeReading ? { value: 0, pending: true } : { value: agentTime, caption: elapsedCaption }) });
     } else
       stats.push({ id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
         caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,

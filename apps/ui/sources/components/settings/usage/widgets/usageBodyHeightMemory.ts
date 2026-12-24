@@ -2,6 +2,7 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { useProfile } from '@/sync/domains/state/storage';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
@@ -27,8 +28,18 @@ function useLayoutClass(): string {
   return `${Math.round(windowWidth / WIDTH_STEP_PX)}:${footprint ? `${footprint.columnSpan}/${footprint.columns}` : '-'}`;
 }
 
+/**
+ * The plan accounts connected when the room was drawn. "No plans connected" is taller than the meters of two plans, so
+ * the room of one set held for another pushed the cards below it (Overview 117 px, 1223). The Profile already names them.
+ */
+function useConnectedPlanAccounts(): number {
+  return useProfile((profile) => profile.connectedAccountsV4.length
+    || profile.connectedServicesV2.reduce((count, service) => count + (service.profiles?.length ?? 0), 0),
+  ['connectedAccountsV4', 'connectedServicesV2']);
+}
+
 function useHeightKey(occurrence: string): string {
-  return `${KEY_PREFIX}${encodeURIComponent(occurrence)}:${useLayoutClass()}`;
+  return `${KEY_PREFIX}${encodeURIComponent(occurrence)}:${useLayoutClass()}:${useConnectedPlanAccounts()}`;
 }
 
 /** One Usage body occurrence: the body and the web host's loading fallback name it the same way. */

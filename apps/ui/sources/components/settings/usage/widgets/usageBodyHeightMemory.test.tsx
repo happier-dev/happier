@@ -1,6 +1,8 @@
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { readUsageQueryBodyReadState, useUsageBodyHeightMemory, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageQuotaPageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -60,6 +62,27 @@ describe('the Usage body height memory (sweep 1110 N3)', () => {
     expect(drawn.getCurrent()!.style).toEqual({ minHeight: 322 });
     await drawn.rerender({ settled: true });
     expect(drawn.getCurrent()!.style).toBeUndefined();
+  });
+
+  it('does not hold the room Limits drew before a plan was connected', async () => {
+    // Overview jumped 117 px: "No plans connected" is taller than the meters, and its room was held for them.
+    const profile = storage.getState().profile;
+    const connect = (profileIds: readonly string[]) => storage.setState({ profile: { ...profileDefaults,
+      connectedServicesV2: profileIds.length === 0 ? [] : [{ serviceId: 'claude-subscription',
+        profiles: profileIds.map((profileId) => ({ profileId, status: 'connected' })) }] } as never });
+    const limits = () => renderHook(() => useUsageBodyHeightMemory('home:limits', { facts: true, settled: false }));
+    try {
+      connect([]);
+      const none = await limits();
+      await act(async () => { none.getCurrent()!.onLayout(layout(420)); });
+      await none.unmount();
+      connect(['a', 'b']);
+      const plans = await limits();
+      expect(plans.getCurrent()!.style).toBeUndefined();
+      await act(async () => { plans.getCurrent()!.onLayout(layout(300)); });
+      await plans.unmount();
+      expect((await limits()).getCurrent()!.style).toEqual({ minHeight: 300 });
+    } finally { storage.setState({ profile }); }
   });
 
   it('forgets the room of a Home this device forgot', async () => {
