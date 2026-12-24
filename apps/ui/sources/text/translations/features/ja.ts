@@ -7095,8 +7095,6 @@ const externalSessionOperationTranslations = { ja: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `約 ${imported} 件中 ${total} 件`,
     operationPublishedSnapshot: '公開済みスナップショットを保持',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `メッセージ ${sequence} まで利用可能`,
-    operationDiscardConfirmTitle: '途中までのインポートを破棄しますか？',
-    operationDiscardConfirmBody: 'これまでにインポートした履歴は削除されます。リンク済みのセッションは残ります。',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `このセッションのトランスクリプトは ${machine} にあります。共有するには Happier にインポートしてください。`,
     sharingImportIncomplete: 'インポート中または未完了です。共有する前にインポートを再開してください。',

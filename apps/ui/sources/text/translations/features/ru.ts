@@ -7170,8 +7170,6 @@ const externalSessionOperationTranslations = { ru: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} из примерно ${total} сообщений`,
     operationPublishedSnapshot: 'Опубликованный снимок сохранён',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Доступно до сообщения ${sequence}`,
-    operationDiscardConfirmTitle: 'Удалить частичный импорт?',
-    operationDiscardConfirmBody: 'Уже импортированная история будет удалена. Связанная сессия сохранится.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `История этой сессии находится на машине ${machine}. Импортируйте её в Happier, чтобы поделиться.`,
     sharingImportIncomplete: 'Импорт выполняется или не завершён. Продолжите импорт перед публикацией.',

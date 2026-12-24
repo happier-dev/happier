@@ -7033,8 +7033,6 @@ const externalSessionOperationTranslations = { es: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} de ~${total} mensajes`,
     operationPublishedSnapshot: 'Instantánea publicada conservada',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Disponible hasta el mensaje ${sequence}`,
-    operationDiscardConfirmTitle: '¿Descartar la importación parcial?',
-    operationDiscardConfirmBody: 'Se elimina el historial importado hasta ahora. La sesión vinculada se conserva.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `La transcripción de esta sesión está en ${machine}. Impórtala a Happier para compartirla.`,
     sharingImportIncomplete: 'La importación está en curso o incompleta. Reanúdala antes de compartir.',

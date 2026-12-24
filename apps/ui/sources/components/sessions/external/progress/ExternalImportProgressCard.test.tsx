@@ -446,9 +446,8 @@ describe('ExternalImportProgressCard', () => {
         expect(cancel?.props.onPress).toBeUndefined();
     });
 
-    it('requires destructive confirmation before emitting the partial-import discard intent', async () => {
+    it('discards a stopped import on the first press', async () => {
         confirmMock.mockReset();
-        confirmMock.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const onDiscard = vi.fn();
         const progress = createProgress({
             status: 'awaiting_user_resume',
@@ -483,13 +482,7 @@ describe('ExternalImportProgressCard', () => {
         }));
 
         await screen.pressByTestIdAsync('external-session-operation-action-discard');
-        expect(onDiscard).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync('external-session-operation-action-discard');
-        expect(confirmMock).toHaveBeenCalledWith(
-            'externalSessions.operationDiscardConfirmTitle',
-            'externalSessions.operationDiscardConfirmBody',
-            expect.objectContaining({ destructive: true }),
-        );
+        expect(confirmMock).not.toHaveBeenCalled();
         expect(onDiscard).toHaveBeenCalledWith({
             operationId: 'operation-1',
             revision: 9,

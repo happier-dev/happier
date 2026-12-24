@@ -7162,8 +7162,6 @@ const externalSessionOperationTranslations = { pl: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} z ok. ${total} wiadomości`,
     operationPublishedSnapshot: 'Zachowano opublikowaną migawkę',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Dostępne do wiadomości ${sequence}`,
-    operationDiscardConfirmTitle: 'Odrzucić częściowy import?',
-    operationDiscardConfirmBody: 'Zaimportowana do tej pory historia zostanie usunięta. Powiązana sesja zostanie zachowana.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `Transkrypcja tej sesji znajduje się na maszynie ${machine}. Zaimportuj ją do Happier, aby udostępnić.`,
     sharingImportIncomplete: 'Import jest w toku lub nie został ukończony. Wznów go przed udostępnieniem.',

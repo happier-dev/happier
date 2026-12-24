@@ -92,8 +92,6 @@ export const en = {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} of ~${total} messages`,
     operationPublishedSnapshot: 'Published snapshot preserved',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Available through message ${sequence}`,
-    operationDiscardConfirmTitle: 'Discard partial import?',
-    operationDiscardConfirmBody: 'This removes the history imported so far. The linked session is kept.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `This session’s transcript lives on ${machine}. Import it into Happier to share.`,
     sharingImportIncomplete: 'Import in progress or incomplete. Resume the import before sharing.',

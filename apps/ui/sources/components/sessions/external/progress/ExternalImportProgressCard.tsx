@@ -10,7 +10,6 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist/PlanChecklistCard';
 import { projectReportedSteps } from '@/components/systemTasks/planChecklist/projectReportedSteps';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { ExternalSessionImportProgressBar } from './ExternalSessionImportProgressBar';
@@ -235,18 +234,6 @@ export const ExternalImportProgressCard = React.memo(function ExternalImportProg
                             const onPress = handler
                                 ? () => {
                                     invokeAction(action.kind, async () => {
-                                        if (action.kind === 'discard') {
-                                            const confirmed = await Modal.confirm(
-                                                t('externalSessions.operationDiscardConfirmTitle'),
-                                                t('externalSessions.operationDiscardConfirmBody'),
-                                                {
-                                                    cancelText: t('common.cancel'),
-                                                    confirmText: t('externalSessions.operationActionDiscard'),
-                                                    destructive: true,
-                                                },
-                                            );
-                                            if (!confirmed) return;
-                                        }
                                         await handler(actionRef);
                                     });
                                 }

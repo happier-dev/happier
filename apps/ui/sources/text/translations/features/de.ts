@@ -7147,8 +7147,6 @@ const externalSessionOperationTranslations = { de: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} von ca.${total} Nachrichten`,
     operationPublishedSnapshot: 'Veröffentlichter Snapshot bleibt erhalten',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Verfügbar über Nachricht ${sequence}`,
-    operationDiscardConfirmTitle: 'Teilimport verwerfen?',
-    operationDiscardConfirmBody: 'Der bisher importierte Verlauf wird entfernt. Die verknüpfte Session bleibt erhalten.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `Das Transkript dieser Session liegt auf ${machine}. Importiere es nach Happier, um es zu teilen.`,
     sharingImportIncomplete: 'Import läuft oder ist unvollständig. Setze den Import fort, bevor du teilst.',

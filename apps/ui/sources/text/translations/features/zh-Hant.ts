@@ -7055,8 +7055,6 @@ const externalSessionOperationTranslations = { zhHant: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `約 ${imported} 則訊息中已匯入 ${total} 則`,
     operationPublishedSnapshot: '已保留發布的快照',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `可用至訊息 ${sequence}`,
-    operationDiscardConfirmTitle: '捨棄部分匯入？',
-    operationDiscardConfirmBody: '目前已匯入的歷史記錄將移除。連結的工作階段會保留。',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `此工作階段的記錄位於 ${machine}。請將它匯入 Happier 後再分享。`,
     sharingImportIncomplete: '匯入正在進行或尚未完成。請先繼續匯入再分享。',

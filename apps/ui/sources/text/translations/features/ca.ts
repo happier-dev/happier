@@ -7138,8 +7138,6 @@ const externalSessionOperationTranslations = { ca: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `${imported} de ~${total} missatges`,
     operationPublishedSnapshot: 'S’ha conservat la instantània publicada',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `Disponible fins al missatge ${sequence}`,
-    operationDiscardConfirmTitle: 'Vols descartar la importació parcial?',
-    operationDiscardConfirmBody: 'S’eliminarà l’historial importat fins ara. Es conservarà la sessió vinculada.',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `La transcripció d’aquesta sessió és a ${machine}. Importa-la a Happier per compartir-la.`,
     sharingImportIncomplete: 'La importació està en curs o incompleta. Reprèn-la abans de compartir.',

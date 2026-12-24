@@ -7035,8 +7035,6 @@ const externalSessionOperationTranslations = { zhHans: {
     operationImportCountEstimated: ({ imported, total }: { imported: number; total: number }) => `约 ${imported} 条消息中已导入 ${total} 条`,
     operationPublishedSnapshot: '已保留发布的快照',
     operationPublishedThrough: ({ sequence }: { sequence: number }) => `可用至消息 ${sequence}`,
-    operationDiscardConfirmTitle: '丢弃部分导入？',
-    operationDiscardConfirmBody: '截至目前已导入的历史记录将被移除。关联的会话会保留。',
     sharingTranscriptOnMachine: ({ machine }: { machine: string }) =>
         `此会话的记录位于 ${machine}。请将其导入 Happier 后再共享。`,
     sharingImportIncomplete: '导入正在进行或尚未完成。请先继续导入再共享。',
