@@ -616,8 +616,11 @@ function journey(live, fixture) {
             await expect(title).toHaveText('Edited summary', { timeout: 90_000 });
             await expect(page.getByTestId(daily)).toHaveCount(0);
             await page.getByTestId('usage-area.preset.reset').click();
+            // The notice stays for four seconds, or for as long as the pointer rests on Undo.
+            const undo = page.getByTestId('current-session-presentation-notice-undo');
+            await undo.hover();
             await expect(page.getByTestId(daily)).toBeVisible({ timeout: minute });
-            await page.getByTestId('current-session-presentation-notice-undo').click();
+            await undo.click();
             await expect(page.getByTestId(daily)).toHaveCount(0);
             await openUsage('overview');
             await expect(title).toHaveText('Edited summary', { timeout: 90_000 });
