@@ -10,7 +10,7 @@ import { isCodexRolloutFilePath, resolveCodexLogicalRolloutPath } from '../rollo
 import type { CodexExternalSessionSource } from '../surfaces/sessions/external/models.js';
 import { normalizeCodexTokenUsage } from './tokenCountMessage.js';
 import { estimateUsageModelCost } from '@happier-dev/plugin-sdk/agents/runtime';
-import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runtime';
+import { resolveUsageTokenCategories, type UsageObservationTokens } from '@happier-dev/plugin-sdk/agents/runtime';
 
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
@@ -23,6 +23,17 @@ const codexAccountingFileFormat = {
     return withCodexCompressedRolloutReadView([{ filePath }], invocation, ([view]) => read(view!.filePath));
   },
 };
+
+/** What a running total holds beyond an earlier one, or null when nothing says so. */
+function tokensBeyond(total: UsageObservationTokens, earlier: UsageObservationTokens | null): UsageObservationTokens | null {
+  if (!earlier) return null;
+  const beyond = (facet: keyof UsageObservationTokens) => {
+    const value = total[facet];
+    return value == null ? null : Math.max(0, value - (earlier[facet] ?? 0));
+  };
+  return { total: beyond('total'), input: beyond('input'), output: beyond('output'),
+    cacheRead: beyond('cacheRead'), cacheWrite: beyond('cacheWrite'), reasoning: beyond('reasoning') };
+}
 
 function accountingRoots(homes: readonly string[]): string[] {
   return homes.flatMap(home => [join(home, 'sessions'), join(home, 'archived_sessions')]);
@@ -55,7 +66,14 @@ export async function readCodexNativeAccounting(request: AgentExternalSessionsRe
       const modern = record.type === 'token_usage_record' ? payload : null;
       const legacy = record.type === 'event_msg' && payload?.type === 'token_count' && isRecord(payload.info) ? payload.info : null;
       if (!modern && !legacy) return { state, observations: [] };
-      const tokens = normalizeCodexTokenUsage(modern?.usage ?? legacy?.total_token_usage);
+      let tokens = normalizeCodexTokenUsage(modern?.usage ?? legacy?.total_token_usage);
+      if (legacy && tokens && state.parentSessionId) {
+        // A forked conversation continues the running total of the one it came from,
+        // which has a rollout of its own. Its first request says where it started.
+        const { inherited = JSON.stringify(tokensBeyond(tokens, normalizeCodexTokenUsage(legacy.last_token_usage))) } = state;
+        state = { ...state, inherited };
+        tokens = tokensBeyond(tokens, JSON.parse(inherited) as UsageObservationTokens | null);
+      }
       const nativeSessionId = readString(modern?.thread_id) ?? state.sessionId;
       const observedAt = parseTimestampMs(record.timestamp);
       if (!tokens || !nativeSessionId || observedAt === null) return { state, observations: [], incomplete: true };

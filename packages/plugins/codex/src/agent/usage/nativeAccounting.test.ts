@@ -1,6 +1,6 @@
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
@@ -263,6 +263,30 @@ it('accounts the legacy counter grammar without adding cached input or reasoning
     accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
     project: { rootPath: '/native/codex-project' },
     observation: { provider: 'codex', tokens: { total: 120, input: 100, output: 20, cacheRead: 40, reasoning: 5 } } }] } });
+});
+
+it('counts only its own tokens for a conversation that continues the running total of the one it was forked from', async () => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
+  const dir = join(homePath, 'sessions'); await mkdir(dir);
+  const file = join(dir, 'rollout.jsonl');
+  const usage = (input_tokens: number, cached_input_tokens: number, output_tokens: number) =>
+    ({ input_tokens, cached_input_tokens, output_tokens, total_tokens: input_tokens + output_tokens });
+  const count = (total: object, last: object, second: number) => JSON.stringify({ type: 'event_msg',
+    payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } }, timestamp: `2026-01-01T00:00:0${second}.000Z` }) + '\n';
+  await writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id: 'fork', forked_from_id: 'parent' }, timestamp: '2026-01-01T00:00:00.000Z' }) + '\n'
+    + count(usage(9_100, 8_050, 520), usage(100, 50, 20), 1));
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const request = accountingRequest(homePath);
+  const first = await contribution.readAccounting?.(request);
+  if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Fork accounting failed');
+  expect(first.value.observations).toMatchObject([
+    { nativeSessionId: 'fork', parentNativeSessionId: 'parent', observation: { tokens: { input: 100, cacheRead: 50, output: 20, total: 120 } } },
+  ]);
+  // The starting point is remembered between reads.
+  await appendFile(file, count(usage(9_300, 8_150, 560), usage(200, 100, 40), 2));
+  expect(await contribution.readAccounting?.({ ...request, cursor: first.value.nextCursor })).toMatchObject({ ok: true, value: { observations: [
+    { observation: { tokens: { input: 300, cacheRead: 150, output: 60, total: 360 } } },
+  ] } });
 });
 
 it('drains a bounded legacy backfill while preserving its final partial coverage', async () => {

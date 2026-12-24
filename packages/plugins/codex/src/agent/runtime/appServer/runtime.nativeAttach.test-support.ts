@@ -95,6 +95,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadStartFailure?: Readonly<{ code: number; message: string }>;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
   threadStartModel?: string;
+  threadForkedFromId?: string;
   threadResumeModel?: string;
   turnStartModel?: string;
   clientStartFailure?: Error;
@@ -299,7 +300,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         else if (params.threadId === 'fresh-thread' && !materialized) error = { code: -32000, message: 'no rollout found' };
         else {
           loadedGoalServers.add(webSockets);
-          result = { thread: { id: params.threadId, turns }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
+          result = { thread: { id: params.threadId, turns, forkedFromId: options.threadForkedFromId ?? null }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
             ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }) };
         }
       } else if (message.method === 'turn/interrupt') {

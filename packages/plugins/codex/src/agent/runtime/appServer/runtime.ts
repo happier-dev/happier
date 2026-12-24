@@ -1108,6 +1108,7 @@ export function createCodexAppServerRuntime(
   // Realtime acceptance can publish an identity without persisting a native-resumable rollout.
   let nativeReadyThreadId: string | null = null;
   let nativeTranscript: Readonly<{ threadId: string; path: string }> | null = null;
+  let forkedThreadId: string | null = null;
   let turnSeq = 0;
   let pendingTurn: PendingTurn | null = null;
   let settledPromptCache: Readonly<{ threadId: string; nativeTurnId: string; lastUseAtMs: number }> | null = null;
@@ -2496,7 +2497,11 @@ export function createCodexAppServerRuntime(
             // Snapshots can be estimated/replayed; even last-only compatibility
             // input cannot certify an exact request. Keep its private counters,
             // context and admitted host correlation without request proof.
-            publishUsageObservation(observation, notificationParams, false);
+            // A forked thread continues its parent's running total, which its
+            // parent already reported. Its own requests are measured one by one.
+            const { tokens: _tokens, cost: _cost, ...withoutTotal } = observation;
+            publishUsageObservation(forkedThreadId === threadId && observation.scope === 'session_cumulative'
+              ? withoutTotal : observation, notificationParams, false);
           }
         },
       });
@@ -3130,7 +3135,9 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
-    const observedPath = readRecord(readRecord(response)?.thread)?.path;
+    const observedThread = readRecord(readRecord(response)?.thread);
+    forkedThreadId = trimStringValue(observedThread?.forkedFromId) ? nextThreadId : null;
+    const observedPath = observedThread?.path;
     if (observedThreadId === nextThreadId && typeof observedPath === 'string' && observedPath.length > 0) {
       nativeTranscript = { threadId: nextThreadId, path: observedPath };
     }
