@@ -296,7 +296,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-flt{position:absolute;z-index:20;background:var(--dce-float);box-shadow:var(--dce-rim);font-weight:var(--dce-regular)}
 /* the one popover menu (DesignMenu, level crumbs): anchored under its trigger */
 .dce-crumbw{position:relative;display:inline-flex;align-items:center}
-.dce-lmenu{top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
+.dce-lmenu{z-index:26;top:calc(100% + 4px);left:0;width:232px;padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-lmenu .h{padding:6px 10px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
 /* A menu that scrolls keeps every row at its own height: a shrunk row would let its second line take the next row's press. */
 .dce-mi2{display:flex;flex-shrink:0;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;font-size:var(--dce-label-size);text-align:left}

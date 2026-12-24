@@ -142,7 +142,9 @@ const mutation = {
     execution: { target: 'daemon' },
     scopes: ['global', 'session'],
     surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-    dangerLevel: 'writesRemote',
+    // Choosing the files or the font in the person's own design is the answer.
+    dangerLevel: 'writesLocal',
+    confirmationWhen: { presentUserUi: false },
 } as const;
 
 export const designMediaActions = {

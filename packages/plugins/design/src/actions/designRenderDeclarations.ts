@@ -80,7 +80,8 @@ export const designRenderActions = {
         ...declaration({ key: 'plugins.design.actions.screenshot', fallback: 'Capture a Design frame' }, ['screenshot'], captureInput),
         returnsContent: 'screen_capture',
         resultSchema: { type: 'object', additionalProperties: true },
-        readOnly: pdfRead, dangerLevel: 'writesRemote',
+        // The picture stays with the person who asked for it: their press on Export or Send to Social is the answer.
+        readOnly: pdfRead, dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: pdfRead }, cli: { op: 'not', predicate: pdfRead } },
         confirmation: { title: { key: 'plugins.design.text.saveADesignScreenshotQuestion', fallback: 'Save a Design screenshot?' } },
     },

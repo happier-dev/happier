@@ -141,7 +141,8 @@ export function lintDesignGeometry(frameId: string, viewport: Viewport, observat
                 if (color.alpha === 1) return color.rgb;
                 if (color.alpha === 0) return behind;
                 return behind ? compositeThemeColor(color, behind) : undefined;
-            }, undefined);
+                // Behind the last plain colour is the white paper every frame is drawn on; an empty list was not measurable.
+            }, text.backgrounds.length ? [1, 1, 1] : undefined);
             reportText(report, { color: text.color, size: text.fontSize, weight: text.fontWeight, background }, minimum);
         }
         if (image || missingAlt) {

@@ -45,6 +45,7 @@ it('reports low contrast for normal text and marks an unmeasured backdrop', () =
         { nodeId: 'normal', bounds, text: { ...measured, fontSize: 18 } },
         { nodeId: 'unmeasured', bounds, text: { ...solidText, backgrounds: [] } },
         { nodeId: 'readable', bounds, text: solidText },
+        { nodeId: 'on the bare frame', bounds, text: { ...solidText, backgrounds: ['rgba(0, 0, 0, 0)'] } },
     ]);
     expect(result.issues.map(({ code, nodeId }) => [code, nodeId])).toEqual([
         ['low_contrast', 'normal'],

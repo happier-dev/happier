@@ -164,7 +164,7 @@ it('compiles the exact Artifact into a PDF without querying a mounted renderer o
 
 it('declares PNG persistence as an effect and leaves preflight read-only', () => {
     const capture = designRenderActions[ids.screenshot];
-    expect(capture.dangerLevel).toBe('writesRemote');
+    expect(capture.dangerLevel).toBe('writesLocal');
     expect(pluginActionDeclarationIsReadOnlyForInput(capture, artifactTarget)).toBe(false);
     expect(pluginActionDeclarationIsReadOnlyForInput(capture, { ...artifactTarget, format: 'pdf' })).toBe(true);
     expect(designRenderActions[ids.lint]).toMatchObject({ readOnly: true, dangerLevel: 'safe' });

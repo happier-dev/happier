@@ -351,7 +351,10 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   const checks = preflight?.work === work && preflight.key === checkKey ? preflight.checks : undefined;
   // Only the Social tiles and an all-frames export read every placement of the Work.
   const listsFrames = pane === 'Send to Social' || (pane === 'Image' && imageScope === 'frames');
-  const allPlacements = useMemo(() => listsFrames ? work.roots.flatMap(page => designFramePlacements(work, page)) : [], [work, listsFrames]);
+  const allPlacements = useMemo(() => listsFrames ? work.roots.flatMap(page => designFramePlacements(work, page)
+    // Pages made from rows all hold a "Frame 1": there the page's name tells them apart.
+    .map(frame => work.roots.length > 1 && work.nodes[page]?.title && frame.title !== work.nodes[page]!.title
+      ? { ...frame, title: `${work.nodes[page]!.title} · ${frame.title}` } : frame)) : [], [work, listsFrames]);
   const fixedViewport = work.frames[frameId]!.viewportId;
   const frameSizes = designViewports(work).filter(size => !fixedViewport || size.id === fixedViewport);
   const targetOf = (frameId: string, viewportId: string) => ({
