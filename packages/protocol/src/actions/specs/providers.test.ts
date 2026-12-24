@@ -48,42 +48,6 @@ describe('Provider Action placement declarations', () => {
     }
   });
 
-  it('identifies the experimental model and Agent through the approval field contract', () => {
-    const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.models.experimental.confirm')!;
-    const input = spec.inputSchema.parse({ action: 'confirmExperimental', connectionId: 'connected-source:recipient',
-      catalogSourceKey: 's'.repeat(43), expectedConnectionRevision: 0,
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna',
-      compatibilityFingerprint: 'compatibility:v1:experimental' });
-    const { rows } = describeApprovalActionFields({ actionId: spec.id, actionArgs: input });
-    expect(rows).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: 'modelId', value: input.modelId,
-        reference: { kind: 'providerModel', id: input.modelId, connectionId: input.connectionId,
-          agentTargetKey: input.agentTargetKey, catalogSourceKey: input.catalogSourceKey } }),
-      expect.objectContaining({ path: 'agentTargetKey', reference: { kind: 'agent', id: 'codex' } }),
-      expect.objectContaining({ path: 'connectionId', reference: { kind: 'providerConnection', id: input.connectionId,
-        catalogSourceKey: input.catalogSourceKey, agentTargetKey: input.agentTargetKey } }),
-    ]));
-    expect(rows[0]).toMatchObject({ path: 'modelId' });
-    // The compatibility check's own values say nothing a person can judge; they wait in Technical details.
-    expect(rows.filter(row => row.kind === 'value' && !row.technical).map(row => row.path))
-      .toEqual(['modelId', 'agentTargetKey', 'connectionId']);
-    expect(rows).toContainEqual(expect.objectContaining({ path: 'compatibilityFingerprint', technical: true }));
-  });
-  it('rejects the retired Team confirmation subject while retaining personal confirmation', () => {
-    const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.models.experimental.confirm')!;
-    const input = { action: 'confirmExperimental', machineId: 'custodian-machine', connectionId: 'gateway',
-      expectedConnectionRevision: 4, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',
-      compatibilityFingerprint: 'compatibility:v1:reviewed', subject: { kind: 'team_resource',
-        teamId: 'team', resourceId: 'resource', expectedRevision: 2, sourceRevision: 'source-current',
-        deliveryMode: 'vendor-native', application: { agentTargetKey: 'agent:happier.agent.codex/codex',
-          implementationIdentity: { pluginId: 'acme.gateway', localId: 'gateway' },
-          endpointTemplateId: 'responses', protocol: 'openai-responses' } } };
-    expect(spec.inputSchema.safeParse(input).success).toBe(false);
-    expect(spec.inputSchema.safeParse({ ...input, machineId: undefined }).success).toBe(false);
-    expect(spec.inputSchema.safeParse({ ...input, subject: { ...input.subject, arbitrary: true } }).success).toBe(false);
-    const { subject: _subject, machineId: _machine, ...personal } = input;
-    expect(spec.inputSchema.parse(personal)).toEqual(personal);
-  });
   it('retains strict typed refusals in observations without disclosing private Provider payloads', () => {
     const spec = PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.probe')!;
     const error = createProviderErrorV1('provider_endpoint_rate_limited', {
@@ -142,7 +106,6 @@ describe('Provider Action placement declarations', () => {
     }
     expect(PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.connections.update')?.executionPlacement).toBe('account');
     expect(PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.probe')?.executionPlacement).toBe('machine');
-    expect(PROVIDER_ACTION_SPECS_V1.find(spec => spec.id === 'providers.models.experimental.confirm')?.executionPlacement).toBe('account');
     for (const spec of PROVIDER_ACTION_SPECS_V1) {
       expect(spec.executionPlacement, spec.id).toBe(isProviderActionMachineRequiredV1({ actionId: spec.id }) ? 'machine' : 'account');
     }

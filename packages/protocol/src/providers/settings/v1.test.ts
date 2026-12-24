@@ -39,10 +39,6 @@ function validSettings() {
     secretBindingsByConnectionId: { pc_1: { account: { apiKey: 'saved-secret-1' } } },
     manualModelsByConnectionId: { pc_1: [{ id: 'model/a', name: 'Model A', addedAt: 1 }] },
     modelVisibilityByRef: { [modelVisibilityKey]: 'hidden' },
-    experimentalBindingConfirmations: [{
-      v: 1, connectionId: 'pc_1', agentTargetKey: 'agent:codex', modelId: 'model/a',
-      compatibilityFingerprint: 'compatibility:v1:test', confirmedAt: 1,
-    }],
     defaultsByAgentTargetKey: {
       'agent:codex': { v: 1, ref: { agentTargetKey: 'agent:codex', providerConnectionId: 'pc_1', modelId: 'model/a' }, updatedAt: 1 },
     },
@@ -65,14 +61,12 @@ describe('SavedSecretSlotBindingsV1Schema', () => {
 });
 
 describe('ProviderSettingsV1Schema', () => {
-  it('reads retained confirmations without reviving obsolete Team source revisions', () => {
-    const settings = validSettings();
-    const confirmation = settings.experimentalBindingConfirmations[0];
-    const retained = { ...settings, experimentalBindingConfirmations: [{ ...confirmation, sourceRevision: 'source-current' }] };
-    expect(parseProviderSettingsV1Narrow(retained)).toMatchObject({
-      settings: { experimentalBindingConfirmations: [confirmation] }, diagnostics: [],
-    });
-    expect(parseProviderSettingsV1Narrow(retained).settings.experimentalBindingConfirmations[0]).not.toHaveProperty('sourceRevision');
+  it('accepts and drops the confirmations an older App saved, also for a connection that is gone', () => {
+    const mark = { v: 1, connectionId: 'pc_1', agentTargetKey: 'agent:codex', modelId: 'model/a',
+      compatibilityFingerprint: 'compatibility:v1:test', confirmedAt: 1 };
+    const settings = { ...validSettings(), experimentalBindingConfirmations: [mark, { ...mark, connectionId: 'pc_gone' }] };
+    expect(ProviderSettingsV1Schema.safeParse(settings).success).toBe(true);
+    expect(parseProviderSettingsV1Narrow(settings)).toEqual({ settings: validSettings(), diagnostics: [] });
   });
   it('admits explicit reasoning tiers and rejects malformed declarations while retaining undeclared records', () => {
     const model = { id: 'custom', addedAt: 1, reasoningEffortLevels: ['low', 'high', 'max'] };
@@ -84,20 +78,6 @@ describe('ProviderSettingsV1Schema', () => {
     const settings = { ...validSettings(), manualModelsByConnectionId: { pc_1: [model] } };
     expect(ProviderSettingsV1Schema.parse(settings).manualModelsByConnectionId.pc_1).toEqual([model]);
     expect(parseProviderSettingsV1Narrow(settings).settings.manualModelsByConnectionId.pc_1).toEqual([model]);
-  });
-  it('round-trips source-scoped confirmations without accepting orphan saved-connection confirmations', () => {
-    const connectedAccountTarget = { kind: 'group', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-a' };
-    const confirmation = { v: 1, connectionId: 'connected-source:catalog-a', connectedAccountTarget,
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5',
-      compatibilityFingerprint: 'compatibility:v1:a', confirmedAt: 1 };
-    const settings = { ...DEFAULT_PROVIDER_SETTINGS_V1, experimentalBindingConfirmations: [confirmation] };
-    expect(ProviderSettingsV1Schema.parse(settings)).toEqual(settings);
-    expect(parseProviderSettingsV1Narrow(settings)).toMatchObject({ settings, diagnostics: [] });
-    const { connectedAccountTarget: _target, ...orphan } = confirmation;
-    expect(ProviderSettingsV1Schema.safeParse({ ...settings, experimentalBindingConfirmations: [orphan] }).success).toBe(false);
-    expect(ProviderSettingsV1Schema.safeParse({ ...validSettings(), experimentalBindingConfirmations: [
-      { ...confirmation, connectionId: 'pc_1' },
-    ] }).success).toBe(false);
   });
   it('retains sparse source visibility and rejects unknown connection overrides', () => {
     const settings = { ...validSettings(), modelPickerVisibilityByConnectionId: { pc_1: false } };
@@ -303,15 +283,13 @@ describe('ProviderSettingsV1Schema', () => {
       { v: 1, id: 'deleted', contributionKey: null, lastDisplayName: 'New', deletedAt: 2 },
     ];
     raw.manualModelsByConnectionId.pc_1.push({ ...raw.manualModelsByConnectionId.pc_1[0], name: 'Duplicate' });
-    raw.experimentalBindingConfirmations.push({ ...raw.experimentalBindingConfirmations[0] });
 
     const parsed = parseProviderSettingsV1Narrow(raw);
     expect(parsed.settings.accountGrants).toHaveLength(1);
     expect(parsed.settings.machineGrants).toHaveLength(1);
     expect(parsed.settings.connectionTombstones).toHaveLength(1);
     expect(parsed.settings.manualModelsByConnectionId.pc_1).toHaveLength(1);
-    expect(parsed.settings.experimentalBindingConfirmations).toHaveLength(1);
-    expect(parsed.diagnostics.filter((entry) => entry.reason === 'duplicate_identity')).toHaveLength(5);
+    expect(parsed.diagnostics.filter((entry) => entry.reason === 'duplicate_identity')).toHaveLength(4);
   });
 
   it('retains all valid connection records during narrow read recovery', () => {

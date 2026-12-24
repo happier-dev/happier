@@ -701,7 +701,6 @@ export const pl = {
     providers_models_source_visibility_set: "Pokaż lub ukryj dostawcę w selektorze modeli",
     providers_models_visibility_reset: "Zresetuj widoczność modeli dostawcy",
     providers_models_visibility_bulk: "Pokaż lub ukryj wiele modeli dostawcy",
-    providers_models_experimental_confirm: "Zezwól na eksperymentalny model dostawcy",
     providers_models_load: "Załaduj model dostawcy",
     providers_models_cancel_load: "Anuluj ładowanie modelu dostawcy",
     providers_probe: "Przetestuj połączenie dostawcy",

@@ -23,7 +23,6 @@ export const SelectedProviderConnectionV1Schema = lazyZodSchema(() => z.strictOb
         try { return deserializeModelVisibilityRefV1(key).providerConnectionId === connection.id; }
         catch { return false; }
       })
-      && catalog.experimentalBindingConfirmations.every(value => !value.connectedAccountTarget && !value.catalogSourceKey)
       && ProviderConnectionsCatalogV1Schema.safeParse({ ...catalog, connectionTombstones: [] }).success;
     if (!valid) context.addIssue({ code: 'custom', message: 'Expected one selected Provider connection' });
   })),
@@ -141,8 +140,7 @@ export function selectProviderConnectionForActionV1(input: SelectionInput) {
       manualModelsByConnectionId: manualModels ? { [connectionId]: manualModels } : {},
       modelVisibilityByRef: Object.fromEntries(Object.entries(catalog.modelVisibilityByRef)
         .filter(([key]) => deserializeModelVisibilityRefV1(key).providerConnectionId === connectionId)),
-      experimentalBindingConfirmations: catalog.experimentalBindingConfirmations.filter(value =>
-        value.connectionId === connectionId && !value.connectedAccountTarget && !value.catalogSourceKey),
+      experimentalBindingConfirmations: [],
     },
   });
   return parsed.success ? { ok: true as const, selectedProviderConnection: parsed.data }

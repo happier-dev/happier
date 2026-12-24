@@ -1819,7 +1819,6 @@ describe('Machine current access (real SQLite)', () => {
     it.each([
         ['providers.legacy.prepare', RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREPARE_SOURCE],
         ['providers.models.unload', RPC_METHODS.DAEMON_PROVIDERS_MODEL_LOAD],
-        ['providers.models.experimental.confirm', RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE],
     ])('keeps private Provider %s with its custodian for both Use and Manage grants', async (actionId, rpcMethod) => {
         const f = await fixture();
         const requester = await account();

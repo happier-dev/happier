@@ -299,16 +299,14 @@ it('shows a saved Provider model when opening an Agent pane before selecting it'
     const modelId = 'inclusionai/ling-3.0-flash';
     const connectionId = 'pc_gateway';
     const catalog = createExperimentalProviderModelProjectionFixture({ agentTargetKey: target.backendTargetKey,
-        modelId, confirmationSource: { connectionId, catalogSourceKey: 's'.repeat(43) } });
+        modelId, connectionId });
     const targetQuery = { agentTargetKey: target.backendTargetKey, includeSavedConnections: true };
     rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, request => {
         const query = DaemonProviderModelProjectionRequestV1Schema.parse(request.payload);
         if (query.agentTargetKey !== targetQuery.agentTargetKey || !query.includeSavedConnections) {
             return createProviderModelProjectionFixture({ agentTargetKey: query.agentTargetKey, groups: [] });
         }
-        return { ...catalog, groups: catalog.groups.map(group => ({ ...group, rows: group.rows.map(row => ({
-            ...row, compatibility: { ...row.compatibility, confirmed: true },
-        })) })), combinedProjection: {
+        return { ...catalog, combinedProjection: {
             savedConnections: { status: 'success', groupCount: 1 }, managedSources: { status: 'success' },
         } };
     });

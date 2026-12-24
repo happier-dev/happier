@@ -10,7 +10,6 @@ import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSche
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
 import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
-import { ProviderModelConfirmationSourceKeyV1Schema } from '../../providers/compatibility/sourceFacts.js';
 import { CustomProviderTemplateV1Schema } from '../../providers/connections/customTemplateV1.js';
 import { ProviderRoleModelsV1Schema, ProviderConnectionModelSettingsUpdateV1Schema, ProviderConnectionPurposeBindingDefaultsV1Schema,
   ProviderGatewayPlacementV1Schema } from '../../providers/connections/v1.js';
@@ -35,8 +34,6 @@ function projectProviderObservation(input: unknown): unknown {
 function projectProviderInputObservation(input: unknown): unknown {
   const value = readRecord(input);
   const projected: Record<string, unknown> = { ...readRecord(projectProviderObservation(value)) };
-  const catalogSourceKey = ProviderModelConfirmationSourceKeyV1Schema.safeParse(value.catalogSourceKey);
-  if (catalogSourceKey.success) projected.catalogSourceKey = catalogSourceKey.data;
   for (const key of ['contributionKey', 'displayName', 'displayNameMode', 'newConnectionId', 'draftConnectionId', 'mode', 'scope',
     'endpointTemplateId', 'credentialSlotId', 'modelId', 'purpose', 'candidateId', 'compatibilityFingerprint']) {
     if (typeof value[key] === 'string' || value[key] === null) projected[key] = value[key];
@@ -111,8 +108,6 @@ function providerApprovalReference(path: string, value: unknown, rawInput: unkno
   if (typeof value !== 'string' || !value.trim()) return undefined;
   const input = readRecord(rawInput);
   const template = readRecord(input.template);
-  const catalogSourceKey = typeof input.catalogSourceKey === 'string'
-    ? { catalogSourceKey: input.catalogSourceKey } : {};
   if (path === 'connectionId') {
     const account = readApprovalConnectedAccountTarget(input.connectedAccountTarget);
     if (account) return account.reference;
@@ -121,14 +116,14 @@ function providerApprovalReference(path: string, value: unknown, rawInput: unkno
       : input.action === 'createCustom' && typeof template.name === 'string'
         ? template.name.trim() : '';
     const agentTargetKey = typeof input.agentTargetKey === 'string' ? input.agentTargetKey : null;
-    return { kind: 'providerConnection', id: value.trim(), ...catalogSourceKey, ...(name ? { displayName: name } : {}),
+    return { kind: 'providerConnection', id: value.trim(), ...(name ? { displayName: name } : {}),
       ...(agentTargetKey ? { agentTargetKey } : {}) };
   }
   if (path === 'contributionKey') return { kind: 'providerContribution', id: value.trim() };
   if (path === 'modelId' && typeof input.connectionId === 'string'
       && typeof input.agentTargetKey === 'string') {
     return { kind: 'providerModel', id: value, connectionId: input.connectionId,
-      agentTargetKey: input.agentTargetKey, ...catalogSourceKey };
+      agentTargetKey: input.agentTargetKey };
   }
   if (path === 'agentTargetKey') return readApprovalAgentReference(value);
   return undefined;
@@ -188,12 +183,6 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     { path: 'connectionId', title: 'Provider connection', widget: 'text' },
     { path: 'machineId', title: 'Computer', widget: 'text' },
   ] satisfies readonly ActionInputFieldHint[];
-  if (id === 'providers.models.experimental.confirm') return [
-    { path: 'modelId', title: 'Model', widget: 'text' },
-    { path: 'agentTargetKey', title: 'Agent', widget: 'text', required: true },
-    { path: 'connectedAccountTarget', title: 'Connected Account', widget: 'json' },
-    ...target,
-  ];
   const fields: Partial<Record<ProviderActionIdV1, readonly ActionInputFieldHint[]>> = {
     'providers.connections.create_custom': [...templateFields('template'),
       { path: 'manualModels', title: 'Initial manual models', widget: 'json' },
@@ -238,7 +227,6 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
   const machineAdmission = readProviderMachineActionAdmissionV1(id);
   return {
     id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
-      ...(id === 'providers.models.experimental.confirm' ? { retainUiFieldIntent: true } : {}),
       ...(id === 'providers.connections.enabled.set' ? { directSurfaces: ['cli' as const] } : {}),
     }, approval: { result: 'required' }, title, safety: options.danger ? 'danger' : 'safe',
     ...(id === 'providers.connections.update' ? { safetyForInput: (input: unknown) => {
@@ -270,7 +258,6 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
           ? { path: 'batch.requestCount', title: 'Request count', widget: 'integer', required: true }
           : field) },
       } : {}),
-      ...(id === 'providers.models.experimental.confirm' ? { technicalInputPaths: ['catalogSourceKey', 'compatibilityFingerprint'] } : {}),
     },
     inputHints, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   } satisfies ProviderActionSpec<Id>;
@@ -327,8 +314,6 @@ function createProviderActionSpecsV1() {
     'Go back to the default choice of which models appear in the model picker.', {}),
   providerSpec('providers.models.visibility.bulk', 'Show or hide several Provider models',
     'Choose which of several models appear in the model picker, in one step.', {}),
-  providerSpec('providers.models.experimental.confirm', 'Allow experimental Provider model',
-    'Confirm that a model not yet known to work with an agent may be used with it.', { danger: true, confirm: true }),
   providerSpec('providers.models.load', 'Load Provider model',
     'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.models.cancel_load', 'Cancel Provider model loading',

@@ -1318,16 +1318,12 @@ describe('provider machine RPC contracts', () => {
         { ref: { scope: 'allAgents', providerConnectionId: 'pc_1', modelId: 'm' }, hidden: false },
         { ref: { scope: 'allAgents', providerConnectionId: 'pc_1', modelId: 'other' }, hidden: true },
       ] },
-      { action: 'confirmExperimental', machineId: 'machine-1', connectionId: 'pc_1', expectedConnectionRevision: 1, agentTargetKey: 'backend:codex', modelId: 'm', compatibilityFingerprint: 'compatibility:v1:abc' },
     ] as const;
     for (const value of values) {
       expect(DaemonProviderModelSettingsMutationRequestV1Schema.parse(value)).toEqual(value);
     }
-    expect(DaemonProviderModelSettingsMutationRequestV1Schema.parse({
-      ...values[5], compatibilityFingerprint: ' compatibility:v1:abc ',
-    })).toEqual(values[5]);
     expect(DaemonProviderModelSettingsMutationRequestV1Schema.safeParse({
-      ...values[5], rawSecret: 'nope',
+      ...values[1], rawSecret: 'nope',
     }).success).toBe(false);
     expect(DaemonProviderModelSettingsMutationRequestV1Schema.safeParse({
       action: 'manualAdd', machineId: 'machine-1', connectionId: 'pc_1', expectedConnectionRevision: 1,

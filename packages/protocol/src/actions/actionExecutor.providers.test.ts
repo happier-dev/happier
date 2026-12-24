@@ -352,11 +352,11 @@ describe('Provider Settings Actions', () => {
     expect(requests).toEqual([{ actionId, input }]);
   }, 60_000);
 
-  it('asks before scoped grants, deletion, probe, process and experimental compatibility, but reads remain safe', async () => {
+  it('asks before scoped grants, deletion, probe and process, but reads remain safe', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
     for (const id of ['providers.connections.enabled.set', 'providers.connections.delete', 'providers.probe',
-      'providers.connections.start_local', 'providers.models.load', 'providers.models.experimental.confirm'] as const satisfies readonly ActionId[]) {
+      'providers.connections.start_local', 'providers.models.load'] as const satisfies readonly ActionId[]) {
       const spec = getActionSpec(id);
       expect(resolveActionApprovalRouting({ actionId: id, spec,
         context: { surface: 'agent', authority: 'account_automation' } })).toMatchObject({ required: true });

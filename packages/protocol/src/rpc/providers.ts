@@ -78,7 +78,7 @@ import { TeamCredentialConnectedSourceBindingV1Schema, TeamCredentialSourceBindi
 import { ProviderAccountUsageSnapshotV1Schema } from '../connect/providerAccountUsagePrimitives.js';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '../teams/credentials/externalProviderApiV1.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
-import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema, ProviderModelConfirmationSourceKeyV1Schema } from '../providers/compatibility/sourceFacts.js';
+import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema } from '../providers/compatibility/sourceFacts.js';
 
 const ProviderRpcIdentityV1Schema = lazyZodSchema(() => z.strictObject({
   connectionId: ProviderConnectionIdSchema,
@@ -980,6 +980,7 @@ export const DaemonProviderModelProjectionRowV1Schema = lazyZodSchema(() => z.st
   gatewaySlots: z.optional(z.array(QualifiedConnectedAccountPurposeBindingV1Schema)),
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
   sourceFacts: z.optional(ProviderModelBindingSourceV1Schema),
+  /** Retired: an older daemon still sends it; nothing reads it. */
   confirmationSource: z.optional(ProviderModelConfirmationSourceV1Schema),
   requestPolicySupport: z.optional(DaemonProviderTeamCredentialRequestPolicySupportV1Schema),
   /** Private controller/Home projection; public catalogs retain only the opaque reference. */
@@ -1287,20 +1288,12 @@ export const DaemonProviderModelSettingsMutationRequestV1Schema = lazyZodSchema(
       seen.add(key);
     });
   })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderModelSettingsMutationBaseV1Schema, {
-    action: z.literal('confirmExperimental'), connectionId: ProviderConnectionIdSchema,
-    connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
-    catalogSourceKey: z.optional(ProviderModelConfirmationSourceKeyV1Schema),
-    expectedConnectionRevision: z.number().check(z.int(), z.nonnegative()),
-    agentTargetKey: BackendTargetKeyV2Schema, modelId: z.nullable(ProviderModelIdSchema),
-    compatibilityFingerprint: ProviderCompatibilityFingerprintV1Schema,
-  })),
 ]));
 export type DaemonProviderModelSettingsMutationRequestV1 = z.infer<typeof DaemonProviderModelSettingsMutationRequestV1Schema>;
 
 export const DaemonProviderModelSettingsMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('success'), action: z.enum([
-    'manualAdd', 'manualRemove', 'setVisibility', 'resetVisibility', 'bulkVisibility', 'confirmExperimental',
+    'manualAdd', 'manualRemove', 'setVisibility', 'resetVisibility', 'bulkVisibility',
   ]) }),
   z.strictObject({ status: z.literal('error'), error: ProviderErrorV1Schema }),
 ]));

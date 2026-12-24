@@ -84,7 +84,7 @@ export const PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 = {
 export const PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 = {
   manualAdd: 'providers.models.manual.add', manualRemove: 'providers.models.manual.remove',
   setVisibility: 'providers.models.visibility.set', resetVisibility: 'providers.models.visibility.reset',
-  bulkVisibility: 'providers.models.visibility.bulk', confirmExperimental: 'providers.models.experimental.confirm',
+  bulkVisibility: 'providers.models.visibility.bulk',
 } as const satisfies Record<ModelSettingsAction, ProviderActionIdV1>;
 
 const accountConnectionOperationFields = {
@@ -136,7 +136,6 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   })),
   'providers.models.visibility.reset': lazyZodSchema(() => accountInput(modelSettingsInput('resetVisibility'))),
   'providers.models.visibility.bulk': lazyZodSchema(() => accountInput(modelSettingsInput('bulkVisibility'))),
-  'providers.models.experimental.confirm': lazyZodSchema(() => accountInput(modelSettingsInput('confirmExperimental'))),
   'providers.models.load': modelLoadInput('load'),
   'providers.models.cancel_load': modelLoadInput('cancel'),
   'providers.models.unload': modelLoadInput('unload'),
@@ -178,7 +177,6 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.models.source_visibility.set': lazyZodSchema(() => z.strictObject({ status: z.literal('updated') })),
   'providers.models.visibility.reset': DaemonProviderModelSettingsMutationResponseV1Schema,
   'providers.models.visibility.bulk': DaemonProviderModelSettingsMutationResponseV1Schema,
-  'providers.models.experimental.confirm': DaemonProviderModelSettingsMutationResponseV1Schema,
   'providers.models.load': DaemonProviderModelLoadResponseV1Schema,
   'providers.models.cancel_load': DaemonProviderModelLoadResponseV1Schema,
   'providers.models.unload': DaemonProviderModelLoadResponseV1Schema,
@@ -268,7 +266,6 @@ export function parseProviderActionRequestV1(actionId: ProviderActionIdV1, input
     case 'providers.models.source_visibility.set': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.visibility.reset': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.visibility.bulk': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
-    case 'providers.models.experimental.confirm': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.cancel_load': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };
     case 'providers.models.unload': return { actionId, input: PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input) };

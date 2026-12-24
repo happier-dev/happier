@@ -1,9 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../plugins/deepseek/src/provider/contribution.js';
 import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../plugins/ollama/src/provider/contribution.js';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../plugins/cliproxyapi/src/provider/contribution.js';
-import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../plugins/kilo/src/provider/contribution.js';
-import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '../compatibility/resolve.js';
 import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
@@ -16,7 +14,7 @@ import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from './connectionRowsV1.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1, hasProviderExperimentalConfirmation, parseProviderSettingsV1Narrow } from '../settings/v1.js';
+import { parseProviderSettingsV1Narrow } from '../settings/v1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { createProviderActionExecuteV1 } from '../executeProviderActionV1.js';
@@ -695,57 +693,6 @@ describe('shared Provider Account Action producer', () => {
     expect(row.catalog.connections).toEqual([]);
   });
 
-  it('records recipient consent for an opaque Team source without a saved connection or private source target', async () => {
-    const row = accountRow();
-    const result = await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-      action: 'confirmExperimental', connectionId: 'connected-source:opaque', catalogSourceKey: 'a'.repeat(43),
-      expectedConnectionRevision: 0, agentTargetKey: 'agent:acme.worker/agent', modelId: null,
-      compatibilityFingerprint: 'compatibility:v1:worker',
-    }), {});
-    expect(result).toMatchObject({ ok: true, result: { status: 'success' } });
-    expect(row.catalog.connections).toEqual([]);
-    expect(row.catalog.experimentalBindingConfirmations).toEqual([expect.objectContaining({
-      connectionId: 'connected-source:opaque', catalogSourceKey: 'a'.repeat(43),
-      agentTargetKey: 'agent:acme.worker/agent', compatibilityFingerprint: 'compatibility:v1:worker',
-    })]);
-  });
-  it('retains Team source consent when the recipient also owns the saved source connection', async () => {
-    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_own_team_source',
-      source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
-      role: 'named', displayName: 'DeepSeek', displayNameMode: 'custom', revision: 3, createdAt: 1, updatedAt: 1 });
-    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
-    const input = { action: 'confirmExperimental', connectionId: connection.id,
-      catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: connection.id }),
-      expectedConnectionRevision: 0, agentTargetKey: 'agent:acme.worker/agent', modelId: 'model-a',
-      compatibilityFingerprint: 'compatibility:v1:worker' };
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', input), {}))
-      .toMatchObject({ ok: true, result: { status: 'success' } });
-    expect(row.catalog.connections).toEqual([connection]);
-    expect(row.catalog.experimentalBindingConfirmations).toEqual([expect.objectContaining({
-      connectionId: connection.id, catalogSourceKey: input.catalogSourceKey,
-      compatibilityFingerprint: input.compatibilityFingerprint,
-    })]);
-    expect(parseProviderSettingsV1Narrow(row.catalog).settings.experimentalBindingConfirmations)
-      .toEqual(row.catalog.experimentalBindingConfirmations);
-  });
-  it.each(['account', 'group'] as const)('confirms an exact Connected Account source without creating a connection: %s', async kind => {
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
-    const connectedAccountTarget = kind === 'account'
-      ? { kind, account: { service, accountId: 'account-a' } }
-      : { kind, service, groupId: 'pool-a' };
-    const row = accountRow();
-    const input = { action: 'confirmExperimental', connectionId: 'connected-source:catalog-a',
-      expectedConnectionRevision: 0, connectedAccountTarget,
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5',
-      compatibilityFingerprint: 'compatibility:v1:source-a' };
-    const result = await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', input), {});
-    expect(result).toMatchObject({ ok: true, result: { status: 'success', action: 'confirmExperimental' } });
-    expect(row.catalog.connections).toEqual([]);
-    expect(row.catalog.experimentalBindingConfirmations).toEqual([{ v: 1, connectionId: input.connectionId,
-      connectedAccountTarget, agentTargetKey: input.agentTargetKey, modelId: input.modelId,
-      compatibilityFingerprint: input.compatibilityFingerprint, confirmedAt: 10 }]);
-    expect(row.writes).toBe(1);
-  });
   it('captures declaration facts when enabling Account access without machine observation', async () => {
     const row = accountRow();
     expect(await row.execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
@@ -761,56 +708,6 @@ describe('shared Provider Account Action producer', () => {
     expect(row.catalog.accountGrants).toEqual([expect.objectContaining({ connectionId: 'pc_enable' })]);
     expect(await row.execute(parseProviderActionRequestV1('providers.connections.describe', {}), {}))
       .toMatchObject({ ok: true, result: { connections: [expect.objectContaining({ providerName: 'Replacement DeepSeek' })] } });
-  });
-  it('persists only the confirmation record from a revision-checked experimental Action', async () => {
-    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_experimental',
-      source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
-      role: 'named', displayName: 'DeepSeek', displayNameMode: 'custom', revision: 3, createdAt: 1, updatedAt: 1 });
-    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
-    const input = { action: 'confirmExperimental', connectionId: connection.id, expectedConnectionRevision: 3,
-      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'deepseek-v4-flash',
-      compatibilityFingerprint: 'compatibility:v1:experimental' };
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-      ...input, expectedConnectionRevision: 2,
-    }), {})).toMatchObject({ ok: false, errorCode: 'provider_connection_changed' });
-    expect(row.writes).toBe(0);
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', input), {}))
-      .toMatchObject({ ok: true, result: { status: 'success', action: 'confirmExperimental' } });
-    expect(row.catalog.experimentalBindingConfirmations).toEqual([{ v: 1, connectionId: connection.id,
-      agentTargetKey: input.agentTargetKey, modelId: input.modelId, compatibilityFingerprint: input.compatibilityFingerprint,
-      confirmedAt: 10 }]);
-    expect(row.writes).toBe(1);
-    expect(row.catalog.connections).toEqual([connection]);
-  });
-  it('uses the exact-model Account Action receipt for an anonymous Kilo Gateway connection offer', async () => {
-    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_kilo',
-      source: { kind: 'contribution', contributionKey: 'happier.agent.kilo/kilo-gateway' },
-      role: 'named', displayName: 'Kilo Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
-    const definition = ProviderContributionV1Schema.parse(KILO_GATEWAY_PROVIDER_CONTRIBUTION);
-    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection] });
-    const agentTargetKey = 'agent:happier.agent.kilo/kilo';
-    const modelId = 'kilo-auto/free';
-    const { result, compatibilityFingerprint } = resolveProviderBindingCompatibilityWithFingerprintV1({
-      agentTargetKey, endpoints: definition.endpointTemplates, credential: definition.credential, adapterVersion: 1,
-      model: { id: modelId, name: modelId, capabilities: { toolRoundTrips: 'supported' } },
-      agent: { acceptsProtocols: ['openai-chat'], required: { streaming: true, toolRoundTrips: true },
-        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [{ protocol: 'openai-chat',
-          destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] } }] },
-        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
-        materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: true },
-    });
-    expect(result).toMatchObject({ status: 'experimental', selectedProtocol: 'openai-chat',
-      reasons: ['compatibility_evidence_missing'], confirmationScope: { kind: 'connection' } });
-    if (result.status !== 'experimental') throw new Error('Expected experimental compatibility');
-
-    const evidence = { connectionId: connection.id, agentTargetKey, modelId, compatibilityFingerprint };
-    const isConfirmed = () => hasProviderExperimentalConfirmation({ ...evidence, providerSettings: row.catalog,
-      confirmationScope: result.confirmationScope });
-    expect(isConfirmed()).toBe(false);
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-      ...evidence, action: 'confirmExperimental', expectedConnectionRevision: connection.revision,
-    }), { surface: 'cli' })).toMatchObject({ ok: true, result: { status: 'success' } });
-    expect(isConfirmed()).toBe(true);
   });
   it('atomically creates a distinct managed gateway without converting a same-name external connection', async () => {
     const half = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_half', source: { kind: 'contribution',
@@ -917,36 +814,6 @@ describe('shared Provider Account Action producer', () => {
     credential: { kind: 'apiKey', required: true, transports: [{ id: 'key', protocols: ['openai-chat'],
       uses: ['probe', 'runtime'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
     catalog: { source: 'manual', manualModelPolicy: 'allowed' } });
-
-  it('persists only canonical experimental confirmation fields through the captured Account catalog revision', async () => {
-    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_experimental',
-      source: { kind: 'custom', template: { ...customTemplate, credential: undefined,
-        endpointTemplates: [{ ...customTemplate.endpointTemplates[0], protocol: 'openai-responses' }] } },
-      role: 'named', displayName: 'Experimental', displayNameMode: 'custom', revision: 3, createdAt: 1, updatedAt: 1 });
-    const previous = { v: 1 as const, connectionId: connection.id, agentTargetKey: 'agent:happier.agent.codex/codex',
-      modelId: 'experimental-model', compatibilityFingerprint: 'compatibility:v1:previous', confirmedAt: 1 };
-    const neighbor = { ...previous, modelId: 'another-model' };
-    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
-      manualModelsByConnectionId: { [connection.id]: [{ id: 'experimental-model', addedAt: 1 }] },
-      experimentalBindingConfirmations: [previous, neighbor] });
-    const input = { action: 'confirmExperimental', connectionId: connection.id,
-      expectedConnectionRevision: 3, machineId: 'machine_optional', agentTargetKey: previous.agentTargetKey,
-      modelId: previous.modelId, compatibilityFingerprint: 'compatibility:v1:experimental' } as const;
-    const captured = row.catalog;
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-      ...input, expectedConnectionRevision: 2,
-    }), {})).toMatchObject({ ok: false, errorCode: 'provider_connection_changed' });
-    expect(row.catalog).toBe(captured);
-    expect(row.writes).toBe(0);
-    expect(await row.execute(parseProviderActionRequestV1('providers.models.experimental.confirm', input), {}))
-      .toEqual({ ok: true, result: { status: 'success', action: 'confirmExperimental' } });
-    expect(row.revision).toBe(2);
-    expect(row.catalog.connections).toEqual([connection]);
-    expect(row.catalog.experimentalBindingConfirmations).toEqual([neighbor, {
-      v: 1, connectionId: connection.id, agentTargetKey: input.agentTargetKey, modelId: input.modelId,
-      compatibilityFingerprint: input.compatibilityFingerprint, confirmedAt: 10,
-    }]);
-  });
 
   it.each([
     ['providers.models.source_visibility.set', { action: 'setConnectionVisibility', connectionId: 'pc_target', shown: false }],

@@ -711,7 +711,6 @@ const en = {
         providers_models_source_visibility_set: "Show or hide Provider in the model picker",
         providers_models_visibility_reset: "Reset Provider model visibility",
         providers_models_visibility_bulk: "Show or hide several Provider models",
-        providers_models_experimental_confirm: "Allow experimental Provider model",
         providers_models_load: "Load Provider model",
         providers_models_cancel_load: "Cancel Provider model loading",
         providers_probe: "Test Provider connection",

@@ -35,7 +35,7 @@ export const PROVIDER_ACTION_IDS_V1 = [
   'providers.models.manual.add', 'providers.models.manual.remove',
   'providers.models.visibility.set', 'providers.models.visibility.reset', 'providers.models.visibility.bulk',
   'providers.models.source_visibility.set',
-  'providers.models.experimental.confirm', ...Object.values(PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1), 'providers.models.unload',
+  ...Object.values(PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1), 'providers.models.unload',
   'providers.probe', 'providers.usage.refresh', 'providers.binding.status', 'providers.legacy.prepare', 'providers.defaults.set',
 ] as const;
 export type ProviderActionIdV1 = typeof PROVIDER_ACTION_IDS_V1[number];
@@ -78,8 +78,7 @@ export function resolveProviderActionRpcRouteV1(actionId: ProviderActionIdV1): P
     case 'providers.models.manual.remove':
     case 'providers.models.visibility.set':
     case 'providers.models.visibility.reset':
-    case 'providers.models.visibility.bulk':
-    case 'providers.models.experimental.confirm': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE, mutation: true };
+    case 'providers.models.visibility.bulk': return { method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE, mutation: true };
     case 'providers.connections.create_contribution':
     case 'providers.connections.create_custom':
     case 'providers.connections.enable_detected':

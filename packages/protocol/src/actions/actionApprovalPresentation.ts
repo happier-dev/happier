@@ -308,8 +308,8 @@ export type ApprovalActionReference =
   /** Session defaults replaced whole: what the request doesn't list goes, a permission mode or a Machine included. */
   | Readonly<{ kind: 'replacedDefaults'; id: null }>
   | Readonly<{ kind: 'setting'; id: string }>
-  | Readonly<{ kind: 'providerConnection'; id: string; displayName?: string; catalogSourceKey?: string; agentTargetKey?: string }>
-  | Readonly<{ kind: 'providerModel'; id: string; connectionId: string; agentTargetKey: string; catalogSourceKey?: string }>
+  | Readonly<{ kind: 'providerConnection'; id: string; displayName?: string; agentTargetKey?: string }>
+  | Readonly<{ kind: 'providerModel'; id: string; connectionId: string; agentTargetKey: string }>
   /** A Team resource's model, read with its Team rather than through the Agent's native catalog. */
   | Readonly<{ kind: 'teamModel'; id: string; teamId: string; resourceId: string; agentTargetKey: string }>
   | Readonly<{ kind: 'providerContribution'; id: string }>

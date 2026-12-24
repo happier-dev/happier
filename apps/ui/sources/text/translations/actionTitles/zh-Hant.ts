@@ -701,7 +701,6 @@ export const zhHant = {
     providers_models_source_visibility_set: "在模型選擇器中顯示或隱藏供應商",
     providers_models_visibility_reset: "重設供應商模型顯示設定",
     providers_models_visibility_bulk: "顯示或隱藏多個供應商模型",
-    providers_models_experimental_confirm: "允許實驗性供應商模型",
     providers_models_load: "載入供應商模型",
     providers_models_cancel_load: "取消載入供應商模型",
     providers_probe: "測試供應商連線",

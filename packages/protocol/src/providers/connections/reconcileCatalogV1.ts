@@ -1,6 +1,5 @@
 import type { ProviderConnectionsCatalogV1 } from './catalogSchemasV1.js';
 import { readOwnRecordValue } from '../ownRecordValue.js';
-import { getProviderExperimentalConfirmationKeyV1 } from '../settings/v1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 function retainEqualFields<T extends object>(previous: T | undefined, incoming: T): T {
@@ -52,7 +51,5 @@ export function reconcileProviderConnectionsCatalogV1(previous: ProviderConnecti
     machineGrants: reconcileRows(previous.machineGrants, incoming.machineGrants, row => JSON.stringify([row.connectionId, row.machineId])),
     secretBindingsByConnectionId: retainEqualFields(previous.secretBindingsByConnectionId, incoming.secretBindingsByConnectionId),
     manualModelsByConnectionId: reconcileModels(previous.manualModelsByConnectionId, incoming.manualModelsByConnectionId),
-    experimentalBindingConfirmations: reconcileRows(previous.experimentalBindingConfirmations,
-      incoming.experimentalBindingConfirmations, getProviderExperimentalConfirmationKeyV1),
   });
 }

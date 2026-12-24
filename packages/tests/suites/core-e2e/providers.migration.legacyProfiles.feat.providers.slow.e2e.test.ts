@@ -26,7 +26,6 @@ import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV
   type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import {
   DaemonProviderModelProjectionResponseV1Schema,
-  DaemonProviderModelSettingsMutationResponseV1Schema,
   DaemonProviderProfileMigrationConfirmResponseV1Schema,
   DaemonProviderProfileMigrationConflictConfirmResponseV1Schema,
   DaemonProviderProfileMigrationPreviewResponseV1Schema,
@@ -826,35 +825,11 @@ describe('core e2e: encrypted legacy profile migration', () => {
       expect(group).toBeDefined();
       expect(row?.compatibility).toMatchObject({
         result: { status: 'experimental' },
-        confirmed: false,
       });
-      if (!group || !row || row.compatibility.result.status !== 'experimental') {
-        throw new Error('Expected review-required migrated DeepSeek compatibility');
-      }
-      const confirmation = await callEncryptedMachineRpc({
-        ui,
-        machineId: seeded.machineId,
-        method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_SETTINGS_MUTATE,
-        req: {
-          machineId: seeded.machineId,
-          action: 'confirmExperimental',
-          connectionId: migratedConnectionId,
-          expectedConnectionRevision: group.connectionRevision,
-          agentTargetKey,
-          modelId: row.compatibility.result.confirmationScope.kind === 'model'
-            ? row.ref.modelId
-            : null,
-          compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
-        },
-        secret,
-        schema: DaemonProviderModelSettingsMutationResponseV1Schema,
-        timeoutMs: 90_000,
-      });
-      expect(confirmation).toEqual({ status: 'success', action: 'confirmExperimental' });
     } finally {
       ui.close();
     }
-    const confirmedSettings = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
+    const migratedSettings = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
 
     const firstDaemonPid = firstDaemon.state.pid;
     await firstDaemon.stop();
@@ -1007,8 +982,8 @@ describe('core e2e: encrypted legacy profile migration', () => {
     }, { timeoutMs: 120_000, context: 'migrated Provider launch session intent persistence' });
 
     const afterLaunch = await readEncryptedSettings({ baseUrl: server.baseUrl, token: auth.token, secret });
-    expect(afterLaunch.version).toBe(confirmedSettings.version);
-    expect(afterLaunch.settings).toEqual(confirmedSettings.settings);
+    expect(afterLaunch.version).toBe(migratedSettings.version);
+    expect(afterLaunch.settings).toEqual(migratedSettings.settings);
     const afterLaunchProviderSettings =
       afterLaunch.providerCatalog;
     expect(afterLaunchProviderSettings.secretBindingsByConnectionId[migratedConnectionId]).toEqual({

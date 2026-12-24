@@ -701,7 +701,6 @@ export const ru = {
     providers_models_source_visibility_set: "Показать или скрыть провайдера в окне выбора модели",
     providers_models_visibility_reset: "Сбросить видимость моделей провайдера",
     providers_models_visibility_bulk: "Показать или скрыть несколько моделей провайдера",
-    providers_models_experimental_confirm: "Разрешить экспериментальную модель провайдера",
     providers_models_load: "Загрузить модель провайдера",
     providers_models_cancel_load: "Отменить загрузку модели провайдера",
     providers_probe: "Проверить подключение провайдера",

@@ -290,25 +290,24 @@ export function createProviderModelProjectionFixture(input: Readonly<{
 }
 
 /**
- * An experimental personal source projected by the selected worker, before any Account confirmation.
+ * An experimental personal source projected by the selected worker.
  */
 export function createExperimentalProviderModelProjectionFixture(input: Readonly<{
     agentTargetKey: string;
     modelId: string;
     modelName?: string;
-    confirmationSource?: Readonly<{ connectionId: string; catalogSourceKey: string }>;
+    connectionId?: string;
 }>): Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }> {
-    const confirmationSource = input.confirmationSource
-        ?? { connectionId: 'connected-source:recipient', catalogSourceKey: 's'.repeat(43) };
+    const connectionId = input.connectionId ?? 'connected-source:recipient';
     return createProviderModelProjectionFixture({ agentTargetKey: input.agentTargetKey,
-        groups: [createProviderModelProjectionGroupFixture({ connectionId: confirmationSource.connectionId,
+        groups: [createProviderModelProjectionGroupFixture({ connectionId,
             connectionRevision: 0, rows: [{
-                ref: { agentTargetKey: input.agentTargetKey, providerConnectionId: confirmationSource.connectionId, modelId: input.modelId },
-                descriptor: { id: input.modelId, name: input.modelName ?? input.modelId }, confirmationSource,
+                ref: { agentTargetKey: input.agentTargetKey, providerConnectionId: connectionId, modelId: input.modelId },
+                descriptor: { id: input.modelId, name: input.modelName ?? input.modelId },
                 sources: { manual: false, static: false, probe: false }, confidence: 'account_unverified',
                 compatibility: { result: { status: 'experimental', reasons: ['compatibility_evidence_missing'],
                     selectedProtocol: 'openai-responses', confirmationScope: { kind: 'model', modelId: input.modelId } },
-                    compatibilityFingerprint: 'compatibility:v1:worker', confirmed: false },
+                    compatibilityFingerprint: 'compatibility:v1:worker', confirmed: true },
                 endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
             }] })] });
 }
@@ -427,7 +426,7 @@ function connectionMutationResponse(payload: unknown): DaemonProviderConnectionM
 function modelSettingsMutationResponse(payload: unknown): DaemonProviderModelSettingsMutationResponseV1 {
     const action = (payload as Readonly<{ action?: string }>).action;
     if (action === 'manualAdd' || action === 'manualRemove' || action === 'setVisibility'
-        || action === 'resetVisibility' || action === 'bulkVisibility' || action === 'confirmExperimental') {
+        || action === 'resetVisibility' || action === 'bulkVisibility') {
         return { status: 'success', action };
     }
     return { status: 'error', error: createProviderErrorV1('provider_connection_invalid') };

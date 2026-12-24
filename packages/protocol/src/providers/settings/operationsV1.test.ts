@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { serializeModelVisibilityRefV1 } from '../selection/v1.js';
 import {
   DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderSettingsV1Schema,
-  hasProviderExperimentalConfirmation,
 } from './v1.js';
 import {
   addOrUpdateProviderManualModelV1,
@@ -20,7 +18,6 @@ import {
   resolveSavedSecretSlotBindingIdV1,
   removeProviderManualModelV1,
   resetProviderModelVisibilityV1,
-  setProviderExperimentalConfirmationV1,
   setProviderModelVisibilityV1,
   setProviderModelPickerVisibilityV1,
 } from './operationsV1.js';
@@ -66,61 +63,6 @@ function baseSettings() {
   });
 }
 
-describe('personal experimental confirmation', () => {
-  it('uses retained bundled Agent consent for the exact qualified launch identity', () => {
-    const retained = {
-      connectionId: 'pc_a', agentTargetKey: 'backend:claude', modelId: 'deepseek-flash',
-      compatibilityFingerprint: 'compatibility:v1:claude-flash', confirmedAt: 2,
-    };
-    const providerSettings = setProviderExperimentalConfirmationV1(baseSettings(), retained);
-    const launchAgentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
-    const launch = {
-      providerSettings, ...retained, agentTargetKey: launchAgentTargetKey,
-      confirmationScope: { kind: 'model' as const, modelId: retained.modelId },
-    };
-    expect(hasProviderExperimentalConfirmation(launch)).toBe(true);
-    expect(hasProviderExperimentalConfirmation({ ...launch, agentTargetKey: 'agent:acme.agent/claude' })).toBe(false);
-    expect(hasProviderExperimentalConfirmation({ ...launch, compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(false);
-    expect(hasProviderExperimentalConfirmation({ ...launch, modelId: 'other-model' })).toBe(false);
-
-    const reviewedAgain = setProviderExperimentalConfirmationV1(providerSettings, {
-      ...retained, agentTargetKey: launchAgentTargetKey, compatibilityFingerprint: 'compatibility:v1:changed',
-    });
-    expect(hasProviderExperimentalConfirmation({ ...launch, providerSettings: reviewedAgain })).toBe(false);
-    expect(hasProviderExperimentalConfirmation({ ...launch, providerSettings: reviewedAgain,
-      compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(true);
-  });
-
-  it('accepts a model-only confirmation within a connection-wide offer without confirming a sibling', () => {
-    const providerSettings = baseSettings();
-    const offered = { providerSettings, connectionId: 'pc_a', agentTargetKey: 'agent:codex', modelId: 'model-a',
-      compatibilityFingerprint: 'compatibility:v1:a', confirmationScope: { kind: 'connection' as const } };
-    expect(hasProviderExperimentalConfirmation(offered)).toBe(true);
-    expect(hasProviderExperimentalConfirmation({ ...offered, modelId: 'model-b' })).toBe(false);
-
-    const connectionWide = setProviderExperimentalConfirmationV1(providerSettings, {
-      connectionId: offered.connectionId, agentTargetKey: offered.agentTargetKey, modelId: null,
-      compatibilityFingerprint: offered.compatibilityFingerprint, confirmedAt: 2,
-    });
-    const sibling = { ...offered, providerSettings: connectionWide, modelId: 'model-b' };
-    expect(hasProviderExperimentalConfirmation(sibling)).toBe(true);
-    expect(hasProviderExperimentalConfirmation({ ...sibling,
-      confirmationScope: { kind: 'model', modelId: sibling.modelId } })).toBe(false);
-  });
-
-  it('requires the exact personal compatibility fingerprint', () => {
-    const providerSettings = baseSettings();
-    const personal = { providerSettings, connectionId: 'pc_a', agentTargetKey: 'agent:codex', modelId: 'model-a',
-      compatibilityFingerprint: 'compatibility:v1:a', confirmationScope: { kind: 'model' as const, modelId: 'model-a' } };
-    expect(hasProviderExperimentalConfirmation(personal)).toBe(true);
-    expect(hasProviderExperimentalConfirmation({ ...personal, compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(false);
-    const settings = setProviderExperimentalConfirmationV1(providerSettings, { connectionId: 'pc_a', agentTargetKey: 'agent:codex',
-      modelId: 'model-a', compatibilityFingerprint: 'compatibility:v1:changed', confirmedAt: 2 });
-    expect(hasProviderExperimentalConfirmation({ ...personal, providerSettings: settings, compatibilityFingerprint: 'compatibility:v1:changed' })).toBe(true);
-    expect(hasProviderExperimentalConfirmation({ ...personal, providerSettings: settings })).toBe(false);
-  });
-});
-
 describe('provider settings operations', () => {
   it('changes only source presentation policy, resets sparsely, and deletes the connection override', () => {
     const original = baseSettings();
@@ -153,7 +95,7 @@ describe('provider settings operations', () => {
     expect(original.manualModelsByConnectionId.pc_a?.some((model) => model.id.startsWith('new-'))).toBe(false);
   });
 
-  it('mutates manual models, exact visibility, and fingerprint-bound confirmations without parallel settings owners', () => {
+  it('mutates manual models and exact visibility without parallel settings owners', () => {
     const base = baseSettings();
     const withManual = addOrUpdateProviderManualModelV1(base, {
       connectionId: 'pc_a', model: { id: 'org/model', name: 'Model' }, addedAt: 10,
@@ -174,15 +116,7 @@ describe('provider settings operations', () => {
     const visible = setProviderModelVisibilityV1(hidden, { ref: visibilityRef, hidden: false });
     expect(visible.modelVisibilityByRef[serializeModelVisibilityRefV1(visibilityRef)]).toBeUndefined();
 
-    const confirmed = setProviderExperimentalConfirmationV1(visible, {
-      connectionId: 'pc_a', agentTargetKey: 'backend:codex', modelId: 'org/model',
-      compatibilityFingerprint: 'compatibility:v1:abc', confirmedAt: 20,
-    });
-    expect(confirmed.experimentalBindingConfirmations).toContainEqual({
-      v: 1, connectionId: 'pc_a', agentTargetKey: 'backend:codex', modelId: 'org/model',
-      compatibilityFingerprint: 'compatibility:v1:abc', confirmedAt: 20,
-    });
-    expect(removeProviderManualModelV1(confirmed, { connectionId: 'pc_a', modelId: 'org/model' })
+    expect(removeProviderManualModelV1(visible, { connectionId: 'pc_a', modelId: 'org/model' })
       .manualModelsByConnectionId.pc_a).toEqual([{ id: 'model-a', addedAt: 1 }]);
   });
 

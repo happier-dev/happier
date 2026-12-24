@@ -701,7 +701,6 @@ export const ca = {
     providers_models_source_visibility_set: "Mostra o amaga el proveïdor al selector de models",
     providers_models_visibility_reset: "Restableix la visibilitat dels models del proveïdor",
     providers_models_visibility_bulk: "Mostra o amaga diversos models del proveïdor",
-    providers_models_experimental_confirm: "Permet un model experimental del proveïdor",
     providers_models_load: "Carrega un model del proveïdor",
     providers_models_cancel_load: "Cancel·la la càrrega del model del proveïdor",
     providers_probe: "Prova la connexió del proveïdor",

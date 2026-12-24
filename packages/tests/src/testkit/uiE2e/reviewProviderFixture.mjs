@@ -73,15 +73,6 @@ export async function enrollReviewProvider(fixture, { engineId, modelId, respond
   assert.equal(group.authorization.authorized, true, group.authorization.error?.code);
   const match = group.rows.find(row => row.ref.modelId === modelId);
   assert.ok(match, 'The daemon must publish the disposable Provider model');
-  const compatibility = match.compatibility;
-  if (compatibility.result.status === 'experimental' && !compatibility.confirmed) {
-    const confirmation = await action('providers.models.experimental.confirm', {
-      action: 'confirmExperimental', connectionId, agentTargetKey, expectedConnectionRevision: group.connectionRevision,
-      modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : modelId,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint,
-    });
-    assert.equal(confirmation.status, 'success');
-  }
   return { engineId, ref: match.ref, modelId, providerConnectionId: connectionId };
 }
 

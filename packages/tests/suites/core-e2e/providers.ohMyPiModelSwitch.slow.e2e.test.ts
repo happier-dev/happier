@@ -8,7 +8,7 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/pro
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
@@ -143,22 +143,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   const models = projection.groups.flatMap(group => group.rows)
     .filter(row => 'providerConnectionId' in row.ref && row.ref.providerConnectionId === connectionId);
   expect(models.map(row => row.ref.modelId)).toEqual(expect.arrayContaining([oldModel, nextModel]));
-  const checkedFingerprints = new Set<string>();
-  for (const model of models) {
-    const compatibility = model.compatibility;
-    if (compatibility?.result.status !== 'experimental' || checkedFingerprints.has(compatibility.compatibilityFingerprint)) continue;
-    const current = await account.execute('providers.models.list', { connectionId, machineId: machine.target.machineId });
-    if (!current.ok) throw new Error(`Model list refused: ${current.errorCode}`);
-    const listing = DaemonProviderModelsResponseV1Schema.parse(current.result);
-    if (listing.status !== 'success') throw new Error(`Model list failed: ${listing.error.code}`);
-    expect(await setup('providers.models.experimental.confirm', {
-      action: 'confirmExperimental', connectionId, agentTargetKey, expectedConnectionRevision: listing.connectionRevision,
-      modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : model.ref.modelId,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint,
-    })).toMatchObject({ status: 'success' });
-    checkedFingerprints.add(compatibility.compatibilityFingerprint);
-  }
-
   async function open(modelId: string) {
     const result = await account.execute('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },

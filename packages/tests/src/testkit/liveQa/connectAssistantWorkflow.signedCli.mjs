@@ -184,19 +184,9 @@ try {
     assert(group, 'Codex model missing from the actual OpenRouter compatibility projection');
     return {group, row: group.rows.find(row => row.descriptor.id === modelId)};
   };
-  const {group, row} = findModel(await projection());
-  if (row.compatibility.result.status === 'experimental' && !row.compatibility.confirmed) {
-    const scope = row.compatibility.result.confirmationScope;
-    await settleApproval(await action('providers.models.experimental.confirm', {
-      action: 'confirmExperimental', machineId, connectionId, expectedConnectionRevision: group.connectionRevision,
-      agentTargetKey, modelId: scope.kind === 'model' ? scope.modelId : null,
-      ...(row.confirmationSource?.catalogSourceKey ? {catalogSourceKey: row.confirmationSource.catalogSourceKey} : {}),
-      compatibilityFingerprint: row.compatibility.compatibilityFingerprint,
-    }, {machine: true}), 'codex-model-compatibility');
-  }
-  const confirmed = findModel(await projection()).row;
-  assert.equal(confirmed.compatibility.confirmed, true);
-  log(stage, {connectionId, modelId, compatibility: confirmed.compatibility.result.status, confirmed: true});
+  const {row} = findModel(await projection());
+  assert.notEqual(row.compatibility.result.status, 'incompatible');
+  log(stage, {connectionId, modelId, compatibility: row.compatibility.result.status});
 
   stage = 'save Workflow and reopen its exact revision';
   const modelSelection = {v: 2, updatedAt: Date.now(), ref: {source: 'account_provider_connection',

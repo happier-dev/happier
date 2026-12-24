@@ -14,7 +14,7 @@ import { createProviderConnectionSecurityFingerprintV1, createProviderConnection
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
-  setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
+  removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
 import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
@@ -728,22 +728,6 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             settings = setProviderModelVisibilityV1(settings, change);
           }
           output = { status: 'success', action: request.input.action }; break;
-        }
-        case 'providers.models.experimental.confirm': {
-          const input = request.input;
-          if (input.connectedAccountTarget || input.catalogSourceKey) {
-            if (input.expectedConnectionRevision !== 0 || input.connectedAccountTarget
-              && settings.connections.some(connection => connection.id === input.connectionId)) {
-              refuse('provider_connection_changed', input.connectionId);
-            }
-          } else requireRevision(find(input.connectionId), input.expectedConnectionRevision);
-          settings = setProviderExperimentalConfirmationV1(settings, {
-            connectionId: input.connectionId, agentTargetKey: input.agentTargetKey, modelId: input.modelId,
-            ...(input.connectedAccountTarget ? { connectedAccountTarget: input.connectedAccountTarget } : {}),
-            ...(input.catalogSourceKey ? { catalogSourceKey: input.catalogSourceKey } : {}),
-            compatibilityFingerprint: input.compatibilityFingerprint, confirmedAt: now,
-          });
-          output = { status: 'success', action: input.action }; break;
         }
         default: return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };
       }

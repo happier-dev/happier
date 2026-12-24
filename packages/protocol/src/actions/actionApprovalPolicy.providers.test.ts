@@ -110,7 +110,7 @@ describe('Provider Settings present-user approval policy', () => {
     'providers.connections.endpoint.set', 'providers.connections.duplicate', 'providers.connections.enabled.set',
     'providers.connections.secrets.bind', 'providers.models.load', 'providers.models.cancel_load', 'providers.models.unload',
     'providers.probe', 'providers.legacy.prepare', 'providers.connections.delete',
-    'providers.models.experimental.confirm', 'connectedServices.configuration.replace',
+    'connectedServices.configuration.replace',
     'connectedServices.accounts.revoke', 'secrets.delete'] as const)(
     'admits the person’s direct %s under Ask while retaining automation approval', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');
@@ -163,12 +163,12 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }
   }, 60_000);
-  it('keeps the reached preference and experimental approvals configurable and waivable', async () => {
+  it('keeps the reached preference approvals configurable and waivable', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
     const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
     for (const actionId of ['settings.set', 'providers.connections.update', 'models.favorite.set',
-      'session.model.unarm', 'providers.models.experimental.confirm'] as const) {
+      'session.model.unarm'] as const) {
       for (const surface of ['ui', 'agent', 'mcp', 'cli'] as const) {
         const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const };
         const spec = getActionSpec(actionId);
@@ -272,7 +272,7 @@ describe('Provider Settings present-user approval policy', () => {
   it('retains declared local confirmation for irreversible and explicit Provider operations', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
-    for (const id of ['providers.connections.delete', 'providers.models.experimental.confirm',
+    for (const id of ['providers.connections.delete',
       'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const satisfies readonly ActionId[]) {
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
         context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false, uiConfirmationRequired: true });

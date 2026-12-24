@@ -701,7 +701,6 @@ export const it = {
     providers_models_source_visibility_set: "Mostra o nascondi il provider nel selettore dei modelli",
     providers_models_visibility_reset: "Reimposta la visibilità dei modelli del provider",
     providers_models_visibility_bulk: "Mostra o nascondi più modelli del provider",
-    providers_models_experimental_confirm: "Consenti un modello sperimentale del provider",
     providers_models_load: "Carica un modello del provider",
     providers_models_cancel_load: "Annulla il caricamento del modello del provider",
     providers_probe: "Prova la connessione del provider",

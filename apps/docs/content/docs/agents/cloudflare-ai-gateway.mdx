@@ -33,7 +33,7 @@ Review its retention and billing settings before sending private code.
 2. Set its Anthropic endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/anthropic`, replacing both ids with your own.
 3. Bind the Cloudflare gateway token and your real Anthropic API key as separate Saved Secrets.
 4. Inspect the effective request policy and readiness on the machine that will run Claude Code.
-5. Add the exact unprefixed Anthropic model id manually, enable **Show in model picker**, and confirm the experimental pairing when prompted.
+5. Add the exact unprefixed Anthropic model id manually, and enable **Show in model picker**.
 6. Start an ordinary test turn that uses a tool, then check its streamed result and continuation.
 
 Claude uses pass-through: `x-api-key` carries your Anthropic key and
@@ -48,7 +48,7 @@ not offered until the required real-tenant check confirms that contract.
 1. Add the same Cloudflare Provider connection, or open an existing one.
 2. Set its Responses endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/openai`.
 3. Bind the Cloudflare AI Gateway Run token as its API key. Codex does not use the separate Anthropic key.
-4. Add the exact native OpenAI model id manually, without an `openai/` prefix, and confirm the experimental pairing.
+4. Add the exact native OpenAI model id manually, without an `openai/` prefix.
 5. Run a streaming test turn with a tool and inspect the continuation.
 
 The existing Codex adapter sends the gateway token in `cf-aig-authorization`,
@@ -73,7 +73,7 @@ response-cache limits. [Cloudflare response caching](https://developers.cloudfla
 1. Set the Chat endpoint to `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`.
 2. Set the public `cf-aig-gateway-id` header to your gateway id. Missing routing information leaves this endpoint unready.
 3. Bind a Cloudflare API token with Workers AI Read permission as the connection's API key. A token used for both native endpoints and account Chat needs both endpoint permissions.
-4. Refresh the catalog and select a text model, or enter the exact prefixed wire model id, such as `openai/gpt-4.1`. Confirm the experimental pairing.
+4. Refresh the catalog and select a text model, or enter the exact prefixed wire model id, such as `openai/gpt-4.1`.
 5. Run a streaming test turn with a tool and inspect its continuation.
 
 An isolated OpenCode 1.19.0/Linux check completed a real Read and streamed
@@ -133,7 +133,7 @@ the gateway that owns the route or alias. [Dynamic routes](https://developers.cl
 1. Choose **Cloudflare AI Gateway (Auto Router)** in **Settings → Providers**.
 2. Set the Chat base URL to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/compat`.
 3. Bind a Cloudflare token with AI Gateway Run permission as the connection key.
-4. Choose **Cloudflare Auto Router** (`cloudflare/auto`) and confirm the experimental pairing.
+4. Choose **Cloudflare Auto Router** (`cloudflare/auto`).
 
 Set `cf-aig-allowed-models` or `cf-aig-allowed-providers` to constrain the
 eligible routes. Use `cf-aig-no-session-affinity` to disable affinity for
@@ -153,7 +153,7 @@ connection headers. [Cloudflare account REST API](https://developers.cloudflare.
 1. In **Settings → Providers**, choose **Cloudflare AI Gateway (OpenRouter)** and add a connection.
 2. Set its Chat endpoint to `https://gateway.ai.cloudflare.com/v1/ACCOUNT_ID/GATEWAY_ID/openrouter`.
 3. Bind your OpenRouter API key as the connection key and your Cloudflare AI Gateway Run token in the separate **Cloudflare AI Gateway Run token** Saved Secret slot.
-4. Add the exact OpenRouter model ID manually. Keep the `author/` prefix and the `:free` suffix when present. Enable **Show in model picker** and confirm the experimental pairing.
+4. Add the exact OpenRouter model ID manually. Keep the `author/` prefix and the `:free` suffix when present. Enable **Show in model picker**.
 
 The Cloudflare token authenticates the gateway and the OpenRouter key authenticates the upstream request. [Cloudflare’s OpenRouter endpoint](https://developers.cloudflare.com/ai-gateway/usage/providers/openrouter/)
 
@@ -164,7 +164,7 @@ switch its authentication method or model spelling. Development source declares
 Messages for Claude Code, Responses for Codex and account Chat characterized
 with OpenCode, plus Auto Router Chat for OpenCode and native OpenRouter Chat
 for Kilo and OpenCode. Auto Router has one declared model. The other connections retain
-manual model entry. These pairings require experimental capability consent.
+manual model entry. These pairings are marked **Experimental**.
 OpenCode's Responses driver cannot preserve gateway-only authentication for
 that endpoint. Copilot cannot preserve the required custom request policy; its
 Responses candidate is not offered. FX and Gemini are not direct pairings for

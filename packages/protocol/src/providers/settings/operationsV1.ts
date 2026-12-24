@@ -20,9 +20,6 @@ import {
   type ProviderSettingsV1,
   type ProviderManualModelInputV1,
   ProviderManualModelV1Schema,
-  ProviderExperimentalBindingConfirmationV1Schema,
-  getProviderExperimentalConfirmationSourceKeyV1,
-  normalizeProviderExperimentalConfirmationAgentTargetKeyV1,
   type SavedSecretSlotBindingsV1,
 } from './v1.js';
 
@@ -181,28 +178,6 @@ export function setProviderModelPickerVisibilityV1(
   const { modelPickerVisibilityByConnectionId: _previous, ...rest } = parsed;
   return assertProviderSettingsV1WithinLimits({ ...rest,
     ...(Object.keys(modelPickerVisibilityByConnectionId).length > 0 ? { modelPickerVisibilityByConnectionId } : {}),
-  });
-}
-
-export function setProviderExperimentalConfirmationV1(
-  settings: ProviderSettingsV1,
-  input: Readonly<Omit<ProviderSettingsV1['experimentalBindingConfirmations'][number], 'v'>>,
-): ProviderSettingsV1 {
-  const parsed = assertProviderSettingsV1WithinLimits(settings);
-  if (!input.connectedAccountTarget && !input.catalogSourceKey) requireProviderConnection(parsed, input.connectionId);
-  const confirmation = ProviderExperimentalBindingConfirmationV1Schema.parse({ v: 1, ...input });
-  const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(confirmation);
-  const agentTargetKey = normalizeProviderExperimentalConfirmationAgentTargetKeyV1(confirmation.agentTargetKey);
-  // A connection-wide offer can cover a different set of models for each fingerprint.
-  const remaining = parsed.experimentalBindingConfirmations.filter((candidate) => !(
-    candidate.modelId === confirmation.modelId
-    && normalizeProviderExperimentalConfirmationAgentTargetKeyV1(candidate.agentTargetKey) === agentTargetKey
-    && getProviderExperimentalConfirmationSourceKeyV1(candidate) === sourceKey
-    && (confirmation.modelId !== null || candidate.compatibilityFingerprint === confirmation.compatibilityFingerprint)
-  ));
-  return assertProviderSettingsV1WithinLimits({
-    ...parsed,
-    experimentalBindingConfirmations: [...remaining, confirmation],
   });
 }
 

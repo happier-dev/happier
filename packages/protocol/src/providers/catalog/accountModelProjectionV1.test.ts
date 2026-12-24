@@ -58,7 +58,7 @@ describe('Account Provider model projection', () => {
     });
     const account = project({ [kiloConnection.id]: { account: { apiKey: 'secret-account' } } });
     expect(account).toMatchObject({ status: 'success', groups: [{ rows: [
-      { ref: { modelId: model.id }, confidence: 'account_unverified', compatibility: { confirmed: false } },
+      { ref: { modelId: model.id }, confidence: 'account_unverified', compatibility: { confirmed: true } },
     ] }] });
     for (const bindings of [{}, { [kiloConnection.id]: { byMachineId: { 'machine-a': { apiKey: 'secret-machine' } } } },
       { [kiloConnection.id]: { account: { billingKey: 'secret-billing' } } }]) {
@@ -117,7 +117,7 @@ describe('Account Provider model projection', () => {
     expect(projectAccountProviderCatalogCountsV1({ catalog: { ...countedCatalog, manualModelsByConnectionId: {}, modelVisibilityByRef: {} }, definitions }))
       .toEqual({ [connection.id]: { shown: 2, total: 2 } });
   });
-  it('shows real compatible static/manual models without machine, grant, probe, or runtime confirmation', () => {
+  it('shows real compatible static/manual models without machine, grant, probe, or confirmation', () => {
     const result = projectAccountProviderModelsV1({ catalog, definitions, agent, request });
     expect(result.status).toBe('success');
     if (result.status !== 'success') return;
@@ -126,7 +126,7 @@ describe('Account Provider model projection', () => {
     expect(result.groups[0]?.authorization.authorized).toBe(false);
     for (const row of result.groups[0]!.rows) {
       expect(row.compatibility.result.status).toBe('experimental');
-      expect(row.compatibility.confirmed).toBe(false);
+      expect(row.compatibility.confirmed).toBe(true);
       const runtimeCompatibility = resolveProviderBindingCompatibilityWithFingerprintV1({ agentTargetKey,
         endpoints: definitions[0]!.definition.endpointTemplates, credential: definitions[0]!.definition.credential,
         agent, model: row.descriptor, adapterVersion: 1 });

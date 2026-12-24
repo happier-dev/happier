@@ -131,17 +131,6 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
   };
   const readModels = async (execute: Person['executeAsPerson'], sourceConnectionId = connectionId) =>
     (await readRows(execute, sourceConnectionId)).map(row => row.ref.modelId);
-  /** The picker asks once before a model nobody has tried with this Agent. */
-  const confirmModel = async (execute: Person['executeAsPerson'], sourceConnectionId: typeof connectionId) => {
-    const row = (await readRows(execute, sourceConnectionId)).find(candidate => candidate.ref.modelId === MODEL_ID);
-    if (!row) throw new Error(`${MODEL_ID} is not offered`);
-    const { compatibility, connectionRevision } = row;
-    if (compatibility.result.status !== 'experimental' || compatibility.confirmed) return;
-    expect(await settle(execute('providers.models.experimental.confirm', { action: 'confirmExperimental', machineId,
-      connectionId: sourceConnectionId, agentTargetKey: AGENT_TARGET_KEY, expectedConnectionRevision: connectionRevision,
-      modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : MODEL_ID,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint }), 'Model confirmation')).toMatchObject({ status: 'success' });
-  };
   /** The Agent that was given this address. It has the model and, in exactly one variable, the guest's key. */
   const agentWithProvider = async (baseUrl: string, exceptInvocationId?: string) => {
     const address = sha256(new URL(baseUrl).href);
@@ -196,13 +185,11 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
 
     // The stand-in Agent calls nobody, so the public address only has to reach it.
     expect(await readModels(execute, publicConnectionId)).toContain(MODEL_ID);
-    await confirmModel(execute, publicConnectionId);
     const publicSessionId = await start(execute, publicConnectionId);
     await send(execute, publicSessionId, 'Message with my public Provider');
     await agentWithProvider(PUBLIC_BASE_URL);
     await stop(execute, publicSessionId);
 
-    await confirmModel(execute, connectionId);
     const sessionId = await start(execute, connectionId);
     await send(execute, sessionId, 'First message with my own Provider');
     const first = await agentWithProvider(provider.baseUrl);

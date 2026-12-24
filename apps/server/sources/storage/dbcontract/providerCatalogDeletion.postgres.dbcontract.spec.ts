@@ -81,11 +81,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
                     catalog: { source: 'manual', manualModelPolicy: 'allowed' } }),
                 savedSecretId: ref, manualModels: [{ id: 'gpt-5' }], enable: true,
             }), {})).toMatchObject({ ok: true });
-            expect(await execute(parseProviderActionRequestV1('providers.models.experimental.confirm', {
-                action: 'confirmExperimental', connectionId, expectedConnectionRevision: 0,
-                agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
-                compatibilityFingerprint: 'compatibility:v1:constructed',
-            }), {})).toMatchObject({ ok: true });
             const created = await read();
             const grant = created.catalog.accountGrants[0]!;
             expect(grant.connectionId).toBe(connectionId);
@@ -113,7 +108,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             await db.session.delete({ where: { id: session.id } });
             const before = await read();
             expect(before.catalog.manualModelsByConnectionId[connectionId]).toHaveLength(1);
-            expect(before.catalog.experimentalBindingConfirmations).toHaveLength(1);
             expect(await execute(parseProviderActionRequestV1('providers.connections.delete', {
                 action: 'delete', connectionId,
             }), {})).toMatchObject({ ok: true, result: { deletedConnectionId: connectionId } });
@@ -123,7 +117,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
             expect(after.catalog.accountGrants).toEqual([]);
             expect(after.catalog.machineGrants).toEqual([]);
             expect(after.catalog.manualModelsByConnectionId).toEqual({});
-            expect(after.catalog.experimentalBindingConfirmations).toEqual([]);
             expect(listProviderConnectionsCatalogSavedSecretRefsV1(after.catalog).map(item => item.secretId))
                 .toEqual(retainedConnection ? [ref] : []);
             expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(1);

@@ -170,20 +170,8 @@ async function replay(resources, config) {
             assert.ok(compatibility, 'Selected DeepSeek model absent from its connection');
             return { group, compatibility };
         };
-        const { group, compatibility } = read();
-        if (compatibility.result.status === 'experimental' && !compatibility.confirmed) {
-            const scope = compatibility.result.confirmationScope;
-            const result = settleProviderAction(invoke(target, 'providers.models.experimental.confirm', {
-                action: 'confirmExperimental', machineId, connectionId, agentTargetKey: diagnosisAgentTargetKey,
-                modelId: scope.kind === 'connection' ? null : scope.modelId,
-                expectedConnectionRevision: group.connectionRevision,
-                compatibilityFingerprint: compatibility.compatibilityFingerprint,
-            }, { change: true, purpose: 'confirm-deepseek-flash' }));
-            assert.equal(result?.status, 'success', result?.error?.code ?? 'DeepSeek compatibility review failed');
-            assert.equal(read().compatibility.confirmed, true, 'DeepSeek compatibility confirmation did not reach the Machine');
-        } else {
-            assert.notEqual(compatibility.result.status, 'incompatible');
-        }
+        const { compatibility } = read();
+        assert.notEqual(compatibility.result.status, 'incompatible');
         report({ state: 'f16_disposable_provider_compatibility_ready', modelId: diagnosisModelId,
             status: compatibility.result.status });
     }

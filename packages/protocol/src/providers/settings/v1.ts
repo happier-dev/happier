@@ -1,6 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { normalizeBackendTargetKeyV2Input } from '../../backends/targets/backendTargetRefV2.js';
 
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
 import { ProviderConnectionTombstoneV1Schema } from '../connections/tombstoneV1.js';
@@ -10,10 +9,7 @@ import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderContr
 import { deserializeModelVisibilityRefV1, ProviderBoundModelRefSchema, SessionModelSelectionV1Schema } from '../selection/v1.js';
 import { ProfileRecordIdV1Schema } from '../../profiles/v2/profileId.js';
 import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
-import { canonicalizeFingerprintValue } from '../fingerprints.js';
-import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ProviderModelConfirmationSourceKeyV1Schema } from '../compatibility/sourceFacts.js';
-import type { ProviderBindingCompatibilityV1 } from '../compatibility/v1.js';
 import { ProviderReasoningEffortLevelsV1Schema } from '../catalog/reasoningEffort.js';
 import { ProviderModelDescriptorV1Schema } from '../../models/descriptor.js';
 export { PROVIDER_REASONING_EFFORT_LEVELS_V1, ProviderReasoningEffortLevelV1Schema, ProviderReasoningEffortLevelsV1Schema,
@@ -140,6 +136,7 @@ export const ProviderSettingsMigrationStateV1Schema = lazyZodSchema(() => z.stri
 })));
 export type ProviderSettingsMigrationStateV1 = z.infer<typeof ProviderSettingsMigrationStateV1Schema>;
 
+/** Retired: a row an older App saved. Nothing reads it; the field stays so that Apps with a closed schema can read the record. */
 export const ProviderExperimentalBindingConfirmationV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   connectionId: ProviderConnectionIdSchema,
@@ -152,66 +149,6 @@ export const ProviderExperimentalBindingConfirmationV1Schema = lazyZodSchema(() 
   compatibilityFingerprint: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   confirmedAt: z.number().check(z.nonnegative()),
 }));
-
-export function getProviderExperimentalConfirmationSourceKeyV1(source: Pick<
-  z.infer<typeof ProviderExperimentalBindingConfirmationV1Schema>, 'connectionId' | 'connectedAccountTarget' | 'catalogSourceKey'
->): string {
-  return JSON.stringify([source.connectionId, source.catalogSourceKey ?? getProviderExperimentalConfirmationCatalogSourceKeyV1(source)]);
-}
-
-/** Exact personal confirmation identity. */
-export function getProviderExperimentalConfirmationKeyV1(confirmation: Omit<
-  z.infer<typeof ProviderExperimentalBindingConfirmationV1Schema>, 'v' | 'confirmedAt'
->): string {
-  return JSON.stringify([getProviderExperimentalConfirmationSourceKeyV1(confirmation),
-    confirmation.agentTargetKey, confirmation.modelId, confirmation.compatibilityFingerprint]);
-}
-
-export function getProviderExperimentalConfirmationCatalogSourceKeyV1(source: Pick<
-  z.infer<typeof ProviderExperimentalBindingConfirmationV1Schema>, 'connectionId' | 'connectedAccountTarget'
->): string {
-  return computeCanonicalDomainSeparatedDigest('happier.provider-confirmation-source.v1', [
-    source.connectionId, JSON.stringify(canonicalizeFingerprintValue(source.connectedAccountTarget ?? null)),
-  ]);
-}
-
-type ProviderExperimentalConfirmationScopeV1 = Extract<ProviderBindingCompatibilityV1, { status: 'experimental' }>['confirmationScope'];
-
-/** A connection-wide offer can also be confirmed for just the selected model. */
-export function matchesProviderExperimentalConfirmationScopeV1(
-  confirmationModelId: string | null,
-  modelId: string,
-  scope: ProviderExperimentalConfirmationScopeV1,
-): boolean {
-  return confirmationModelId === modelId || (confirmationModelId === null && scope.kind === 'connection');
-}
-
-/** Resolve retained Agent keys for consent matching while preserving their stored representation. */
-export function normalizeProviderExperimentalConfirmationAgentTargetKeyV1(agentTargetKey: string): string {
-  const normalized = normalizeBackendTargetKeyV2Input(agentTargetKey);
-  return typeof normalized === 'string' ? normalized : agentTargetKey;
-}
-
-/** Exact consent match shared by Account projection and worker launch admission. */
-export function hasProviderExperimentalConfirmation(input: Readonly<{
-  providerSettings: Pick<ProviderSettingsV1, 'experimentalBindingConfirmations'>;
-  connectionId: ProviderSettingsV1['experimentalBindingConfirmations'][number]['connectionId'];
-  connectedAccountTarget?: ProviderSettingsV1['experimentalBindingConfirmations'][number]['connectedAccountTarget'];
-  catalogSourceKey?: string;
-  agentTargetKey: string;
-  modelId: string;
-  compatibilityFingerprint: string;
-  confirmationScope: ProviderExperimentalConfirmationScopeV1;
-}>): boolean {
-  const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(input);
-  const agentTargetKey = normalizeProviderExperimentalConfirmationAgentTargetKeyV1(input.agentTargetKey);
-  return input.providerSettings.experimentalBindingConfirmations.some((confirmation) =>
-    confirmation.connectionId === input.connectionId
-    && getProviderExperimentalConfirmationSourceKeyV1(confirmation) === sourceKey
-    && normalizeProviderExperimentalConfirmationAgentTargetKeyV1(confirmation.agentTargetKey) === agentTargetKey
-    && confirmation.compatibilityFingerprint === input.compatibilityFingerprint
-    && matchesProviderExperimentalConfirmationScopeV1(confirmation.modelId, input.modelId, input.confirmationScope));
-}
 
 export function isCanonicalProviderSavedSecretIdV1(value: unknown): value is string {
   return typeof value === 'string'
@@ -308,17 +245,6 @@ export function refineProviderSettingsV1(value: z.infer<typeof ProviderSettingsV
     }
   }
 
-  const confirmations = new Set<string>();
-  value.experimentalBindingConfirmations.forEach((confirmation, index) => {
-    if (!confirmation.connectedAccountTarget && !confirmation.catalogSourceKey) {
-      assertConnectionRef(confirmation.connectionId, ['experimentalBindingConfirmations', index, 'connectionId']);
-    } else if (confirmation.connectedAccountTarget && connectionIds.has(confirmation.connectionId)) {
-      ctx.addIssue({ code: 'custom', path: ['experimentalBindingConfirmations', index, 'connectionId'], message: 'Source confirmation cannot reference a saved connection' });
-    }
-    const key = getProviderExperimentalConfirmationKeyV1(confirmation);
-    if (confirmations.has(key)) ctx.addIssue({ code: 'custom', path: ['experimentalBindingConfirmations', index], message: 'Duplicate experimental confirmation' });
-    confirmations.add(key);
-  });
   for (const [agentTargetKey, selection] of Object.entries(value.defaultsByAgentTargetKey)) {
     if (selection.ref.agentTargetKey !== agentTargetKey) {
       ctx.addIssue({ code: 'custom', path: ['defaultsByAgentTargetKey', agentTargetKey], message: 'Default selection agent target does not match its key' });
@@ -486,25 +412,6 @@ export function parseProviderSettingsV1Narrow(value: unknown): ProviderSettingsR
     } catch { diagnostics.push({ path: `modelVisibilityByRef.${key}`, reason: 'invalid_record' }); }
   }
 
-  const experimentalBindingConfirmations = uniqueFirst(
-    // The retired development Team writer added sourceRevision. Stored reads
-    // discard that field; current personal writes retain their closed schema.
-    parseArray('experimentalBindingConfirmations', z.pipe(z.transform((entry: unknown) => {
-      const record = rawRecord(entry);
-      if (!Object.hasOwn(record, 'sourceRevision')) return entry;
-      const { sourceRevision: _retiredTeamRevision, ...personal } = record;
-      return personal;
-    }), ProviderExperimentalBindingConfirmationV1Schema))
-      .filter((entry, index) => {
-        if (entry.connectedAccountTarget ? !connectionIds.has(entry.connectionId)
-          : entry.catalogSourceKey !== undefined || connectionIds.has(entry.connectionId)) return true;
-        diagnostics.push({ path: `experimentalBindingConfirmations[${index}]`, reason: 'invalid_reference' });
-        return false;
-      }),
-    (entry) => `${getProviderExperimentalConfirmationSourceKeyV1(entry)}\0${entry.agentTargetKey}\0${entry.modelId ?? ''}\0${entry.compatibilityFingerprint}`,
-    'experimentalBindingConfirmations',
-  );
-
   const defaultsByAgentTargetKey: Record<string, z.infer<typeof SessionModelSelectionV1Schema>> = {};
   const defaultEntries = Object.entries(rawRecord(raw.defaultsByAgentTargetKey));
   for (const [agentTargetKey, selection] of defaultEntries) {
@@ -609,7 +516,7 @@ export function parseProviderSettingsV1Narrow(value: unknown): ProviderSettingsR
     manualModelsByConnectionId,
     modelVisibilityByRef,
     ...(raw.modelPickerVisibilityByConnectionId !== undefined ? { modelPickerVisibilityByConnectionId } : {}),
-    experimentalBindingConfirmations,
+    experimentalBindingConfirmations: [],
     defaultsByAgentTargetKey,
     ...(migration ? { migration } : {}),
   });

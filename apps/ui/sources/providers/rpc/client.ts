@@ -97,7 +97,6 @@ function modelSettingsMutationConnectionId(
     switch (payload.action) {
         case 'manualAdd':
         case 'manualRemove':
-        case 'confirmExperimental':
             return payload.connectionId;
         case 'setVisibility':
             return payload.ref.providerConnectionId ?? undefined;

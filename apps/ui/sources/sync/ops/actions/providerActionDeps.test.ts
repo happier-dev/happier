@@ -767,11 +767,11 @@ describe('Provider Account source visibility Action', () => {
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId });
             const personalReads = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
             expect(await read()).toMatchObject({ ok: true, result: {
-                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { confirmed: false } }] }],
+                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { result: { status: 'experimental' }, confirmed: true } }] }],
             } });
             account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
             expect(await read()).toMatchObject({ ok: true, result: {
-                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { confirmed: false } }] }],
+                status: 'success', teamCredentialResources: [{ providerModels: [{ compatibility: { result: { status: 'experimental' }, confirmed: true } }] }],
             } });
             expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(personalReads);
         },

@@ -701,7 +701,6 @@ export const ja = {
     providers_models_source_visibility_set: "モデル選択画面でのプロバイダー表示を切り替え",
     providers_models_visibility_reset: "プロバイダーのモデル表示設定をリセット",
     providers_models_visibility_bulk: "複数のプロバイダーモデルの表示を切り替え",
-    providers_models_experimental_confirm: "プロバイダーの実験的モデルを許可",
     providers_models_load: "プロバイダーのモデルを読み込み",
     providers_models_cancel_load: "プロバイダーのモデル読み込みをキャンセル",
     providers_probe: "プロバイダー接続をテスト",

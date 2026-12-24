@@ -235,16 +235,7 @@ async function replay() {
         if (!(await projection()).group) await visitor.action('providers.models.refresh', { ...target, forceRefresh: true });
         const { group, pairing } = await projection();
         assert(group);
-        const value = record(pairing.result);
-        if (value.status === 'experimental' && pairing.confirmed !== true) {
-            assert.equal(typeof group?.connectionRevision, 'number');
-            assert.equal(typeof pairing.compatibilityFingerprint, 'string');
-            await visitor.action('providers.models.experimental.confirm', { ...target, action: 'confirmExperimental',
-                expectedConnectionRevision: group?.connectionRevision, agentTargetKey,
-                modelId: record(value.confirmationScope).kind === 'model' ? modelId : null,
-                compatibilityFingerprint: pairing.compatibilityFingerprint });
-            assert.equal((await projection()).pairing.confirmed, true);
-        }
+        assert.notEqual(record(pairing.result).status, 'incompatible');
 
         phase = 'start the visitor Agent Session on its own Machine';
         const launched = await visitor.cli(['session', 'create', '--agent', 'opencode', '--machine-id', machineId,

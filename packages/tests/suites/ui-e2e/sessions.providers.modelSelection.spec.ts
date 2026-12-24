@@ -7,7 +7,7 @@ import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
-import { DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import {
@@ -167,17 +167,6 @@ test.describe('ui e2e: Provider model selection', () => {
       const model = projection.groups.flatMap(group => group.rows).find(row =>
         'providerConnectionId' in row.ref && row.ref.providerConnectionId === connectionId && row.ref.modelId === PROVIDER_UI_E2E_MODEL_ID);
       if (!model) throw new Error(`Fixture model was missing for ${connectionId}`);
-      if (model.compatibility?.result.status !== 'experimental') continue;
-      const listed = await account.execute('providers.models.list', { connectionId, machineId });
-      if (!listed.ok) throw new Error(`Fixture model list refused: ${listed.errorCode}`);
-      const listing = DaemonProviderModelsResponseV1Schema.parse(listed.result);
-      if (listing.status !== 'success') throw new Error(`Fixture model list failed: ${listing.error.code}`);
-      expect(await setup('providers.models.experimental.confirm', {
-        action: 'confirmExperimental', connectionId, agentTargetKey: CLAUDE_AGENT_TARGET_KEY,
-        expectedConnectionRevision: listing.connectionRevision,
-        modelId: model.compatibility.result.confirmationScope.kind === 'connection' ? null : model.ref.modelId,
-        compatibilityFingerprint: model.compatibility.compatibilityFingerprint,
-      })).toMatchObject({ status: 'success' });
     }
 
     await enableEnhancedSessionWizard({ page, baseUrl: uiBaseUrl });

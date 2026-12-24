@@ -20586,3 +20586,18 @@ the resolved result for replay through the installed-source signed
 Workflow storage executor. Strict readers from earlier development builds
 reject the new syntax. Update Protocol, SDK declarations, the catalog publisher
 and execution readers together.
+
+## Experimental models without a confirmation (unreleased 0.3)
+
+`providers.models.experimental.confirm`, its machine request arm
+`confirmExperimental` and the matching response arm are removed. A daemon no longer
+refuses an Experimental model that nobody confirmed. Older development Apps that
+still send the Action get an unknown-Action refusal and need an update. An older
+development daemon still refuses an unconfirmed model with
+`provider_compatibility_unverified`; update it with the App.
+
+The strict catalog and projection shapes stay. `compatibility.confirmed` remains in
+each row as `true` for every model that isn't incompatible, so that an older App
+offers it. `experimentalBindingConfirmations` stays in saved Provider settings:
+readers accept old entries, drop them and write an empty list. `confirmationSource`
+is accepted and no longer sent. No database migration is required.

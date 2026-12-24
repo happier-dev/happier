@@ -27,11 +27,14 @@ const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamAct
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { applySavedSecretCatalogPage, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 
-const actionId = 'providers.models.experimental.confirm';
-const input = PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse({ action: 'confirmExperimental',
-    connectionId: 'pc_approval', expectedConnectionRevision: 1,
-    agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna',
-    compatibilityFingerprint: 'compatibility:v1:experimental' });
+const actionId = 'providers.binding.status';
+const input = { scope: 'account', connectionId: 'pc_approval',
+    agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna' };
+function modelReference(actionArgs: Readonly<Record<string, unknown>>) {
+    const row = describeApprovalActionFields({ actionId, actionArgs }).rows.find(candidate => candidate.path === 'modelId');
+    if (row?.kind !== 'value') throw new Error('Missing model field');
+    return row.reference;
+}
 
 describe('Provider approval reference reading', () => {
     beforeEach(async () => {
@@ -54,7 +57,7 @@ describe('Provider approval reference reading', () => {
         } });
         storage.setState({ machineListByServerId: { [home]: [machine] },
             machineListStatusByServerId: { [home]: 'idle' } });
-        const fields = describeApprovalActionFields({ actionId, actionArgs: { ...input, machineId: machine.id } });
+        const fields = describeApprovalActionFields({ actionId, actionArgs: { machineId: machine.id, sessionId: 'session-a' } });
         const field = fields.rows.find(row => row.path === 'machineId');
         if (!field || field.kind !== 'value') throw new Error('Missing computer field');
         const hook = await renderHook(() => useApprovalReferenceReading(field.reference, field.value, home));
@@ -136,11 +139,11 @@ describe('Provider approval reference reading', () => {
             request={request} presentation={presentation} />);
         const account = await captureLazyActionAccountContext(home);
         try {
-            const missing = readActionApprovalSubject({ ...request, actionArgs: { ...actionArgs, connectionId: 'pc_missing' } });
+            const missing = modelReference({ ...actionArgs, connectionId: 'pc_missing' });
             // Without its connection the catalog name is unknown; the model still reads by the id it is asked for by.
             expect(await readApprovalReferenceForConfirmation(missing, account)).toMatchObject({ text: 'deepseek-flash', named: true });
             const name = 'DeepSeek V4.1 Flash';
-            const confirmation = await readApprovalReferenceForConfirmation(readActionApprovalSubject(request), account);
+            const confirmation = await readApprovalReferenceForConfirmation(modelReference(actionArgs), account);
             expect({ mountedText: screen.getTextContent(), confirmation }).toMatchObject({
                 mountedText: expect.stringContaining(name), confirmation: { text: name, named: true },
             });
@@ -176,7 +179,7 @@ describe('Provider approval reference reading', () => {
         await screen.unmount();
     });
 
-    it('uses the declared model as the subject and names the Agent in the generic approval reader', async () => {
+    it('names the connection as the subject, and the declared model and the Agent, in the generic approval reader', async () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
             connections: [{ v: 1, id: input.connectionId, source: { kind: 'contribution', contributionKey: 'acme.gateway/gateway' },
                 role: 'named', displayName: 'Personal gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
@@ -195,17 +198,20 @@ describe('Provider approval reference reading', () => {
         expect(agent?.kind).toBe('value');
         if (!agent || agent.kind !== 'value') throw new Error('Missing Agent field');
         const subject = readActionApprovalSubject({ actionId, actionArgs: input });
-        expect(subject).toMatchObject({ kind: 'providerModel', id: input.modelId });
+        expect(subject).toMatchObject({ kind: 'providerConnection', id: input.connectionId });
+        const model = modelReference(input);
+        expect(model).toMatchObject({ kind: 'providerModel', id: input.modelId });
         const hook = await renderHook(() => useApprovalReferenceReading(agent.reference, agent.value, home));
         await flushHookEffects();
         expect(hook.getCurrent()).toMatchObject({ text: 'Codex', named: true });
         // Both presenters read the same personal catalog, without Team discovery.
         const title = await renderHook(() => useApprovalRequestTitle({ storedTitle: null, actionId, actionArgs: input }, home));
-        await vi.waitFor(() => expect(title.getCurrent().title).toContain('GPT-5.6 Luna'));
+        await vi.waitFor(() => expect(title.getCurrent().title).toContain('Personal gateway'));
         const account = await captureLazyActionAccountContext(home);
         try {
             const reading = await readApprovalReferenceForConfirmation(subject, account);
-            expect(reading.text).toBe('GPT-5.6 Luna');
+            expect(reading.text).toBe('Personal gateway');
+            expect((await readApprovalReferenceForConfirmation(model, account)).text).toBe('GPT-5.6 Luna');
             expect(resolveApprovalRequestTitle({ storedTitle: null, actionId, actionArgs: input, subject: reading.text }).title).toContain(reading.text);
         } finally { account.dispose(); }
         expect(accountFixture.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);

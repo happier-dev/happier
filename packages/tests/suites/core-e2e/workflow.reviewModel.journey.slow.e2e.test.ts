@@ -1352,14 +1352,6 @@ else {
       const group = projection.groups.find(group => group.connectionId === connectionId);
       const selectedModel = group?.rows.find(row => row.ref.modelId === modelId);
       if (!group || !selectedModel) throw new Error(`Saved Provider model ${modelId} was absent from the selected Machine catalog`);
-      const compatibility = selectedModel.compatibility;
-      if (compatibility.result.status === 'experimental' && !compatibility.confirmed) {
-        expect(await act('providers.models.experimental.confirm', {
-          action: 'confirmExperimental', connectionId, agentTargetKey, expectedConnectionRevision: group.connectionRevision,
-          modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : modelId,
-          compatibilityFingerprint: compatibility.compatibilityFingerprint,
-        }, undefined, client, targetMachine)).toMatchObject({ status: 'success' });
-      }
       return SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: Date.now(), ref: selectedModel.ref });
     };
     const launchFor = (targetMachine: typeof machine) => ({

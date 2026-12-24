@@ -14,7 +14,6 @@ import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/s
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
-import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -104,16 +103,6 @@ it.each(['plain', 'encrypted'] as const)('keeps the keys a Session starts with i
         stdio: { command: process.execPath, args: ['-e', 'process.stdin.resume()'] },
         env: { OWN_TOOLS_KEY: { t: 'savedSecret', secretId: await saveSecret('Tools key', mcpKey) } },
         createdAt: Date.now(), updatedAt: Date.now() }) })).toMatchObject({ status: 'updated' });
-    const projection = DaemonProviderModelProjectionResponseV1Schema.parse(await act(execute, 'providers.models.projection',
-      { machineId, agentTargetKey: AGENT_TARGET_KEY, sourceConnectionId: connectionId }));
-    if (projection.status !== 'success') throw new Error(`Model list returned ${JSON.stringify(projection.error)}`);
-    for (const { rows, connectionRevision } of projection.groups) for (const { ref: row, compatibility } of rows) {
-      if (row.modelId !== MODEL_ID || compatibility.result.status !== 'experimental' || compatibility.confirmed) continue;
-      expect(await act(execute, 'providers.models.experimental.confirm', { action: 'confirmExperimental', machineId, connectionId,
-        agentTargetKey: AGENT_TARGET_KEY, expectedConnectionRevision: connectionRevision,
-        modelId: compatibility.result.confirmationScope.kind === 'connection' ? null : MODEL_ID,
-        compatibilityFingerprint: compatibility.compatibilityFingerprint })).toMatchObject({ status: 'success' });
-    }
 
     const start = async (choice: Readonly<Record<string, unknown>>) => {
       const started = SessionSpawnNewActionResultV1Schema.parse(await (async () => {

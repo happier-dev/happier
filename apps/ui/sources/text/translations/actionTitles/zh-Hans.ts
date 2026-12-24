@@ -701,7 +701,6 @@ export const zhHans = {
     providers_models_source_visibility_set: "在模型选择器中显示或隐藏提供商",
     providers_models_visibility_reset: "重置提供商模型可见性",
     providers_models_visibility_bulk: "显示或隐藏多个提供商模型",
-    providers_models_experimental_confirm: "允许使用实验性提供商模型",
     providers_models_load: "加载提供商模型",
     providers_models_cancel_load: "取消加载提供商模型",
     providers_probe: "测试提供商连接",

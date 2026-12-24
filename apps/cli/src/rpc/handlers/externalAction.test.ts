@@ -613,13 +613,12 @@ describe('registerExternalActionRpcHandler', () => {
         if (!transition.ok) return transition;
         approval = next; return { ok: true }; },
       providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account,
-        rpc: async () => { throw new Error('Consent is Account-owned; hub RPC must not execute it'); },
+        rpc: async () => { throw new Error('Provider connections are Account-owned; hub RPC must not execute it'); },
         setDefault: async () => ({ status: 'applied' }) }),
     });
     const target = { kind: 'machine' as const, machineId: peer };
-    const actionId = 'providers.models.experimental.confirm';
-    const input = { action: 'confirmExperimental', machineId: peer, connectionId: connection.id, expectedConnectionRevision: 2,
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.6-luna', compatibilityFingerprint: 'compatibility:v1:worker' };
+    const actionId = 'providers.connections.delete';
+    const input = { action: 'delete', connectionId: connection.id };
     const authentication = { kind: 'account' as const, tokenEpoch: 1 };
     const binding = { serverIdentityId: 'srv_peer_confirmation', accountId: 'account-1', authentication,
       actionId, requestId: 'peer-confirm', target };
@@ -646,14 +645,13 @@ describe('registerExternalActionRpcHandler', () => {
     const opened = envelope.v === 2 ? openExternalActionResponseV2({ envelope: response.prepared.response, binding, request: envelope, material })
       : response.prepared.response.v === 1 ? response.prepared.response.execution : null;
     expect(opened).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'peer-approval', actionId } });
-    expect(catalog.experimentalBindingConfirmations).toHaveLength(0);
+    expect(catalog.connections).toEqual([connection]);
     const decided = await executor.execute('approval.request.decide', { artifactId: 'peer-approval', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home-profile' });
     expect(decided).toMatchObject({ ok: true, result: { status: 'executed' } });
-    expect(catalog.experimentalBindingConfirmations).toEqual([expect.objectContaining({ connectionId: connection.id,
-      modelId: input.modelId, agentTargetKey: input.agentTargetKey, compatibilityFingerprint: input.compatibilityFingerprint })]);
+    expect(catalog.connections).toEqual([]);
     expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: true,
-      result: { status: 'success', action: 'confirmExperimental' } });
+      result: { status: 'success', deletedConnectionId: connection.id } });
   });
   it('refuses a replaced installation during the final awaited Home check', async () => {
     const { handlers, registrar } = registerHandlerForTest();

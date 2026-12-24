@@ -162,9 +162,8 @@ qualified provisioner with HTTPS header substitution can implement this route.
 OAuth refresh and request signing are not static-header substitution.
 
 The host selects the exact source, checks native vendor-disclosure allowance and
-audience authority, and renders transient credential headers. Team experimental
-compatibility is informational and asks neither custodian nor recipient for
-experimental confirmation; personal binding confirmation remains separate. The provisioner leaf receives
+audience authority, and renders transient credential headers. Experimental
+compatibility is informational and asks nobody for a confirmation. The provisioner leaf receives
 them only within its admitted apply invocation, as described in
 [invocation services](/plugins/guides/invocation-services#native-credential-headers-in-development).
 There is no guest credential materialization. A declaration or compiled SDK
@@ -182,7 +181,11 @@ installation. A confirmed replacement settles previous unknown outcomes; an
 actual partial write remains unknown. Vercel recognises its own rules by the
 existing attribution header and leaves an unchanged policy unwritten. Offline
 removal waits for the controller's next connection; it is not immediate key
-revocation.
+revocation. The desired policy of a machine that is off is empty. If the provider
+keeps the policy while the machine is off, your power Action has to remove your own
+rules before Start and refuse the Start when it can't confirm that; otherwise a key
+withdrawn meanwhile would work again. Before Stop, try to remove them, but stop
+either way. Vercel does both.
 
 ## Account usage and reported request cost
 

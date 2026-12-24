@@ -216,8 +216,6 @@ describe('approval captured canonical context', () => {
     ['providers.connections.secrets.bind', { action: 'bindSecret', connectionId: 'provider', machineId: 'machine',
       credentialSlotId: 'apiKey', savedSecretId: null, scope: 'machine' }],
     ['providers.models.manual.remove', { action: 'manualRemove', connectionId: 'provider', modelId: 'model', expectedConnectionRevision: 3 }],
-    ['providers.models.experimental.confirm', { action: 'confirmExperimental', connectionId: 'provider',
-      modelId: 'model', agentTargetKey: 'agent:happier.agent.codex/codex', expectedConnectionRevision: 3, compatibilityFingerprint: 'compatibility:v1:review' }],
     ['providers.models.visibility.set', { action: 'setVisibility', ref: { scope: 'agent', agentTargetKey: 'agent:codex',
       providerConnectionId: 'provider', modelId: 'model' }, hidden: true }],
     ['providers.models.visibility.reset', { action: 'resetVisibility', scope: { kind: 'connection', connectionId: 'provider' } }],

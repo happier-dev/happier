@@ -701,7 +701,6 @@ export const de = {
     providers_models_source_visibility_set: "Provider in der Modellauswahl ein- oder ausblenden",
     providers_models_visibility_reset: "Sichtbarkeit der Provider-Modelle zurücksetzen",
     providers_models_visibility_bulk: "Mehrere Provider-Modelle ein- oder ausblenden",
-    providers_models_experimental_confirm: "Experimentelles Provider-Modell erlauben",
     providers_models_load: "Provider-Modell laden",
     providers_models_cancel_load: "Laden des Provider-Modells abbrechen",
     providers_probe: "Provider-Verbindung testen",
