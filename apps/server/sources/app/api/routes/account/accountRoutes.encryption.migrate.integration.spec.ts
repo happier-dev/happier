@@ -101,6 +101,9 @@ import { createConversionRecipientFixture, createSignedAccountContentBinding, st
 import { createNativePasswordFirstKeyStepUp } from "@/app/auth/password/nativePasswordFirstKeyStepUp";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { readSandboxWalletInTx, recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -1381,6 +1384,112 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    /** A person with a readable Account and one computer their Home provides, ready to press Switch. */
+    async function openSwitchWithHomeComputer(state: Readonly<{ allocation: string; desired: string; creationState?: string; resource?: object }>) {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        });
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signingKey = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const signingPublicKey = new Uint8Array(signingKey.publicKey);
+        const signingSecretKey = new Uint8Array(signingKey.secretKey);
+        const account = await db.account.create({ data: {
+            publicKey: privacyKit.encodeHex(signingPublicKey), encryptionMode: 'plain', settings: null, settingsVersion: 0,
+        }, select: { id: true } });
+        const homeId = await getOrCreateServerIdentityId();
+        const presetId = randomBytes(8).toString('hex');
+        const managedId = `computer-${presetId}`;
+        const source = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
+            v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' },
+        } } });
+        const preset = await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: account.id, name: '', launch: source } });
+        await db.managedMachine.create({ data: {
+            id: managedId, homeId, custodianAccountId: account.id, admittedActionRequestId: `request-${presetId}`,
+            admittedInput: { enrollmentAccountId: account.id }, presetId, presetRevision: preset.revision, launch: source,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, desiredWhen: 'now', ...state,
+        } });
+        const contentBinding = createSignedContentKeyBinding(signingSecretKey);
+        const target = await createConversionRecipientFixture(account.id, recoverySecret);
+        const seal = async () => {
+            const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({
+                presetId, fromMode: 'plain', toMode: 'e2ee', source: { content: source.content, recipientEnvelope: null },
+                accountId: account.id, targetContentPublicKey: contentBinding.contentPublicKeyBytes, targetAccountRecipient: target.recipient,
+                randomBytes: tweetnacl.randomBytes,
+            });
+            if (!sealed) throw new Error('Expected a preset conversion target');
+            return sealed;
+        };
+        const signSwitch = async () => signPlainToE2eeMigrationRequest({
+            accountId: account.id, signingSecretKey,
+            request: {
+                toMode: 'e2ee', expectedAccountVersion: (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq,
+                expectedSigningKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(signingPublicKey),
+                expectedContentKeyFingerprint: null, expectedSettingsVersion: 0, settingsContent: null,
+                connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' },
+                machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
+                artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
+                reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' },
+                pets: { action: 'assert_empty' }, targetAccountRecipient: target.enrollment,
+                managedMachinePresets: {
+                    presets: [{ presetId, expectedRevision: preset.revision, replacement: await seal() }],
+                    snapshots: [{ managedId, presetId, expectedContentEncryptionMode: 'plain', expectedContent: source.content,
+                        expectedRecipientEnvelope: null, replacement: await seal() }],
+                },
+                keyProof: { v: 1, publicKey: privacyKit.encodeBase64(signingPublicKey),
+                    contentPublicKey: contentBinding.contentPublicKey, contentPublicKeySig: contentBinding.contentPublicKeySig },
+            },
+        });
+        const pressSwitch = async () => {
+            const app = createTestApp();
+            registerAccountEncryptionMigrateRoutes(app as any);
+            await app.ready();
+            try {
+                const response = await app.inject({ method: 'POST', url: '/v1/account/encryption/migrate',
+                    headers: { 'content-type': 'application/json', 'x-test-user-id': account.id }, payload: await signSwitch() });
+                return { status: response.statusCode, body: response.json() };
+            } finally {
+                await app.close();
+            }
+        };
+        const mode = async () => (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).encryptionMode;
+        return { account, homeId, managedId, pressSwitch, mode };
+    }
+
+    it('switches an Account whose computer from the Home is deleted, and goes on counting the hours it used', async () => {
+        const { account, managedId, pressSwitch, mode } = await openSwitchWithHomeComputer({ allocation: 'confirmed-absent', desired: 'delete' });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: `used-${managedId}`, accountId: account.id, kind: 'adjustment', bucket: 'included', credits: -2_000 }));
+        const readLeft = () => inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, { kind: 'limited', value: 5 }));
+        const left = await readLeft();
+        expect(left.availableIncluded).toBe(3_000);
+
+        const answer = await pressSwitch();
+        expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+        expect(await mode()).toBe('e2ee');
+        expect(readStoredOpaquePresetLaunch((await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).launch).contentEncryptionMode).toBe('e2ee');
+        expect(await readLeft()).toEqual(left);
+    });
+
+    it.each([
+        { why: 'is still being deleted', state: { allocation: 'bound', desired: 'delete' } },
+        { why: 'was refused by one provider and can still be made by the next', state: { allocation: 'confirmed-absent', desired: 'start' } },
+        { why: 'is on its way to the next provider', state: { allocation: 'unsubmitted', desired: 'start' } },
+    ])('keeps an Account readable while its computer from the Home $why', async ({ state }) => {
+        const { pressSwitch, mode } = await openSwitchWithHomeComputer(state);
+        expect(await pressSwitch()).toMatchObject({ status: 400, body: { reason: 'home_computers_present' } });
+        expect(await mode()).toBe('plain');
+    });
+
+    it('switches an Account once the person deletes a computer from the Home that never started', async () => {
+        const { account, homeId, managedId, pressSwitch, mode } = await openSwitchWithHomeComputer({ allocation: 'confirmed-absent', desired: 'start' });
+        expect((await pressSwitch()).status).toBe(400);
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: { action: 'machines.managed.delete',
+            requestId: `delete-${managedId}`, input: { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: 0, reviewedDependencies: true } } });
+        const answer = await pressSwitch();
+        expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+        expect(await mode()).toBe('e2ee');
     });
 
     it('allows E2EE-to-Plain preset recovery when its retained controller pool is unavailable', async () => {

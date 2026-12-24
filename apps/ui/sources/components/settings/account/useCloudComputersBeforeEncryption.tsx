@@ -1,0 +1,167 @@
+import * as React from 'react';
+import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+
+import { Item } from '@/components/ui/lists/Item';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { StatusDot } from '@/components/ui/status/StatusDot';
+import { cloudComputerSizeFacts } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { ManagedMachineReadError, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
+import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, sendAnsweredManagedMachineDelete,
+} from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { Modal } from '@/modal';
+import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { t } from '@/text';
+
+type CloudComputerRow = Readonly<{ id: string; name: string; problem?: string }>;
+export type CloudComputersBeforeEncryption = Readonly<{ kind: 'deleting' | 'problem'; computers: readonly CloudComputerRow[] }>;
+
+/**
+ * A Home can't look after a cloud computer for an encrypted Account, so it refuses the switch while it still has one. This asks
+ * once, deletes them with the ordinary Delete and answers when the last one is gone. That is only for as long as the page is
+ * there: whoever leaves presses the switch again, so an Account never changes behind somebody's back.
+ */
+export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecute) {
+    const [state, setState] = React.useState<CloudComputersBeforeEncryption | null>(null);
+    const presented = useLayoutPresentationSignal();
+    const work = React.useRef<AbortController | null>(null);
+    React.useEffect(() => {
+        const leave = () => { work.current?.abort(); };
+        const unsubscribe = presented.subscribe(() => { if (!presented.get()) leave(); });
+        return () => { unsubscribe(); leave(); };
+    }, [presented]);
+
+    /** `unknown`: there is no computer to show, so the Home's own sentence stands. */
+    const clear = React.useCallback(async (): Promise<'gone' | 'stopped' | 'unknown'> => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) return 'stopped';
+        const { scope } = lifetime;
+        const leaving = new AbortController();
+        work.current?.abort();
+        work.current = leaving;
+        const retired = lifetime.onRetire(() => leaving.abort());
+        let changed = () => {};
+        const inventory = retainManagedMachineInventory(lifetime, () => changed());
+        let shown: CloudComputersBeforeEncryption | null = null;
+        try {
+            await inventory.refresh();
+            if (leaving.signal.aborted) return 'stopped';
+            const read = inventory.getSnapshot();
+            const left = read.status !== 'ready' ? [] : read.machines.filter(machine => machine.custodianAccountId === scope.accountId
+                && readManagedMachineIncludedHours(machine)?.kind === 'home' && !isManagedMachineGoneForGood(machine));
+            if (left.length === 0) return 'unknown';
+            const rows = left.map(machine => ({ id: machine.id, name: readName(machine) }));
+            // One that is on its way out was already answered for.
+            const asked = left.filter(machine => machine.desired !== 'delete' || machine.desiredWhen !== 'now')
+                .map(machine => ({ machine, answered: readManagedMachineDeleteSubject(scope, machine) }));
+            if (asked.length > 0 && !await confirmCloudComputersDelete(asked.map(({ machine }) => ({
+                name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size,
+            })), leaving.signal) || leaving.signal.aborted) return 'stopped';
+
+            setState({ kind: 'deleting', computers: rows });
+            const problems = new Map<string, string>();
+            await Promise.all(asked.map(async ({ machine, answered }) => {
+                const problem = await deleteCloudComputer(execute, machine, answered, scope, leaving.signal).catch(() => t('settingsAccount.encryptionCloudDeleteFailed'));
+                if (problem) problems.set(machine.id, problem);
+            }));
+            while (!leaving.signal.aborted) {
+                const now = inventory.getSnapshot();
+                const remaining = rows.filter(({ id }) => {
+                    const machine = inventory.getMachine(id);
+                    if (machine?.cleanup?.disposition === 'unavailable') problems.set(id, t('managedMachines.cleanup.unknownCause'));
+                    return machine ? !isManagedMachineGoneForGood(machine) : now.status !== 'ready';
+                });
+                if (remaining.length === 0) return 'gone';
+                const failed = remaining.flatMap(row => problems.has(row.id) ? [{ ...row, problem: problems.get(row.id)! }] : []);
+                if (failed.length > 0) {
+                    shown = { kind: 'problem', computers: failed };
+                    return 'stopped';
+                }
+                setState({ kind: 'deleting', computers: remaining });
+                // The Home says when one of them changes; leaving the page ends the wait too.
+                await new Promise<void>(resolve => {
+                    changed = resolve;
+                    leaving.signal.addEventListener('abort', () => resolve(), { once: true });
+                    if (inventory.getSnapshot() !== now || leaving.signal.aborted) resolve();
+                });
+            }
+            return 'stopped';
+        } finally {
+            inventory.dispose();
+            retired.dispose();
+            if (work.current === leaving) {
+                work.current = null;
+                setState(shown);
+            }
+        }
+    }, [execute]);
+
+    return { state, clear };
+}
+
+export function confirmCloudComputersDelete(computers: readonly Readonly<{ name: string; size?: HomeComputeSizeV1 }>[], signal?: AbortSignal): Promise<boolean> {
+    return Modal.confirm(t('settingsAccount.encryptionCloudDeleteTitle'), undefined, {
+        messageParagraphs: [{ text: t('settingsAccount.encryptionCloudDeleteMessage') }],
+        facts: computers.map(({ name, size }) => ({ label: name, value: size ? managedSizeDimensions(cloudComputerSizeFacts(size)).join(' · ') : '' })),
+        cancelText: t('common.keep'), confirmText: t('settingsAccount.encryptionCloudDeleteConfirm'), destructive: true, signal,
+    });
+}
+
+/** The rows under the switch: what has to happen first, then each cloud computer it is about. A list separates only rows it is given itself. */
+export function cloudComputersBeforeEncryptionRows({ kind, computers }: CloudComputersBeforeEncryption, warningColor: string): React.ReactNode {
+    const deleting = kind === 'deleting';
+    return <>
+        <Item
+            testID={`settings-account-encryption-cloud-${kind}`}
+            mode="info"
+            title={t(deleting ? 'settingsAccount.encryptionCloudDeletingTitle' : 'settingsAccount.encryptionCloudProblemTitle')}
+            subtitle={t(deleting ? 'settingsAccount.encryptionCloudDeletingHint' : 'settingsAccount.encryptionCloudProblemHint')}
+            {...(deleting ? {} : { subtitleLeading: <StatusDot size={6} color={warningColor} /> })}
+            accessibilityLiveRegion="polite"
+            showChevron={false}
+        />
+        {computers.map(computer => (
+            <Item
+                key={computer.id}
+                testID={`settings-account-encryption-cloud-computer:${computer.id}`}
+                mode="info"
+                title={computer.name}
+                subtitle={computer.problem ?? t('managedMachines.cleanup.running')}
+                loading={computer.problem === undefined}
+                showChevron={false}
+            />
+        ))}
+    </>;
+}
+
+function readName(machine: Readonly<{ launch?: Readonly<{ name: string }> }>): string {
+    return machine.launch?.name ?? t('common.machine');
+}
+
+/** Answers with why this one wasn't deleted; nothing when its Delete was taken. */
+async function deleteCloudComputer(execute: FrontDoorActionExecute, machine: Parameters<typeof buildManagedMachineDeleteInput>[0],
+    answered: ReturnType<typeof readManagedMachineDeleteSubject>, scope: Parameters<typeof readManagedMachineDeleteSubject>[0], signal: AbortSignal): Promise<string | undefined> {
+    const context = { surface: 'ui' as const, serverId: scope.serverId, expectedAccountId: scope.accountId, signal };
+    const sent = await sendAnsweredManagedMachineDelete({ scope, answered, machine,
+        read: () => readManagedMachineCreation(execute, { homeId: machine.homeId, managedId: machine.id }, context).catch(error => {
+            if (error instanceof ManagedMachineReadError) return null;
+            throw error;
+        }),
+        send: async (row, actionRequestId) => {
+            const value = await execute.confirmed('machines.managed.delete', buildManagedMachineDeleteInput(row), { ...context, actionRequestId, reviewedManagedMachine: row });
+            return { value, refusal: value.ok ? readManagedMachineDeleteRefusal(value.result) : homeDomainFailureCode(homeDomainFailureFromActionFailure(value)) };
+        } });
+    if (sent.kind === 'gone') return undefined;
+    // Somebody started work on it after the question, so the person is asked about it again.
+    if (sent.kind === 'asks') return t('settingsAccount.encryptionCloudDeleteChanged');
+    if (!sent.value.ok) return resolveActionExecutionErrorMessage(sent.value, t('settingsAccount.encryptionCloudDeleteFailed'));
+    const result = ManagedMachineActionOutputSchemasV1['machines.managed.delete'].safeParse(sent.value.result);
+    return result.success && result.data.kind === 'refused' ? t('settingsAccount.encryptionCloudDeleteFailed') : undefined;
+}

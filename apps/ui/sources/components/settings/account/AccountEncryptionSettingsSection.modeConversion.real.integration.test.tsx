@@ -105,6 +105,7 @@ const { Modal, ModalProvider } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
 const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
 const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
 const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
@@ -132,6 +133,8 @@ const migrations: number[] = [];
 const homeRequests: string[] = [];
 const migrationRootExposure: boolean[] = [];
 let sourceRoot: Uint8Array | undefined;
+/** The Home answers this path with a refusal while it is set. */
+let refusedPath: string | undefined;
 
 beforeAll(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
@@ -159,6 +162,7 @@ afterAll(async () => { restoreExecutor?.(); await app?.close(); await database?.
 async function homeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+    if (url.pathname === refusedPath) return new Response(JSON.stringify({ code: 'credential_unavailable' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
     const result = await app.inject({ method, url: url.pathname + url.search, headers: Object.fromEntries(new Headers(init?.headers)),
         ...(init?.body ? { payload: String(init.body) } : {}) });
     homeRequests.push(`${method} ${url.pathname} ${result.statusCode}`);
@@ -186,6 +190,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     migrations.length = 0;
     migrationRootExposure.length = 0;
     homeRequests.length = 0;
+    refusedPath = undefined;
     // A Home whose default is Plain creates the Account through its ordinary sign-up with no PQ enrollment.
     const homeDefaultMode = process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE;
     if (signIn === 'plain-created') process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE = 'plain';
@@ -358,8 +363,9 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
-    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array }>) => Promise<void>,
-        alert: MockInstance<typeof Modal.alertAsync>) => Promise<void>) {
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array;
+        /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
+        alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
     storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true },
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: scope.serverId }), { scope: 'tab' });
@@ -412,10 +418,10 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                 const review = show.mock.calls.findLast(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal');
                 options?.inspectReview?.(review?.[0].chrome?.subtitle);
             } finally {
-                await act(async () => { approval.settle(options?.approve ?? true); await action; });
+                await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
             }
             expect(approval.presented).toEqual(['review']);
-        }, alert);
+        }, alert, screen);
     } finally {
         await screen.unmount();
         await disconnectActiveServerConnection();
@@ -1163,6 +1169,111 @@ it('turns encryption on from Settings for an Account created Plain on a Home tha
                 mode: 'e2ee', signedXWingRecipient: expect.any(Object), accountScopedWriteV2At: expect.any(Number) });
         });
     }, 'plain-created');
+});
+
+/** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */
+async function withHomeComputer(run: (view: Readonly<{
+    press: () => Promise<{ work: Promise<void> }>; turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
+    alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
+    row: () => Promise<{ desired: string; allocation: string }>; settle: () => Promise<void>; mode: () => Promise<string>;
+}>) => Promise<void>) {
+    await withCurrentAccount(async fixture => {
+        const { accountId, serverId } = fixture.scope;
+        const presetId = randomUUID();
+        const id = randomUUID();
+        const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+        const chosen = { v: 1, name: 'Build box', funding: { kind: 'home', size: 'small' } };
+        const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
+        // What the Home keeps of a computer it made: the provider it chose and the computer there.
+        const launch = stored({ ...chosen, launch: { provider, schemaVersion: 1, name: 'Build box', choices: {} },
+            nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'sandbox-1' } } } });
+        await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: '', launch: stored(chosen) } });
+        await db.managedMachine.create({ data: { id, homeId, custodianAccountId: accountId, presetId, presetRevision: 0, launch,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, allocation: 'bound', desired: 'start', desiredWhen: 'now',
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        const row = () => db.managedMachine.findUniqueOrThrow({ where: { id }, select: { desired: true, allocation: true } });
+        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert,
+            press: async () => {
+                let work: Promise<void> | undefined;
+                await toggle(true, { running: started => { work = started; } });
+                return { work: work! };
+            }, turnOff: () => toggle(false), confirm: vi.mocked(Modal.confirm), row,
+            settle: async () => {
+                await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
+                await act(async () => { publishHomeAccountChange(serverId, [`managed-machine:${id}`]); });
+            },
+            mode: async () => (await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } })).encryptionMode }));
+    }, 'plain-created');
+}
+
+const asked = (confirm: MockInstance<typeof Modal.confirm>) => confirm.mock.calls.filter(question => JSON.stringify(question).includes('Build box'));
+
+it('deletes the cloud computers a Home provides after one question and turns encryption on once they are gone', async () => {
+    await withHomeComputer(async ({ press, turnOff, screen, alert, confirm, row, settle, mode }) => {
+        const { work } = await press();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build box'), { timeout: 15_000 });
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
+        expect(asked(confirm)).toHaveLength(1);
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+        await settle();
+        await act(async () => { await work; });
+        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200]);
+        expect(await mode()).toBe('e2ee');
+        // One question about the computers, and none of the switch's own a second time.
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(screen.getTextContent()).not.toContain('Build box');
+        // Back again: what this device sealed for itself opens again, and the computer that is gone is in nobody's way.
+        await turnOff();
+        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200, 200]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('leaves everything as it is when the person keeps their cloud computers', async () => {
+    await withHomeComputer(async ({ press, confirm, row, mode }) => {
+        confirm.mockImplementation(async (...question) => !JSON.stringify(question).includes('Build box'));
+        const { work } = await press();
+        await act(async () => { await work; });
+        expect(asked(confirm)).toHaveLength(1);
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+    });
+});
+
+it('names the cloud computer that could not be deleted and leaves the Account readable', async () => {
+    await withHomeComputer(async ({ press, screen, row, mode }) => {
+        refusedPath = '/v1/machines/managed/controller/admit-control';
+        const { work } = await press();
+        await act(async () => { await work; });
+        expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Build box');
+        expect(await row()).toMatchObject({ desired: 'start' });
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+        // Pressing the switch again starts over with what is left.
+        refusedPath = undefined;
+        const again = await press();
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeNull();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build box'));
+        await screen.unmount();
+        await again.work;
+    });
+});
+
+it('does not turn encryption on for a person who left the page before the cloud computers were gone', async () => {
+    await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
+        const { work } = await press();
+        await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build box'));
+        await screen.unmount();
+        await work;
+        await settle();
+        expect(migrations).toEqual([400]);
+        expect(await mode()).toBe('plain');
+    });
 });
 
 it('turns encryption on when the Account keeps a Workflow occurrence that was skipped', async () => {

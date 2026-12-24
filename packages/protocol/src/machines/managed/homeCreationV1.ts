@@ -41,6 +41,14 @@ export function isManagedMachineCreationEnded(machine: Pick<ManagedMachineReadSn
     || machine.desired === 'delete' && machine.desiredWhen === 'now';
 }
 
+/**
+ * No computer is left and none will be made: it was deleted, or its creation was cancelled. One that a provider refused
+ * can still be made by the next, for as long as the person wants it.
+ */
+export function isManagedMachineGoneForGood(machine: Readonly<{ allocation: string; desired: string; creationState: string }>): boolean {
+  return machine.allocation === 'confirmed-absent' && (machine.desired === 'delete' || machine.creationState !== 'active');
+}
+
 /** The computer's own question after it signed in: what does the press that made it still owe? */
 export const MANAGED_HOME_CREATION_PATH_V1 = '/v1/machines/managed/home-creation';
 export const ManagedHomeCreationInputV1Schema = lazyDefinition(() => z.strictObject({

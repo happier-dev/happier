@@ -39,6 +39,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
+import { cloudComputersBeforeEncryptionRows, useCloudComputersBeforeEncryption } from './useCloudComputersBeforeEncryption';
 import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
 
 type AccountEncryptionModePresentation = Readonly<{
@@ -68,6 +69,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
     const auth = useAuth();
     const { theme } = useUnistyles();
     const executeAction = useMemo(() => createFrontDoorActionExecute(), []);
+    const cloudComputers = useCloudComputersBeforeEncryption(executeAction);
     const router = useRouter();
     const clientEncryptionRequirement = useSetting('clientEncryptionRequirementV1');
     const clientEncryptionRequirementLocal = useSetting('clientEncryptionRequirementLocalV1');
@@ -376,18 +378,32 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                         const isCurrent = () => areAccountSettingsScopesEqual(settingsScope, getActiveServerAccountScope());
                                         setAccountEncryptionModeSaving(true);
                                         announceAccessibilityMessage(t('identityAdministration.saving'));
-                                        try {
-                                            const invocation = await executeAction('settings.invoke', {
+                                        const invoke = async (execute: typeof executeAction.confirmed) => {
+                                            const invocation = await execute('settings.invoke', {
                                                 anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
                                                 input: { kind: 'account_encryption_mode_convert', toMode: nextMode },
-                                            }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId })
-                                                .finally(() => setAccountEncryptionModeSaving(false));
+                                            }, { surface: 'ui', serverId: settingsScope.serverId, expectedAccountId: settingsScope.accountId });
                                             if (!invocation.ok) {
-                                                if (!isCurrent()) return;
-                                                if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
+                                                if (!isCurrent() || isActionApprovalDeclinedErrorCode(invocation.errorCode)) return null;
                                                 requireActionSuccess(invocation);
                                             }
-                                            const outcome = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
+                                            return SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(invocation.result);
+                                        };
+                                        try {
+                                            let outcome: Awaited<ReturnType<typeof invoke>>;
+                                            try {
+                                                outcome = await invoke(executeAction);
+                                                if (outcome?.status === 'unavailable'
+                                                    && outcome.reason === AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.home_computers_present) {
+                                                    const cleared = await cloudComputers.clear();
+                                                    if (cleared === 'stopped') return;
+                                                    // The person already said yes to the switch and to what had to go first.
+                                                    if (cleared === 'gone') outcome = await invoke(executeAction.confirmed);
+                                                }
+                                            } finally {
+                                                setAccountEncryptionModeSaving(false);
+                                            }
+                                            if (!outcome) return;
                                             if (outcome.status === 'cancelled' || outcome.status === 'interaction_opened') return;
                                             const value = outcome.value;
                                             if (outcome.status === 'unavailable') {
@@ -454,6 +470,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             }
                             showChevron={false}
                         />
+                        {cloudComputers.state && cloudComputersBeforeEncryptionRows(cloudComputers.state, theme.colors.state.warning.foreground)}
                         <SettingRow
                             setting={ACCOUNT_SETTINGS.settings.requireE2ee}
                             rightElement={

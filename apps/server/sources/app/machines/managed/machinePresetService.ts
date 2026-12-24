@@ -52,6 +52,7 @@ import {
 import { isHomeProvidedMachine, readAdmittedOpaquePresetLaunch, readManagedController, readStoredPresetLaunch } from './managedMachineProjection';
 import { readOwedMachinePresetIdsInTx } from './machinePresetOwedQuery';
 import { readOwedPresetCustodyInTx, readPresetRecipientCustodianAccountIdInTx } from './machinePresetRecipientRepair';
+import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
 import { createValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -795,6 +796,7 @@ function readCurrentAccountPresetRecipients(
         expectedRecipientAccountIds: [accountId],
         envelopes,
         recipientsById,
+        selfRecipientAccountId: accountId,
     }) === null;
 }
 
@@ -855,7 +857,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
 ): Promise<AccountManagedMachinePresetEncryptionMigrationResult> {
     const rows = await readAccountManagedMachinePresetMigrationRowsInTx(tx, input.accountId);
     // The Home reads what it provides, to turn it off and delete it. Sealed by its owner, it could do neither.
-    if (input.toMode === 'e2ee' && rows.snapshots.some(row => row.archivedAt === null && isHomeProvidedMachine(row))) {
+    if (input.toMode === 'e2ee' && rows.snapshots.some(row => row.archivedAt === null && isHomeProvidedMachine(row) && !isManagedMachineGoneForGood(row))) {
         return { status: 'home_computers_present' };
     }
     const directive = input.directive ?? { presets: [], snapshots: [] };
@@ -933,6 +935,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
                         targetRecipient: input.targetRecipient,
                         envelopes: targetRecipientEnvelopes,
+                        acceptsSelf: true,
                     }) !== null)
         ) {
             return { status: 'invalid_content' };
@@ -1010,6 +1013,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
                         ownerContentPublicKeyFingerprint: input.ownerContentPublicKeyFingerprint,
                         targetRecipient: input.targetRecipient,
                         envelopes: targetRecipientEnvelopes,
+                        acceptsSelf: true,
                     }) !== null)
         ) {
             return { status: 'invalid_content' };

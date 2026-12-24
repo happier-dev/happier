@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
+import { transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -14,9 +17,11 @@ import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { getPlanQuotaSnapshot } from '@/app/plans/planQuotaSnapshot';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
+import { migrateAccountManagedMachinePresetsForModeInTx, readAccountManagedMachinePresetEncryptionMigrationInventoryInTx } from '@/app/machines/managed/machinePresetService';
 import { recordSandboxCreditEntryInTx } from './sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createConversionRecipientFixture } from '@/testkit/accountEncryption';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -295,6 +300,49 @@ it('says no to an encrypted Account, for which nobody would finish the computer'
     expect(await db.managedMachine.count()).toBe(0);
     expect(web.calls).toEqual([]);
 }, 60_000);
+
+it('lets a person encrypt their Account once their computer is deleted, and then leaves that computer alone', async () => {
+    const { account, web, press, signedIn, row, lease, control, look, offer, post, errors, clock } = await openHome([entry('first')], { who: 'everyone', standardHoursPerPersonPerMonth: 5 });
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    clock.ahead = 10 * 60_000;
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const contentKeys = tweetnacl.box.keyPair();
+    const { recipient } = await createConversionRecipientFixture(account.id, recoverySecret);
+    const toMode = 'e2ee' as const;
+    const convert = async () => await inTx(async tx => {
+        const inventory = await readAccountManagedMachinePresetEncryptionMigrationInventoryInTx(tx, { accountId: account.id });
+        const seal = async ({ presetId, content }: (typeof inventory.presets | typeof inventory.snapshots)[number]) => (await transitionManagedMachinePresetContentEncryptionModeV1({
+            presetId, fromMode: 'plain', toMode, source: { content, recipientEnvelope: null }, accountId: account.id,
+            targetContentPublicKey: contentKeys.publicKey, targetAccountRecipient: recipient, randomBytes: tweetnacl.randomBytes }))!;
+        const presets = await Promise.all(inventory.presets.map(async item => ({ presetId: item.presetId, expectedRevision: item.expectedRevision, replacement: await seal(item) })));
+        const snapshots = await Promise.all(inventory.snapshots.map(async item => ({ managedId: item.managedId, presetId: item.presetId,
+            expectedContentEncryptionMode: item.contentEncryptionMode, expectedContent: item.content, expectedRecipientEnvelope: item.recipientEnvelope, replacement: await seal(item) })));
+        return await migrateAccountManagedMachinePresetsForModeInTx(tx, { accountId: account.id, fromMode: 'plain', toMode,
+            ownerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKeys.publicKey), targetRecipient: recipient, directive: { presets, snapshots } });
+    });
+    expect(await convert()).toEqual({ status: 'home_computers_present' });
+    expect((await control(id, 'delete', { intent: 'delete', reviewedDependencies: true })).status).toBe(200);
+    await vi.waitFor(async () => { expect(await row(id), errors()).toMatchObject({ allocation: 'confirmed-absent' }); }, { timeout: 20_000 });
+    await worker.settled();
+    const left = await offer();
+    expect(left).toMatchObject({ sources: [{ includedMillicredits: 5_000 }] });
+    expect((left as { sources: { availableMillicredits: number }[] }).sources[0]!.availableMillicredits).toBeLessThan(5_000);
+    const closed = await lease(id);
+
+    expect(await convert()).toEqual({ status: 'applied' });
+    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+    const calls = web.calls.length;
+    const before = errors();
+    clock.ahead = 24 * 60 * 60_000;
+    await look(id);
+    expect(web.calls.length).toBe(calls);
+    expect(errors()).toBe(before);
+    expect(await lease(id)).toEqual(closed);
+    expect((await post(managedMachineActionEndpointPathV1('machines.managed.list'), { homeId })).status).toBe(200);
+    await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'plain' } });
+    expect(await offer()).toEqual(left);
+}, 90_000);
 
 it('keeps the hours of a person\'s own plan and of each of their Teams apart', async () => {
     process.env.HAPPIER_PLANS__CONFIG = 'cloud';

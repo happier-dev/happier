@@ -154,6 +154,13 @@ yet. If conversion is refused for this reason, the current mode and data remain
 unchanged. Keep using the current encryption mode until plugin data conversion is
 supported.
 
+In unreleased 0.3 development, a Home can't look after [cloud computers it provides](/apps/control-panel#cloud-computers-your-home-provides) for an
+encrypted Account. If you still have some when you turn encryption on, Happier lists
+them and offers **Delete them and switch**. That deletes the computers with all files
+on them, and your Account is encrypted once the last one is gone. If you leave the
+page before that, or one can't be deleted, your Account stays unencrypted: turn
+encryption on again to try once more.
+
 In the current 0.3 development flow, older Automation triggers tied to an encrypted
 Session stay encrypted. A trusted device that retains the original material can use
 them; a keyless device sees a locked trigger and can delete it. Switching the Account
