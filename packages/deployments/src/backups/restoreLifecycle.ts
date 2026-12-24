@@ -230,7 +230,7 @@ function completed(result: DeploymentRestoreNativeResultV1, failureCause?: Actio
 }
 function identifier(value: string) { return `"${value.replaceAll('"', '""')}"`; }
 function literal(value: string) { return `'${value.replaceAll("'", "''")}'`; }
-function service(destination: DeploymentRestoreDatabaseDestinationV1, argv: readonly string[]): DeploymentRestoreNativeRequestV1 {
+function service(destination: DeploymentRestoreDatabaseDestinationV1, argv: readonly string[]): Extract<DeploymentRestoreNativeRequestV1, { kind: 'service' }> {
     return { kind: 'service', service: destination.service, mode: 'exec', argv };
 }
 
