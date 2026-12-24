@@ -14,10 +14,6 @@ import {
 } from '@/dev/testkit/harness/chatListHarness';
 import { installChatListHarnessCommonModuleMocks } from '@/dev/testkit/harness/chatListHarnessModuleMocks';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import {
-    TranscriptSameSessionHandoffProvider,
-    useTranscriptSameSessionHandoffRoute,
-} from './viewport/lifecycle/transcriptSameSessionHandoff';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -103,6 +99,9 @@ vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => (
     ),
 }));
 
+// Loaded after the harness replaced the Store: a static import would bind the real one first.
+const { TranscriptSameSessionHandoffProvider, useTranscriptSameSessionHandoffRoute } =
+    await import('./viewport/lifecycle/transcriptSameSessionHandoff');
 const { ChatList } = await import('./ChatList');
 
 describe('ChatList Legend-primary host axis', () => {
@@ -170,11 +169,14 @@ describe('ChatList Legend-primary host axis', () => {
                 await screen.settle();
                 await afterLoad?.();
                 await screen.settle();
-                await act(async () => {
-                    frames.shift()?.(0);
-                    await Promise.resolve();
-                });
-                await screen.settle();
+                // The viewport settles over a few frames; it must end by itself.
+                for (let frame = 0; frame < 10 && frames.length > 0; frame += 1) {
+                    await act(async () => {
+                        for (const callback of frames.splice(0)) callback(frame * 16);
+                        await Promise.resolve();
+                    });
+                    await screen.settle();
+                }
             }, { useImmediateAnimationFrame: false });
         } finally {
             chatListHarnessState.legendListState = previousState;

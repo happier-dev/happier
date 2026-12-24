@@ -462,7 +462,8 @@ export async function createChatListHarnessStorageStoreMock(
     return createStorageStoreModuleMock({
         importOriginal,
         overrides: {
-            getStorage: () => createLiveStorageStoreMock(() => createChatListHarnessMessagesSnapshot()),
+            // Hooks subscribe through this module's own store (`useStorage`), so it holds the harness's Session too.
+            storage: createLiveStorageStoreMock(() => createChatListHarnessMessagesSnapshot()),
             ...overrides,
         },
     });
