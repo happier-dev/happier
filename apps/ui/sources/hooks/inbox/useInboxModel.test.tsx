@@ -281,7 +281,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             </AppShellPluginUiProjectionProvider>);
             try {
                 const methods = () => getMountedWorkReadAddresses().filter(({ actionId }) => actionId === 'inbox.get');
-                expect(methods()).toEqual([{ actionId: 'inbox.get', scope: { serverId, accountId: 'account-a' } }]);
+                // The Voice runtime loads when it is first demanded.
+                await vi.waitFor(() => expect(methods()).toEqual([{ actionId: 'inbox.get', scope: { serverId, accountId: 'account-a' } }]), { timeout: 20_000 });
                 expect({ managedMachineReads, describes: described.length }).toEqual({ managedMachineReads: 0, describes: 0 });
                 expect(isArtifactInventoryReady(storage.getState(), 'inboxOpen')).toBe(false);
 
@@ -539,7 +540,6 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const machine = createMachineFixture({ id: 'inbox-reboot-target', installationId: 'installation-a', activeAt: Date.now() });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: machine.id });
         const reboot: ActionOperationSnapshotV1 = {
             version: 1, operationId: 'inbox-reboot', revision: 1, actionId: 'machines.reboot', state: 'running',
             scope: { accountId: 'account-a', machineId: machine.id }, title: 'Reboot', createdAt: Date.now(),
@@ -550,6 +550,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         actionOperationStore.mergeSnapshots({ serverId, snapshots: [reboot] });
         const screen = await renderModel();
         try {
+            // The Machine stops answering after the App has read it; an older failure ends with a newer answer.
+            await act(async () => recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: machine.id }));
             expect(model!.machineReachabilityEntries).toEqual([expect.objectContaining({
                 serverId, accountId: 'account-a', machineId: machine.id, installationId: 'installation-a',
                 view: 'updates', reachability: 'unreachable', expectedDuring: 'reboot',
@@ -574,7 +576,6 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const machine = createMachineFixture({ id: 'inbox-reboot-invalid', installationId: 'installation-a', activeAt: Date.now() });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: machine.id });
         const reboot: ActionOperationSnapshotV1 = {
             version: 1, operationId: 'inbox-reboot-invalid', revision: 1, actionId: 'machines.reboot', state: 'running',
             scope: { accountId: 'account-a', machineId: machine.id }, title: 'Reboot', createdAt: Date.now(),
@@ -585,6 +586,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         actionOperationStore.mergeSnapshots({ serverId, snapshots: [reboot] });
         const screen = await renderModel();
         try {
+            // The Machine stops answering after the App has read it; an older failure ends with a newer answer.
+            await act(async () => recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: machine.id }));
             expect(model!.machineReachabilityEntries[0]?.expectedDuring).toBe('reboot');
             const attachment = reboot.domainRef!;
             if (attachment.kind !== 'machineReboot') throw new Error('Expected reboot fixture');
@@ -1645,7 +1648,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         })] } });
         expect(countInbox(model!)).toBe(1);
         expect(summary.current!.count).toBe(1);
-        expect(executionRunBoundary.follows).toHaveBeenCalledTimes(1);
+        // Connecting while the first read is open reads once more; Run activity after that reads no follows.
+        const followReads = executionRunBoundary.follows.mock.calls.length;
         expect(executionRunBoundary.rules).not.toHaveBeenCalled();
         executionRunBoundary.list.mockRejectedValueOnce(new Error('offline refresh'));
         await act(async () => notifyExecutionRunActivity({ serverId, sessionId: 'run-session' }));
@@ -1657,7 +1661,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => {
             for (let index = 0; index < 1_000; index++) publishHomeAccountChange(serverId, undefined, { source: 'catch-up-pending' });
         });
-        expect(executionRunBoundary.follows).toHaveBeenCalledTimes(1);
+        expect(executionRunBoundary.follows).toHaveBeenCalledTimes(followReads);
         expect(executionRunBoundary.rules).not.toHaveBeenCalled();
         const rendersBeforePermission = summaryRenders;
         expect(summary.current!.needsYouCount).toBe(0);

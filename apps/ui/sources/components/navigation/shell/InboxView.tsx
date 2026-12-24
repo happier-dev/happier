@@ -15,6 +15,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Header } from '@/components/navigation/Header';
 import { NavigationTitleChromeProvider, PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import {
     InboxModelBoundary,
@@ -140,7 +141,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
         <NavigationTitleChromeProvider showsTitle={false}>
             {/* A page of work rows with their inline answers (lab `inbox-I1`): the wide column. */}
             {/* Windowed: only the rows near the viewport mount, however many approvals wait. */}
-            <React.Suspense fallback={<View testID="inbox.screen" style={{ flex: 1 }}>{header}<PaneLoadingFallback /></View>}>
+            <React.Suspense fallback={<PageColumnProvider value="wide"><View testID="inbox.screen" style={{ flex: 1 }}>{header}<PaneLoadingFallback /></View></PageColumnProvider>}>
                 <LazyInboxContentList testID="inbox.screen" pageColumn="wide" model={model} presentation="screen" view={view}
                     focusedItem={focusedItem} onSelectItem={onSelectItem} header={header} />
             </React.Suspense>

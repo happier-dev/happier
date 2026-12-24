@@ -1,8 +1,8 @@
 import React from 'react';
-import renderer, { act } from 'react-test-renderer';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { CONTENT_WIDTH_PX_BY_MODE, PAGE_COLUMN_MAX_WIDTH_PX } from '@/components/ui/layout/contentWidthMode';
+import { PAGE_COLUMN_MAX_WIDTH_PX } from '@/components/ui/layout/contentWidthMode';
 import { installNavigationShellCommonModuleMocks } from './navigationShellTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,12 +31,6 @@ const contentWidthSetting = vi.hoisted(() => {
     };
 });
 
-const storageState = vi.hoisted(() => ({
-    sessionMessages: {},
-    profile: { id: 'me' },
-    localSettings: { uiContentWidthMode: 'compact' as string },
-}));
-
 installNavigationShellCommonModuleMocks({
     reactNative: async () => {
         const ReactModule = await import('react');
@@ -54,27 +48,8 @@ installNavigationShellCommonModuleMocks({
             ActivityIndicator: 'ActivityIndicator',
         });
     },
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        const storage = Object.assign(
-            (selector: (value: typeof storageState) => unknown) => selector(storageState),
-            { getState: () => storageState },
-        );
-        return createStorageModuleStub({
-            useArtifacts: () => [],
-            useAcceptedFriends: () => [],
-            useFriendRequests: () => [],
-            useRequestedFriends: () => [],
-            useFeedItems: () => [],
-            useFeedLoaded: () => true,
-            useFriendsLoaded: () => true,
-            useAllSessions: () => [],
-            useAllSessionsForAttention: () => [],
-            useAllSessionListAttentionRows: () => [],
-            storage,
-            getStorage: () => storage,
-        });
-    },
+    // The Inbox and Friends read the real, empty store.
+    storage: async (importOriginal) => await importOriginal(),
 });
 
 vi.mock('@/sync/store/settingsReadHooks', async (importOriginal) => {
@@ -91,16 +66,15 @@ vi.mock('@/sync/store/settingsReadHooks', async (importOriginal) => {
     };
 });
 
-vi.mock('@/sync/domains/state/storageStore', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    const storage = Object.assign(
-        (selector: (value: typeof storageState) => unknown) => selector(storageState),
-        { getState: () => storageState },
-    );
-    const module = createStorageModuleStub({ storage });
-    return { storage: module.storage, getStorage: module.getStorage, useStorage: module.useStorage };
+// The Inbox's scroll owner is the shared windowed list, drawn as it is.
+vi.mock('@/components/ui/lists/VirtualizedItemList', async (importOriginal) => {
+    const ReactModule = await import('react');
+    const actual = await importOriginal<typeof import('@/components/ui/lists/VirtualizedItemList')>();
+    return { ...actual, VirtualizedItemList: (props: React.ComponentProps<typeof actual.VirtualizedItemList>) => {
+        ReactModule.useEffect(() => { scrollOwner.mounts += 1; }, []);
+        return ReactModule.createElement(actual.VirtualizedItemList, props);
+    } };
 });
-
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons', Octicons: 'Octicons' }));
 vi.mock('@/track', () => ({ trackFriendsProfileView: vi.fn(), trackFriendsSearch: vi.fn() }));
@@ -125,19 +99,9 @@ vi.mock('@/hooks/server/useFriendsIdentityReadiness', () => ({
 vi.mock('@/hooks/server/useFriendsEnabled', () => ({ useFriendsEnabled: () => false }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({ ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useIsTablet: () => false, useDeviceType: () => 'tablet' }));
 
-function readScrollContentMaxWidth(tree: renderer.ReactTestRenderer): unknown {
-    const scrollView = tree.root.find((node) => String(node.type) === 'ScrollView');
-    const style = scrollView.props.contentContainerStyle;
-    const flattened = Array.isArray(style)
-        ? Object.assign({}, ...style.filter(Boolean))
-        : (style ?? {});
-    return flattened.maxWidth;
-}
-
 async function setContentWidthMode(mode: 'compact' | 'medium' | 'full'): Promise<void> {
     await act(async () => {
         contentWidthSetting.state.mode = mode;
-        storageState.localSettings.uiContentWidthMode = mode;
         contentWidthSetting.emit();
     });
 }
@@ -149,7 +113,6 @@ describe('navigation shell surfaces follow the content-width setting', () => {
     beforeEach(() => {
         scrollOwner.mounts = 0;
         contentWidthSetting.state.mode = 'compact';
-        storageState.localSettings.uiContentWidthMode = 'compact';
     });
 
     it('fits the Inbox work column to the content-width preference without remounting its scroll owner', async () => {
@@ -161,8 +124,10 @@ describe('navigation shell surfaces follow the content-width setting', () => {
         // is a page of work rows with inline answers (lab `inbox-I1`), so it takes the wide column. A
         // page column is a fixed role: the content-width preference neither narrows nor widens it.
         const wide = PAGE_COLUMN_MAX_WIDTH_PX.wide;
+        // While the list's code loads, the header already stands on that column.
         expect(readColumnWidth()).toBe(wide);
-        expect(scrollOwner.mounts).toBe(1);
+        await vi.waitFor(() => expect(scrollOwner.mounts).toBe(1), { timeout: 20_000 });
+        expect(readColumnWidth()).toBe(wide);
 
         await setContentWidthMode('medium');
         expect(readColumnWidth()).toBe(wide);
@@ -174,16 +139,19 @@ describe('navigation shell surfaces follow the content-width setting', () => {
         expect(scrollOwner.mounts).toBe(1);
     });
 
-    it('applies a changed content-width preference to Friends without remounting the scroll owner', async () => {
+    it('keeps Friends on its page column through a changed content-width preference without remounting the scroll owner', async () => {
         const { FriendsView } = await import('./FriendsView');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { HappierPageHeader } = await import('@happier-dev/plugin-ui/presentation');
 
         const tree = (await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>)).tree;
-        expect(readScrollContentMaxWidth(tree)).toBe(CONTENT_WIDTH_PX_BY_MODE.compact);
+        const readColumnWidth = () => tree.root.findByType(HappierPageHeader).props.columnMaxWidthPx;
+        // Friends is a page of rows, so it takes the reading column whatever the preference says.
+        expect(readColumnWidth()).toBe(PAGE_COLUMN_MAX_WIDTH_PX.reading);
         expect(scrollOwner.mounts).toBe(1);
 
         await setContentWidthMode('medium');
-        expect(readScrollContentMaxWidth(tree)).toBe(CONTENT_WIDTH_PX_BY_MODE.medium);
+        expect(readColumnWidth()).toBe(PAGE_COLUMN_MAX_WIDTH_PX.reading);
 
         expect(scrollOwner.mounts).toBe(1);
     });
