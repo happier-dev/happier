@@ -39,6 +39,7 @@ export default defineConfig({
       ...resolveVitestFeatureTestExcludeGlobs(),
       // The public integration lane runs this with the UI's native/Expo boundary harness.
       'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
+      'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
       'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
       'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
       'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
