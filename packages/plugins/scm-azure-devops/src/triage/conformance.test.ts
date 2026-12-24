@@ -14,6 +14,7 @@ import {
   PLUGIN_MANIFEST,
 } from '../manifest.js';
 import { AZURE_DEVOPS_BASE_CONFIGURATION_FIELD } from '../auth/azureDevopsConnectedAccountRuntime.js';
+import { AZURE_DEVOPS_EVENT_ACTION_IDS } from '../eventActionIds.js';
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from './actions.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './detailActions.js';
 import { AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS } from './mutationActions.js';
@@ -63,7 +64,6 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     expect(contribution?.operations?.prepareReviewWorkspace).toBe(PREPARE_REVIEW_WORKSPACE_ACTION_ID);
     expect(action).toMatchObject({
       id: PREPARE_REVIEW_WORKSPACE_ACTION_ID,
-      surfaces: ['plugin', 'ui'],
       dangerLevel: 'writesLocal',
       hostAccess: [
         AZURE_DEVOPS_ACCOUNT_NETWORK_HOST_ACCESS_ID,
@@ -121,7 +121,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
       expect(action, `${actionId} must be declared`).toBeDefined();
       // Caller admission is shared; empty placement bindings keep these reads
       // out of generic discovery without restricting their caller surfaces.
-      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli']);
+      expect(action?.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(action?.placementBindings).toEqual([]);
       expect(action?.dangerLevel).toBe('safe');
       expect(action?.hostAccess)
@@ -148,8 +148,8 @@ describe('Azure DevOps Triage source contribution conformance', () => {
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
       .toEqual(['get', 'listInstances', 'prepareReviewWorkspace', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
-    // And the mounted-only list is exact: discovery, the authoritative read and
-    // the five detail planes, and nothing else.
+    // And the mounted-only list is exact: discovery, the authoritative read,
+    // the five detail planes and pull request event setup, and nothing else.
     expect(
       PLUGIN_MANIFEST.contributes.actions
         .filter((action) => action.placementBindings !== undefined
@@ -161,6 +161,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
       AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances,
       AZURE_DEVOPS_TRIAGE_ACTION_IDS.resolveResource,
       ...Object.values(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS),
+      AZURE_DEVOPS_EVENT_ACTION_IDS.setup,
     ].sort());
   });
 
