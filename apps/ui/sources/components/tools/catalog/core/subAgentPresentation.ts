@@ -103,7 +103,7 @@ export function resolveSubagentToolPresentation(params: {
     const nativeIdentity = isManagedRun ? null : readNativeSubagentIdentity(params.tool);
     const modelId = isManagedRun
         ? readNonBlankString(asRecord(input.requestedConfiguration)?.modelId)
-        : nativeIdentity?.modelId ?? (agentId && agentId !== 'claude'
+        : nativeIdentity?.modelId ?? (agentId && agentId !== 'claude' && !nativeIdentity?.threadId
             ? readFirstString(input, ['model', 'modelId', 'model_id']) ?? resolveNativeSessionModelId(agentId, params.metadata)
             : null);
     const modelLabel = resolveModelLabel({ modelId, agentId, metadata: params.metadata });

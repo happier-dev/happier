@@ -88,10 +88,14 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.title).toBe('Subagent');
     });
 
-    it('labels a Codex native subagent from its role and latest applied prompt model', () => {
+    it.each([
+        { identity: {}, title: 'GPT-5.6-Sol Explorer Agent' },
+        { identity: { threadId: 'child', model: 'gpt-5.6-luna' }, title: 'GPT-5.6-Luna Explorer Agent' },
+        { identity: { threadId: 'child' }, title: 'Codex Explorer Agent' },
+    ])('labels a Codex native subagent as $title', ({ identity, title }) => {
         const tool = makeToolCall({
             name: 'SubAgent',
-            input: { prompt: 'Inspect the consent seam', role: 'explorer', nickname: 'Kepler' },
+            input: { prompt: 'Inspect the consent seam', role: 'explorer', nickname: 'Kepler', ...identity },
         });
         const model = resolveToolHeaderTextPresentation({
             tool,
@@ -116,7 +120,7 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
             } as any,
         });
 
-        expect(model.title).toBe('GPT-5.6-Sol Explorer Agent');
+        expect(model.title).toBe(title);
     });
 
     it('labels a Claude child from observed identity even when the launch requests another model', () => {

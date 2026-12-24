@@ -583,7 +583,7 @@ describe('CodexRolloutMirror', () => {
     ).toBe(true);
   });
 
-  it('synthesizes a SubAgent sidechain from raw spawn_agent rollout plumbing when collab events are absent', async () => {
+  it('synthesizes a SubAgent sidechain from raw spawn_agent rollout plumbing and enriches it if the native spawn report arrives later', async () => {
     const root = rememberTempDir(await mkdtemp(join(tmpdir(), 'codex-rollout-raw-subagent-')));
     const parentDir = join(root, 'sessions', '2026', '03', '20');
     const parentThreadId = '019d0c76-8acc-7281-b2d6-ceead01514f8';
@@ -694,6 +694,26 @@ describe('CodexRolloutMirror', () => {
         expect(agentBodies.some((body) => body.type === 'tool-call' && body.name === 'SubAgent' && body.callId === childThreadId)).toBe(true);
         expect(agentBodies.some((body) => body.type === 'tool-call' && body.name === 'Bash' && body.callId === 'child_call_1' && body.sidechainId === childThreadId)).toBe(true);
         expect(agentBodies.some((body) => body.type === 'tool-result' && body.callId === childThreadId)).toBe(true);
+      });
+
+      await appendFile(parentFilePath, JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'collab_agent_spawn_end',
+          sender_thread_id: parentThreadId,
+          new_thread_id: childThreadId,
+          model: 'gpt-5.4-mini',
+        },
+      }) + '\n', 'utf8');
+      await waitFor(() => {
+        expect(committedMessages).toContainEqual(expect.objectContaining({
+          body: expect.objectContaining({
+            type: 'tool-call',
+            callId: childThreadId,
+            input: expect.objectContaining({ model: 'gpt-5.4-mini' }),
+          }),
+        }));
+        expect(agentBodies.filter((body) => body.type === 'tool-result' && body.callId === childThreadId)).toHaveLength(1);
       });
     } finally {
       await mirror.stop();

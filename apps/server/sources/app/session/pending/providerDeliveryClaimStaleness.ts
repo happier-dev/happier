@@ -1,4 +1,5 @@
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
+import { lockPendingWriteTargetsInTx } from "@/app/session/pending/lockPendingWriteTargetsInTx";
 import type { Tx } from "@/storage/inTx";
 
 /**
@@ -15,12 +16,12 @@ export async function blockInheritedProviderDeliveryClaims(params: Readonly<{
     pendingCount: number;
     pendingBlockedCount: number;
 } | null> {
+    const claimed = { sessionId: params.sessionId, status: "queued", deliveryState: "delivering" } as const;
+    const inherited = await params.tx.sessionPendingMessage.findMany({ where: claimed, select: { localId: true } });
+    if (inherited.length === 0) return null;
+    await lockPendingWriteTargetsInTx(params.tx, params.sessionId, { localIds: inherited.map(row => row.localId) });
     const blocked = await params.tx.sessionPendingMessage.updateMany({
-        where: {
-            sessionId: params.sessionId,
-            status: "queued",
-            deliveryState: "delivering",
-        },
+        where: claimed,
         data: {
             deliveryState: "blocked",
             deliveryBlockedReason: "delivery_outcome_uncertain",

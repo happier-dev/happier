@@ -136,6 +136,8 @@ vi.mock("@/app/presence/sessionCache", () => ({
 }));
 
 installPrismaModuleMock(() => ({
+    // The transaction harness has no PostgreSQL row locks. Those are covered by the DB contract spec.
+    getActiveDbProvider: () => "sqlite",
     isPrismaErrorCode: () => false,
 }));
 

@@ -475,6 +475,7 @@ describe('pageCodexTranscript', () => {
             new_agent_nickname: 'Lovelace',
             new_agent_role: 'explorer',
             prompt: 'inspect the repo',
+            model: 'gpt-5.4-mini',
           },
         })}\n`
         + `${JSON.stringify({
@@ -515,7 +516,7 @@ describe('pageCodexTranscript', () => {
       maxItems: 10,
     });
 
-    expect(result.items).toHaveLength(2);
+    expect(result.items).toHaveLength(3);
     expect(result.items[0]?.raw).toEqual(
       expect.objectContaining({
         role: 'agent',
@@ -534,7 +535,11 @@ describe('pageCodexTranscript', () => {
         }),
       }),
     );
-    expect(result.items[1]?.raw).toEqual(
+    expect(result.items[1]?.raw).toMatchObject({
+      role: 'agent',
+      content: { data: { type: 'tool-call', callId: childThreadId, input: { model: 'gpt-5.4-mini' } } },
+    });
+    expect(result.items[2]?.raw).toEqual(
       expect.objectContaining({
         role: 'agent',
         content: expect.objectContaining({
