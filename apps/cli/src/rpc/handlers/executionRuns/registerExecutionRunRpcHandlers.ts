@@ -380,10 +380,11 @@ export function registerExecutionRunRpcHandlers(
       if (!run) {
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
-      const { admitExecutionRunCallerTurn } = await import('./dispatchExecutionRunRpcAction');
+      const { admitExecutionRunCallerTurn, readRpcRunRequestedBy } = await import('./dispatchExecutionRunRpcAction');
       const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority);
       if (refusal) return refusal;
       const started = await manager.startTurnStream(parsed.data.runId, {
+        requestedBy: readRpcRunRequestedBy(ctx, rpcContext),
         message: parsed.data.message,
         ...(parsed.data.speechSegmentTargetChars !== undefined
           ? { speechSegmentTargetChars: parsed.data.speechSegmentTargetChars }

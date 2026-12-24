@@ -21,6 +21,7 @@ import type {
   ExecutionRunActionParams,
   ExecutionRunActionResult,
   ExecutionRunManagerStartParams,
+  ExecutionRunRequestedBy,
   ExecutionRunReviewRoundCustody,
   ExecutionRunStartResult,
   ExecutionRunState,
@@ -39,6 +40,8 @@ import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/ru
 
 export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
   Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>;
+type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
+export type ExecutionRunRequestedStartParams = Omit<ExecutionRunIngressStartParams, 'actionRequestAttributionV1'> & RequestedBy;
 export type ExecutionRunTaskCallerConstraints = Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>;
 
 type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
@@ -102,10 +105,10 @@ export interface ExecutionRunHostBridgeContract {
     | { status: 'applied'; backendTarget: BackendTargetRefV2 }
     | { status: 'unavailable'; failureCause?: ActionFailureCauseV1 }
   >>;
-  start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
+  start(params: ExecutionRunRequestedStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult>;
   send(
     runId: string,
-    params: Readonly<{
+    params: RequestedBy & Readonly<{
       message: string;
       resume?: boolean;
       delivery?: unknown;
@@ -148,7 +151,7 @@ export interface ExecutionRunHostBridgeContract {
       resume?: boolean;
       userTranscript?: ExecutionRunUserTranscriptDirective;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    }>,
+    }> & RequestedBy,
   ): Promise<{ ok: true; streamId: string } | { ok: false; errorCode: string; error: string }>;
   readTurnStream(
     runId: string,
@@ -184,7 +187,7 @@ export interface ExecutionRunHostBridgeContract {
   applyAction(
     runId: string,
     params: ExecutionRunActionParams,
-    opts?: Readonly<{
+    opts: RequestedBy & Readonly<{
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];

@@ -32,6 +32,7 @@ import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliActionDeps } from './createCliActionDeps';
+import { ensureOrStartThroughStart } from './cliActionDeps/executionRuns';
 import { readControllerDeploymentDispatch, relaysWorkflowDeploymentBackup } from './controllerDeploymentDispatch';
 import { createActionExecutionHookDeps } from './createActionExecutionHookDeps';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -278,6 +279,24 @@ export function createCliActionExecutorHarness(
       relaysWorkflowDeploymentBackup(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, context)
         ? relayedRestore(input, context) : installedRestore(input, context);
   }
+  const installedRunStart = overrides?.executionRunStart;
+  const relayedRunEnsureOrStart = baseDepsForRuntime.executionRunEnsureOrStart;
+  if (installedRunStart && relayedRunEnsureOrStart && !overrides?.executionRunEnsureOrStart) {
+    rawDeps.executionRunEnsureOrStart = async (sessionId, request, options) => !request.runId && sessionId === params.sessionId
+      ? await ensureOrStartThroughStart(installedRunStart, sessionId, request.start, options)
+      : await relayedRunEnsureOrStart(sessionId, request, options);
+  }
+  // A Session host gives its own Run the next turn itself, so the person asking stays with it.
+  const continuesHere = (sessionId: string | null, options: Parameters<NonNullable<ActionExecutorDeps['executionRunStreamStart']>>[2]) =>
+    sessionId === params.sessionId && options?.runtimeAccountContext?.actionRequestAttributionV1 !== undefined;
+  const installedRunSend = overrides?.detachedExecutionRunSend;
+  const relayedRunSend = baseDepsForRuntime.detachedExecutionRunSend;
+  if (installedRunSend && relayedRunSend) rawDeps.detachedExecutionRunSend = (sessionId, request, options) =>
+    (continuesHere(sessionId, options) ? installedRunSend : relayedRunSend)(sessionId, request, options);
+  const installedRunStream = overrides?.executionRunStreamStart;
+  const relayedRunStream = baseDepsForRuntime.executionRunStreamStart;
+  if (installedRunStream && relayedRunStream) rawDeps.executionRunStreamStart = (sessionId, request, options) =>
+    (continuesHere(sessionId, options) ? installedRunStream : relayedRunStream)(sessionId, request, options);
   const installedRuntime = overrides?.runtimeActionExecute;
   const localMachineId = params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId;
   const installedWorker = overrides?.projectWorkerAction;

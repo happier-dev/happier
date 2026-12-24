@@ -1,3 +1,4 @@
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { randomUUID } from 'node:crypto';
 
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -155,6 +156,7 @@ export async function startVoiceAgentTurnStream(args: Readonly<{
     speechSegmentTargetChars?: number;
     userTranscript?: ExecutionRunUserTranscriptDirective;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    actionRequestAttributionV1?: ActionRequestAttributionV1;
   }>;
   runs: ReadonlyMap<string, ExecutionRunState>;
   controllers: ReadonlyMap<string, ExecutionRunController>;
@@ -255,6 +257,7 @@ export async function startVoiceAgentTurnStream(args: Readonly<{
       ...(args.params.causalPermissionAuthority
         ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
         : {}),
+      ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
       ...(pendingTurn && transcriptWriter
         ? {
             onTurnFinal: async (assistantText: string) => {

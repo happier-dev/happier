@@ -166,6 +166,11 @@ it. The same work reaches no other Session of the owner, only this one and those
 One case depends on the input and stays with its saver in `cliControlActionDeps.ts`: an Agent's own
 `mode` option. Effort, model and other options stay open.
 
+A background Run belongs to the person whose request starts each of its turns, not to the one who first
+started it. Every road that starts a Run or gives it a turn must say who asked: the type
+`ExecutionRunRequestedBy` requires the person, `account_owner`, or `not_named` for a record or host that
+predates this.
+
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.

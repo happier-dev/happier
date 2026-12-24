@@ -1272,6 +1272,8 @@ export class VoiceAgentManager {
     speechSegmentTargetChars?: number;
     durableUserTranscriptLocalId?: string;
     causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1;
+    /** The person this turn works for. */
+    actionRequestAttributionV1?: import('@happier-dev/protocol').ActionRequestAttributionV1;
     onTurnFinal?: (assistantText: string) => Promise<void> | void;
   }>): Promise<VoiceAgentTurnStreamStartResult> {
     const voiceAgent = this.voiceAgents.get(params.voiceAgentId);
@@ -1391,9 +1393,10 @@ export class VoiceAgentManager {
               voiceAgent.chatBackend,
               voiceAgent.chatSessionId,
               prompt,
-              params.causalPermissionAuthority
-                ? { causalPermissionAuthority: params.causalPermissionAuthority }
-                : undefined,
+              {
+                ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
+                ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
+              },
               followContext,
               params.durableUserTranscriptLocalId,
             );

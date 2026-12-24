@@ -45,6 +45,7 @@ export function createSessionClientExecutionRunService(
     return {
         start: async (request: unknown) =>
             await runWithServerHttpBaseUrl(serverUrl, async () => startExecutionRun({
+                localActionContext: undefined,
                 ...readExecutionRunServiceContext(),
                 request,
             })),
@@ -60,6 +61,7 @@ export function createSessionClientExecutionRunService(
             })),
         send: async (request: unknown) =>
             await runWithServerHttpBaseUrl(serverUrl, async () => sendExecutionRunMessage({
+                localActionContext: undefined,
                 ...readExecutionRunServiceContext(),
                 request,
             })),
@@ -70,6 +72,7 @@ export function createSessionClientExecutionRunService(
             })),
         action: async (request: unknown) =>
             await runWithServerHttpBaseUrl(serverUrl, async () => executeExecutionRunAction({
+                localActionContext: undefined,
                 ...readExecutionRunServiceContext(),
                 request,
             })),

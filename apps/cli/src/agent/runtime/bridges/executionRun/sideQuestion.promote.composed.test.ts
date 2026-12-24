@@ -145,7 +145,7 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       const mainRows = () => observations.filter(row => row.sidechainId == null);
       const send = (context: Parameters<typeof executor.execute>[2] = {}) => executor.execute('execution.run.send', {
         sessionId, runId: started.runId, message: 'Elaborate', localInputId: 'side-question-follow-up', resume: true,
-      }, { ...person, ...context });
+      }, { ...person, defaultSessionId: sessionId, ...context });
       expect(await send()).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
       expect(mainRows()).toHaveLength(0);
       const promoted = await promote(phase === 'running' ? relayedPerson : person);

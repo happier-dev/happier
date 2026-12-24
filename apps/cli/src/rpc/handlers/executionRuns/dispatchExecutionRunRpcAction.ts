@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
-import type { ExecutionRunReviewRoundCustody } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -10,7 +10,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
-import { readActionWorkflowOriginRunIdV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
@@ -83,7 +83,7 @@ import { readExecutionRunErrorCode, readExecutionRunErrorMessage, readTeamCreden
 import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 
-import type { RpcActionExecutor, RpcActionExecutorContext } from '../_actionDispatchAdapter';
+import { buildActionExecutorContextForRpc, type RpcActionExecutor, type RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 
@@ -309,12 +309,20 @@ function readRunRequestAttribution(
   sessionId: string | null,
   caller: RpcActionExecutorContext | undefined,
   accountId: string | null | undefined,
-): ActionRequestAttributionV1 | undefined {
+): ExecutionRunRequestedBy {
   if (caller?.actionRequestAttributionV1) return caller.actionRequestAttributionV1;
   const { serverId } = host;
-  if (!sessionId || !serverId || !accountId || accountId === host.runtimeAccountId) return undefined;
+  // An Agent's call that names nobody comes from an older host: it isn't proof of the owner's own request.
+  if (accountId && accountId === host.runtimeAccountId && caller?.authority === 'present_user') return 'account_owner';
+  if (!sessionId || !serverId || !accountId || accountId === host.runtimeAccountId) return 'not_named';
   return { requestRef: caller?.actionRequestId ?? randomUUID(), requester: { serverId, accountId },
     persona: { serverId, sessionId }, origin: null };
+}
+
+/** The same answer for a Run call its host receives outside the Action executor. */
+export function readRpcRunRequestedBy(host: ExecutionRunRpcActionContext, caller: Parameters<typeof buildActionExecutorContextForRpc>[0] | undefined): ExecutionRunRequestedBy {
+  const context = buildActionExecutorContextForRpc({ ...caller });
+  return readRunRequestAttribution(host, host.sessionId, context, readRunAdmission(host.sessionId, context).admittedAccountId);
 }
 
 /** Reconcile an attached start's admitted requester with this host. Launch consumes the result. */
@@ -399,6 +407,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       serverId?: string | null;
       authority?: ActionExecutorContext['authority'];
       actionCaller?: ActionExecutorContext['actionCaller'];
+      actionRequestAttributionV1: ActionExecutorContext['actionRequestAttributionV1'];
       runtimeAccountId?: string;
       runtimeRunId?: string;
       actionRequestId?: string;
@@ -425,6 +434,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       ...(context.serverId ? { serverId: context.serverId } : {}),
       ...(context.authority ? { authority: context.authority } : {}),
       ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
+      ...(context.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}),
       ...(context.runtimeAccountId ? { runtimeAccountId: context.runtimeAccountId } : {}),
       ...(context.runtimeRunId ? { runtimeRunId: context.runtimeRunId } : {}),
       ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
@@ -775,10 +785,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined);
-      const actionRequestAttributionV1 = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const started = await params.manager.start({
         ...runStartRequest,
-        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        requestedBy: readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),
@@ -1047,14 +1056,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Workflow observation requires an exact local input id' };
       }
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
-      const actionRequestAttributionV1 = readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
-        readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId);
       const sent = await params.manager.send(parsed.runId, {
         admittedRun: run,
         message: parsed.message,
         resume: parsed.resume,
         delivery: parsed.delivery,
-        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        requestedBy: readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
+          readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(parsed.localInputId ? { localInputId: parsed.localInputId } : {}),
         ...(actionOptions?.actionRequestId ? { actionRequestId: actionOptions.actionRequestId } : {}),
@@ -1160,6 +1168,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ? { speechSegmentTargetChars: parsed.speechSegmentTargetChars }
           : {}),
         ...(typeof parsed.displayMessage === 'string' ? { displayMessage: parsed.displayMessage } : {}),
+        requestedBy: readRunRequestAttribution(params.context, sessionId, actionOptions?.runtimeAccountContext,
+          readRunAdmission(sessionId, actionOptions?.runtimeAccountContext, actionOptions?.externalActionExecutionAuthorization).admittedAccountId),
         resume: parsed.resume,
         ...(actionOptions?.causalPermissionAuthority
           ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
@@ -1271,6 +1281,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             ...(opts?.serverId ? { serverId: opts.serverId } : {}),
             ...(opts?.authority ? { authority: opts.authority } : {}),
             ...(opts?.actionCaller ? { actionCaller: opts.actionCaller } : {}),
+            actionRequestAttributionV1: opts?.runtimeAccountContext?.actionRequestAttributionV1,
             ...(opts?.runtimeAccountId ? { runtimeAccountId: opts.runtimeAccountId } : {}),
             runtimeRunId: parsed.runId,
             ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}),
@@ -1354,26 +1365,25 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           rpcSessionAuthorization: callerContext.rpcSessionAuthorization,
           requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(callerContext, params.context.serverId),
         } } : {}),
-      }, opts?.causalPermissionAuthority || opts?.effectiveCallerPermissionMode || projectLaunchContext
-        || childContext.context.agentStartContext || readNativeOfferedModel || reviewRoundCapture || reviewRoundCustody
-        ? {
-            ...(projectLaunchContext ? { projectLaunchContext } : {}),
-            ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
-            ...(reviewRoundCapture ? { reviewRoundCapture } : {}),
-            ...(reviewRoundCustody ? { reviewRoundCustody } : {}),
-            ...(readNativeOfferedModel
-              ? { readNativeOfferedModel: (request: Parameters<typeof readNativeOfferedModel>[0], signal?: AbortSignal) => (
-                  readNativeOfferedModel(request, signal ?? opts?.signal)
-                ) }
-              : {}),
-            ...(opts?.causalPermissionAuthority
-              ? { causalPermissionAuthority: opts.causalPermissionAuthority }
-              : {}),
-            ...(opts?.effectiveCallerPermissionMode
-              ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode }
-              : {}),
-          }
-        : undefined);
+      }, {
+        requestedBy: readRunRequestAttribution(params.context, sessionId, callerContext,
+          readRunAdmission(sessionId, callerContext, opts?.externalActionExecutionAuthorization).admittedAccountId),
+        ...(projectLaunchContext ? { projectLaunchContext } : {}),
+        ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
+        ...(reviewRoundCapture ? { reviewRoundCapture } : {}),
+        ...(reviewRoundCustody ? { reviewRoundCustody } : {}),
+        ...(readNativeOfferedModel
+          ? { readNativeOfferedModel: (request: Parameters<typeof readNativeOfferedModel>[0], signal?: AbortSignal) => (
+              readNativeOfferedModel(request, signal ?? opts?.signal)
+            ) }
+          : {}),
+        ...(opts?.causalPermissionAuthority
+          ? { causalPermissionAuthority: opts.causalPermissionAuthority }
+          : {}),
+        ...(opts?.effectiveCallerPermissionMode
+          ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode }
+          : {}),
+      });
       if (!acted.ok) {
         return carryActionFailureDiagnostic(
           readActionFailureEnvelope({

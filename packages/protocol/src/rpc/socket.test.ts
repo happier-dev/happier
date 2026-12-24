@@ -19,6 +19,14 @@ it('retains Home admission for fresh starts while a trusted admitted start recei
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'session-a')).toBeNull();
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'session-a', { admittedAgentStart: true }))
     .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
+  // A Run's next turn arrives with the same admission; stopping or reading a Run doesn't.
+  for (const turn of [SESSION_RPC_METHODS.EXECUTION_RUN_SEND, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START]) {
+    expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(turn, 'session-a', { admittedAgentStart: true }))
+      .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
+  }
+  expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+    'session-a', { admittedAgentStart: true })).toEqual(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(
+    SESSION_RPC_METHODS.EXECUTION_RUN_STOP, 'session-a'));
   // Admission of a start supplies neither a permission actor nor another Session's access.
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(RPC_METHODS.SESSION_PERMISSION_RESPOND,
     'session-a', { admittedAgentStart: true })).toBeNull();

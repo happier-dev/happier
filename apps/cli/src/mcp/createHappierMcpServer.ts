@@ -472,10 +472,17 @@ function createHappierMcpToolRuntime(
       normalizeExecutionRunRpcPayload(
         await (client.executionRuns?.stop?.(request) ?? sessionScopedRpc('execution.run.stop', request)),
       ),
-    action: async (request: unknown) =>
+    action: async (request: unknown, localActionContext?: RpcLocalActionContext) =>
       normalizeExecutionRunRpcPayload(
-        await (client.executionRuns?.action?.(request) ?? sessionScopedRpc('execution.run.action', request)),
+        await (localActionContext
+          ? sessionScopedRpc('execution.run.action', request, { localActionContext })
+          : client.executionRuns?.action?.(request) ?? sessionScopedRpc('execution.run.action', request)),
       ),
+    // The Session host continues its own Run here; another Session's Run is asked over its transport.
+    send: async (request: unknown, localActionContext?: RpcLocalActionContext) =>
+      normalizeExecutionRunRpcPayload(await sessionScopedRpc('execution.run.send', request, { localActionContext })),
+    streamStart: async (request: unknown, localActionContext?: RpcLocalActionContext) =>
+      normalizeExecutionRunRpcPayload(await sessionScopedRpc('execution.run.stream.start', request, { localActionContext })),
     wait: async (request: unknown, options?: Pick<NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]>, 'signal' | 'onSnapshot'>) =>
       // Wait already returns the canonical observation union. Generic service
       // normalization strips its `ok` discriminant and loses a completed result.
@@ -525,6 +532,12 @@ function createHappierMcpToolRuntime(
           : undefined,
       ),
     );
+  };
+
+  /** This Session's Run takes its next turn for the person whose work asks for it. */
+  const readRunTurnContext = (actionOptions?: Parameters<NonNullable<ActionExecutorDeps['executionRunAction']>>[2]): RpcLocalActionContext | undefined => {
+    const actionRequestAttributionV1 = actionOptions?.runtimeAccountContext?.actionRequestAttributionV1;
+    return actionRequestAttributionV1 ? { actionRequestAttributionV1, authority: 'account_automation' } : undefined;
   };
 
   const machineAdmissionTransport = client.getMachineAdmissionTransport?.();
@@ -728,7 +741,12 @@ function createHappierMcpToolRuntime(
       executionRunList: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.list(request)),
       executionRunGet: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.get(request)),
       executionRunStop: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.stop(request)),
-      executionRunAction: async (sessionId, request) => await runForBoundSession(sessionId, async () => await executionRuns.action(request)),
+      executionRunAction: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
+        await executionRuns.action(request, readRunTurnContext(options))),
+      detachedExecutionRunSend: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
+        await executionRuns.send({ ...request, sessionId }, readRunTurnContext(options))),
+      executionRunStreamStart: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
+        await executionRuns.streamStart(request, readRunTurnContext(options))),
       executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => await executionRuns.wait(request, options)),
 
       ...(opts?.sessionList ? { sessionList: opts.sessionList } : {}),

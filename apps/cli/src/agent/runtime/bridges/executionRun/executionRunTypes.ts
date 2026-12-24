@@ -219,6 +219,15 @@ export type ExecutionRunManagerStartParams = Readonly<{
   structuredOutputRecovery?: ExecutionRunStructuredOutputRecovery;
 }>;
 
+/**
+ * Whose work a Run or one of its turns is. A caller always says it: the person named, the Account owner's own
+ * request, or `not_named` when an older record, Home or host didn't tell.
+ */
+export type ExecutionRunRequestedBy =
+  | import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1
+  | 'account_owner'
+  | 'not_named';
+
 export type ExecutionRunStartResult = Readonly<{
   actionInvocation?: ExecutionRunManagerStartParams['actionInvocation'];
   runId: string;

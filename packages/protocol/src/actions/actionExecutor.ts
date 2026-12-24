@@ -4607,15 +4607,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       let request = readRecord(admittedInput);
       // Forward the authored choice only for native Runs without Role or Crew selection.
       // A Voice Run also launches a commit Agent with its own selection.
-      const roleFreeNativeRun = !roleSelected && !explicitCrewRun && agentStartAction && isAgentStartActionV1(actionId)
-        && actionId !== 'session.spawn_new' && actionId !== 'voice_agent.start' && request.intent !== 'voice_agent'
+      const roleFreeNativeRun = !roleSelected && !explicitCrewRun && agentStartAction
+        && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)
+        && actionId !== 'session.spawn_new' && actionId !== 'voice_agent.start' && authoredStart.intent !== 'voice_agent'
         && (actionId !== 'review.start' || (admittedInput as ReviewStartInput).reviewers.every(reviewer => reviewer.kind === 'engine'));
       const explicitRunDefault = roleFreeNativeRun && (actionId === 'review.start'
         ? (admittedInput as ReviewStartInput).reviewers.every(reviewer => reviewer.kind === 'engine'
           && (reviewer.childSelection ?? request.childSelection) === 'agentDefault')
-        : request.childSelection === 'agentDefault');
+        : authoredStart.childSelection === 'agentDefault');
       const attachedRoleFreeRun = roleFreeNativeRun && !explicitRunDefault && request.sessionId !== null
-        && readRecord(request.target).kind !== 'detached' && request.resumeHandle === undefined;
+        && readRecord(authoredStart.target).kind !== 'detached' && authoredStart.resumeHandle === undefined;
       const review = actionId === REVIEW_START_ACTION_ID_V1 && agentStartAction ? admittedInput as ReviewStartInput : undefined;
       const engineReviewer = review?.reviewers.length === 1 ? review.reviewers[0] : undefined;
       const attachedReviewRoleId = engineReviewer?.kind === 'engine' && review?.target?.kind !== 'detached'

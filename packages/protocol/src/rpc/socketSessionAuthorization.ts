@@ -376,6 +376,13 @@ export function isAttachedRunObservationSessionRpc(method: string): boolean {
   return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_GET || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
 }
 
+/** Calls that give an existing Run its next turn. A trusted host keeps who asked for them, as it does for a start. */
+export function isExecutionRunTurnSessionRpc(method: string): boolean {
+  const unscoped = resolveUnscopedSocketRpcMethod(method);
+  return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_SEND || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION
+    || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START;
+}
+
 export function isSignedSideQuestionSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);
   return unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_START_V1
@@ -388,7 +395,7 @@ export function isSignedSideQuestionSessionRpc(method: string): boolean {
  * alone qualify. Rows needing a server-proven actor or connection (permission decisions, current
  * presentation), a fresh Machine-access check (`startsAgentWork`) or a second Session's access
  * (`sessionIdParam`, optional Session scope) stay on the server path and return null.
- * A trusted host may retain an Execution Run start it already admitted; this
+ * A trusted host may retain an Execution Run start or turn it already admitted; this
  * argument is host context, never a public packet field or client admission claim.
  */
 export function resolveSocketRpcSameAccountSessionAuthorizationV1(
@@ -399,12 +406,12 @@ export function resolveSocketRpcSameAccountSessionAuthorizationV1(
   const rule = resolveSocketRpcSessionAuthorization(method);
   if (!rule || !sessionId || rule.optionalSessionScope || rule.sessionIdParam || isSignedSideQuestionSessionRpc(rule.method)) return null;
   if (rule.startsAgentWork && !(admission?.admittedAgentStart === true
-    && rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)) return null;
+    && (rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START || isExecutionRunTurnSessionRpc(rule.method)))) return null;
   if (rule.serverMintedContext === 'session.read') return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ, sessionId };
   if (rule.serverMintedContext !== undefined) return null;
   // The local channel has already matched the Session Account.
   const owner = rule.authority === 'sessionOwner' || rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-    || isAttachedRunObservationSessionRpc(rule.method);
+    || isAttachedRunObservationSessionRpc(rule.method) || isExecutionRunTurnSessionRpc(rule.method);
   return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId,
     ...(owner ? { authority: 'sessionOwner' as const } : {}) };
 }

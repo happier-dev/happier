@@ -1041,6 +1041,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     permissionHandler.setPermissionMode('read-only');
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler,
+      ...(options?.resume ? { readAppliedChildSelection: async () => ({ status: 'applied' as const,
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, connectedServices: null }) } : {}),
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot });
   }
   const rpc = session.rpcHandlerManager;

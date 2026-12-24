@@ -1120,6 +1120,7 @@ describe('normalizeExecutionRunRpcPayload', () => {
         ));
 
         await expect(startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1151,7 +1152,7 @@ describe('startExecutionRun', () => {
         const crypto = mode === 'e2ee'
             ? { mode, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } }
             : { mode: 'plain' as const, ctx: null };
-        const result = await startExecutionRun({ token: 'token', sessionId: 'parent-session', ...crypto,
+        const result = await startExecutionRun({ localActionContext: undefined, token: 'token', sessionId: 'parent-session', ...crypto,
             request: { intent: 'review' } });
         expect(readFanoutStartError(result)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
             ...(mode === 'outer acknowledgement' ? {} : { requestId }),
@@ -1173,6 +1174,7 @@ describe('startExecutionRun', () => {
             failureCause, details });
 
         const result = await startExecutionRun({
+            localActionContext: undefined,
             token: 'token', sessionId: 'parent-session', mode: 'plain', ctx: null,
             request: { intent: 'review' },
         });
@@ -1187,7 +1189,7 @@ describe('startExecutionRun', () => {
         const failureCause = { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'target_not_local', httpStatus: null } as const;
         callSessionRpc.mockResolvedValueOnce({ error: 'Not this computer', effectAttempted: false, failureCause });
 
-        const result = await startExecutionRun({ token: 'token', sessionId: 'parent-session', mode: 'plain', ctx: null,
+        const result = await startExecutionRun({ localActionContext: undefined, token: 'token', sessionId: 'parent-session', mode: 'plain', ctx: null,
             request: { intent: 'review' } });
         expect(readFanoutStartError(result)).toMatchObject({ errorCode: 'target_not_local', error: 'Not this computer',
             effectAttempted: false, failureCause, details: { executionRunStart: { runCreation: 'noRunCreated' } } });
@@ -1197,6 +1199,7 @@ describe('startExecutionRun', () => {
         callSessionRpc.mockResolvedValueOnce({ ok: true, data: { runId: 'run-1' } });
 
         await startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1223,6 +1226,7 @@ describe('startExecutionRun', () => {
         ]);
 
         await expect(startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1251,6 +1255,7 @@ describe('startExecutionRun', () => {
         });
 
         const result = await startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'e2ee',
@@ -1284,7 +1289,7 @@ describe('startExecutionRun', () => {
         callSessionRpc.mockResolvedValueOnce({ ok: false, errorCode: code, error: code,
             effectAttempted: false, failureCause, details });
 
-        await expect(startExecutionRun({ token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
+        await expect(startExecutionRun({ localActionContext: undefined, token: 'token', sessionId: 'sess-1', mode: 'plain', ctx: null,
             request: { intent: 'review' } })).resolves.toMatchObject({ ok: false, code,
             effectAttempted: false, failureCause, details });
     });
@@ -1308,6 +1313,7 @@ describe('startExecutionRun', () => {
         });
 
         await expect(startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1339,6 +1345,7 @@ describe('startExecutionRun', () => {
         ));
 
         await expect(startExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',
@@ -1669,6 +1676,7 @@ describe('execution run control fallback', () => {
         readRawSessionHistoryRows.mockResolvedValueOnce([]);
 
         const result = await sendExecutionRunMessage({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'e2ee',
@@ -1731,6 +1739,7 @@ describe('effectful execution-run controls', () => {
         });
 
         await expect(ensureOrStartExecutionRun({
+            localActionContext: undefined,
             token: 'token',
             sessionId: 'sess-1',
             mode: 'plain',

@@ -19,7 +19,7 @@ import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protoc
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { projectSocketRpcTargetAcknowledgementV1, SOCKET_RPC_EVENTS, SocketRpcCancellationPayloadSchema } from '@happier-dev/protocol/rpc/socketTransport';
-import { resolveSocketRpcSameAccountSessionAuthorizationV1, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { isExecutionRunTurnSessionRpc, resolveSocketRpcSameAccountSessionAuthorizationV1, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { SocketRpcSocket } from '@happier-dev/sync-client';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -85,6 +85,8 @@ type LocalSessionRpcDescriptorV1 = Readonly<{
   endpoint: Readonly<{ kind: 'unix' | 'named_pipe'; path: string }>;
   pid: number;
   admittedStartContextVersion?: 1;
+  /** An older host admits the caller's context for a Run's start only. */
+  admittedRunTurnContextVersion?: 1;
   /** Published only for transcript registration: Session RPC keeps the server path. */
   rpcCalls?: false;
 }>;
@@ -401,7 +403,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   const admittedContext = (body as { localActionContext?: unknown }).localActionContext;
   const unscopedPacketMethod = packet.method.slice(registered.target.sessionId.length + 1);
   if (admittedContext !== undefined && (!admittedContext || typeof admittedContext !== 'object' || Array.isArray(admittedContext)
-    || (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START
+    || (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
       && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
     return;
@@ -506,6 +508,7 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
     await writeDescriptor(descriptorPath, {
       v: DESCRIPTOR_VERSION, sessionId: target.sessionId, accountId: accountId ?? '',
       admittedStartContextVersion: 1,
+      admittedRunTurnContextVersion: 1,
       ...(rpcCalls ? {} : { rpcCalls: false as const }),
       endpoint: { kind: current.endpoint.kind, path: current.endpoint.endpointPath }, pid: process.pid,
     });
@@ -805,7 +808,8 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.rpcCalls === false || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
-    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission))) return null;
+    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission
+      && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
   const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind, authorityCeiling: input.authorityCeiling });
   const socket: SocketRpcSocket = {
     emit: (event: string, payload?: unknown) => {

@@ -9,6 +9,7 @@ import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, Exe
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -45,6 +46,15 @@ const DETACHED_EXECUTION_RUN_CALLER_LIFECYCLE_METHODS = new Set<string>([
   SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
   SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
 ]);
+/** Ensuring a Run nobody named is the start itself, with everything its caller carries. */
+export async function ensureOrStartThroughStart(start: NonNullable<ActionExecutorDeps['executionRunStart']>,
+  ...[sessionId, request, opts]: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>): Promise<unknown> {
+  const started = await start(sessionId, request, opts);
+  if (!started || typeof started !== 'object' || !('ok' in started) || started.ok !== true) return started;
+  return 'data' in started && started.data && typeof started.data === 'object'
+    ? { ...started, data: { ...started.data, created: true } } : { ...started, created: true };
+}
+
 export type CliExecutionRunActionDeps = Pick<ActionExecutorDeps, "executionRunCheckProtocolV2" | "executionRunStart" | "executionRunList" | "executionRunGet" | "detachedExecutionRunSend" | "detachedSessionDelete" | "executionRunEnsure" | "executionRunEnsureOrStart" | "executionRunStreamStart" | "executionRunStreamRead" | "executionRunStreamCancel" | "executionRunCancelTurn" | "executionRunStop" | "executionRunAction" | "executionRunPermissionRespond" | "executionRunWait"> & Required<Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'detachedExecutionRunSend' | 'executionRunWait'>>;
 export type CliExecutionRunHost = Readonly<{
   sessionRpcAuthority: import('@/session/transport/cliActionTransport').CliSessionActionTransport['sessionRpcAuthority'];
@@ -221,6 +231,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const permitted = addressedCrewRun || await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
       ?? { ...opts, serverId: opts?.serverId ?? params.serverId }, readAccountIdFromToken(params.token), params.serverId);
     return permitted ? projectExecutionRunContext(opts) : null;
+  };
+
+  /** An attached Run's next turn keeps the person who asked. Another person's turn never goes on without them. */
+  const resolveExecutionRunTurnContext = async (sessionId: string, method: string, opts?: ExecutionRunActionTransportOptions) => {
+    const context = opts?.runtimeAccountContext;
+    const actionRequestAttributionV1 = context?.actionRequestAttributionV1;
+    if (!actionRequestAttributionV1) return { ok: true as const, localActionContext: undefined };
+    const localActionContext: LocalSessionRpcActionContext = { actionRequestAttributionV1,
+      ...(opts?.authority ? { authority: opts.authority } : {}),
+      ...(opts?.actionRequestId ? { actionRequestId: opts.actionRequestId } : {}) };
+    if (await canUseLocalRuntimeAccount(context, readAccountIdFromToken(params.token), params.serverId)
+      && resolveLocalSessionRpcRoute({ sessionId, method, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
+      return { ok: true as const, localActionContext };
+    }
+    return isUnapprovedWorkForAnotherPersonV1(context) ? executionRunActionFailure('execution_run_target_unavailable',
+      'Only the computer this Session runs on can continue this Run for the person who asked.') : { ok: true as const, localActionContext: undefined };
   };
 
   const callDetachedExecutionRunRpc = async (
@@ -570,7 +596,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         sessionId: transport.sessionId,
         ...rpcAuthority,
         // This Start is already decided here; its profile goes on deciding inside the Run.
-        ...(localActionContext ? { localActionContext: { ...localActionContext, bypassApprovals: true } } : {}),
+        localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -638,10 +664,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       );
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) return { ok: false, code: transport.code };
+      const turn = await resolveExecutionRunTurnContext(transport.sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_SEND, opts);
+      if (!turn.ok) return turn;
       const { sendExecutionRunMessage } = await import('@/session/services/executionRuns');
       return await sendExecutionRunMessage({
         ...transport, token: params.token, sessionId: transport.sessionId,
-        ...sessionRpcAuthority('execution.run.send', opts), request: { ...request, sessionId: transport.sessionId },
+        localActionContext: turn.localActionContext,
+        ...(turn.localActionContext ? executionRunAuthorityCeiling(opts) : sessionRpcAuthority('execution.run.send', opts)), request: { ...request, sessionId: transport.sessionId },
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
     },
@@ -678,6 +707,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           opts,
         );
       }
+      if (!request.runId && requiresDirectExecutionRunTransport(opts) && (params.machineActionDirectTargetTransport
+        || isUnapprovedWorkForAnotherPersonV1(opts?.runtimeAccountContext))) {
+        return await ensureOrStartThroughStart(actionDeps.executionRunStart, sessionId, request.start, opts);
+      }
       const rpcAuthority = sessionRpcAuthority('execution.run.ensure_or_start', opts);
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {
@@ -689,6 +722,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         token: params.token,
         sessionId: transport.sessionId,
         ...rpcAuthority,
+        // Home's own admission names the person here; a named Run keeps the one it was started for.
+        localActionContext: undefined,
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -706,12 +741,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
       }
+      const turn = await resolveExecutionRunTurnContext(transport.sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START, opts);
+      if (!turn.ok) return turn;
       const { startExecutionRunStream } = await import("@/session/services/executionRuns");
       return await startExecutionRunStream({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
         ...executionRunAuthorityCeiling(opts),
+        localActionContext: turn.localActionContext,
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
@@ -812,12 +850,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
+      const turn = await resolveExecutionRunTurnContext(transport.sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, opts);
+      if (!turn.ok) return turn;
       const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
       return await executeExecutionRunAction({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
-        ...(request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+        localActionContext: turn.localActionContext,
+        ...(!turn.localActionContext && request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
           ? sessionRpcAuthority('execution.run.action', opts) : executionRunAuthorityCeiling(opts)),
         request,
         ...(opts?.signal ? { signal: opts.signal } : {}),

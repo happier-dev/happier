@@ -44,6 +44,9 @@ type ExecutionRunRpcContext = Readonly<{
     localActionContext?: Parameters<typeof callSessionRpc>[0]['localActionContext'];
 }> & SessionStoredContentCryptoContext;
 
+/** A start or a next turn says who it works for: the admitted context, or undefined when the Home's own admission names them. */
+type ExecutionRunTurnRpcContext = ExecutionRunRpcContext & Readonly<{ localActionContext: ExecutionRunRpcContext['localActionContext'] }>;
+
 export type ExecutionRunTerminalStatus = ProtocolExecutionRunTerminalStatus;
 type ExecutionRunServiceFailure = Readonly<Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'> & {
     ok: false;
@@ -596,7 +599,7 @@ async function callExecutionRunControlRpc(
 export { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 export async function startExecutionRun(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     try {
         const result = await callExecutionRunRpc({
@@ -822,7 +825,7 @@ export async function getExecutionRun(
 }
 
 export async function sendExecutionRunMessage(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     if (params.request && typeof params.request === 'object'
         && 'sessionId' in params.request && params.request.sessionId === params.sessionId
@@ -852,7 +855,7 @@ export async function stopExecutionRun(
 }
 
 export async function executeExecutionRunAction(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,
@@ -873,7 +876,7 @@ export async function ensureExecutionRun(
 }
 
 export async function ensureOrStartExecutionRun(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,
@@ -884,7 +887,7 @@ export async function ensureOrStartExecutionRun(
 }
 
 export async function startExecutionRunStream(
-    params: ExecutionRunRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     return await callExecutionRunControlRpc({
         ...params,

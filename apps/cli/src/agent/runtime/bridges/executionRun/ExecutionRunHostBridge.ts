@@ -1,6 +1,5 @@
 import { isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
@@ -162,7 +161,9 @@ import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildPromotedSideQuestionTranscriptResult } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
-import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
+import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
+import { resolveExecutionRunRequester } from './takeExecutionRunInput';
+import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import type { RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
@@ -506,6 +507,29 @@ const SIDE_QUESTION_RUNNER_UNAVAILABLE = {
  * `AgentExecutionRunRuntimeBridge` / `createExecutionRunRuntimeBridge.ts` naming is superseded by
  * this class plus the shared execution-run runtime helpers it composes.
  */
+type ExecutionRunTurnInput = Readonly<{
+  message: string;
+  resume?: boolean;
+  delivery?: unknown;
+  localInputId?: string;
+  resultContract?: ExecutionRunResultContractV1;
+  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
+  causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+  actionRequestId?: string;
+  effectiveCallerPermissionMode?: string;
+  signal?: AbortSignal;
+  permissionRequestStore?: ExecutionRunPermissionRequestStore;
+  workflowObservationSink?: ExecutionRunWorkflowObservationSink;
+  admittedRun?: ExecutionRunState;
+  projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
+  /** Session Pending custody, installed before the recovered bounded turn can emit output. */
+  pendingInput?: Readonly<{
+    acceptance: Promise<DurableProviderInputAcceptanceV1>;
+    observe: (outcome: SessionProviderInputOutcome) => void;
+  }>;
+}>;
+type RequestedTurnInput = ExecutionRunTurnInput & Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
+
 export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   readonly projectSetupOperations: ReturnType<typeof createExecutionRunProjectSetupOperationOwner>;
 
@@ -3000,8 +3024,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return { status: 'unavailable', ...(applied?.failureCause ? { failureCause: applied.failureCause } : {}) };
   }
 
-  async start(params: ExecutionRunIngressStartParams, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult> {
-    return await this.startWithRetainedRuntime(params, undefined, undefined, taskCallerConstraints);
+  async start(params: ExecutionRunIngressStartParams & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>, taskCallerConstraints?: ExecutionRunTaskCallerConstraints): Promise<ExecutionRunStartResult> {
+    const { actionRequestAttributionV1, requestedBy = actionRequestAttributionV1 ?? 'not_named', ...start } = params;
+    return await this.startWithRetainedRuntime({ ...start, requestedBy }, undefined, undefined, taskCallerConstraints);
   }
 
   /** The Run's store, created once; a start binds the store its launch already registered into. */
@@ -3015,7 +3040,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async startWithRetainedRuntime(
-    params: ExecutionRunIngressStartParams,
+    params: ExecutionRunRequestedStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
@@ -3028,13 +3053,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async startInRunSecretScope(
     secrets: Map<string, number>,
-    request: ExecutionRunIngressStartParams,
+    requested: ExecutionRunRequestedStartParams,
     retained?: Readonly<{ runId: string; controller: ExecutionRunBackendController }>,
     capturedAccountSource?: Pick<ExecutionRunRuntimeCreateOptions, 'resolveAccountSettingsSnapshot'>,
     taskCallerConstraints?: ExecutionRunTaskCallerConstraints,
   ): Promise<ExecutionRunStartResult> {
-    if (request.actionRequestAttributionV1) request = { ...request,
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(request.actionRequestAttributionV1) };
+    const { requestedBy, ...ingress } = requested;
+    const requester = resolveExecutionRunRequester(requestedBy);
+    const request: ExecutionRunIngressStartParams = { ...ingress, ...(requester ? { actionRequestAttributionV1: requester } : {}) };
     // It would answer with the Session's own Agent sign-in and conversation.
     if (isSideQuestionForAnotherAccount({ ...request, executionAuthorization: request.requesterExecutionAuthorization }, this.runtimeAccountId)) {
       throw markExecutionRunStartPreparationFailure(createExecutionRunCodedError(SIDE_QUESTION_RUNNER_UNAVAILABLE.errorCode,
@@ -3476,10 +3502,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         writeActivityMarker: this.writeActivityMarker.bind(this),
         finishRun: this.finishRun.bind(this),
         executeBoundedRun: (args) => this.executeBoundedRun(args, resolution.profileCatalog),
-        send: (runId, sendParams) => {
+        send: (runId, { actionRequestAttributionV1, ...sendParams }) => {
           this.readRunTranscriptSecrets(runId, secrets);
-          return this.send(runId, {
+          return this.takeTurn(runId, {
             ...sendParams,
+            requestedBy: actionRequestAttributionV1 ?? 'not_named',
             ...(runInteractionStore ? { permissionRequestStore: runInteractionStore } : {}),
           });
         },
@@ -3642,28 +3669,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   async send(
     runId: string,
-    params: Readonly<{
-      message: string;
-      resume?: boolean;
-      delivery?: unknown;
-      localInputId?: string;
-      resultContract?: ExecutionRunResultContractV1;
-      structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
-      causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-      actionRequestId?: string;
-      actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
-      effectiveCallerPermissionMode?: string;
-      signal?: AbortSignal;
-      permissionRequestStore?: ExecutionRunPermissionRequestStore;
-      workflowObservationSink?: ExecutionRunWorkflowObservationSink;
-      admittedRun?: ExecutionRunState;
-      projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
-      /** Session Pending custody, installed before the recovered bounded turn can emit output. */
-      pendingInput?: Readonly<{
-        acceptance: Promise<DurableProviderInputAcceptanceV1>;
-        observe: (outcome: SessionProviderInputOutcome) => void;
-      }>;
-    }>,
+    params: ExecutionRunTurnInput & Readonly<{ requestedBy?: ExecutionRunRequestedBy }>,
+  ): ReturnType<typeof sendBackendLongLivedRun> {
+    return await this.takeTurn(runId, { ...params, requestedBy: params.requestedBy ?? 'not_named' });
+  }
+
+  private async takeTurn(
+    runId: string,
+    params: RequestedTurnInput,
   ): ReturnType<typeof sendBackendLongLivedRun> {
     // Every turn of a Run masks with the secrets its own launches registered (detached: in the daemon).
     return await runInExecutionRunTranscriptSecretScope(this.readRunTranscriptSecrets(runId), () => this.sendInRunSecretScope(runId, params));
@@ -3671,11 +3684,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async sendInRunSecretScope(
     runId: string,
-    params: Parameters<ExecutionRunHostBridge['send']>[1],
+    input: RequestedTurnInput,
   ): ReturnType<typeof sendBackendLongLivedRun> {
-    if (params.actionRequestAttributionV1) params = { ...params,
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) };
-    if (!params.admittedRun) await this.recoverRetainedRun(runId);
+    if (!input.admittedRun) await this.recoverRetainedRun(runId);
+    const { requestedBy, ...turn } = input;
+    const requester = resolveExecutionRunRequester(requestedBy,
+      this.runs.get(runId)?.launch?.actionRequestAttributionV1, this.runtimeAccountId);
+    let params: ExecutionRunTurnInput & Pick<ExecutionRunManagerStartParams, 'actionRequestAttributionV1'> = {
+      ...turn, ...(requester ? { actionRequestAttributionV1: requester } : {}) };
     this.ensurePermissionResponseTargetHandlerRegistered();
     const run = this.runs.get(runId) ?? null;
     if (!run || (params.admittedRun && run !== params.admittedRun)) {
@@ -4266,9 +4282,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             }
           });
           const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-          const result = await this.send(runId, { message: input.content.text, localInputId: localId, resume: true,
+          const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true,
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-            ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
+            requestedBy: input.actionRequestAttributionV1 ?? 'not_named',
             pendingInput: { acceptance, observe: outcome => observe(outcome) },
           });
           if (!result.ok) return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
@@ -4319,6 +4335,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       resume?: boolean;
       userTranscript?: ExecutionRunUserTranscriptDirective;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+      requestedBy?: ExecutionRunRequestedBy;
     }>,
   ): Promise<{ ok: true; streamId: string } | { ok: false; errorCode: string; error: string }> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
@@ -4331,6 +4348,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       });
       if (!ensured.ok) return { ok: false, errorCode: ensured.errorCode ?? 'execution_run_failed', error: ensured.error ?? 'Ensure failed' };
     }
+    const requester = resolveExecutionRunRequester(params.requestedBy ?? 'not_named',
+      this.runs.get(runId)?.launch?.actionRequestAttributionV1, this.runtimeAccountId);
     return startVoiceAgentTurnStream({
       runId,
       params: {
@@ -4343,6 +4362,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(params.causalPermissionAuthority
           ? { causalPermissionAuthority: params.causalPermissionAuthority }
           : {}),
+        ...(requester ? { actionRequestAttributionV1: requester } : {}),
       },
       runs: this.runs,
       controllers: this.controllers,
@@ -4801,6 +4821,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     params: ExecutionRunActionParams,
     opts?: Readonly<{
+      requestedBy?: ExecutionRunRequestedBy;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
@@ -4814,6 +4835,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ? opts.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(opts?.projectLaunchContext?.ingress);
     const run = this.runs.get(runId) ?? null;
+    const requester = resolveExecutionRunRequester(opts?.requestedBy ?? 'not_named', run?.launch?.actionRequestAttributionV1, this.runtimeAccountId);
+    // Everything this Action starts or sends belongs to the person who asked for the Action.
+    const requestedBy = requester ?? opts?.requestedBy ?? 'not_named';
     if (!run && params.actionId !== 'review.triage') {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
@@ -4860,7 +4884,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           startParams = { ...startParams,
             ...(startParams.roleId ? { resolvedRole: opts?.agentStartContext?.roles[startParams.roleId] } : {}) };
           if (params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && startParams.resumeHandle === null) {
-            return await this.startWithRetainedRuntime({ ...startParams,
+            return await this.startWithRetainedRuntime({ ...startParams, requestedBy,
               ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
@@ -4870,6 +4894,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           // controller is the one input authority while a child borrows the native conversation.
           const ensured = await this.ensure(parentId, { resume: true, inputFollowsResume: true,
             resolveAccountSettingsSnapshot: accountSnapshotResolver,
+            ...(requester ? { actionRequestAttributionV1: requester } : {}),
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}) });
           if (!ensured.ok) throw createExecutionRunCodedError(ensured.errorCode, ensured.error);
@@ -4914,7 +4939,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           };
           try {
             const { start: _start, ...selection } = resolveExecutionRunResumeBackendOptions({ run: parent });
-            const started = await this.startWithRetainedRuntime({ ...startParams, ...selection,
+            const started = await this.startWithRetainedRuntime({ ...startParams, ...selection, requestedBy,
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             }, { runId: parentId, controller }, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
             observeSettlement(started.runId);
@@ -4948,7 +4973,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             readNativeOfferedModel: resolution.readNativeOfferedModel,
             nativeModelRegistry: resolution.nativeModelRegistry,
             acpCatalogSnapshot: (await accountSnapshotResolver?.())?.acpCatalog,
-            startRun: (params: ExecutionRunManagerStartParams) => this.startWithRetainedRuntime({ ...params,
+            startRun: (params: ExecutionRunManagerStartParams) => this.startWithRetainedRuntime({ ...params, requestedBy,
               ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
               ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}) },
               undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver }),
@@ -4959,9 +4984,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             waitForTerminal: (id: string, signal: AbortSignal) => this.waitForTerminal(id, { signal }),
             enqueueInput: async ({ runId: id, text, localId }: Readonly<{ runId: string; text: string; localId: string }>): Promise<ReviewNarrationInputAdmission> => {
               if (this.runs.get(id)?.sessionId !== null) return enqueue!.call(this.sessionInteractionHost!.session,
-                { text, localId, recipient: { kind: 'execution_run' as const, runId: id }, requestedAction: { v: 1 as const, kind: 'enqueue' as const } });
+                { text, localId, ...(requester ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester) } : {}),
+                  recipient: { kind: 'execution_run' as const, runId: id }, requestedAction: { v: 1 as const, kind: 'enqueue' as const } });
               // Detached turns use the incumbent Run sender and its exact input custody.
-              const sent = await this.send(id, { message: text, localInputId: localId,
+              const sent = await this.takeTurn(id, { message: text, localInputId: localId, requestedBy,
                 ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}),
                 ...(opts?.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: opts.effectiveCallerPermissionMode } : {}) });
               if (sent.ok) return { status: 'accepted', localId };
