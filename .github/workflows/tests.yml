@@ -1,7 +1,7 @@
 name: CI — Tests
 
 on:
-  # 0.3 is validated locally (hstack-exec, exact-tree runner); owner 2026-12-16 turned off
+  # 0.3 is validated locally (docs/testing.md); owner 2026-12-16 turned off
   # GitHub push and PR CI for v0.3. Manual dispatch stays available.
   pull_request:
     branches-ignore:
