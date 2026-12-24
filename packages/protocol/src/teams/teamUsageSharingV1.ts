@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { UsageAnalyticsBreakdownEntrySchema, UsageAnalyticsCoverageSchema, UsageAnalyticsQueryRequestSchema,
+import { UsageAnalyticsBreakdownEntrySchema, UsageAnalyticsCoverageSchema,
   UsageAnalyticsSeriesBucketSchema, UsageAnalyticsTotalsSchema, UsageObservationCostSchema } from '../usage/usageAnalyticsContracts.js';
 import { z } from '../zodRuntimePolicy.js';
 import { TeamRefInputV1Schema } from './team.js';
@@ -25,11 +25,12 @@ export const TeamUsageSharingSetInputV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type TeamUsageSharingSetInputV1 = z.infer<typeof TeamUsageSharingSetInputV1Schema>;
 
+/** Whole UTC days, both included. A finer or shifted period would show single turns, so it can't be asked for. */
 export const TeamSharedUsageInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamRefInputV1Schema.shape,
-  dateRange: UsageAnalyticsQueryRequestSchema.shape.dateRange,
-  timeZoneOffsetMinutes: UsageAnalyticsQueryRequestSchema.shape.timeZoneOffsetMinutes,
-}));
+  firstDay: z.iso.date(),
+  lastDay: z.iso.date(),
+}).check(z.refine(({ firstDay, lastDay }) => firstDay <= lastDay, 'The first day must not be after the last day')));
 export type TeamSharedUsageInputV1 = z.infer<typeof TeamSharedUsageInputV1Schema>;
 
 // Usage values without the parts that name a record, a Session or a computer.
