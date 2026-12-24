@@ -146,10 +146,9 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         expect(JSON.parse(run?.executionInputEnvelope ?? "null")).toMatchObject(recipe.recipe.workflow);
 
         expect(countOps(measured.ops, "AutomationRun", ["updateMany"])).toBe(0);
-        // attachAutomationWorkflowBodyTx & markWorkflowRunChangedTx self-re-reads are eliminated;
-        // only publishManagedRunWakeInTx performs 1 AutomationRun.findUnique per non-terminal Run.
+        // The created row is carried through; nothing reads it back.
         expect(countOps(measured.ops, "AutomationRun", ["findUniqueOrThrow"])).toBe(0);
-        expect(countOps(measured.ops, "AutomationRun", ["findUnique"])).toBe(1);
+        expect(countOps(measured.ops, "AutomationRun", ["findUnique"])).toBe(0);
         expect(countOps(measured.ops, "WorkflowRunInvocation")).toBe(0);
         expect(countOps(measured.ops, "AutomationTrigger", ["findMany"])).toBe(0);
     });
@@ -616,9 +615,9 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
                 observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
             });
             expect(status.body).toEqual({});
-            expect.soft(definitions.sql, "stored definition page physical SQL").toBe(11);
-            expect.soft(unchanged.sql, "unchanged stored definition physical SQL").toBe(8);
-            expect.soft(status.sql, "unchanged source status physical SQL").toBe(11);
+            expect.soft(definitions.sql, "stored definition page physical SQL").toBe(10);
+            expect.soft(unchanged.sql, "unchanged stored definition physical SQL").toBe(7);
+            expect.soft(status.sql, "unchanged source status physical SQL").toBe(9);
         });
     });
 });

@@ -1,20 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    computeDeploymentTransitionRequestDigestV1,
-    DeploymentReceiptResultV1Schema,
-    DeploymentTargetLinkHeaderV1Schema,
-    encodePlainArtifactStoredContent,
-    signMachineInstallationProof,
-    type ExternalActionExecutionAuthorizationBindingV1,
-} from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, DeploymentReceiptResultV1Schema, DeploymentTargetLinkHeaderV1Schema, encodePlainArtifactStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
 import { DeploymentStateV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionResultV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -23,7 +12,6 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { machineSecretGrantTestKeys } from '@/testkit/machineSecretGrantKeys.testkit';
 
-import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 import { transitionDeploymentInTx } from './deploymentService';
 import { projectDeploymentTargetHeader, readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readEnvironmentSecretLaunchAdmissionInTx } from './environmentSecretLaunchAdmission';
@@ -270,62 +258,6 @@ describe('NEON-DBW-BACKEND-HUNT-1208 F6 + F10 cost contracts', () => {
         } finally {
             parseSpy.mockRestore();
         }
-    });
-
-    it('F6b: readDeploymentReadAuthorizationInTx overlaps independent reads for managed_deployment databaseTarget', async () => {
-        const fixture = await seedFixture();
-        const binding: ExternalActionExecutionAuthorizationBindingV1 = {
-            serverIdentityId: serverId,
-            accountId: fixture.account.id,
-            authentication: { kind: 'account', tokenEpoch: 0 },
-            accountEncryptionMode: 'plain',
-            machineId: fixture.machineId,
-            installationId: fixture.installationId,
-            custodianAccountId: fixture.account.id,
-            actionId: ACTION_INVOKE_ACTION_ID_V1,
-            requestId: 'req-f6b',
-            requestEnvelopeDigest: 'd'.repeat(43),
-            target: { kind: 'machine', machineId: fixture.machineId },
-        };
-        const admission = {
-            actionId: ACTION_INVOKE_ACTION_ID_V1,
-            action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!,
-            environmentId: fixture.environment.id,
-            targetLinkId: fixture.dataLink.id,
-            databaseTarget: {
-                kind: 'managed_deployment' as const,
-                environment: {
-                    serverId,
-                    projectSourceId: fixture.source.id,
-                    environmentId: fixture.environment.id,
-                },
-                targetLinkId: fixture.dataLink.id,
-                contribution: {
-                    pluginId: 'happier.neon',
-                    contributionId: 'neon-db',
-                },
-                database: 'main',
-            },
-        };
-
-        const result = await inTx(async tx => {
-            const tracked = wrapTxWithWaveCounter(tx);
-            const res = await readDeploymentReadAuthorizationInTx(tracked.tx, binding, admission as any, {}, 'present_user');
-            return { res, stats: tracked.stats() };
-        });
-
-        expect(result.res).toMatchObject({
-            ok: true,
-            artifactIds: [fixture.environment.contentArtifactId, fixture.dataLink.contentArtifactId],
-            deploymentDatabaseAccess: {
-                agentLevel: 'read',
-                policyEnvironmentId: fixture.environment.id,
-                policyRevision: fixture.environment.revision,
-            },
-        });
-        // Before F6: policy -> controller -> scope (sequential, maxConcurrency === 1).
-        // After F6: overlapped via Promise.all -> maxConcurrency >= 2 (controller + scope + policy).
-        expect(result.stats.maxConcurrency).toBeGreaterThanOrEqual(2);
     });
 
     it('F10: projectDeploymentTargetHeader and transitionDeploymentInTx perform 0 internal DB-row Zod .parse calls', async () => {

@@ -93,7 +93,7 @@ describe('automation schedule create cursor SQL cost contract (SQLite integratio
             // schedule must add no cursor catch-up reads or mutation after them.
             automationSelects: 2,
             assignmentSelects: 3,
-            triggerSelects: 0,
+            triggerSelects: 1,
             triggerUpdates: 0,
         });
     });

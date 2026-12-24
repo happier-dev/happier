@@ -198,7 +198,8 @@ describe('preview Environment relation admission', () => {
             const publications = Number(after.seq - accountBefore.seq);
             console.info('PREVIEW_CREATE_COST', { environmentUpdates, publications });
             expect.soft(environmentUpdates).toBe(1);
-            expect.soft(publications).toBe(1);
+            // One for the Environment, one for its activity entry.
+            expect.soft(publications).toBe(2);
             expect(response.statusCode, response.body).toBe(200);
             const created = DeploymentEnvironmentCreateResultV1Schema.parse(response.json());
             if (!created.ok) throw new Error(created.error);

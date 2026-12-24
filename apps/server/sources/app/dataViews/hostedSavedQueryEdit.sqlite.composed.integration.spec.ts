@@ -117,7 +117,9 @@ it('replays signed Analytics Views consent after a Workbench edit and stops the 
             get kv(): never { throw new Error('Unexpected Account KV access'); },
             collection(declared) {
                 if (Object.is(declared, databaseConnections)) {
-                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connections);
+                    // The memory adapter holds one owner's rows, so this connection is shared with nobody.
+                    return resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, { ...connections,
+                        sharing: { ...connections.sharing, listGrants: async () => ({ ownerAccountId: accountId, access: 'owner', grants: [] }) } });
                 }
                 return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, realWrites);
             },
