@@ -1140,6 +1140,7 @@
 | `./agents/runtime` | `AgentAcpAuthenticationDefinition` | type | daemon |
 | `./agents/runtime` | `AgentAcpAuthenticationSelection` | type | daemon |
 | `./agents/runtime` | `AgentAcpCompletionEvidenceOutcome` | type | daemon |
+| `./agents/runtime` | `AgentAcpConversationLaunch` | type | any |
 | `./agents/runtime` | `AgentAcpExtensionContext` | type | daemon |
 | `./agents/runtime` | `AgentAcpHistorySession` | type | daemon |
 | `./agents/runtime` | `AgentAcpInFlightSteerDefinition` | type | daemon |
@@ -1569,6 +1570,7 @@
 | `./agents/runtime` | `classifyManagedSessionHookRpcFailure` | value | any |
 | `./agents/runtime` | `compareVersions` | value | daemon |
 | `./agents/runtime` | `createAcpAgentRuntime` | value | any |
+| `./agents/runtime` | `createAcpConversationOpener` | value | any |
 | `./agents/runtime` | `createAcpSessionLoadResumeReachabilityProbe` | value | any |
 | `./agents/runtime` | `createAcpToolNameInferencePreset` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
