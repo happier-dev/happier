@@ -2755,6 +2755,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.readSetup.nativeManager'
     | 'plugins.database.readSetup.nativeReader'
     | 'plugins.database.readSetup.nativeUnavailable'
+    | 'plugins.database.readSetup.openProvider'
     | 'plugins.database.readSetup.pending'
     | 'plugins.database.readSetup.providerReadNext'
     | 'plugins.database.readSetup.providerReadRefusal'
@@ -3141,6 +3142,26 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.work.update'
     | 'plugins.design.actions.work.update.confirm'
     | 'plugins.design.panelCard.description'
+    | 'plugins.design.settings.breakpoints'
+    | 'plugins.design.settings.breakpointsDescription'
+    | 'plugins.design.settings.chooseSession'
+    | 'plugins.design.settings.description'
+    | 'plugins.design.settings.include'
+    | 'plugins.design.settings.includeHint'
+    | 'plugins.design.settings.loading'
+    | 'plugins.design.settings.moreSessions'
+    | 'plugins.design.settings.newDraft'
+    | 'plugins.design.settings.redesign'
+    | 'plugins.design.settings.redesignDraft'
+    | 'plugins.design.settings.redesignSaved'
+    | 'plugins.design.settings.redesignSession'
+    | 'plugins.design.settings.saveFailed'
+    | 'plugins.design.settings.sessionSaveFailed'
+    | 'plugins.design.settings.sessionsFailed'
+    | 'plugins.design.settings.unavailable'
+    | 'plugins.design.settings.widths'
+    | 'plugins.design.settings.widthsHint'
+    | 'plugins.design.settings.widthsInvalid'
     | 'plugins.design.text.aboutThoseParts'
     | 'plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline'
     | 'plugins.design.text.addFontQuestion'
@@ -11449,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.readSetup.nativeManager",
   "plugins.database.readSetup.nativeReader",
   "plugins.database.readSetup.nativeUnavailable",
+  "plugins.database.readSetup.openProvider",
   "plugins.database.readSetup.pending",
   "plugins.database.readSetup.providerReadNext",
   "plugins.database.readSetup.providerReadRefusal",
@@ -11835,6 +11857,26 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.work.update",
   "plugins.design.actions.work.update.confirm",
   "plugins.design.panelCard.description",
+  "plugins.design.settings.breakpoints",
+  "plugins.design.settings.breakpointsDescription",
+  "plugins.design.settings.chooseSession",
+  "plugins.design.settings.description",
+  "plugins.design.settings.include",
+  "plugins.design.settings.includeHint",
+  "plugins.design.settings.loading",
+  "plugins.design.settings.moreSessions",
+  "plugins.design.settings.newDraft",
+  "plugins.design.settings.redesign",
+  "plugins.design.settings.redesignDraft",
+  "plugins.design.settings.redesignSaved",
+  "plugins.design.settings.redesignSession",
+  "plugins.design.settings.saveFailed",
+  "plugins.design.settings.sessionSaveFailed",
+  "plugins.design.settings.sessionsFailed",
+  "plugins.design.settings.unavailable",
+  "plugins.design.settings.widths",
+  "plugins.design.settings.widthsHint",
+  "plugins.design.settings.widthsInvalid",
   "plugins.design.text.aboutThoseParts",
   "plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline",
   "plugins.design.text.addFontQuestion",
