@@ -539,10 +539,12 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const target = { homeId: 'srv_home', machineId: fixture.machine.id };
     const preset = { kind: 'accountPresetOpaque' as const, presetId: 'creation-preset', presetRevision: 1, contentEncryptionMode: 'plain' as const };
     const direct = { kind: 'direct' as const, setup: {} };
+    const software = fixture.sources[0]!;
+    if (software.kind !== 'direct') throw new Error('Expected the fixture\'s direct software');
     // Home's HTTP is the boundary; it returns the creation's own retained content.
     const home = vi.spyOn(axios, 'post').mockImplementation(async url => new URL(String(url)).pathname === '/v1/machines/setup/resolve'
       ? { status: 200, data: { creation: { managedId: 'creation-machine', preset: { id: 'creation-preset', revision: 1 } },
-        sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Creation', setup: fixture.sources[0]!.setup } },
+        sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'Creation', setup: software.setup } },
           recipientEnvelope: null } }, direct] } }
       : { status: 200, data: {} });
     onTestFinished(() => home.mockRestore());
