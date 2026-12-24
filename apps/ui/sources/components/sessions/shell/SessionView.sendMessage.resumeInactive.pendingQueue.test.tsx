@@ -1993,14 +1993,14 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             // Their next Send would see the newer Stop and end that one too.
             if (kind === 'Send, stopped again meanwhile') return;
 
-            // A later message for that Machine while it is off asks for the start only once the Stop has ended.
+            // A later message for that Machine while it is off asks for the start too, also when that Stop is still shown.
             await act(async () => { publishMachineActivityForTest([storage.getState().machines['m-target']!], { active: false, activeAt: 0 }); });
             expect(resolveMachineReachability(scope(), storage.getState().machines['m-target']!)).toBe('unreachable');
             await changeText(screen, 'And this while it is off');
             await send(screen);
             await waitForSubmittedDraft(screen);
             expect(pendingWrites()).toHaveLength(2);
-            expect(pendingWrites()[1]?.body.resumeWhenAvailable).toBe(ended ? true : undefined);
+            expect(pendingWrites()[1]?.body.resumeWhenAvailable).toBe(true);
         } finally { await screen.unmount(); }
     });
 

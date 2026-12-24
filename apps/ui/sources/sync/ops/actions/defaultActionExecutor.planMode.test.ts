@@ -863,6 +863,57 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(calls).toEqual(kind === 'message without a start' ? ['waits'] : ['lent', 'waits']);
   });
+  it.each([
+    { mode: 'plain', policy: 'when_available' }, { mode: 'e2ee', policy: 'when_available' },
+    { mode: 'plain', policy: 'online_only' }, { mode: 'plain', policy: 'manual' },
+  ] as const)('sends a message after the person\'s own Stop while their Machine is away ($mode, $policy)', async ({ mode, policy }) => {
+    const sessionId = `after-own-stop-${mode}-${policy.replace('_', '-')}`;
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(37));
+    let row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, pendingCount: 0, pendingVersion: 0,
+      metadata: writeSessionExplicitStopV1ToMetadata(metadata, { v: 1, cause: 'explicit_stop', requestId: 'own-stop', requestedAtMs: 1 }) });
+    if (mode === 'e2ee') row = await sealSessionForEncryptedAccount(row, keys);
+    const read = installSession(sessionId, metadata, serverId, 1, row);
+    // The app reads the Session from its Home, as after opening it.
+    storage.setState({ sessions: {} });
+    storage.getState().applySettingsForScope({ serverId: connection!.serverId, accountId: 'alice' },
+      settingsParse({ ...storage.getState().settings, sessionInactiveResumePolicy: policy }), (storage.getState().settingsVersion ?? 0) + 1);
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'alice',
+      machine: { active: false, activeAt: Date.now(), presenceProtocolVersion: 1 } })]);
+    const { capabilities } = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: { ...capabilities,
+      session: { ...capabilities.session, pendingInput: { protocolVersion: 5 } } } }) } });
+    const waitingInputs: unknown[] = [];
+    homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: input => {
+      waitingInputs.push(input);
+      return { body: { requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: 'after-stop' } } };
+    } });
+    const admission = () => {
+      const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: read().ownerMetadata,
+        material: mode === 'e2ee' ? { type: 'dataKey', machineKey: keys.secretKey } : null });
+      if (!opened.ok) throw new Error('Owner metadata unavailable');
+      return resolveSessionAutoResumeAdmissionV1({ metadata: projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: opened.ownerMetadata }),
+        archivedAt: null, authorityAvailable: true, machineAvailable: true });
+    };
+    expect(admission()).toBe('held_by_person');
+    const { sync } = await import('@/sync/sync');
+
+    await sync.submitMessage(sessionId, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+
+    expect(waitingInputs).toHaveLength(1);
+    expect(storage.getState().settings.sessionInactiveResumePolicy).toBe(policy);
+    expect(waitingInputs[0]).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' },
+      ...(mode === 'e2ee' ? { ciphertext: expect.any(String) } : { content: { t: 'plain' } }) });
+    const startsLater = policy === 'when_available';
+    expect((waitingInputs[0] as { resumeWhenAvailable?: boolean }).resumeWhenAvailable).toBe(startsLater ? true : policy === 'manual' ? false : undefined);
+    // What the Machine reads when it is back: only the message that asks for the start ends the Stop.
+    if (startsLater) await vi.waitFor(() => expect(admission()).toBe('eligible'));
+    else {
+      await flushHookEffects();
+      expect(admission()).toBe('held_by_person');
+    }
+  });
   it.each(['enqueue', 'send_now'] as const)('notices that the Home withdrew a stopped Session\'s Machine (%s)', async kind => {
     const sessionId = `withdrawn-machine-${kind.replace('_', '-')}`;
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;

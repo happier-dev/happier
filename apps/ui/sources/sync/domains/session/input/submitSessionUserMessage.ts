@@ -630,7 +630,7 @@ async function enqueuePending(
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
                 ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true } : onlyQueues ? { resumeWhenAvailable: false } : {}),
-                ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)
+                ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available'
                     ? 'when_available' as const : 'while_reachable' as const }
                     : onlyQueues ? { homeResume: 'queue_only' as const } : {}),
                 onLocalPendingProjectionCreated: opts.onOutboundHandoff
