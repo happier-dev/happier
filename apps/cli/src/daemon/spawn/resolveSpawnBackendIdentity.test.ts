@@ -39,9 +39,11 @@ let restoreHttp: (() => void) | undefined;
 let session = createSessionRecordFixture({ id: 'session', encryptionMode: 'plain', metadata: '{}' });
 let accountCurrentness = createAccountEncryptionCurrentnessFixture();
 let acceptedToken: string | undefined;
+let sessionStatus = 200;
 beforeAll(async () => {
   app.get('/v2/sessions/:sessionId', async (request, reply) => {
     if (acceptedToken && request.headers.authorization !== `Bearer ${acceptedToken}`) return reply.code(401).send({ error: 'unauthorized' });
+    if (sessionStatus !== 200) return reply.code(sessionStatus).send({ error: 'unavailable' });
     const { sessionId } = request.params as { sessionId: string };
     return { session: { ...session, id: sessionId } };
   });
@@ -59,6 +61,7 @@ beforeEach(() => {
   readStoredCredentialsMock.mockReset();
   readStoredCredentialsMock.mockResolvedValue(null);
   acceptedToken = undefined;
+  sessionStatus = 200;
   accountCurrentness = createAccountEncryptionCurrentnessFixture();
   session = createSessionRecordFixture({ id: 'session', encryptionMode: 'plain', metadata: '{}' });
 });
@@ -420,6 +423,39 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
         errorCode: 'INVALID_REQUEST',
         errorMessage: 'Unknown Agent or backend target',
       },
+    });
+  });
+});
+
+describe('resolveSpawnBackendIdentity reopening a Session', () => {
+  const claude = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
+  const reopen = async (input: Partial<Parameters<typeof resolveSpawnBackendIdentity>[0]>) => await resolveSpawnBackendIdentity({
+    existingSessionId: 'sess-reopen', resume: '', agentTarget: undefined, backendTarget: claude,
+    credentials: createPlainCredentials('live-token'), ...input,
+  });
+
+  it.each([
+    [404, 'INVALID_REQUEST', 'Existing session not found or access denied for resume.'],
+    [500, 'UNEXPECTED', 'Failed to fetch existing session for resume.'],
+  ] as const)('refuses to reopen a Session its Home answers with %s', async (status, errorCode, errorMessage) => {
+    sessionStatus = status;
+    await expect(reopen({})).resolves.toMatchObject({ ok: false, error: { type: 'error', errorCode, errorMessage } });
+  });
+
+  it.each([
+    ['the Session names another conversation', { flavor: 'claude', path: '/tmp/source', claudeSessionId: 'stored-conversation' }],
+    ['the Session names no Agent', { path: '/tmp/source' }],
+  ] as const)('starts the conversation and Agent the request names when %s', async (_case, metadata) => {
+    setPlainMetadata(metadata);
+    await expect(reopen({ resume: 'requested-conversation' })).resolves.toMatchObject({
+      ok: true, normalizedExistingSessionId: 'sess-reopen', effectiveResume: 'requested-conversation',
+      effectiveBackendTargetV2: claude, catalogAgentId: 'claude',
+    });
+  });
+
+  it('refuses a fresh start that names no Agent', async () => {
+    await expect(reopen({ existingSessionId: '', backendTarget: undefined })).resolves.toMatchObject({
+      ok: false, error: { errorCode: 'INVALID_REQUEST', errorMessage: 'Agent target is required for fresh session spawn.' },
     });
   });
 });
