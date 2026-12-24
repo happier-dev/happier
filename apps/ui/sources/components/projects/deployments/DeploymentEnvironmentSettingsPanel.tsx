@@ -861,8 +861,10 @@ function BackupRows(props: SectionProps) {
     environmentId: props.detail.environment.id, targets: dataLinks, presented });
   const detail = React.useMemo(() => {
     const opened = new Map(openedLinks.rows.map(row => [row.targetLink.id, row.content]));
-    return opened.size === 0 ? props.detail : { ...props.detail, targetLinks: props.detail.targetLinks.map(row =>
-      row.content ? row : { ...row, content: opened.get(row.targetLink.id) ?? null }) };
+    return opened.size === 0 ? props.detail : { ...props.detail, targetLinks: props.detail.targetLinks.map(row => {
+      const content = row.content ?? opened.get(row.targetLink.id);
+      return content ? { ...row, content } : row;
+    }) };
   }, [openedLinks.rows, props.detail]);
   // A backup only ever copies a linked PostgreSQL database, so the way to its page does not wait for its content.
   const managedLink = detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row, 'postgres'));

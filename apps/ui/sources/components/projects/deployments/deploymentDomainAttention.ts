@@ -29,8 +29,8 @@ type DomainLifecycle =
  * and the live address read it here, once.
  */
 export function deploymentDomainAttention(
-  item: Pick<DomainItem, 'health'> & Partial<Pick<DomainItem, 'content'>>
-    & Readonly<{ domain: Pick<DomainItem['domain'], 'dnsHealth'> }>,
+  item: Pick<DomainItem, 'health'> & Readonly<{ domain: Pick<DomainItem['domain'], 'dnsHealth'>;
+    content?: Pick<DomainItem['content'], 'providerObservation'> }>,
   lifecycle: DomainLifecycle,
   attached: boolean,
   missing: readonly DomainCredentialRole[] = [],

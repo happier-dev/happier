@@ -34,7 +34,7 @@ type StorageOptions = Readonly<{
     activate?: boolean;
     previewPostgres?: boolean;
     retainNamedVolumes?: boolean;
-    restoredVolumes?: readonly Readonly<{ volume: string; physicalName: string }>[];
+    restoredVolumes?: { volume: string; physicalName: string }[];
     absentIncumbent?: boolean;
     incumbentBind?: Readonly<{ source: string; target: string; foreign?: boolean; service?: string; status?: string }>;
     incumbentBinds?: readonly Readonly<{ source: string; target: string; service: string }>[];

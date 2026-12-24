@@ -6,7 +6,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readRegisteredStorageState, registerStorageStateReader } from '@/sync/domains/state/storageStateReaderBridge';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
@@ -105,7 +105,7 @@ it('says before account.delete which deployed apps stay and how to remove them',
         { environmentId: 'env-news', targetLinkId: 'link-2', targetKind: 'ownServer', name: 'News · Production', place: 'computer', machineIds: ['machine-unknown'] },
         { environmentId: 'env-blog', targetLinkId: 'link-3', targetKind: 'cloudflare-workers', name: 'Blog · Production', place: 'platform' },
     ] });
-    const machine = createMachineFixture({ id: 'machine-1', metadata: { host: 'atelier', displayName: 'Atelier' } });
+    const machine = createMachineFixture({ id: 'machine-1', metadata: createMachineMetadataFixture({ host: 'atelier', displayName: 'Atelier' }) });
     const state = readRegisteredStorageState();
     registerStorageStateReader(() => ({ ...state, machineListByServerId: { 'home-1': [machine] } }) as never);
     onTestFinished(() => registerStorageStateReader(() => state as never));

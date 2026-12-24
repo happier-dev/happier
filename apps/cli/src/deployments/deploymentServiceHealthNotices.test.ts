@@ -5,6 +5,7 @@ import { createDeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -236,7 +237,11 @@ function createHttpHarness(accountId: string, readChanges?: (after: number) => r
         return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
 
-    const readStoredHeaders = () => [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));
+    const readStoredHeaders = () => [...stored.values()].map(row => {
+        const header = decodePlainArtifactStoredContent(String(row.header));
+        if (!isRecord(header)) throw new Error('Expected a plain notice header');
+        return header;
+    });
     return { stored, counts, project, readStoredHeaders, restore: () => { get.mockRestore(); post.mockRestore(); request.mockRestore(); } };
 }
 

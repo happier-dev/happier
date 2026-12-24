@@ -543,8 +543,8 @@ it('opens the existing backup setup sheet for the exact readiness Environment wi
     // The place was saved but its credentials were not: saving again in the open sheet continues from what was saved.
     const { HappyError } = await import('@/utils/errors/errors');
     const [{ props: { configure } }] = modal.show.mock.calls[0] as unknown as [{ props: Pick<ConfigureProps, 'configure'> }];
-    const draft: Parameters<typeof configure>[0] = { intent: 'save', configuration: { configRevision: 1,
-      destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, config: {}, sources: sourceChoices,
+    const draft: Parameters<typeof configure>[0] = { intent: 'save', configuration: { configRevision: 1, occurrenceId: 'nightly',
+      destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, config: {}, credentialBindings: [], sources: sourceChoices,
       ownership: { environmentId: detail.environment.id, prefix: '' } } };
     configureBackup.mockRejectedValueOnce(new HappyError('deployment_access_denied', false, { code: 'deployment_access_denied',
       details: { environmentId: detail.environment.id, revision: detail.environment.revision + 1, backupBindings: [] } }));

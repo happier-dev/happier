@@ -13,6 +13,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1,
     DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -324,6 +325,8 @@ describe('deployment UI Action callbacks', () => {
             if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
             return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
         };
+        const stored = (actionApprovals: ReturnType<typeof saved>['actionApprovals']) =>
+            ({ t: 'plain' as const, v: PluginJsonValueV2Schema.parse({ ...saved(), actionApprovals }) });
         const before = saved();
         expect(before.actionApprovals).toHaveLength(1);
 
@@ -348,8 +351,7 @@ describe('deployment UI Action callbacks', () => {
         const midday = AutomationTriggerIdSchema.parse('00000000-0000-4000-8000-00000000000b');
         if (recipe?.v !== 2) throw new Error('Expected the saved nightly recipe');
         automations.rows.set(automationId, { ...row, triggers: [...row.triggers, { ...row.triggers[0]!, id: midday }],
-            executionRecipe: { ...recipe, workflow: { t: 'plain', v: { ...saved(),
-                actionApprovals: [approval!, { ...approval!, triggerId: midday }] } } } });
+            executionRecipe: { ...recipe, workflow: stored([approval!, { ...approval!, triggerId: midday }]) } });
         let writes = 0;
         automations.respondWith(() => ++writes === 2 ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined);
         const third = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 6 } });
@@ -361,14 +363,14 @@ describe('deployment UI Action callbacks', () => {
         expect(saved().actionApprovals?.map(entry => entry.triggerId).sort()).toEqual([approval!.triggerId, midday].sort());
         // A trigger the person set to ask is never approved along the way.
         automations.rows.set(automationId, { ...automations.rows.get(automationId)!, executionRecipe: { ...recipe,
-            workflow: { t: 'plain', v: { ...saved(), actionApprovals: saved().actionApprovals!.slice(0, 1) } } } });
+            workflow: stored(saved().actionApprovals!.slice(0, 1)) } });
         await actions.followBackupSchedules({ environmentId: environment.id, configuration: third });
         expect(saved().actionApprovals).toHaveLength(1);
 
         // A refused first write ended no approval, so a trigger set to ask afterwards stays that way at the next change.
         const setApprovals = (triggerIds: readonly string[]) => automations.rows.set(automationId, {
-            ...automations.rows.get(automationId)!, executionRecipe: { ...recipe, workflow: { t: 'plain', v: { ...saved(),
-                actionApprovals: triggerIds.map(triggerId => ({ ...approval!, triggerId: AutomationTriggerIdSchema.parse(triggerId) })) } } } });
+            ...automations.rows.get(automationId)!, executionRecipe: { ...recipe, workflow: stored(
+                triggerIds.map(triggerId => ({ ...approval!, triggerId: AutomationTriggerIdSchema.parse(triggerId) }))) } });
         setApprovals([approval!.triggerId, midday]);
         automations.respondWith(() => Response.json({ error: 'forbidden' }, { status: 403 }));
         const fourth = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 9 } });

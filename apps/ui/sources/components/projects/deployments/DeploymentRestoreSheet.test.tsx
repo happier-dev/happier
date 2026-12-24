@@ -339,7 +339,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     await act(async () => showDeploymentRestoreSheet({
       serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Controller',
       targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId }),
-        content: { v: 1, data: { engine: 'postgres', version: '17' } } }],
+        content: { data: { engine: 'postgres', version: '17' } } }],
       // Before the check, a linked database's backup does not name the database it holds.
       backup: { restoreBackupId: snapshotId, takenAtMs: Date.parse(snapshotTime),
         service: targetLinkId, database: '', versionLabel: null },
