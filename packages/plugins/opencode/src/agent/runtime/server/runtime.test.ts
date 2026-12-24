@@ -435,6 +435,23 @@ it.each([['session', 'session'], ['executionRun', 'session'], ['session', 'raw']
   } finally { subscription.dispose(); await runtime.dispose(); }
 });
 
+it('sends the next message after one that was too large to leave this computer', async () => {
+  const client = createClientFixture();
+  client.sessionPromptImplementation.mockRejectedValueOnce(new PluginError({
+    code: 'plugin_managed_service_request_too_large', message: 'request body exceeds the limit',
+  }));
+  const runtime = createNativeSessionRuntimeForTest(await createStartedRuntime({ client }));
+  const events: unknown[] = [];
+  const subscription = runtime.watch(event => events.push(event));
+  const send = (id: string) => runtime.send({ inputIds: [id], input: { text: id }, delivery: { kind: 'newTurn', turnId: `turn-${id}` } });
+  try {
+    await expect(send('large')).resolves.toMatchObject({ status: 'rejected' });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected' }));
+    expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown' }));
+    await expect(send('next')).resolves.toMatchObject({ status: 'admitted' });
+  } finally { subscription.dispose(); await runtime.dispose(); }
+});
+
 let testHostTurnSequence = 0;
 
 function beginTestHostTurn(runtime: OpenCodeRuntimeTurnOperations): void {
