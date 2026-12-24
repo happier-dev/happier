@@ -141,6 +141,34 @@ it.skipIf(process.platform === 'win32').each(['public', 'tunnel'] as const)('tra
     expect(await readFile(step.path, 'utf8')).toBe(customSeed);
 });
 
+it('prepares a public address beside several private networks and keeps the one Caddy already serves', () => {
+    const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine',
+        resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+        async acquirePluginRuntimeRegistryLease() { throw new Error('Uses the admitted deployed service'); } });
+    const network = (networkIdentity: string, address: string) => ({ provider: { kind: 'builtin' as const, id: 'tailscale' as const },
+        networkIdentity, displayName: null, dnsName: null, state: 'ready' as const, addresses: [address],
+        interfaceName: networkIdentity, sourceRanges: ['100.64.0.0/10'], magicDnsEnabled: null });
+    const { ingress: _ingress, ...publicEnvironment } = environment;
+    const request = { domain: { hostname: 'app.example.test', target: { service: 'web', containerPort: 80 } },
+        environment: publicEnvironment, replicas: [{ containerName: 'web-1', networkNames: ['new_default'] }],
+        privateNetworks: [network('tailnet-a', '100.70.80.90'), network('tailnet-b', '100.70.80.91')],
+        publicAddress: '203.0.113.7', daemonGroup: 'happier', daemonGroupId: 1000 };
+    const prepared = runtime.prepareDomainCaddy!(request);
+    if (prepared.status !== 'ready') throw new Error(`Expected a public address, got ${prepared.reason}`);
+    expect(prepared.input.publicBindings).toHaveLength(2);
+    expect(prepared.input.privateBinding).toBeUndefined();
+    expect(runtime.prepareDomainCaddy!({ ...request, retainedCaddy: { status: 'ready', containerId: 'caddy', containerName: 'happier-caddy',
+        adminSocketPath: '/run/happier-caddy/admin.sock', networkNames: [], containerOrigins: [],
+        servers: [{ serverId: 'happier_private', listen: [':8080'], tls: false, automaticHttpsDisabled: true,
+            endpoints: [{ hostAddress: '100.70.80.91', hostPort: 8080, containerPort: 8080 }] }] } }))
+        .toMatchObject({ status: 'ready', input: { privateBinding: { interfaceName: 'tailnet-b' } } });
+    // Another Machine's Caddy reaches this one over a private network, so which one has to be chosen.
+    expect(runtime.prepareDomainCaddy!({ ...request, environment: { ...environment,
+        ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } } }))
+        .toMatchObject({ status: 'unavailable', reason: 'private_scope_unenforceable' });
+});
+
 it('assembles the Machine Caddy origin independently of the unpublished workload port', async () => {
     const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'fixture', encryption: null },
         serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine',

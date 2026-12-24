@@ -767,8 +767,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 requirementId: requirement.id, exposure: requirement.exposure, protocol: requirement.protocol,
                 containerPort: requirement.containerPort, hostPort: requirement.hostPort, hostAddress: request.publicAddress,
             })));
-            const candidates = request.privateNetworks.filter(network => network.state === 'ready'
+            let candidates = request.privateNetworks.filter(network => network.state === 'ready'
                 && network.interfaceName && network.networkIdentity && (!networks.length || network.networkIdentity === networks[0]));
+            // Only another Machine's Caddy and telemetry need a private network here. Otherwise keep the one already served.
+            if (candidates.length > 1 && !telemetry && request.environment.ingress?.kind !== 'edgeCaddy') {
+                candidates = candidates.filter(network => request.retainedCaddy?.servers.some(server =>
+                    server.endpoints.some(endpoint => network.addresses.includes(endpoint.hostAddress))));
+            }
             if (candidates.length > 1) return { status: 'unavailable', reason: 'private_scope_unenforceable' };
             if (candidates.length) {
                 const network = candidates[0]!;
