@@ -44,6 +44,7 @@ export type SessionAgentTransitionActionResultById = {
                 } | ActionDtoShape_1fd2f16f5b8e3648 | ActionDtoShape_546b9cd5a04c1fcf | ActionDtoShape_3422672aacc45ef6 | ActionDtoShape_1d08b14cbdedd8bc;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | {

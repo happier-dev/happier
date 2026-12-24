@@ -1982,6 +1982,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/plugins/actions/failureResponse': () => require('@happier-dev/protocol/plugins/actions/failureResponse'),
     '@happier-dev/protocol/plugins/actions/inputSchemaTraversal': () => require('@happier-dev/protocol/plugins/actions/inputSchemaTraversal'),
     '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter': () => require('@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter'),
+    '@happier-dev/protocol/plugins/actions/internalStep': () => require('@happier-dev/protocol/plugins/actions/internalStep'),
     '@happier-dev/protocol/plugins/actions/invocation': () => require('@happier-dev/protocol/plugins/actions/invocation'),
     '@happier-dev/protocol/plugins/actions/invocationBindingV1': () => require('@happier-dev/protocol/plugins/actions/invocationBindingV1'),
     '@happier-dev/protocol/plugins/actions/json-schema-validation': () => require('@happier-dev/protocol/plugins/actions/json-schema-validation'),

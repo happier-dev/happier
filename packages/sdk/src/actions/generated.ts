@@ -591,6 +591,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "operator.community_index.listing.purge",
   "operator.community_index.listing.restore",
   "operator.community_index.listing.restrict",
+  "operator.community_index.listing.verification.grant",
+  "operator.community_index.listing.verification.revoke",
   "operator.community_index.report.dismiss",
   "pet.delete",
   "pet.import",
@@ -3007,6 +3009,10 @@ export type GeneratedActions = Readonly<{
         readonly purge: (input: PublicActionInputById["operator.community_index.listing.purge"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.purge">>;
         readonly restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.restore">>;
         readonly restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.restrict">>;
+        readonly verification: Readonly<{
+          readonly grant: (input: PublicActionInputById["operator.community_index.listing.verification.grant"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.verification.grant">>;
+          readonly revoke: (input: PublicActionInputById["operator.community_index.listing.verification.revoke"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.listing.verification.revoke">>;
+        }> ;
       }> ;
       readonly report: Readonly<{
         readonly dismiss: (input: PublicActionInputById["operator.community_index.report.dismiss"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"operator.community_index.report.dismiss">>;
@@ -6729,6 +6735,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             purge: (input: PublicActionInputById["operator.community_index.listing.purge"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.purge", input, options),
             restore: (input: PublicActionInputById["operator.community_index.listing.restore"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restore", input, options),
             restrict: (input: PublicActionInputById["operator.community_index.listing.restrict"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.restrict", input, options),
+            verification: {
+              grant: (input: PublicActionInputById["operator.community_index.listing.verification.grant"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.verification.grant", input, options),
+              revoke: (input: PublicActionInputById["operator.community_index.listing.verification.revoke"], options?: ActionExecutionOptions) => execute("operator.community_index.listing.verification.revoke", input, options),
+            },
           },
           report: {
             dismiss: (input: PublicActionInputById["operator.community_index.report.dismiss"], options?: ActionExecutionOptions) => execute("operator.community_index.report.dismiss", input, options),

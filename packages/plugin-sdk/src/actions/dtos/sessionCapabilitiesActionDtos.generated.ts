@@ -82,6 +82,7 @@ export type SessionCapabilitiesActionResultById = {
                 result: ActionDtoShape_b8aa3e67f46be778 | ActionDtoShape_191848d22038b7c6;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | ActionDtoShape_b8aa3e67f46be778 | ActionDtoShape_191848d22038b7c6;

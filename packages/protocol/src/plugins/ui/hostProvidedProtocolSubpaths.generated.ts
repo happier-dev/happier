@@ -1981,6 +1981,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/plugins/actions/failureResponse',
     '@happier-dev/protocol/plugins/actions/inputSchemaTraversal',
     '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter',
+    '@happier-dev/protocol/plugins/actions/internalStep',
     '@happier-dev/protocol/plugins/actions/invocation',
     '@happier-dev/protocol/plugins/actions/invocationBindingV1',
     '@happier-dev/protocol/plugins/actions/json-schema-validation',

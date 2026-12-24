@@ -121,6 +121,9 @@ export type BundledPluginTranslationKey =
     | 'forgeCi.state.rateLimited.title'
     | 'forgeCi.state.rateLimited.waiting'
     | 'forgeCi.state.rateLimited.waitingTitle'
+    | 'forgeCi.state.refusedAs.account'
+    | 'forgeCi.state.refusedAs.machine'
+    | 'forgeCi.state.refusedAs.machineLogin'
     | 'forgeCi.state.retry'
     | 'forgeCi.state.tryAgain'
     | 'github.automation.historyGapReset.confirmation.body'
@@ -593,6 +596,8 @@ export type BundledPluginTranslationKey =
     | 'plugin.social.workflows.socialEvergreen.title'
     | 'plugin.social.workflows.socialTimedAutoPlug.title'
     | 'plugin.social.workflows.socialWeeklyLearning.title'
+    | 'plugin.social.workflows.socialWeeklyProposals.description'
+    | 'plugin.social.workflows.socialWeeklyProposals.title'
     | 'plugin.telemetry.description'
     | 'plugin.telemetry.name'
     | 'plugin.telemetry.workflows.regressionCheck.description'
@@ -801,6 +806,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.shortened'
     | 'plugins.azureDevops.ui.shortened.description'
     | 'plugins.azureDevops.ui.showEarlierReplies'
+    | 'plugins.azureDevops.ui.showMoreCommits'
+    | 'plugins.azureDevops.ui.showMoreFiles'
     | 'plugins.azureDevops.ui.showMoreThreads'
     | 'plugins.azureDevops.ui.statusInformational.description'
     | 'plugins.azureDevops.ui.statusesLabel'
@@ -811,6 +818,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.tab.review'
     | 'plugins.azureDevops.ui.tab.threads'
     | 'plugins.azureDevops.ui.tabsLabel'
+    | 'plugins.azureDevops.ui.thread.earlier'
+    | 'plugins.azureDevops.ui.thread.omitted'
+    | 'plugins.azureDevops.ui.thread.onPullRequest'
     | 'plugins.azureDevops.ui.threadReplyRow'
     | 'plugins.azureDevops.ui.threadStatusRow'
     | 'plugins.azureDevops.ui.threadsLabel'
@@ -3551,6 +3561,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.hosting.repository.create.title'
     | 'plugins.github.hosting.repository.get.description'
     | 'plugins.github.hosting.repository.get.title'
+    | 'plugins.github.kind.codeScanningAlert'
+    | 'plugins.github.kind.dependabotAlert'
+    | 'plugins.github.kind.issue'
+    | 'plugins.github.kind.issues'
+    | 'plugins.github.kind.pullRequest'
+    | 'plugins.github.kind.pullRequests'
+    | 'plugins.github.kind.repositories'
     | 'plugins.github.localRun.act.guide'
     | 'plugins.github.localRun.act.missing'
     | 'plugins.github.localRun.act.missingBody'
@@ -4134,8 +4151,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.file.viewedCount'
     | 'plugins.github.ui.file.viewedNotSaved'
     | 'plugins.github.ui.file.viewedUnavailable'
+    | 'plugins.github.ui.fileDiffFailed'
     | 'plugins.github.ui.fileDiffLabel'
     | 'plugins.github.ui.fileDiffNone'
+    | 'plugins.github.ui.fileDiffReading'
     | 'plugins.github.ui.fileDiffTruncated'
     | 'plugins.github.ui.fileDiffUnavailable'
     | 'plugins.github.ui.fileRenamedFrom'
@@ -4175,9 +4194,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.loadMoreComments'
     | 'plugins.github.ui.loadMoreEvents'
     | 'plugins.github.ui.loadMoreReviewRequests'
-    | 'plugins.github.ui.mergeReadiness.blocked'
-    | 'plugins.github.ui.mergeReadiness.ready'
-    | 'plugins.github.ui.mergeReadiness.unknown'
     | 'plugins.github.ui.mutations'
     | 'plugins.github.ui.mutations.alreadySatisfied'
     | 'plugins.github.ui.mutations.alreadySatisfied.description'
@@ -4272,16 +4288,32 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.openOnGithub'
     | 'plugins.github.ui.openResults'
     | 'plugins.github.ui.openSession'
+    | 'plugins.github.ui.overview.attachment'
     | 'plugins.github.ui.overview.branchRulesUnavailable'
     | 'plugins.github.ui.overview.copyGithubUrl'
+    | 'plugins.github.ui.overview.descriptionNone'
+    | 'plugins.github.ui.overview.descriptionUnavailable'
+    | 'plugins.github.ui.overview.descriptionUnread'
     | 'plugins.github.ui.overview.details'
+    | 'plugins.github.ui.overview.fact.branches'
+    | 'plugins.github.ui.overview.fact.created'
+    | 'plugins.github.ui.overview.fact.observedHead'
+    | 'plugins.github.ui.overview.fact.requestedReviewers'
+    | 'plugins.github.ui.overview.fact.team'
+    | 'plugins.github.ui.overview.fact.unavailable'
+    | 'plugins.github.ui.overview.fact.unread'
     | 'plugins.github.ui.overview.openAttachment'
     | 'plugins.github.ui.overview.openOnGithub'
     | 'plugins.github.ui.overview.openVideo'
     | 'plugins.github.ui.overview.openVideoAttachment'
     | 'plugins.github.ui.overview.reread'
     | 'plugins.github.ui.overview.retained'
+    | 'plugins.github.ui.overview.state.closed'
+    | 'plugins.github.ui.overview.state.draft'
+    | 'plugins.github.ui.overview.state.merged'
+    | 'plugins.github.ui.overview.state.open'
     | 'plugins.github.ui.overview.unavailable'
+    | 'plugins.github.ui.overview.videoAttachment'
     | 'plugins.github.ui.parity.addBlocker'
     | 'plugins.github.ui.parity.addBlocking'
     | 'plugins.github.ui.parity.addSubIssue'
@@ -4532,6 +4564,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.actions.threadReply.confirm.body'
     | 'plugins.gitlab.actions.threadReply.confirm.label'
     | 'plugins.gitlab.actions.threadReply.confirm.title'
+    | 'plugins.gitlab.kind.issue'
+    | 'plugins.gitlab.kind.issues'
+    | 'plugins.gitlab.kind.mergeRequest'
+    | 'plugins.gitlab.kind.mergeRequests'
+    | 'plugins.gitlab.kind.projects'
     | 'plugins.gitlab.settings.group'
     | 'plugins.gitlab.settings.sources'
     | 'plugins.gitlab.settings.sources.subtitle'
@@ -4707,12 +4744,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.showMoreFiles'
     | 'plugins.gitlab.ui.showOlderPipelines'
     | 'plugins.gitlab.ui.someone'
+    | 'plugins.gitlab.ui.status.approvalsNeeded'
     | 'plugins.gitlab.ui.status.approvedBy'
     | 'plugins.gitlab.ui.status.failing'
     | 'plugins.gitlab.ui.status.no'
+    | 'plugins.gitlab.ui.status.notSatisfied'
     | 'plugins.gitlab.ui.status.passing'
     | 'plugins.gitlab.ui.status.required'
     | 'plugins.gitlab.ui.status.running'
+    | 'plugins.gitlab.ui.status.satisfied'
     | 'plugins.gitlab.ui.status.stillNeeded'
     | 'plugins.gitlab.ui.status.yes'
     | 'plugins.gitlab.ui.status.youApproved'
@@ -4811,6 +4851,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.jira.detail.noDescription'
     | 'plugins.jira.detail.retry'
     | 'plugins.jira.detail.unavailable'
+    | 'plugins.jira.kind.issue'
+    | 'plugins.jira.kind.projects'
     | 'plugins.jira.settings.all'
     | 'plugins.jira.settings.assignee'
     | 'plugins.jira.settings.author'
@@ -4885,6 +4927,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.linear.detail.transitions'
     | 'plugins.linear.detail.truncated'
     | 'plugins.linear.detail.unavailable'
+    | 'plugins.linear.kind.issue'
+    | 'plugins.linear.kind.teams'
     | 'plugins.linear.settings.assignee'
     | 'plugins.linear.settings.author'
     | 'plugins.linear.settings.cancel'
@@ -5678,6 +5722,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.auth.personalApiKey.mode'
     | 'plugins.posthog.auth.personalApiKey.title'
     | 'plugins.posthog.detail.fallback.body'
+    | 'plugins.posthog.kind.errorIssue'
+    | 'plugins.posthog.kind.errorIssues'
     | 'plugins.posthog.settings.group'
     | 'plugins.posthog.settings.sources'
     | 'plugins.posthog.settings.sources.subtitle'
@@ -5742,6 +5788,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.detailOnly'
     | 'plugins.posthog.ui.differentStatus'
     | 'plugins.posthog.ui.enrichmentUnavailable'
+    | 'plugins.posthog.ui.exceptionUnavailable'
     | 'plugins.posthog.ui.fact.first-seen'
     | 'plugins.posthog.ui.fact.function'
     | 'plugins.posthog.ui.fact.last-seen'
@@ -5775,6 +5822,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.noSessions'
     | 'plugins.posthog.ui.noSessions.description'
     | 'plugins.posthog.ui.observation'
+    | 'plugins.posthog.ui.occurrencesDisclosure'
     | 'plugins.posthog.ui.openSessionInPosthog'
     | 'plugins.posthog.ui.openStack'
     | 'plugins.posthog.ui.partialActivity'
@@ -5839,6 +5887,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.tab.overview'
     | 'plugins.posthog.ui.tab.stackTrace'
     | 'plugins.posthog.ui.tabsLabel'
+    | 'plugins.posthog.ui.unnamedFrame'
     | 'plugins.posthog.ui.write.resolve'
     | 'plugins.posthog.ui.write.resolved'
     | 'plugins.posthog.ui.write.suppress'
@@ -5886,6 +5935,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.scm.forge.github.actions.triage.list-github-scope-units'
     | 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace'
     | 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1'
+    | 'plugins.scmAzureDevops.kind.pullRequest'
+    | 'plugins.scmAzureDevops.kind.pullRequests'
     | 'plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr'
     | 'plugins.scmAzureDevops.text.abandonAnAzureDevopsPullRequest'
     | 'plugins.scmAzureDevops.text.azureCommandLineClientUsedForAuthenticated'
@@ -5924,6 +5975,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.scmAzureDevops.text.setUpPullRequestCreatedAndPull'
     | 'plugins.scmAzureDevops.text.submitAnAzureDevopsPullRequestReview'
     | 'plugins.scmAzureDevops.text.useTheReturnedUrlForTheMatching'
+    | 'plugins.scmBitbucket.kind.pullRequest'
+    | 'plugins.scmBitbucket.kind.pullRequests'
     | 'plugins.scmBitbucket.text.aBitbucketApiTokenWithReadUser'
     | 'plugins.scmBitbucket.text.aPullRequestOpenedReceivedCommitsMerged'
     | 'plugins.scmBitbucket.text.bitbucketAccount'
@@ -6338,6 +6391,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.auth.token.description'
     | 'plugins.sentry.auth.token.title'
     | 'plugins.sentry.detail.fallback.body'
+    | 'plugins.sentry.kind.errorIssue'
+    | 'plugins.sentry.kind.errorIssues'
+    | 'plugins.sentry.kind.projects'
     | 'plugins.sentry.settings.group'
     | 'plugins.sentry.settings.sources'
     | 'plugins.sentry.settings.sources.subtitle'
@@ -6477,6 +6533,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.retainedEventsReadWithUnreadable'
     | 'plugins.sentry.ui.retentionDisclosure'
     | 'plugins.sentry.ui.selectedOccurrence'
+    | 'plugins.sentry.ui.selection.recommended'
+    | 'plugins.sentry.ui.selection.selected'
     | 'plugins.sentry.ui.selectionIdentity'
     | 'plugins.sentry.ui.selectionIdentityRecorded'
     | 'plugins.sentry.ui.sensitiveRetained.description'
@@ -6500,6 +6558,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.spread.window'
     | 'plugins.sentry.ui.spread.window14d'
     | 'plugins.sentry.ui.spread.windowSelector'
+    | 'plugins.sentry.ui.systemFrame'
     | 'plugins.sentry.ui.tab.activity'
     | 'plugins.sentry.ui.tab.occurrences'
     | 'plugins.sentry.ui.tab.overview'
@@ -6515,6 +6574,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.tagsUnclassified'
     | 'plugins.sentry.ui.tagsUnclassified.description'
     | 'plugins.sentry.ui.tagsUnreadable'
+    | 'plugins.sentry.ui.unknownFile'
     | 'plugins.sentry.ui.valuesRead'
     | 'plugins.sentry.ui.valuesRedacted'
     | 'plugins.sentry.ui.valuesRedacted.description'
@@ -6526,6 +6586,714 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.write.resolve'
     | 'plugins.sentry.ui.write.resolved'
     | 'plugins.sentry.watch.sourceDescription'
+    | 'plugins.seo.check.ai_search_bot_blocked.title'
+    | 'plugins.seo.check.ai_search_bot_blocked.why'
+    | 'plugins.seo.check.broken_canonical.title'
+    | 'plugins.seo.check.broken_canonical.why'
+    | 'plugins.seo.check.broken_internal_link.title'
+    | 'plugins.seo.check.broken_internal_link.why'
+    | 'plugins.seo.check.broken_llms_link.title'
+    | 'plugins.seo.check.broken_llms_link.why'
+    | 'plugins.seo.check.canonical_conflict.title'
+    | 'plugins.seo.check.canonical_conflict.why'
+    | 'plugins.seo.check.canonical_loop.title'
+    | 'plugins.seo.check.canonical_loop.why'
+    | 'plugins.seo.check.csr_empty_shell.title'
+    | 'plugins.seo.check.csr_empty_shell.why'
+    | 'plugins.seo.check.duplicate_content.title'
+    | 'plugins.seo.check.duplicate_content.why'
+    | 'plugins.seo.check.duplicate_meta_description.title'
+    | 'plugins.seo.check.duplicate_meta_description.why'
+    | 'plugins.seo.check.duplicate_title.title'
+    | 'plugins.seo.check.duplicate_title.why'
+    | 'plugins.seo.check.gsc_keyword_cannibalization.title'
+    | 'plugins.seo.check.gsc_keyword_cannibalization.why'
+    | 'plugins.seo.check.hreflang_not_reciprocal.title'
+    | 'plugins.seo.check.hreflang_not_reciprocal.why'
+    | 'plugins.seo.check.http_error.title'
+    | 'plugins.seo.check.http_error.why'
+    | 'plugins.seo.check.invalid_json_ld.title'
+    | 'plugins.seo.check.invalid_json_ld.why'
+    | 'plugins.seo.check.llms_inconclusive.title'
+    | 'plugins.seo.check.llms_inconclusive.why'
+    | 'plugins.seo.check.missing_h1.title'
+    | 'plugins.seo.check.missing_h1.why'
+    | 'plugins.seo.check.missing_meta_description.title'
+    | 'plugins.seo.check.missing_meta_description.why'
+    | 'plugins.seo.check.missing_og_card.title'
+    | 'plugins.seo.check.missing_og_card.why'
+    | 'plugins.seo.check.missing_title.title'
+    | 'plugins.seo.check.missing_title.why'
+    | 'plugins.seo.check.near_duplicate_content.title'
+    | 'plugins.seo.check.near_duplicate_content.why'
+    | 'plugins.seo.check.no_static_json_ld.title'
+    | 'plugins.seo.check.no_static_json_ld.why'
+    | 'plugins.seo.check.noindex.title'
+    | 'plugins.seo.check.noindex.why'
+    | 'plugins.seo.check.orphan_page.title'
+    | 'plugins.seo.check.orphan_page.why'
+    | 'plugins.seo.check.page_inconclusive.title'
+    | 'plugins.seo.check.page_inconclusive.why'
+    | 'plugins.seo.check.redirect_chain.title'
+    | 'plugins.seo.check.redirect_chain.why'
+    | 'plugins.seo.check.redirect_loop.title'
+    | 'plugins.seo.check.redirect_loop.why'
+    | 'plugins.seo.check.retired_schema.title'
+    | 'plugins.seo.check.retired_schema.why'
+    | 'plugins.seo.check.sitemap_inconclusive.title'
+    | 'plugins.seo.check.sitemap_inconclusive.why'
+    | 'plugins.seo.check.sitemap_mismatch.title'
+    | 'plugins.seo.check.sitemap_mismatch.why'
+    | 'plugins.seo.check.structured_data_fields.title'
+    | 'plugins.seo.check.structured_data_fields.why'
+    | 'plugins.seo.pageChange.became_error'
+    | 'plugins.seo.pageChange.became_noindex'
+    | 'plugins.seo.pageChange.became_redirect'
+    | 'plugins.seo.pageChange.canonical_moved_away'
+    | 'plugins.seo.pageChange.dropped_from_sitemap'
+    | 'plugins.seo.pageChange.h1_changed'
+    | 'plugins.seo.pageChange.h1_removed'
+    | 'plugins.seo.pageChange.meta_description_changed'
+    | 'plugins.seo.pageChange.meta_description_removed'
+    | 'plugins.seo.pageChange.page_added'
+    | 'plugins.seo.pageChange.page_missing'
+    | 'plugins.seo.pageChange.title_changed'
+    | 'plugins.seo.pageChange.title_removed'
+    | 'plugins.seo.pageChange.ttfb_changed'
+    | 'plugins.seo.ui.16m'
+    | 'plugins.seo.ui.1DayAgo'
+    | 'plugins.seo.ui.1Page'
+    | 'plugins.seo.ui.1PagespeedRun'
+    | 'plugins.seo.ui.1TargetPageSet'
+    | 'plugins.seo.ui.1WeekBehind'
+    | 'plugins.seo.ui.28DayP75'
+    | 'plugins.seo.ui.28d'
+    | 'plugins.seo.ui.3RunMedian'
+    | 'plugins.seo.ui.3m'
+    | 'plugins.seo.ui.429TryAgainLater'
+    | 'plugins.seo.ui.7d'
+    | 'plugins.seo.ui.aBareLink'
+    | 'plugins.seo.ui.aComparisonNeedsALab'
+    | 'plugins.seo.ui.aLabRunHasNo'
+    | 'plugins.seo.ui.aNetworkSentThemBut'
+    | 'plugins.seo.ui.aPaidPlan'
+    | 'plugins.seo.ui.aShortGuideToThe'
+    | 'plugins.seo.ui.aboutASearchFromThe'
+    | 'plugins.seo.ui.acceptedForProcessing'
+    | 'plugins.seo.ui.accountSelected'
+    | 'plugins.seo.ui.addACruxApiKey'
+    | 'plugins.seo.ui.addAMachine'
+    | 'plugins.seo.ui.addAMachineThenRefresh'
+    | 'plugins.seo.ui.addAPlaybookFromA'
+    | 'plugins.seo.ui.addASite'
+    | 'plugins.seo.ui.addAnalyticsWithAgent'
+    | 'plugins.seo.ui.addHappierAnalytics'
+    | 'plugins.seo.ui.addKeywordsTo'
+    | 'plugins.seo.ui.addSite'
+    | 'plugins.seo.ui.addSocial'
+    | 'plugins.seo.ui.addTo'
+    | 'plugins.seo.ui.addToKeywordList'
+    | 'plugins.seo.ui.addUrl'
+    | 'plugins.seo.ui.added1KeywordIn1'
+    | 'plugins.seo.ui.addedKeywordsIn1Cluster'
+    | 'plugins.seo.ui.addedKeywordsInClusters'
+    | 'plugins.seo.ui.affectedPages'
+    | 'plugins.seo.ui.after'
+    | 'plugins.seo.ui.afterADeploy'
+    | 'plugins.seo.ui.afterDeploy'
+    | 'plugins.seo.ui.agent'
+    | 'plugins.seo.ui.aiReferrals'
+    | 'plugins.seo.ui.aiSearch'
+    | 'plugins.seo.ui.all'
+    | 'plugins.seo.ui.all2'
+    | 'plugins.seo.ui.allCountries'
+    | 'plugins.seo.ui.allKeywordLists'
+    | 'plugins.seo.ui.allLists'
+    | 'plugins.seo.ui.allowed'
+    | 'plugins.seo.ui.alwaysOnIsActiveOn'
+    | 'plugins.seo.ui.alwaysOnIsIncludedIn'
+    | 'plugins.seo.ui.alwaysOnIsIncludedInIt'
+    | 'plugins.seo.ui.alwaysOnOn'
+    | 'plugins.seo.ui.alwaysOnOnYourHome'
+    | 'plugins.seo.ui.anEarlierDeploy'
+    | 'plugins.seo.ui.andMore'
+    | 'plugins.seo.ui.anySiteWorksItsHistory'
+    | 'plugins.seo.ui.assignOnePrimaryPagePer'
+    | 'plugins.seo.ui.atLeastOnePeriodContains'
+    | 'plugins.seo.ui.attach'
+    | 'plugins.seo.ui.attachAKeywordList'
+    | 'plugins.seo.ui.attachAKeywordListTo'
+    | 'plugins.seo.ui.attachKeywordsTo'
+    | 'plugins.seo.ui.attachList'
+    | 'plugins.seo.ui.attachToASite'
+    | 'plugins.seo.ui.attached'
+    | 'plugins.seo.ui.attachedTo'
+    | 'plugins.seo.ui.audit'
+    | 'plugins.seo.ui.auditChecksUnavailableFrom'
+    | 'plugins.seo.ui.auditView'
+    | 'plugins.seo.ui.avgCtr'
+    | 'plugins.seo.ui.avgPosition'
+    | 'plugins.seo.ui.awaitingSearchData'
+    | 'plugins.seo.ui.backToTheSite'
+    | 'plugins.seo.ui.before'
+    | 'plugins.seo.ui.beforeAndAfter'
+    | 'plugins.seo.ui.bingColumnsShowADash'
+    | 'plugins.seo.ui.blocked'
+    | 'plugins.seo.ui.blockedByRobotsTxt'
+    | 'plugins.seo.ui.blockingTimeStandsInFor'
+    | 'plugins.seo.ui.bothMeasurePublicPagesOn'
+    | 'plugins.seo.ui.brokenBacklinks'
+    | 'plugins.seo.ui.buildAListWithAgent'
+    | 'plugins.seo.ui.campaigns'
+    | 'plugins.seo.ui.cancel'
+    | 'plugins.seo.ui.cancelTheScheduledSocialPosts'
+    | 'plugins.seo.ui.change'
+    | 'plugins.seo.ui.changeAccount'
+    | 'plugins.seo.ui.changeDataforseoAccount'
+    | 'plugins.seo.ui.changeGoal'
+    | 'plugins.seo.ui.changedPagesAreSubmittedAfter'
+    | 'plugins.seo.ui.changedPagesCompared'
+    | 'plugins.seo.ui.changedPagesOnlyNeverThe'
+    | 'plugins.seo.ui.changesShowFromTheNext'
+    | 'plugins.seo.ui.checkTheDataforseoAccountBinding'
+    | 'plugins.seo.ui.checkingDataforseoAvailability'
+    | 'plugins.seo.ui.chooseAGoal'
+    | 'plugins.seo.ui.chooseASearchConsoleAccount'
+    | 'plugins.seo.ui.chooseASharedSavedSecret'
+    | 'plugins.seo.ui.chooseAccount'
+    | 'plugins.seo.ui.chooseDataforseoAccount'
+    | 'plugins.seo.ui.chooseTheMachineThatKeeps'
+    | 'plugins.seo.ui.chromeFieldDataCouldNot'
+    | 'plugins.seo.ui.chromeFieldDataIsUnavailable'
+    | 'plugins.seo.ui.chromeFieldDataIsUp'
+    | 'plugins.seo.ui.chromeFieldDataNeedsA'
+    | 'plugins.seo.ui.chromeHasNo28Day'
+    | 'plugins.seo.ui.chromeUsers'
+    | 'plugins.seo.ui.classicSearchResults'
+    | 'plugins.seo.ui.clicks'
+    | 'plugins.seo.ui.clicks2'
+    | 'plugins.seo.ui.clicks3'
+    | 'plugins.seo.ui.clicksAndImpressions'
+    | 'plugins.seo.ui.clicksFromSearchResults'
+    | 'plugins.seo.ui.closeSearchImpact'
+    | 'plugins.seo.ui.closeToPageOne'
+    | 'plugins.seo.ui.collectPagesToTrainModels'
+    | 'plugins.seo.ui.comparable28DayPeriodsUnavailable'
+    | 'plugins.seo.ui.comparedOnTheSamePage'
+    | 'plugins.seo.ui.comparedWith'
+    | 'plugins.seo.ui.comparedWith2'
+    | 'plugins.seo.ui.comparedWith3'
+    | 'plugins.seo.ui.competingPagesUnavailableUntilAn'
+    | 'plugins.seo.ui.competitorDomain'
+    | 'plugins.seo.ui.competitorKeywordGap'
+    | 'plugins.seo.ui.connect'
+    | 'plugins.seo.ui.connectBing'
+    | 'plugins.seo.ui.connectBingWebmaster'
+    | 'plugins.seo.ui.connectDataforseo'
+    | 'plugins.seo.ui.connectDeploymentsToCrawlAfter'
+    | 'plugins.seo.ui.connectDeploymentsToGrowth'
+    | 'plugins.seo.ui.connectSearchConsole'
+    | 'plugins.seo.ui.connected'
+    | 'plugins.seo.ui.conversionGoalEvent'
+    | 'plugins.seo.ui.conversions'
+    | 'plugins.seo.ui.coreWebVitals'
+    | 'plugins.seo.ui.couldntBeReadInThis'
+    | 'plugins.seo.ui.country'
+    | 'plugins.seo.ui.crawl'
+    | 'plugins.seo.ui.crawl2'
+    | 'plugins.seo.ui.crawlAfterEachDeploy'
+    | 'plugins.seo.ui.crawlComparisonCouldNotBe'
+    | 'plugins.seo.ui.crawlEvidenceForRedirectSuggestions'
+    | 'plugins.seo.ui.crawlFailed'
+    | 'plugins.seo.ui.crawlHistoryLivesOnCurrently'
+    | 'plugins.seo.ui.crawlHistoryWillBeAvailable'
+    | 'plugins.seo.ui.crawlHistoryWillBeAvailableWhen'
+    | 'plugins.seo.ui.crawlNow'
+    | 'plugins.seo.ui.crawlStoppedAtThePage'
+    | 'plugins.seo.ui.crawlTheSiteToCheck'
+    | 'plugins.seo.ui.crawled'
+    | 'plugins.seo.ui.crawledAs'
+    | 'plugins.seo.ui.crawledPages'
+    | 'plugins.seo.ui.crawler'
+    | 'plugins.seo.ui.crawlersInRobotsTxt'
+    | 'plugins.seo.ui.crawling'
+    | 'plugins.seo.ui.crawlsAndDeploys'
+    | 'plugins.seo.ui.crawlsRunOnADeploy'
+    | 'plugins.seo.ui.critical'
+    | 'plugins.seo.ui.critical2'
+    | 'plugins.seo.ui.criticalIssues'
+    | 'plugins.seo.ui.criticalWarnings'
+    | 'plugins.seo.ui.criticalWarningsInfo'
+    | 'plugins.seo.ui.cruxIsBusyRightNow'
+    | 'plugins.seo.ui.ctr'
+    | 'plugins.seo.ui.cumulativeLayoutShift'
+    | 'plugins.seo.ui.currentEnvironment'
+    | 'plugins.seo.ui.dataThrough'
+    | 'plugins.seo.ui.dataforseoUsEnglish'
+    | 'plugins.seo.ui.daysAgo'
+    | 'plugins.seo.ui.declaredCanonical'
+    | 'plugins.seo.ui.deploy'
+    | 'plugins.seo.ui.deploy2'
+    | 'plugins.seo.ui.deploy3'
+    | 'plugins.seo.ui.deployDiff'
+    | 'plugins.seo.ui.deployImpact'
+    | 'plugins.seo.ui.deployImpactLearning'
+    | 'plugins.seo.ui.deployTakeaways'
+    | 'plugins.seo.ui.deployTakeawaysCouldNotBe'
+    | 'plugins.seo.ui.deployWithCriticalIssues'
+    | 'plugins.seo.ui.deploymentEnvironment'
+    | 'plugins.seo.ui.desktop'
+    | 'plugins.seo.ui.details'
+    | 'plugins.seo.ui.device'
+    | 'plugins.seo.ui.difficulty'
+    | 'plugins.seo.ui.draftAgentsProductMarketingMd'
+    | 'plugins.seo.ui.draftWithAgent'
+    | 'plugins.seo.ui.draftsOnePullRequestIn'
+    | 'plugins.seo.ui.duplicates'
+    | 'plugins.seo.ui.eachDeployStartsACrawl'
+    | 'plugins.seo.ui.eachPlaceReadsTheSame'
+    | 'plugins.seo.ui.eachSearchUsesCreditsFrom'
+    | 'plugins.seo.ui.easyUnder'
+    | 'plugins.seo.ui.editSite'
+    | 'plugins.seo.ui.editWithAgent'
+    | 'plugins.seo.ui.editableTakeawaysForYourProject'
+    | 'plugins.seo.ui.enableDeployReviews'
+    | 'plugins.seo.ui.enterAValidConversionEvent'
+    | 'plugins.seo.ui.enterTheExactCustomEvent'
+    | 'plugins.seo.ui.enterTheProjectDirectoryTo'
+    | 'plugins.seo.ui.enterTheProjectDirectoryToSync'
+    | 'plugins.seo.ui.enterTheSitesAddressTo'
+    | 'plugins.seo.ui.environmentsCouldNotBeRead'
+    | 'plugins.seo.ui.everyTwoWeeks'
+    | 'plugins.seo.ui.example'
+    | 'plugins.seo.ui.excluded'
+    | 'plugins.seo.ui.experimental'
+    | 'plugins.seo.ui.fallsBackToSummary'
+    | 'plugins.seo.ui.fetchAPageWhenSomeone'
+    | 'plugins.seo.ui.finalDataThrough'
+    | 'plugins.seo.ui.finalSearchConsoleDataIs'
+    | 'plugins.seo.ui.findBrokenBacklinks'
+    | 'plugins.seo.ui.findLowDifficultyTermsFor'
+    | 'plugins.seo.ui.firstContentfulPaint'
+    | 'plugins.seo.ui.firstCrawlOfThisSite'
+    | 'plugins.seo.ui.fix1PageWithAgent'
+    | 'plugins.seo.ui.fixCanonicalFor'
+    | 'plugins.seo.ui.fixCanonicalWithAgent'
+    | 'plugins.seo.ui.fixCriticalOn'
+    | 'plugins.seo.ui.fixCriticalWithAgent'
+    | 'plugins.seo.ui.fixOn'
+    | 'plugins.seo.ui.fixPagesWithAgent'
+    | 'plugins.seo.ui.fixTheIndexnowKeyTo'
+    | 'plugins.seo.ui.fixWithAgent'
+    | 'plugins.seo.ui.fixWithAgent2'
+    | 'plugins.seo.ui.fold'
+    | 'plugins.seo.ui.forCloudDailySyncChoose'
+    | 'plugins.seo.ui.found'
+    | 'plugins.seo.ui.foundInSitemap'
+    | 'plugins.seo.ui.fromTheCrawlOf'
+    | 'plugins.seo.ui.fromTheLastFinishedCrawl'
+    | 'plugins.seo.ui.goalEvent'
+    | 'plugins.seo.ui.good'
+    | 'plugins.seo.ui.googleBing'
+    | 'plugins.seo.ui.googleChoseADifferentCanonical'
+    | 'plugins.seo.ui.googleHasNoApiTo'
+    | 'plugins.seo.ui.googleLoadsThePageOnce'
+    | 'plugins.seo.ui.googleSelectedCanonical'
+    | 'plugins.seo.ui.growth'
+    | 'plugins.seo.ui.happierAnalyticsIsntOnThis'
+    | 'plugins.seo.ui.happierAuditsEveryPageAfter'
+    | 'plugins.seo.ui.happierDesignIsntInstalledSo'
+    | 'plugins.seo.ui.healthShowsAfterTheFirst'
+    | 'plugins.seo.ui.high'
+    | 'plugins.seo.ui.historyLivesOnCurrentlyOffline'
+    | 'plugins.seo.ui.historyMachine'
+    | 'plugins.seo.ui.historyOn'
+    | 'plugins.seo.ui.historyOnOffline'
+    | 'plugins.seo.ui.howAShareLooks'
+    | 'plugins.seo.ui.impressions'
+    | 'plugins.seo.ui.impressions2'
+    | 'plugins.seo.ui.impressionsInThe7Days'
+    | 'plugins.seo.ui.impressionsNext7Days'
+    | 'plugins.seo.ui.inList'
+    | 'plugins.seo.ui.inSitemapIndexable200'
+    | 'plugins.seo.ui.inconclusive'
+    | 'plugins.seo.ui.indexable'
+    | 'plugins.seo.ui.indexablePagesInYourSitemap'
+    | 'plugins.seo.ui.indexing'
+    | 'plugins.seo.ui.indexnowAfterEachDeploy'
+    | 'plugins.seo.ui.indexnowIsOffForThis'
+    | 'plugins.seo.ui.indexnowKey'
+    | 'plugins.seo.ui.indexnowReceiptsCouldNotBe'
+    | 'plugins.seo.ui.info'
+    | 'plugins.seo.ui.inspectInSearchConsole'
+    | 'plugins.seo.ui.install'
+    | 'plugins.seo.ui.install2'
+    | 'plugins.seo.ui.installChromeOrChromiumOn'
+    | 'plugins.seo.ui.installLighthouseOnThisMachine'
+    | 'plugins.seo.ui.installed'
+    | 'plugins.seo.ui.installed2'
+    | 'plugins.seo.ui.investigateAndDraftFixPr'
+    | 'plugins.seo.ui.issue'
+    | 'plugins.seo.ui.itsHomeMachine'
+    | 'plugins.seo.ui.itsSummaryStaysCompareA'
+    | 'plugins.seo.ui.keywordListsCouldNotBe'
+    | 'plugins.seo.ui.keywordOpportunities'
+    | 'plugins.seo.ui.keywordTrackingUnavailable'
+    | 'plugins.seo.ui.keywords'
+    | 'plugins.seo.ui.keywords2'
+    | 'plugins.seo.ui.keywords3'
+    | 'plugins.seo.ui.keywordsCouldNotBeRead'
+    | 'plugins.seo.ui.labMetrics'
+    | 'plugins.seo.ui.labRun'
+    | 'plugins.seo.ui.labRuns'
+    | 'plugins.seo.ui.labRunsMeasurePhoneOr'
+    | 'plugins.seo.ui.languageCode'
+    | 'plugins.seo.ui.largestContentfulPaint'
+    | 'plugins.seo.ui.lastCrawl'
+    | 'plugins.seo.ui.latestCrawl'
+    | 'plugins.seo.ui.learning'
+    | 'plugins.seo.ui.linksAndCanonicals'
+    | 'plugins.seo.ui.linksRenderingAndStructuredData'
+    | 'plugins.seo.ui.linksThatReturnedErrors'
+    | 'plugins.seo.ui.listName'
+    | 'plugins.seo.ui.lists'
+    | 'plugins.seo.ui.liveButNotFound'
+    | 'plugins.seo.ui.loadMoreChanges'
+    | 'plugins.seo.ui.loadMoreCrawledPages'
+    | 'plugins.seo.ui.loadMoreReceipts'
+    | 'plugins.seo.ui.loadMoreSocialPreviews'
+    | 'plugins.seo.ui.loadsThePageThreeTimes'
+    | 'plugins.seo.ui.localChrome'
+    | 'plugins.seo.ui.locationCode'
+    | 'plugins.seo.ui.lookBackReviews'
+    | 'plugins.seo.ui.lookUpKeywordMetricsFor'
+    | 'plugins.seo.ui.lookUpMetrics'
+    | 'plugins.seo.ui.low'
+    | 'plugins.seo.ui.manyImpressionsCtrWellUnder'
+    | 'plugins.seo.ui.measuresOnePageTheSame'
+    | 'plugins.seo.ui.measuringLcpBlockingTimeAnd'
+    | 'plugins.seo.ui.medium'
+    | 'plugins.seo.ui.metric'
+    | 'plugins.seo.ui.missing'
+    | 'plugins.seo.ui.mo'
+    | 'plugins.seo.ui.mobile'
+    | 'plugins.seo.ui.modelTraining'
+    | 'plugins.seo.ui.monthlyOnTheFirst'
+    | 'plugins.seo.ui.monthlySearches'
+    | 'plugins.seo.ui.moreSiteActions'
+    | 'plugins.seo.ui.moreTaggedPostsWereObserved'
+    | 'plugins.seo.ui.moveSite'
+    | 'plugins.seo.ui.moveTo'
+    | 'plugins.seo.ui.movingTransfersRetainedCrawlAnd'
+    | 'plugins.seo.ui.nameTheSiteToAdd'
+    | 'plugins.seo.ui.narrowYourSearchToSee'
+    | 'plugins.seo.ui.needYou'
+    | 'plugins.seo.ui.needsImprovement'
+    | 'plugins.seo.ui.needsTheSocialPlugin'
+    | 'plugins.seo.ui.network'
+    | 'plugins.seo.ui.newKeywordList'
+    | 'plugins.seo.ui.newList'
+    | 'plugins.seo.ui.no'
+    | 'plugins.seo.ui.no2'
+    | 'plugins.seo.ui.noBrokenBacklinksFound'
+    | 'plugins.seo.ui.noChanges'
+    | 'plugins.seo.ui.noChangesMatch'
+    | 'plugins.seo.ui.noChromeFieldDataHere'
+    | 'plugins.seo.ui.noCrawlerForThisPurpose'
+    | 'plugins.seo.ui.noDeclinesInImpressionsWere'
+    | 'plugins.seo.ui.noDeployIsOldEnough'
+    | 'plugins.seo.ui.noDestinationSuggested'
+    | 'plugins.seo.ui.noFinishedCrawlYet'
+    | 'plugins.seo.ui.noFinishedCrawlYet2'
+    | 'plugins.seo.ui.noIssuesEveryPageReads'
+    | 'plugins.seo.ui.noIssuesMatch'
+    | 'plugins.seo.ui.noKeywordMetricsReturned'
+    | 'plugins.seo.ui.noKeywordOpportunitiesFound'
+    | 'plugins.seo.ui.noLabRunsYetRun'
+    | 'plugins.seo.ui.noListAttachedToThis'
+    | 'plugins.seo.ui.noListsYet'
+    | 'plugins.seo.ui.noPlaybooksMatch'
+    | 'plugins.seo.ui.noPublicPagesChangedIn'
+    | 'plugins.seo.ui.noQueryMatchesTheseFilters'
+    | 'plugins.seo.ui.noRegistryListsPlaybooksYet'
+    | 'plugins.seo.ui.noRunYet'
+    | 'plugins.seo.ui.noSearchConsole'
+    | 'plugins.seo.ui.noTaggedPostHasSent'
+    | 'plugins.seo.ui.none'
+    | 'plugins.seo.ui.notAttachedYet'
+    | 'plugins.seo.ui.notCheckedYet'
+    | 'plugins.seo.ui.notConfirmed'
+    | 'plugins.seo.ui.notConnectedImportYourSites'
+    | 'plugins.seo.ui.notCrawledYet'
+    | 'plugins.seo.ui.notLinkedToAPost'
+    | 'plugins.seo.ui.notMeasured'
+    | 'plugins.seo.ui.notObserved'
+    | 'plugins.seo.ui.notOnGoogle'
+    | 'plugins.seo.ui.notOnTheSite'
+    | 'plugins.seo.ui.nothingChangedNotSent'
+    | 'plugins.seo.ui.nothingFound'
+    | 'plugins.seo.ui.nothingWasSentToIndexnow'
+    | 'plugins.seo.ui.nowOn'
+    | 'plugins.seo.ui.of'
+    | 'plugins.seo.ui.ofPages'
+    | 'plugins.seo.ui.ofPages2'
+    | 'plugins.seo.ui.off'
+    | 'plugins.seo.ui.on'
+    | 'plugins.seo.ui.onATeamItComes'
+    | 'plugins.seo.ui.onGoogle'
+    | 'plugins.seo.ui.onGoogleWithProblems'
+    | 'plugins.seo.ui.oneKeywordPerLine'
+    | 'plugins.seo.ui.oneLibraryOfTheWords'
+    | 'plugins.seo.ui.oneRunPerPageAnd'
+    | 'plugins.seo.ui.open'
+    | 'plugins.seo.ui.open2'
+    | 'plugins.seo.ui.openAudit'
+    | 'plugins.seo.ui.openDeployDiff'
+    | 'plugins.seo.ui.openInLibrary'
+    | 'plugins.seo.ui.openInSeo'
+    | 'plugins.seo.ui.openPost'
+    | 'plugins.seo.ui.opportunities'
+    | 'plugins.seo.ui.optimizeFor'
+    | 'plugins.seo.ui.optimizeWithAgent'
+    | 'plugins.seo.ui.optimizeWithAgent2'
+    | 'plugins.seo.ui.optionalAddsClicksAndQueries'
+    | 'plugins.seo.ui.organicSearch'
+    | 'plugins.seo.ui.outsideTheReportedTopPages'
+    | 'plugins.seo.ui.over1000'
+    | 'plugins.seo.ui.overview'
+    | 'plugins.seo.ui.p75AtOrUnder'
+    | 'plugins.seo.ui.p75BetweenAnd'
+    | 'plugins.seo.ui.p75Daily'
+    | 'plugins.seo.ui.p75Over'
+    | 'plugins.seo.ui.page'
+    | 'plugins.seo.ui.pageDetailComparedFromBoth'
+    | 'plugins.seo.ui.pageDetailForThisOlder'
+    | 'plugins.seo.ui.pageFetch'
+    | 'plugins.seo.ui.pageShareImage'
+    | 'plugins.seo.ui.pages'
+    | 'plugins.seo.ui.pages2'
+    | 'plugins.seo.ui.pagesByHealth'
+    | 'plugins.seo.ui.pagesChanged14To28'
+    | 'plugins.seo.ui.pagesChangedButTooFew'
+    | 'plugins.seo.ui.pagesCompete'
+    | 'plugins.seo.ui.pagesWereFoundThroughLinks'
+    | 'plugins.seo.ui.pagespeedInsightsIsBusyRight'
+    | 'plugins.seo.ui.pagespeedInsightsIsUnavailableOn'
+    | 'plugins.seo.ui.pagespeedInsightsMeasuresPublicPages'
+    | 'plugins.seo.ui.partlySent'
+    | 'plugins.seo.ui.performance'
+    | 'plugins.seo.ui.performanceScoreNotReported'
+    | 'plugins.seo.ui.period'
+    | 'plugins.seo.ui.playbook'
+    | 'plugins.seo.ui.playbooks'
+    | 'plugins.seo.ui.plotted'
+    | 'plugins.seo.ui.poor'
+    | 'plugins.seo.ui.position'
+    | 'plugins.seo.ui.position2'
+    | 'plugins.seo.ui.position3'
+    | 'plugins.seo.ui.positionsAndClicksFromGoogle'
+    | 'plugins.seo.ui.positionsClicksAndTargetPages'
+    | 'plugins.seo.ui.present'
+    | 'plugins.seo.ui.previewTheCardOf'
+    | 'plugins.seo.ui.priorPeriodNotObserved'
+    | 'plugins.seo.ui.productContext'
+    | 'plugins.seo.ui.projectDirectory'
+    | 'plugins.seo.ui.pt'
+    | 'plugins.seo.ui.published'
+    | 'plugins.seo.ui.queries'
+    | 'plugins.seo.ui.query'
+    | 'plugins.seo.ui.queue'
+    | 'plugins.seo.ui.quoteYourPagesInAi'
+    | 'plugins.seo.ui.rankedByTheTimeEach'
+    | 'plugins.seo.ui.readFromThePagesAlready'
+    | 'plugins.seo.ui.readingCrawledPages'
+    | 'plugins.seo.ui.readingDeploymentEnvironments'
+    | 'plugins.seo.ui.readingKeywordLists'
+    | 'plugins.seo.ui.readingKeywords'
+    | 'plugins.seo.ui.readingMachines'
+    | 'plugins.seo.ui.readingReceipts'
+    | 'plugins.seo.ui.readingSearchConsole'
+    | 'plugins.seo.ui.readingSearchHistory'
+    | 'plugins.seo.ui.readingSearchImpact'
+    | 'plugins.seo.ui.readingSitePlacement'
+    | 'plugins.seo.ui.readingSites'
+    | 'plugins.seo.ui.readingTheLatestCrawl'
+    | 'plugins.seo.ui.readingTheSite'
+    | 'plugins.seo.ui.readsClicksAndQueriesFor'
+    | 'plugins.seo.ui.realUsers'
+    | 'plugins.seo.ui.realUsersChromeUsersAnd'
+    | 'plugins.seo.ui.receipts'
+    | 'plugins.seo.ui.receiptsAppearAfterTheNext'
+    | 'plugins.seo.ui.referrals'
+    | 'plugins.seo.ui.referringPages'
+    | 'plugins.seo.ui.refreshChromeData'
+    | 'plugins.seo.ui.refreshMachines'
+    | 'plugins.seo.ui.refused'
+    | 'plugins.seo.ui.removeSite'
+    | 'plugins.seo.ui.rendering'
+    | 'plugins.seo.ui.replies'
+    | 'plugins.seo.ui.retry'
+    | 'plugins.seo.ui.returnedAnUnreadableResponse'
+    | 'plugins.seo.ui.reviewWhichCrawlersTheSite'
+    | 'plugins.seo.ui.robotsTxtDisallowsCrawling'
+    | 'plugins.seo.ui.runALabAudit'
+    | 'plugins.seo.ui.runAReviewNowOn'
+    | 'plugins.seo.ui.runAdditionalAuditChecks'
+    | 'plugins.seo.ui.runDeployReview'
+    | 'plugins.seo.ui.runKeywordGap'
+    | 'plugins.seo.ui.runLabAudit'
+    | 'plugins.seo.ui.runOf'
+    | 'plugins.seo.ui.runOnLocalChrome'
+    | 'plugins.seo.ui.runWithAgent'
+    | 'plugins.seo.ui.runWithAgent2'
+    | 'plugins.seo.ui.runWithPagespeedInsights'
+    | 'plugins.seo.ui.running'
+    | 'plugins.seo.ui.runningNow'
+    | 'plugins.seo.ui.runningNowRunOf'
+    | 'plugins.seo.ui.runningOf'
+    | 'plugins.seo.ui.runsOn'
+    | 'plugins.seo.ui.saveChanges'
+    | 'plugins.seo.ui.saveList'
+    | 'plugins.seo.ui.savedToAsAgentSourced'
+    | 'plugins.seo.ui.scheduleDeployReviews'
+    | 'plugins.seo.ui.scheduledCrawl'
+    | 'plugins.seo.ui.search'
+    | 'plugins.seo.ui.searchAdd'
+    | 'plugins.seo.ui.searchAddKeywordsWithAi'
+    | 'plugins.seo.ui.searchAiAnswersAndSocial'
+    | 'plugins.seo.ui.searchChangedPages'
+    | 'plugins.seo.ui.searchConsoleAndBingTerms'
+    | 'plugins.seo.ui.searchConsoleProperty'
+    | 'plugins.seo.ui.searchConsoleThrough'
+    | 'plugins.seo.ui.searchFilterCouldNotBe'
+    | 'plugins.seo.ui.searchHistoryCouldNotBe'
+    | 'plugins.seo.ui.searchImpact'
+    | 'plugins.seo.ui.searchImpact2'
+    | 'plugins.seo.ui.searchImpactCouldNotBe'
+    | 'plugins.seo.ui.searchIssuesAndPages'
+    | 'plugins.seo.ui.searchPages'
+    | 'plugins.seo.ui.searchPlaybooks'
+    | 'plugins.seo.ui.searchQueries'
+    | 'plugins.seo.ui.searchSitesPagesQueries'
+    | 'plugins.seo.ui.searchSources'
+    | 'plugins.seo.ui.searchVolume'
+    | 'plugins.seo.ui.searchesWhereYouRank4'
+    | 'plugins.seo.ui.seeHowSearchFindsYour'
+    | 'plugins.seo.ui.seenButRarelyClicked'
+    | 'plugins.seo.ui.selectedPages'
+    | 'plugins.seo.ui.serveTheKeyAtSo'
+    | 'plugins.seo.ui.setUpWithAgent'
+    | 'plugins.seo.ui.severity'
+    | 'plugins.seo.ui.show'
+    | 'plugins.seo.ui.shownWhenIsOnline'
+    | 'plugins.seo.ui.signUps'
+    | 'plugins.seo.ui.since'
+    | 'plugins.seo.ui.sinceLastDeploy'
+    | 'plugins.seo.ui.sinceTheLastDeploy'
+    | 'plugins.seo.ui.site'
+    | 'plugins.seo.ui.siteAudit'
+    | 'plugins.seo.ui.siteDidNotAnswer'
+    | 'plugins.seo.ui.siteHealth'
+    | 'plugins.seo.ui.siteName'
+    | 'plugins.seo.ui.sitePlacementCouldNotBe'
+    | 'plugins.seo.ui.siteUrl'
+    | 'plugins.seo.ui.sites'
+    | 'plugins.seo.ui.sitesCouldNotBeRead'
+    | 'plugins.seo.ui.sitesYouAddAppearHere'
+    | 'plugins.seo.ui.skillsYourAgentsRunAgainst'
+    | 'plugins.seo.ui.socialIsNotInstalledSo'
+    | 'plugins.seo.ui.socialPost'
+    | 'plugins.seo.ui.socialReferrals'
+    | 'plugins.seo.ui.socialReferralsByPost'
+    | 'plugins.seo.ui.somePlaybooksCouldNotBe'
+    | 'plugins.seo.ui.speed'
+    | 'plugins.seo.ui.speedHistoryCouldNotBe'
+    | 'plugins.seo.ui.speedIndex'
+    | 'plugins.seo.ui.speedUp'
+    | 'plugins.seo.ui.startAListByHand'
+    | 'plugins.seo.ui.state'
+    | 'plugins.seo.ui.status'
+    | 'plugins.seo.ui.structuredData'
+    | 'plugins.seo.ui.submitChangedPagesFrom'
+    | 'plugins.seo.ui.submitChangedPagesFromThe'
+    | 'plugins.seo.ui.suggested301Redirects'
+    | 'plugins.seo.ui.syncSearchConsoleDaily'
+    | 'plugins.seo.ui.syncSearchConsoleNow'
+    | 'plugins.seo.ui.tag'
+    | 'plugins.seo.ui.targetPages'
+    | 'plugins.seo.ui.targetPagesSet'
+    | 'plugins.seo.ui.tellsBingAndOthersWhich'
+    | 'plugins.seo.ui.tellsBingAndOthersWhichPages'
+    | 'plugins.seo.ui.thatDeployHasNoFinished'
+    | 'plugins.seo.ui.theBacklinkResearchResultCould'
+    | 'plugins.seo.ui.theCrawlBefore'
+    | 'plugins.seo.ui.theElementThePagePainted'
+    | 'plugins.seo.ui.theIndexnowKeyFileMust'
+    | 'plugins.seo.ui.theKeywordResearchResultCould'
+    | 'plugins.seo.ui.theLabRunDidNot'
+    | 'plugins.seo.ui.theLatestCrawlCouldNot'
+    | 'plugins.seo.ui.theLatestDeploysIndexnowReceipt'
+    | 'plugins.seo.ui.thePlaybookWasAddedBut'
+    | 'plugins.seo.ui.thePublishedIndexnowKeyDoes'
+    | 'plugins.seo.ui.theReadFailed'
+    | 'plugins.seo.ui.theSamePostFromLinking'
+    | 'plugins.seo.ui.theSamePostLinkingA'
+    | 'plugins.seo.ui.theSiteCouldNotBe'
+    | 'plugins.seo.ui.theSiteCouldNotBeMoved'
+    | 'plugins.seo.ui.theSiteDidNotServe'
+    | 'plugins.seo.ui.theSitemapDisappeared'
+    | 'plugins.seo.ui.thereIsNoEarlierCrawl'
+    | 'plugins.seo.ui.thisCrawl'
+    | 'plugins.seo.ui.thisMachineCannotWatchThe'
+    | 'plugins.seo.ui.thisSiteCouldNotBe'
+    | 'plugins.seo.ui.thisSiteHasNoSitemap'
+    | 'plugins.seo.ui.timeToFirstByte'
+    | 'plugins.seo.ui.title'
+    | 'plugins.seo.ui.to'
+    | 'plugins.seo.ui.toCountConversionsYourHome'
+    | 'plugins.seo.ui.toVsTo'
+    | 'plugins.seo.ui.today'
+    | 'plugins.seo.ui.today2'
+    | 'plugins.seo.ui.tooFewSamplesYet'
+    | 'plugins.seo.ui.topFixes'
+    | 'plugins.seo.ui.totalBlockingTime'
+    | 'plugins.seo.ui.traditionalSearch'
+    | 'plugins.seo.ui.training'
+    | 'plugins.seo.ui.twoOptionalReviewsThatWrite'
+    | 'plugins.seo.ui.unassigned'
+    | 'plugins.seo.ui.unassigned2'
+    | 'plugins.seo.ui.unassigned3'
+    | 'plugins.seo.ui.undo'
+    | 'plugins.seo.ui.unknown'
+    | 'plugins.seo.ui.uploadImage'
+    | 'plugins.seo.ui.use8To128Letters'
+    | 'plugins.seo.ui.usedFor'
+    | 'plugins.seo.ui.userDirectedRetrieval'
+    | 'plugins.seo.ui.userRetrieval'
+    | 'plugins.seo.ui.visits'
+    | 'plugins.seo.ui.visits2'
+    | 'plugins.seo.ui.visitsAndConversionsThatStarted'
+    | 'plugins.seo.ui.visitsByPostAppearOnce'
+    | 'plugins.seo.ui.visitsFromAiAnswersAnd'
+    | 'plugins.seo.ui.visitsFromPostsAndProfiles'
+    | 'plugins.seo.ui.volume'
+    | 'plugins.seo.ui.volumeAndDifficultyFrom'
+    | 'plugins.seo.ui.volumeDifficultyAndKeywordIdeas'
+    | 'plugins.seo.ui.warning'
+    | 'plugins.seo.ui.warnings'
+    | 'plugins.seo.ui.weeklyCrawl'
+    | 'plugins.seo.ui.weeksBehind'
+    | 'plugins.seo.ui.whatChanged'
+    | 'plugins.seo.ui.whatThePagesSend'
+    | 'plugins.seo.ui.whatToLookFor'
+    | 'plugins.seo.ui.wherePositionsAndClicksCome'
+    | 'plugins.seo.ui.whereVisitsComeFrom'
+    | 'plugins.seo.ui.withASocialCard'
+    | 'plugins.seo.ui.withWarnings'
+    | 'plugins.seo.ui.you'
+    | 'plugins.seo.ui.yourAgentSearchesClustersAnd'
+    | 'plugins.seo.ui.yourHome'
+    | 'plugins.seo.ui.yourHomeRunsAlwaysOn'
     | 'plugins.social.account.accessToken'
     | 'plugins.social.account.appPassword'
     | 'plugins.social.account.clientId'
@@ -6580,11 +7348,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.campaign.fact.posts.detail'
     | 'plugins.social.campaign.keywords'
     | 'plugins.social.campaign.keywords.attached'
+    | 'plugins.social.campaign.keywords.attachedOne'
     | 'plugins.social.campaign.keywords.missing'
     | 'plugins.social.campaign.keywords.none'
     | 'plugins.social.campaign.post.clicks'
+    | 'plugins.social.campaign.post.clicksOne'
     | 'plugins.social.campaign.posts'
     | 'plugins.social.campaign.posts.ended'
+    | 'plugins.social.campaign.posts.endedOne'
+    | 'plugins.social.campaign.postsOne'
     | 'plugins.social.campaign.published'
     | 'plugins.social.campaign.published.description'
     | 'plugins.social.campaign.published.none'
@@ -6664,6 +7436,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.keywords'
     | 'plugins.social.compose.keywords.description'
     | 'plugins.social.compose.keywords.missing'
+    | 'plugins.social.compose.keywordsOne'
     | 'plugins.social.compose.mediaRequired'
     | 'plugins.social.compose.networks'
     | 'plugins.social.compose.networks.description'
@@ -6675,6 +7448,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.overrides.description'
     | 'plugins.social.compose.partial'
     | 'plugins.social.compose.postNow'
+    | 'plugins.social.compose.postNowOne'
     | 'plugins.social.compose.preview'
     | 'plugins.social.compose.preview.empty'
     | 'plugins.social.compose.preview.network'
@@ -6695,7 +7469,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.removed'
     | 'plugins.social.compose.retry'
     | 'plugins.social.compose.retryKeywordLists'
+    | 'plugins.social.compose.retryOne'
     | 'plugins.social.compose.schedule'
+    | 'plugins.social.compose.scheduleOne'
     | 'plugins.social.compose.scheduled'
     | 'plugins.social.compose.site.none'
     | 'plugins.social.compose.text'
@@ -6727,6 +7503,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.drafts.deleted'
     | 'plugins.social.drafts.notDeleted'
     | 'plugins.social.drafts.notSaved'
+    | 'plugins.social.drafts.proposed'
     | 'plugins.social.drafts.readFailed'
     | 'plugins.social.drafts.retry'
     | 'plugins.social.drafts.untitled'
@@ -6768,6 +7545,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.metric.signUps'
     | 'plugins.social.metric.site.chooseGoal'
     | 'plugins.social.metric.site.coverage'
+    | 'plugins.social.metric.site.coverageOne'
     | 'plugins.social.metric.site.missing'
     | 'plugins.social.metric.site.missing.reason'
     | 'plugins.social.metric.site.none'
@@ -6789,17 +7567,25 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.plug.text'
     | 'plugins.social.plug.title'
     | 'plugins.social.posted.approval'
+    | 'plugins.social.posted.approvalOne'
     | 'plugins.social.posted.now'
+    | 'plugins.social.posted.nowOne'
     | 'plugins.social.posted.scheduled'
+    | 'plugins.social.posted.scheduledOne'
     | 'plugins.social.posted.view'
     | 'plugins.social.posted.viewQueue'
     | 'plugins.social.publish.unconfirmed'
     | 'plugins.social.published'
     | 'plugins.social.published.empty'
     | 'plugins.social.published.empty.description'
-    | 'plugins.social.published.metrics'
+    | 'plugins.social.published.likes'
+    | 'plugins.social.published.likesOne'
     | 'plugins.social.published.replies'
     | 'plugins.social.published.repliesNew'
+    | 'plugins.social.published.repliesNewOne'
+    | 'plugins.social.published.repliesOne'
+    | 'plugins.social.published.views'
+    | 'plugins.social.published.viewsOne'
     | 'plugins.social.queue'
     | 'plugins.social.queue.empty'
     | 'plugins.social.queue.empty.description'
@@ -6888,6 +7674,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.settings.networks.description'
     | 'plugins.social.settings.posts'
     | 'plugins.social.settings.posts.needsYou'
+    | 'plugins.social.settings.posts.needsYouOne'
     | 'plugins.social.settings.posts.row'
     | 'plugins.social.settings.posts.row.detail'
     | 'plugins.social.settings.readFailed'
@@ -6945,6 +7732,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.readSocialAccount'
     | 'plugins.social.text.readSocialAccountProfiles'
     | 'plugins.social.text.readSocialPostContentDigest'
+    | 'plugins.social.text.readWhatNextPostsCanBuildOn'
     | 'plugins.social.text.reconcileAScheduledSocialPost'
     | 'plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion'
     | 'plugins.social.text.reply'
@@ -6955,6 +7743,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.revisedPosts'
     | 'plugins.social.text.saveAProjectFileAsAnAttachmentQuestion'
     | 'plugins.social.text.saveASocialDraft'
+    | 'plugins.social.text.saveProposedPosts'
+    | 'plugins.social.text.saveProposedPostsQuestion'
     | 'plugins.social.text.saveThisDraftQuestion'
     | 'plugins.social.text.scheduleAFollowUpReply'
     | 'plugins.social.text.scheduleASocialPost'
@@ -7017,6 +7807,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.disabled'
     | 'plugins.telemetry.exceptions.disabled.description'
     | 'plugins.telemetry.exceptions.environment'
+    | 'plugins.telemetry.exceptions.environments'
     | 'plugins.telemetry.exceptions.events'
     | 'plugins.telemetry.exceptions.firstSeen'
     | 'plugins.telemetry.exceptions.grant.failed'
@@ -7024,6 +7815,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.groupedBy'
     | 'plugins.telemetry.exceptions.invalidInput'
     | 'plugins.telemetry.exceptions.invalidInput.description'
+    | 'plugins.telemetry.exceptions.kind.one'
+    | 'plugins.telemetry.exceptions.kind.other'
     | 'plugins.telemetry.exceptions.lastSeen'
     | 'plugins.telemetry.exceptions.latestVersion'
     | 'plugins.telemetry.exceptions.libraryFrames'
@@ -7062,6 +7855,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.selectedOccurrence'
     | 'plugins.telemetry.exceptions.service'
     | 'plugins.telemetry.exceptions.sharedNote'
+    | 'plugins.telemetry.exceptions.source'
     | 'plugins.telemetry.exceptions.stackTitle'
     | 'plugins.telemetry.exceptions.tab.occurrences'
     | 'plugins.telemetry.exceptions.tab.stackTrace'
@@ -7303,7 +8097,29 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.internal.title'
     | 'plugins.triage.internal.turnOn'
     | 'plugins.triage.internal.unavailable'
+    | 'plugins.triage.kind.backup'
+    | 'plugins.triage.kind.deployment'
+    | 'plugins.triage.kind.domain'
+    | 'plugins.triage.kind.environment'
+    | 'plugins.triage.kind.healthNotice'
+    | 'plugins.triage.kind.machineOperation'
+    | 'plugins.triage.kind.review'
+    | 'plugins.triage.kind.reviews'
+    | 'plugins.triage.kind.service'
+    | 'plugins.triage.kind.workflowRun'
     | 'plugins.triage.latest.description'
+    | 'plugins.triage.operation.approvalRequested'
+    | 'plugins.triage.operation.approvalWaiting'
+    | 'plugins.triage.operation.notCompleted'
+    | 'plugins.triage.operation.outcomeUnknown'
+    | 'plugins.triage.operation.prepareMergeMessageTimeout'
+    | 'plugins.triage.operation.readiness.blocked'
+    | 'plugins.triage.operation.readiness.ready'
+    | 'plugins.triage.operation.readiness.unknown'
+    | 'plugins.triage.operation.removeAgentCoAuthors'
+    | 'plugins.triage.operation.reread'
+    | 'plugins.triage.operation.retired'
+    | 'plugins.triage.operation.unknown'
     | 'plugins.triage.pageView'
     | 'plugins.triage.picker.attach'
     | 'plugins.triage.picker.attachEntryLabel'
@@ -7589,12 +8405,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sessionLinks.unlinkFailed'
     | 'plugins.triage.sessionLinks.unlinkNamed'
     | 'plugins.triage.sessionLinks.unreadable'
+    | 'plugins.triage.source.tasks'
     | 'plugins.triage.sourceFailure.code'
     | 'plugins.triage.sourceFailure.collectionUpdateInstructions'
     | 'plugins.triage.sourceFailure.collectionUpdateRecovery'
     | 'plugins.triage.sourceFailure.collectionUpdateRequired'
     | 'plugins.triage.sourceFailure.connectedAccounts'
     | 'plugins.triage.sourceFailure.effectAttempted'
+    | 'plugins.triage.sourceFailure.github_review_own_pull_request'
     | 'plugins.triage.sourceFailure.phase'
     | 'plugins.triage.sourceFailure.posthog/not-found'
     | 'plugins.triage.sourceFailure.reason'
@@ -7612,6 +8430,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.configuration.conflict'
     | 'plugins.triage.sourceSettings.configuration.outcomeUnknown'
     | 'plugins.triage.sourceSettings.configuration.raced'
+    | 'plugins.triage.sourceSettings.configuration.refused'
     | 'plugins.triage.sourceSettings.configuration.removed'
     | 'plugins.triage.sourceSettings.configuration.restored'
     | 'plugins.triage.sourceSettings.configuration.sourceNotAdmitted'
@@ -7672,6 +8491,24 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.scopesLabel'
     | 'plugins.triage.sourceSettings.section.description'
     | 'plugins.triage.sourceSettings.section.title'
+    | 'plugins.triage.sourceSettings.selection.all'
+    | 'plugins.triage.sourceSettings.selection.cancel'
+    | 'plugins.triage.sourceSettings.selection.cannotEncode'
+    | 'plugins.triage.sourceSettings.selection.chooseOne'
+    | 'plugins.triage.sourceSettings.selection.count'
+    | 'plugins.triage.sourceSettings.selection.empty'
+    | 'plugins.triage.sourceSettings.selection.emptyHelp'
+    | 'plugins.triage.sourceSettings.selection.include'
+    | 'plugins.triage.sourceSettings.selection.invalid'
+    | 'plugins.triage.sourceSettings.selection.loading'
+    | 'plugins.triage.sourceSettings.selection.more'
+    | 'plugins.triage.sourceSettings.selection.partial'
+    | 'plugins.triage.sourceSettings.selection.readFailed'
+    | 'plugins.triage.sourceSettings.selection.save'
+    | 'plugins.triage.sourceSettings.selection.search'
+    | 'plugins.triage.sourceSettings.selection.searchAction'
+    | 'plugins.triage.sourceSettings.selection.selected'
+    | 'plugins.triage.sourceSettings.selection.unreadable'
     | 'plugins.triage.sourceSettings.tryAgain'
     | 'plugins.triage.sourceSettings.unreachable.noMachine'
     | 'plugins.triage.sourceSettings.unreachable.title'
@@ -7688,6 +8525,92 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceWrite.refused'
     | 'plugins.triage.sourceWrite.uncertain'
     | 'plugins.triage.sourceWrite.uncertain.description'
+    | 'plugins.triage.status.abandoned'
+    | 'plugins.triage.status.active'
+    | 'plugins.triage.status.allPassing'
+    | 'plugins.triage.status.approved'
+    | 'plugins.triage.status.approvedWithSuggestions'
+    | 'plugins.triage.status.archived'
+    | 'plugins.triage.status.archivedForever'
+    | 'plugins.triage.status.archivedUntilConditionMet'
+    | 'plugins.triage.status.archivedUntilEscalating'
+    | 'plugins.triage.status.assignedToYou'
+    | 'plugins.triage.status.autoDismissed'
+    | 'plugins.triage.status.backlog'
+    | 'plugins.triage.status.blocked'
+    | 'plugins.triage.status.buildsUnavailable'
+    | 'plugins.triage.status.canceled'
+    | 'plugins.triage.status.changesRequested'
+    | 'plugins.triage.status.checksUnavailable'
+    | 'plugins.triage.status.closed'
+    | 'plugins.triage.status.closedAsCompleted'
+    | 'plugins.triage.status.closedAsNotPlanned'
+    | 'plugins.triage.status.computing'
+    | 'plugins.triage.status.conflicts'
+    | 'plugins.triage.status.critical'
+    | 'plugins.triage.status.criticalSeverity'
+    | 'plugins.triage.status.declined'
+    | 'plugins.triage.status.dismissed'
+    | 'plugins.triage.status.done'
+    | 'plugins.triage.status.draft'
+    | 'plugins.triage.status.escalating'
+    | 'plugins.triage.status.failing'
+    | 'plugins.triage.status.failingCount'
+    | 'plugins.triage.status.failure'
+    | 'plugins.triage.status.fixed'
+    | 'plugins.triage.status.high'
+    | 'plugins.triage.status.highSeverity'
+    | 'plugins.triage.status.ignored'
+    | 'plugins.triage.status.inProgress'
+    | 'plugins.triage.status.level.debug'
+    | 'plugins.triage.status.level.error'
+    | 'plugins.triage.status.level.fatal'
+    | 'plugins.triage.status.level.info'
+    | 'plugins.triage.status.level.warning'
+    | 'plugins.triage.status.locked'
+    | 'plugins.triage.status.low'
+    | 'plugins.triage.status.medium'
+    | 'plugins.triage.status.mentioned'
+    | 'plugins.triage.status.mergeable'
+    | 'plugins.triage.status.merged'
+    | 'plugins.triage.status.needsYou'
+    | 'plugins.triage.status.needsYourDecision'
+    | 'plugins.triage.status.new'
+    | 'plugins.triage.status.noPipelines'
+    | 'plugins.triage.status.noVote'
+    | 'plugins.triage.status.notSet'
+    | 'plugins.triage.status.occurrencesInWindow'
+    | 'plugins.triage.status.ongoing'
+    | 'plugins.triage.status.open'
+    | 'plugins.triage.status.openedByYou'
+    | 'plugins.triage.status.participating'
+    | 'plugins.triage.status.pendingDeletion'
+    | 'plugins.triage.status.pendingMerge'
+    | 'plugins.triage.status.pendingRelease'
+    | 'plugins.triage.status.priority.high'
+    | 'plugins.triage.status.priority.low'
+    | 'plugins.triage.status.priority.medium'
+    | 'plugins.triage.status.queued'
+    | 'plugins.triage.status.readyForReview'
+    | 'plugins.triage.status.regressed'
+    | 'plugins.triage.status.rejected'
+    | 'plugins.triage.status.rejectedByPolicy'
+    | 'plugins.triage.status.reprocessing'
+    | 'plugins.triage.status.resolved'
+    | 'plugins.triage.status.reviewRequested'
+    | 'plugins.triage.status.reviewRequired'
+    | 'plugins.triage.status.reviewed'
+    | 'plugins.triage.status.running'
+    | 'plugins.triage.status.set'
+    | 'plugins.triage.status.subscribed'
+    | 'plugins.triage.status.succeeded'
+    | 'plugins.triage.status.superseded'
+    | 'plugins.triage.status.suppressed'
+    | 'plugins.triage.status.toDo'
+    | 'plugins.triage.status.unhandled'
+    | 'plugins.triage.status.unknownSeverity'
+    | 'plugins.triage.status.unresolved'
+    | 'plugins.triage.status.waitingForAuthor'
     | 'plugins.triage.surface.absentRoute.exhausted'
     | 'plugins.triage.surface.absentRoute.incomplete'
     | 'plugins.triage.surface.absentRoute.retry'
@@ -8223,6 +9146,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.instructionMissing'
     | 'plugins.triage.surface.session.investigate'
     | 'plugins.triage.surface.session.linkPending'
+    | 'plugins.triage.surface.session.linkUncertain'
     | 'plugins.triage.surface.session.linkedNotOpened'
     | 'plugins.triage.surface.session.newSessionUnavailable'
     | 'plugins.triage.surface.session.newSessionUnsupported'
@@ -8261,6 +9185,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.smartPolicy'
     | 'plugins.triage.surface.smartPolicy.activityFirst'
     | 'plugins.triage.surface.smartPolicy.attentionFirst'
+    | 'plugins.triage.surface.sort.created.asc'
+    | 'plugins.triage.surface.sort.created.desc'
+    | 'plugins.triage.surface.sort.due.asc'
+    | 'plugins.triage.surface.sort.due.desc'
+    | 'plugins.triage.surface.sort.repository.asc'
+    | 'plugins.triage.surface.sort.repository.desc'
+    | 'plugins.triage.surface.sort.status.asc'
+    | 'plugins.triage.surface.sort.status.desc'
+    | 'plugins.triage.surface.sort.updated.asc'
+    | 'plugins.triage.surface.sort.updated.desc'
     | 'plugins.triage.surface.sourceUnavailable'
     | 'plugins.triage.surface.sources.add'
     | 'plugins.triage.surface.sources.attention.one'
@@ -8876,6 +9810,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "forgeCi.state.rateLimited.title",
   "forgeCi.state.rateLimited.waiting",
   "forgeCi.state.rateLimited.waitingTitle",
+  "forgeCi.state.refusedAs.account",
+  "forgeCi.state.refusedAs.machine",
+  "forgeCi.state.refusedAs.machineLogin",
   "forgeCi.state.retry",
   "forgeCi.state.tryAgain",
   "github.automation.historyGapReset.confirmation.body",
@@ -9348,6 +10285,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugin.social.workflows.socialEvergreen.title",
   "plugin.social.workflows.socialTimedAutoPlug.title",
   "plugin.social.workflows.socialWeeklyLearning.title",
+  "plugin.social.workflows.socialWeeklyProposals.description",
+  "plugin.social.workflows.socialWeeklyProposals.title",
   "plugin.telemetry.description",
   "plugin.telemetry.name",
   "plugin.telemetry.workflows.regressionCheck.description",
@@ -9556,6 +10495,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.shortened",
   "plugins.azureDevops.ui.shortened.description",
   "plugins.azureDevops.ui.showEarlierReplies",
+  "plugins.azureDevops.ui.showMoreCommits",
+  "plugins.azureDevops.ui.showMoreFiles",
   "plugins.azureDevops.ui.showMoreThreads",
   "plugins.azureDevops.ui.statusInformational.description",
   "plugins.azureDevops.ui.statusesLabel",
@@ -9566,6 +10507,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.tab.review",
   "plugins.azureDevops.ui.tab.threads",
   "plugins.azureDevops.ui.tabsLabel",
+  "plugins.azureDevops.ui.thread.earlier",
+  "plugins.azureDevops.ui.thread.omitted",
+  "plugins.azureDevops.ui.thread.onPullRequest",
   "plugins.azureDevops.ui.threadReplyRow",
   "plugins.azureDevops.ui.threadStatusRow",
   "plugins.azureDevops.ui.threadsLabel",
@@ -12306,6 +13250,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.hosting.repository.create.title",
   "plugins.github.hosting.repository.get.description",
   "plugins.github.hosting.repository.get.title",
+  "plugins.github.kind.codeScanningAlert",
+  "plugins.github.kind.dependabotAlert",
+  "plugins.github.kind.issue",
+  "plugins.github.kind.issues",
+  "plugins.github.kind.pullRequest",
+  "plugins.github.kind.pullRequests",
+  "plugins.github.kind.repositories",
   "plugins.github.localRun.act.guide",
   "plugins.github.localRun.act.missing",
   "plugins.github.localRun.act.missingBody",
@@ -12889,8 +13840,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.file.viewedCount",
   "plugins.github.ui.file.viewedNotSaved",
   "plugins.github.ui.file.viewedUnavailable",
+  "plugins.github.ui.fileDiffFailed",
   "plugins.github.ui.fileDiffLabel",
   "plugins.github.ui.fileDiffNone",
+  "plugins.github.ui.fileDiffReading",
   "plugins.github.ui.fileDiffTruncated",
   "plugins.github.ui.fileDiffUnavailable",
   "plugins.github.ui.fileRenamedFrom",
@@ -12930,9 +13883,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.loadMoreComments",
   "plugins.github.ui.loadMoreEvents",
   "plugins.github.ui.loadMoreReviewRequests",
-  "plugins.github.ui.mergeReadiness.blocked",
-  "plugins.github.ui.mergeReadiness.ready",
-  "plugins.github.ui.mergeReadiness.unknown",
   "plugins.github.ui.mutations",
   "plugins.github.ui.mutations.alreadySatisfied",
   "plugins.github.ui.mutations.alreadySatisfied.description",
@@ -13027,16 +13977,32 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.openOnGithub",
   "plugins.github.ui.openResults",
   "plugins.github.ui.openSession",
+  "plugins.github.ui.overview.attachment",
   "plugins.github.ui.overview.branchRulesUnavailable",
   "plugins.github.ui.overview.copyGithubUrl",
+  "plugins.github.ui.overview.descriptionNone",
+  "plugins.github.ui.overview.descriptionUnavailable",
+  "plugins.github.ui.overview.descriptionUnread",
   "plugins.github.ui.overview.details",
+  "plugins.github.ui.overview.fact.branches",
+  "plugins.github.ui.overview.fact.created",
+  "plugins.github.ui.overview.fact.observedHead",
+  "plugins.github.ui.overview.fact.requestedReviewers",
+  "plugins.github.ui.overview.fact.team",
+  "plugins.github.ui.overview.fact.unavailable",
+  "plugins.github.ui.overview.fact.unread",
   "plugins.github.ui.overview.openAttachment",
   "plugins.github.ui.overview.openOnGithub",
   "plugins.github.ui.overview.openVideo",
   "plugins.github.ui.overview.openVideoAttachment",
   "plugins.github.ui.overview.reread",
   "plugins.github.ui.overview.retained",
+  "plugins.github.ui.overview.state.closed",
+  "plugins.github.ui.overview.state.draft",
+  "plugins.github.ui.overview.state.merged",
+  "plugins.github.ui.overview.state.open",
   "plugins.github.ui.overview.unavailable",
+  "plugins.github.ui.overview.videoAttachment",
   "plugins.github.ui.parity.addBlocker",
   "plugins.github.ui.parity.addBlocking",
   "plugins.github.ui.parity.addSubIssue",
@@ -13287,6 +14253,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.actions.threadReply.confirm.body",
   "plugins.gitlab.actions.threadReply.confirm.label",
   "plugins.gitlab.actions.threadReply.confirm.title",
+  "plugins.gitlab.kind.issue",
+  "plugins.gitlab.kind.issues",
+  "plugins.gitlab.kind.mergeRequest",
+  "plugins.gitlab.kind.mergeRequests",
+  "plugins.gitlab.kind.projects",
   "plugins.gitlab.settings.group",
   "plugins.gitlab.settings.sources",
   "plugins.gitlab.settings.sources.subtitle",
@@ -13462,12 +14433,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.showMoreFiles",
   "plugins.gitlab.ui.showOlderPipelines",
   "plugins.gitlab.ui.someone",
+  "plugins.gitlab.ui.status.approvalsNeeded",
   "plugins.gitlab.ui.status.approvedBy",
   "plugins.gitlab.ui.status.failing",
   "plugins.gitlab.ui.status.no",
+  "plugins.gitlab.ui.status.notSatisfied",
   "plugins.gitlab.ui.status.passing",
   "plugins.gitlab.ui.status.required",
   "plugins.gitlab.ui.status.running",
+  "plugins.gitlab.ui.status.satisfied",
   "plugins.gitlab.ui.status.stillNeeded",
   "plugins.gitlab.ui.status.yes",
   "plugins.gitlab.ui.status.youApproved",
@@ -13566,6 +14540,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.jira.detail.noDescription",
   "plugins.jira.detail.retry",
   "plugins.jira.detail.unavailable",
+  "plugins.jira.kind.issue",
+  "plugins.jira.kind.projects",
   "plugins.jira.settings.all",
   "plugins.jira.settings.assignee",
   "plugins.jira.settings.author",
@@ -13640,6 +14616,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.linear.detail.transitions",
   "plugins.linear.detail.truncated",
   "plugins.linear.detail.unavailable",
+  "plugins.linear.kind.issue",
+  "plugins.linear.kind.teams",
   "plugins.linear.settings.assignee",
   "plugins.linear.settings.author",
   "plugins.linear.settings.cancel",
@@ -14433,6 +15411,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.auth.personalApiKey.mode",
   "plugins.posthog.auth.personalApiKey.title",
   "plugins.posthog.detail.fallback.body",
+  "plugins.posthog.kind.errorIssue",
+  "plugins.posthog.kind.errorIssues",
   "plugins.posthog.settings.group",
   "plugins.posthog.settings.sources",
   "plugins.posthog.settings.sources.subtitle",
@@ -14497,6 +15477,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.detailOnly",
   "plugins.posthog.ui.differentStatus",
   "plugins.posthog.ui.enrichmentUnavailable",
+  "plugins.posthog.ui.exceptionUnavailable",
   "plugins.posthog.ui.fact.first-seen",
   "plugins.posthog.ui.fact.function",
   "plugins.posthog.ui.fact.last-seen",
@@ -14530,6 +15511,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.noSessions",
   "plugins.posthog.ui.noSessions.description",
   "plugins.posthog.ui.observation",
+  "plugins.posthog.ui.occurrencesDisclosure",
   "plugins.posthog.ui.openSessionInPosthog",
   "plugins.posthog.ui.openStack",
   "plugins.posthog.ui.partialActivity",
@@ -14594,6 +15576,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.tab.overview",
   "plugins.posthog.ui.tab.stackTrace",
   "plugins.posthog.ui.tabsLabel",
+  "plugins.posthog.ui.unnamedFrame",
   "plugins.posthog.ui.write.resolve",
   "plugins.posthog.ui.write.resolved",
   "plugins.posthog.ui.write.suppress",
@@ -14641,6 +15624,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scm.forge.github.actions.triage.list-github-scope-units",
   "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace",
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1",
+  "plugins.scmAzureDevops.kind.pullRequest",
+  "plugins.scmAzureDevops.kind.pullRequests",
   "plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr",
   "plugins.scmAzureDevops.text.abandonAnAzureDevopsPullRequest",
   "plugins.scmAzureDevops.text.azureCommandLineClientUsedForAuthenticated",
@@ -14679,6 +15664,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scmAzureDevops.text.setUpPullRequestCreatedAndPull",
   "plugins.scmAzureDevops.text.submitAnAzureDevopsPullRequestReview",
   "plugins.scmAzureDevops.text.useTheReturnedUrlForTheMatching",
+  "plugins.scmBitbucket.kind.pullRequest",
+  "plugins.scmBitbucket.kind.pullRequests",
   "plugins.scmBitbucket.text.aBitbucketApiTokenWithReadUser",
   "plugins.scmBitbucket.text.aPullRequestOpenedReceivedCommitsMerged",
   "plugins.scmBitbucket.text.bitbucketAccount",
@@ -15093,6 +16080,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.auth.token.description",
   "plugins.sentry.auth.token.title",
   "plugins.sentry.detail.fallback.body",
+  "plugins.sentry.kind.errorIssue",
+  "plugins.sentry.kind.errorIssues",
+  "plugins.sentry.kind.projects",
   "plugins.sentry.settings.group",
   "plugins.sentry.settings.sources",
   "plugins.sentry.settings.sources.subtitle",
@@ -15232,6 +16222,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.retainedEventsReadWithUnreadable",
   "plugins.sentry.ui.retentionDisclosure",
   "plugins.sentry.ui.selectedOccurrence",
+  "plugins.sentry.ui.selection.recommended",
+  "plugins.sentry.ui.selection.selected",
   "plugins.sentry.ui.selectionIdentity",
   "plugins.sentry.ui.selectionIdentityRecorded",
   "plugins.sentry.ui.sensitiveRetained.description",
@@ -15255,6 +16247,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.spread.window",
   "plugins.sentry.ui.spread.window14d",
   "plugins.sentry.ui.spread.windowSelector",
+  "plugins.sentry.ui.systemFrame",
   "plugins.sentry.ui.tab.activity",
   "plugins.sentry.ui.tab.occurrences",
   "plugins.sentry.ui.tab.overview",
@@ -15270,6 +16263,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.tagsUnclassified",
   "plugins.sentry.ui.tagsUnclassified.description",
   "plugins.sentry.ui.tagsUnreadable",
+  "plugins.sentry.ui.unknownFile",
   "plugins.sentry.ui.valuesRead",
   "plugins.sentry.ui.valuesRedacted",
   "plugins.sentry.ui.valuesRedacted.description",
@@ -15281,6 +16275,714 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.write.resolve",
   "plugins.sentry.ui.write.resolved",
   "plugins.sentry.watch.sourceDescription",
+  "plugins.seo.check.ai_search_bot_blocked.title",
+  "plugins.seo.check.ai_search_bot_blocked.why",
+  "plugins.seo.check.broken_canonical.title",
+  "plugins.seo.check.broken_canonical.why",
+  "plugins.seo.check.broken_internal_link.title",
+  "plugins.seo.check.broken_internal_link.why",
+  "plugins.seo.check.broken_llms_link.title",
+  "plugins.seo.check.broken_llms_link.why",
+  "plugins.seo.check.canonical_conflict.title",
+  "plugins.seo.check.canonical_conflict.why",
+  "plugins.seo.check.canonical_loop.title",
+  "plugins.seo.check.canonical_loop.why",
+  "plugins.seo.check.csr_empty_shell.title",
+  "plugins.seo.check.csr_empty_shell.why",
+  "plugins.seo.check.duplicate_content.title",
+  "plugins.seo.check.duplicate_content.why",
+  "plugins.seo.check.duplicate_meta_description.title",
+  "plugins.seo.check.duplicate_meta_description.why",
+  "plugins.seo.check.duplicate_title.title",
+  "plugins.seo.check.duplicate_title.why",
+  "plugins.seo.check.gsc_keyword_cannibalization.title",
+  "plugins.seo.check.gsc_keyword_cannibalization.why",
+  "plugins.seo.check.hreflang_not_reciprocal.title",
+  "plugins.seo.check.hreflang_not_reciprocal.why",
+  "plugins.seo.check.http_error.title",
+  "plugins.seo.check.http_error.why",
+  "plugins.seo.check.invalid_json_ld.title",
+  "plugins.seo.check.invalid_json_ld.why",
+  "plugins.seo.check.llms_inconclusive.title",
+  "plugins.seo.check.llms_inconclusive.why",
+  "plugins.seo.check.missing_h1.title",
+  "plugins.seo.check.missing_h1.why",
+  "plugins.seo.check.missing_meta_description.title",
+  "plugins.seo.check.missing_meta_description.why",
+  "plugins.seo.check.missing_og_card.title",
+  "plugins.seo.check.missing_og_card.why",
+  "plugins.seo.check.missing_title.title",
+  "plugins.seo.check.missing_title.why",
+  "plugins.seo.check.near_duplicate_content.title",
+  "plugins.seo.check.near_duplicate_content.why",
+  "plugins.seo.check.no_static_json_ld.title",
+  "plugins.seo.check.no_static_json_ld.why",
+  "plugins.seo.check.noindex.title",
+  "plugins.seo.check.noindex.why",
+  "plugins.seo.check.orphan_page.title",
+  "plugins.seo.check.orphan_page.why",
+  "plugins.seo.check.page_inconclusive.title",
+  "plugins.seo.check.page_inconclusive.why",
+  "plugins.seo.check.redirect_chain.title",
+  "plugins.seo.check.redirect_chain.why",
+  "plugins.seo.check.redirect_loop.title",
+  "plugins.seo.check.redirect_loop.why",
+  "plugins.seo.check.retired_schema.title",
+  "plugins.seo.check.retired_schema.why",
+  "plugins.seo.check.sitemap_inconclusive.title",
+  "plugins.seo.check.sitemap_inconclusive.why",
+  "plugins.seo.check.sitemap_mismatch.title",
+  "plugins.seo.check.sitemap_mismatch.why",
+  "plugins.seo.check.structured_data_fields.title",
+  "plugins.seo.check.structured_data_fields.why",
+  "plugins.seo.pageChange.became_error",
+  "plugins.seo.pageChange.became_noindex",
+  "plugins.seo.pageChange.became_redirect",
+  "plugins.seo.pageChange.canonical_moved_away",
+  "plugins.seo.pageChange.dropped_from_sitemap",
+  "plugins.seo.pageChange.h1_changed",
+  "plugins.seo.pageChange.h1_removed",
+  "plugins.seo.pageChange.meta_description_changed",
+  "plugins.seo.pageChange.meta_description_removed",
+  "plugins.seo.pageChange.page_added",
+  "plugins.seo.pageChange.page_missing",
+  "plugins.seo.pageChange.title_changed",
+  "plugins.seo.pageChange.title_removed",
+  "plugins.seo.pageChange.ttfb_changed",
+  "plugins.seo.ui.16m",
+  "plugins.seo.ui.1DayAgo",
+  "plugins.seo.ui.1Page",
+  "plugins.seo.ui.1PagespeedRun",
+  "plugins.seo.ui.1TargetPageSet",
+  "plugins.seo.ui.1WeekBehind",
+  "plugins.seo.ui.28DayP75",
+  "plugins.seo.ui.28d",
+  "plugins.seo.ui.3RunMedian",
+  "plugins.seo.ui.3m",
+  "plugins.seo.ui.429TryAgainLater",
+  "plugins.seo.ui.7d",
+  "plugins.seo.ui.aBareLink",
+  "plugins.seo.ui.aComparisonNeedsALab",
+  "plugins.seo.ui.aLabRunHasNo",
+  "plugins.seo.ui.aNetworkSentThemBut",
+  "plugins.seo.ui.aPaidPlan",
+  "plugins.seo.ui.aShortGuideToThe",
+  "plugins.seo.ui.aboutASearchFromThe",
+  "plugins.seo.ui.acceptedForProcessing",
+  "plugins.seo.ui.accountSelected",
+  "plugins.seo.ui.addACruxApiKey",
+  "plugins.seo.ui.addAMachine",
+  "plugins.seo.ui.addAMachineThenRefresh",
+  "plugins.seo.ui.addAPlaybookFromA",
+  "plugins.seo.ui.addASite",
+  "plugins.seo.ui.addAnalyticsWithAgent",
+  "plugins.seo.ui.addHappierAnalytics",
+  "plugins.seo.ui.addKeywordsTo",
+  "plugins.seo.ui.addSite",
+  "plugins.seo.ui.addSocial",
+  "plugins.seo.ui.addTo",
+  "plugins.seo.ui.addToKeywordList",
+  "plugins.seo.ui.addUrl",
+  "plugins.seo.ui.added1KeywordIn1",
+  "plugins.seo.ui.addedKeywordsIn1Cluster",
+  "plugins.seo.ui.addedKeywordsInClusters",
+  "plugins.seo.ui.affectedPages",
+  "plugins.seo.ui.after",
+  "plugins.seo.ui.afterADeploy",
+  "plugins.seo.ui.afterDeploy",
+  "plugins.seo.ui.agent",
+  "plugins.seo.ui.aiReferrals",
+  "plugins.seo.ui.aiSearch",
+  "plugins.seo.ui.all",
+  "plugins.seo.ui.all2",
+  "plugins.seo.ui.allCountries",
+  "plugins.seo.ui.allKeywordLists",
+  "plugins.seo.ui.allLists",
+  "plugins.seo.ui.allowed",
+  "plugins.seo.ui.alwaysOnIsActiveOn",
+  "plugins.seo.ui.alwaysOnIsIncludedIn",
+  "plugins.seo.ui.alwaysOnIsIncludedInIt",
+  "plugins.seo.ui.alwaysOnOn",
+  "plugins.seo.ui.alwaysOnOnYourHome",
+  "plugins.seo.ui.anEarlierDeploy",
+  "plugins.seo.ui.andMore",
+  "plugins.seo.ui.anySiteWorksItsHistory",
+  "plugins.seo.ui.assignOnePrimaryPagePer",
+  "plugins.seo.ui.atLeastOnePeriodContains",
+  "plugins.seo.ui.attach",
+  "plugins.seo.ui.attachAKeywordList",
+  "plugins.seo.ui.attachAKeywordListTo",
+  "plugins.seo.ui.attachKeywordsTo",
+  "plugins.seo.ui.attachList",
+  "plugins.seo.ui.attachToASite",
+  "plugins.seo.ui.attached",
+  "plugins.seo.ui.attachedTo",
+  "plugins.seo.ui.audit",
+  "plugins.seo.ui.auditChecksUnavailableFrom",
+  "plugins.seo.ui.auditView",
+  "plugins.seo.ui.avgCtr",
+  "plugins.seo.ui.avgPosition",
+  "plugins.seo.ui.awaitingSearchData",
+  "plugins.seo.ui.backToTheSite",
+  "plugins.seo.ui.before",
+  "plugins.seo.ui.beforeAndAfter",
+  "plugins.seo.ui.bingColumnsShowADash",
+  "plugins.seo.ui.blocked",
+  "plugins.seo.ui.blockedByRobotsTxt",
+  "plugins.seo.ui.blockingTimeStandsInFor",
+  "plugins.seo.ui.bothMeasurePublicPagesOn",
+  "plugins.seo.ui.brokenBacklinks",
+  "plugins.seo.ui.buildAListWithAgent",
+  "plugins.seo.ui.campaigns",
+  "plugins.seo.ui.cancel",
+  "plugins.seo.ui.cancelTheScheduledSocialPosts",
+  "plugins.seo.ui.change",
+  "plugins.seo.ui.changeAccount",
+  "plugins.seo.ui.changeDataforseoAccount",
+  "plugins.seo.ui.changeGoal",
+  "plugins.seo.ui.changedPagesAreSubmittedAfter",
+  "plugins.seo.ui.changedPagesCompared",
+  "plugins.seo.ui.changedPagesOnlyNeverThe",
+  "plugins.seo.ui.changesShowFromTheNext",
+  "plugins.seo.ui.checkTheDataforseoAccountBinding",
+  "plugins.seo.ui.checkingDataforseoAvailability",
+  "plugins.seo.ui.chooseAGoal",
+  "plugins.seo.ui.chooseASearchConsoleAccount",
+  "plugins.seo.ui.chooseASharedSavedSecret",
+  "plugins.seo.ui.chooseAccount",
+  "plugins.seo.ui.chooseDataforseoAccount",
+  "plugins.seo.ui.chooseTheMachineThatKeeps",
+  "plugins.seo.ui.chromeFieldDataCouldNot",
+  "plugins.seo.ui.chromeFieldDataIsUnavailable",
+  "plugins.seo.ui.chromeFieldDataIsUp",
+  "plugins.seo.ui.chromeFieldDataNeedsA",
+  "plugins.seo.ui.chromeHasNo28Day",
+  "plugins.seo.ui.chromeUsers",
+  "plugins.seo.ui.classicSearchResults",
+  "plugins.seo.ui.clicks",
+  "plugins.seo.ui.clicks2",
+  "plugins.seo.ui.clicks3",
+  "plugins.seo.ui.clicksAndImpressions",
+  "plugins.seo.ui.clicksFromSearchResults",
+  "plugins.seo.ui.closeSearchImpact",
+  "plugins.seo.ui.closeToPageOne",
+  "plugins.seo.ui.collectPagesToTrainModels",
+  "plugins.seo.ui.comparable28DayPeriodsUnavailable",
+  "plugins.seo.ui.comparedOnTheSamePage",
+  "plugins.seo.ui.comparedWith",
+  "plugins.seo.ui.comparedWith2",
+  "plugins.seo.ui.comparedWith3",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn",
+  "plugins.seo.ui.competitorDomain",
+  "plugins.seo.ui.competitorKeywordGap",
+  "plugins.seo.ui.connect",
+  "plugins.seo.ui.connectBing",
+  "plugins.seo.ui.connectBingWebmaster",
+  "plugins.seo.ui.connectDataforseo",
+  "plugins.seo.ui.connectDeploymentsToCrawlAfter",
+  "plugins.seo.ui.connectDeploymentsToGrowth",
+  "plugins.seo.ui.connectSearchConsole",
+  "plugins.seo.ui.connected",
+  "plugins.seo.ui.conversionGoalEvent",
+  "plugins.seo.ui.conversions",
+  "plugins.seo.ui.coreWebVitals",
+  "plugins.seo.ui.couldntBeReadInThis",
+  "plugins.seo.ui.country",
+  "plugins.seo.ui.crawl",
+  "plugins.seo.ui.crawl2",
+  "plugins.seo.ui.crawlAfterEachDeploy",
+  "plugins.seo.ui.crawlComparisonCouldNotBe",
+  "plugins.seo.ui.crawlEvidenceForRedirectSuggestions",
+  "plugins.seo.ui.crawlFailed",
+  "plugins.seo.ui.crawlHistoryLivesOnCurrently",
+  "plugins.seo.ui.crawlHistoryWillBeAvailable",
+  "plugins.seo.ui.crawlHistoryWillBeAvailableWhen",
+  "plugins.seo.ui.crawlNow",
+  "plugins.seo.ui.crawlStoppedAtThePage",
+  "plugins.seo.ui.crawlTheSiteToCheck",
+  "plugins.seo.ui.crawled",
+  "plugins.seo.ui.crawledAs",
+  "plugins.seo.ui.crawledPages",
+  "plugins.seo.ui.crawler",
+  "plugins.seo.ui.crawlersInRobotsTxt",
+  "plugins.seo.ui.crawling",
+  "plugins.seo.ui.crawlsAndDeploys",
+  "plugins.seo.ui.crawlsRunOnADeploy",
+  "plugins.seo.ui.critical",
+  "plugins.seo.ui.critical2",
+  "plugins.seo.ui.criticalIssues",
+  "plugins.seo.ui.criticalWarnings",
+  "plugins.seo.ui.criticalWarningsInfo",
+  "plugins.seo.ui.cruxIsBusyRightNow",
+  "plugins.seo.ui.ctr",
+  "plugins.seo.ui.cumulativeLayoutShift",
+  "plugins.seo.ui.currentEnvironment",
+  "plugins.seo.ui.dataThrough",
+  "plugins.seo.ui.dataforseoUsEnglish",
+  "plugins.seo.ui.daysAgo",
+  "plugins.seo.ui.declaredCanonical",
+  "plugins.seo.ui.deploy",
+  "plugins.seo.ui.deploy2",
+  "plugins.seo.ui.deploy3",
+  "plugins.seo.ui.deployDiff",
+  "plugins.seo.ui.deployImpact",
+  "plugins.seo.ui.deployImpactLearning",
+  "plugins.seo.ui.deployTakeaways",
+  "plugins.seo.ui.deployTakeawaysCouldNotBe",
+  "plugins.seo.ui.deployWithCriticalIssues",
+  "plugins.seo.ui.deploymentEnvironment",
+  "plugins.seo.ui.desktop",
+  "plugins.seo.ui.details",
+  "plugins.seo.ui.device",
+  "plugins.seo.ui.difficulty",
+  "plugins.seo.ui.draftAgentsProductMarketingMd",
+  "plugins.seo.ui.draftWithAgent",
+  "plugins.seo.ui.draftsOnePullRequestIn",
+  "plugins.seo.ui.duplicates",
+  "plugins.seo.ui.eachDeployStartsACrawl",
+  "plugins.seo.ui.eachPlaceReadsTheSame",
+  "plugins.seo.ui.eachSearchUsesCreditsFrom",
+  "plugins.seo.ui.easyUnder",
+  "plugins.seo.ui.editSite",
+  "plugins.seo.ui.editWithAgent",
+  "plugins.seo.ui.editableTakeawaysForYourProject",
+  "plugins.seo.ui.enableDeployReviews",
+  "plugins.seo.ui.enterAValidConversionEvent",
+  "plugins.seo.ui.enterTheExactCustomEvent",
+  "plugins.seo.ui.enterTheProjectDirectoryTo",
+  "plugins.seo.ui.enterTheProjectDirectoryToSync",
+  "plugins.seo.ui.enterTheSitesAddressTo",
+  "plugins.seo.ui.environmentsCouldNotBeRead",
+  "plugins.seo.ui.everyTwoWeeks",
+  "plugins.seo.ui.example",
+  "plugins.seo.ui.excluded",
+  "plugins.seo.ui.experimental",
+  "plugins.seo.ui.fallsBackToSummary",
+  "plugins.seo.ui.fetchAPageWhenSomeone",
+  "plugins.seo.ui.finalDataThrough",
+  "plugins.seo.ui.finalSearchConsoleDataIs",
+  "plugins.seo.ui.findBrokenBacklinks",
+  "plugins.seo.ui.findLowDifficultyTermsFor",
+  "plugins.seo.ui.firstContentfulPaint",
+  "plugins.seo.ui.firstCrawlOfThisSite",
+  "plugins.seo.ui.fix1PageWithAgent",
+  "plugins.seo.ui.fixCanonicalFor",
+  "plugins.seo.ui.fixCanonicalWithAgent",
+  "plugins.seo.ui.fixCriticalOn",
+  "plugins.seo.ui.fixCriticalWithAgent",
+  "plugins.seo.ui.fixOn",
+  "plugins.seo.ui.fixPagesWithAgent",
+  "plugins.seo.ui.fixTheIndexnowKeyTo",
+  "plugins.seo.ui.fixWithAgent",
+  "plugins.seo.ui.fixWithAgent2",
+  "plugins.seo.ui.fold",
+  "plugins.seo.ui.forCloudDailySyncChoose",
+  "plugins.seo.ui.found",
+  "plugins.seo.ui.foundInSitemap",
+  "plugins.seo.ui.fromTheCrawlOf",
+  "plugins.seo.ui.fromTheLastFinishedCrawl",
+  "plugins.seo.ui.goalEvent",
+  "plugins.seo.ui.good",
+  "plugins.seo.ui.googleBing",
+  "plugins.seo.ui.googleChoseADifferentCanonical",
+  "plugins.seo.ui.googleHasNoApiTo",
+  "plugins.seo.ui.googleLoadsThePageOnce",
+  "plugins.seo.ui.googleSelectedCanonical",
+  "plugins.seo.ui.growth",
+  "plugins.seo.ui.happierAnalyticsIsntOnThis",
+  "plugins.seo.ui.happierAuditsEveryPageAfter",
+  "plugins.seo.ui.happierDesignIsntInstalledSo",
+  "plugins.seo.ui.healthShowsAfterTheFirst",
+  "plugins.seo.ui.high",
+  "plugins.seo.ui.historyLivesOnCurrentlyOffline",
+  "plugins.seo.ui.historyMachine",
+  "plugins.seo.ui.historyOn",
+  "plugins.seo.ui.historyOnOffline",
+  "plugins.seo.ui.howAShareLooks",
+  "plugins.seo.ui.impressions",
+  "plugins.seo.ui.impressions2",
+  "plugins.seo.ui.impressionsInThe7Days",
+  "plugins.seo.ui.impressionsNext7Days",
+  "plugins.seo.ui.inList",
+  "plugins.seo.ui.inSitemapIndexable200",
+  "plugins.seo.ui.inconclusive",
+  "plugins.seo.ui.indexable",
+  "plugins.seo.ui.indexablePagesInYourSitemap",
+  "plugins.seo.ui.indexing",
+  "plugins.seo.ui.indexnowAfterEachDeploy",
+  "plugins.seo.ui.indexnowIsOffForThis",
+  "plugins.seo.ui.indexnowKey",
+  "plugins.seo.ui.indexnowReceiptsCouldNotBe",
+  "plugins.seo.ui.info",
+  "plugins.seo.ui.inspectInSearchConsole",
+  "plugins.seo.ui.install",
+  "plugins.seo.ui.install2",
+  "plugins.seo.ui.installChromeOrChromiumOn",
+  "plugins.seo.ui.installLighthouseOnThisMachine",
+  "plugins.seo.ui.installed",
+  "plugins.seo.ui.installed2",
+  "plugins.seo.ui.investigateAndDraftFixPr",
+  "plugins.seo.ui.issue",
+  "plugins.seo.ui.itsHomeMachine",
+  "plugins.seo.ui.itsSummaryStaysCompareA",
+  "plugins.seo.ui.keywordListsCouldNotBe",
+  "plugins.seo.ui.keywordOpportunities",
+  "plugins.seo.ui.keywordTrackingUnavailable",
+  "plugins.seo.ui.keywords",
+  "plugins.seo.ui.keywords2",
+  "plugins.seo.ui.keywords3",
+  "plugins.seo.ui.keywordsCouldNotBeRead",
+  "plugins.seo.ui.labMetrics",
+  "plugins.seo.ui.labRun",
+  "plugins.seo.ui.labRuns",
+  "plugins.seo.ui.labRunsMeasurePhoneOr",
+  "plugins.seo.ui.languageCode",
+  "plugins.seo.ui.largestContentfulPaint",
+  "plugins.seo.ui.lastCrawl",
+  "plugins.seo.ui.latestCrawl",
+  "plugins.seo.ui.learning",
+  "plugins.seo.ui.linksAndCanonicals",
+  "plugins.seo.ui.linksRenderingAndStructuredData",
+  "plugins.seo.ui.linksThatReturnedErrors",
+  "plugins.seo.ui.listName",
+  "plugins.seo.ui.lists",
+  "plugins.seo.ui.liveButNotFound",
+  "plugins.seo.ui.loadMoreChanges",
+  "plugins.seo.ui.loadMoreCrawledPages",
+  "plugins.seo.ui.loadMoreReceipts",
+  "plugins.seo.ui.loadMoreSocialPreviews",
+  "plugins.seo.ui.loadsThePageThreeTimes",
+  "plugins.seo.ui.localChrome",
+  "plugins.seo.ui.locationCode",
+  "plugins.seo.ui.lookBackReviews",
+  "plugins.seo.ui.lookUpKeywordMetricsFor",
+  "plugins.seo.ui.lookUpMetrics",
+  "plugins.seo.ui.low",
+  "plugins.seo.ui.manyImpressionsCtrWellUnder",
+  "plugins.seo.ui.measuresOnePageTheSame",
+  "plugins.seo.ui.measuringLcpBlockingTimeAnd",
+  "plugins.seo.ui.medium",
+  "plugins.seo.ui.metric",
+  "plugins.seo.ui.missing",
+  "plugins.seo.ui.mo",
+  "plugins.seo.ui.mobile",
+  "plugins.seo.ui.modelTraining",
+  "plugins.seo.ui.monthlyOnTheFirst",
+  "plugins.seo.ui.monthlySearches",
+  "plugins.seo.ui.moreSiteActions",
+  "plugins.seo.ui.moreTaggedPostsWereObserved",
+  "plugins.seo.ui.moveSite",
+  "plugins.seo.ui.moveTo",
+  "plugins.seo.ui.movingTransfersRetainedCrawlAnd",
+  "plugins.seo.ui.nameTheSiteToAdd",
+  "plugins.seo.ui.narrowYourSearchToSee",
+  "plugins.seo.ui.needYou",
+  "plugins.seo.ui.needsImprovement",
+  "plugins.seo.ui.needsTheSocialPlugin",
+  "plugins.seo.ui.network",
+  "plugins.seo.ui.newKeywordList",
+  "plugins.seo.ui.newList",
+  "plugins.seo.ui.no",
+  "plugins.seo.ui.no2",
+  "plugins.seo.ui.noBrokenBacklinksFound",
+  "plugins.seo.ui.noChanges",
+  "plugins.seo.ui.noChangesMatch",
+  "plugins.seo.ui.noChromeFieldDataHere",
+  "plugins.seo.ui.noCrawlerForThisPurpose",
+  "plugins.seo.ui.noDeclinesInImpressionsWere",
+  "plugins.seo.ui.noDeployIsOldEnough",
+  "plugins.seo.ui.noDestinationSuggested",
+  "plugins.seo.ui.noFinishedCrawlYet",
+  "plugins.seo.ui.noFinishedCrawlYet2",
+  "plugins.seo.ui.noIssuesEveryPageReads",
+  "plugins.seo.ui.noIssuesMatch",
+  "plugins.seo.ui.noKeywordMetricsReturned",
+  "plugins.seo.ui.noKeywordOpportunitiesFound",
+  "plugins.seo.ui.noLabRunsYetRun",
+  "plugins.seo.ui.noListAttachedToThis",
+  "plugins.seo.ui.noListsYet",
+  "plugins.seo.ui.noPlaybooksMatch",
+  "plugins.seo.ui.noPublicPagesChangedIn",
+  "plugins.seo.ui.noQueryMatchesTheseFilters",
+  "plugins.seo.ui.noRegistryListsPlaybooksYet",
+  "plugins.seo.ui.noRunYet",
+  "plugins.seo.ui.noSearchConsole",
+  "plugins.seo.ui.noTaggedPostHasSent",
+  "plugins.seo.ui.none",
+  "plugins.seo.ui.notAttachedYet",
+  "plugins.seo.ui.notCheckedYet",
+  "plugins.seo.ui.notConfirmed",
+  "plugins.seo.ui.notConnectedImportYourSites",
+  "plugins.seo.ui.notCrawledYet",
+  "plugins.seo.ui.notLinkedToAPost",
+  "plugins.seo.ui.notMeasured",
+  "plugins.seo.ui.notObserved",
+  "plugins.seo.ui.notOnGoogle",
+  "plugins.seo.ui.notOnTheSite",
+  "plugins.seo.ui.nothingChangedNotSent",
+  "plugins.seo.ui.nothingFound",
+  "plugins.seo.ui.nothingWasSentToIndexnow",
+  "plugins.seo.ui.nowOn",
+  "plugins.seo.ui.of",
+  "plugins.seo.ui.ofPages",
+  "plugins.seo.ui.ofPages2",
+  "plugins.seo.ui.off",
+  "plugins.seo.ui.on",
+  "plugins.seo.ui.onATeamItComes",
+  "plugins.seo.ui.onGoogle",
+  "plugins.seo.ui.onGoogleWithProblems",
+  "plugins.seo.ui.oneKeywordPerLine",
+  "plugins.seo.ui.oneLibraryOfTheWords",
+  "plugins.seo.ui.oneRunPerPageAnd",
+  "plugins.seo.ui.open",
+  "plugins.seo.ui.open2",
+  "plugins.seo.ui.openAudit",
+  "plugins.seo.ui.openDeployDiff",
+  "plugins.seo.ui.openInLibrary",
+  "plugins.seo.ui.openInSeo",
+  "plugins.seo.ui.openPost",
+  "plugins.seo.ui.opportunities",
+  "plugins.seo.ui.optimizeFor",
+  "plugins.seo.ui.optimizeWithAgent",
+  "plugins.seo.ui.optimizeWithAgent2",
+  "plugins.seo.ui.optionalAddsClicksAndQueries",
+  "plugins.seo.ui.organicSearch",
+  "plugins.seo.ui.outsideTheReportedTopPages",
+  "plugins.seo.ui.over1000",
+  "plugins.seo.ui.overview",
+  "plugins.seo.ui.p75AtOrUnder",
+  "plugins.seo.ui.p75BetweenAnd",
+  "plugins.seo.ui.p75Daily",
+  "plugins.seo.ui.p75Over",
+  "plugins.seo.ui.page",
+  "plugins.seo.ui.pageDetailComparedFromBoth",
+  "plugins.seo.ui.pageDetailForThisOlder",
+  "plugins.seo.ui.pageFetch",
+  "plugins.seo.ui.pageShareImage",
+  "plugins.seo.ui.pages",
+  "plugins.seo.ui.pages2",
+  "plugins.seo.ui.pagesByHealth",
+  "plugins.seo.ui.pagesChanged14To28",
+  "plugins.seo.ui.pagesChangedButTooFew",
+  "plugins.seo.ui.pagesCompete",
+  "plugins.seo.ui.pagesWereFoundThroughLinks",
+  "plugins.seo.ui.pagespeedInsightsIsBusyRight",
+  "plugins.seo.ui.pagespeedInsightsIsUnavailableOn",
+  "plugins.seo.ui.pagespeedInsightsMeasuresPublicPages",
+  "plugins.seo.ui.partlySent",
+  "plugins.seo.ui.performance",
+  "plugins.seo.ui.performanceScoreNotReported",
+  "plugins.seo.ui.period",
+  "plugins.seo.ui.playbook",
+  "plugins.seo.ui.playbooks",
+  "plugins.seo.ui.plotted",
+  "plugins.seo.ui.poor",
+  "plugins.seo.ui.position",
+  "plugins.seo.ui.position2",
+  "plugins.seo.ui.position3",
+  "plugins.seo.ui.positionsAndClicksFromGoogle",
+  "plugins.seo.ui.positionsClicksAndTargetPages",
+  "plugins.seo.ui.present",
+  "plugins.seo.ui.previewTheCardOf",
+  "plugins.seo.ui.priorPeriodNotObserved",
+  "plugins.seo.ui.productContext",
+  "plugins.seo.ui.projectDirectory",
+  "plugins.seo.ui.pt",
+  "plugins.seo.ui.published",
+  "plugins.seo.ui.queries",
+  "plugins.seo.ui.query",
+  "plugins.seo.ui.queue",
+  "plugins.seo.ui.quoteYourPagesInAi",
+  "plugins.seo.ui.rankedByTheTimeEach",
+  "plugins.seo.ui.readFromThePagesAlready",
+  "plugins.seo.ui.readingCrawledPages",
+  "plugins.seo.ui.readingDeploymentEnvironments",
+  "plugins.seo.ui.readingKeywordLists",
+  "plugins.seo.ui.readingKeywords",
+  "plugins.seo.ui.readingMachines",
+  "plugins.seo.ui.readingReceipts",
+  "plugins.seo.ui.readingSearchConsole",
+  "plugins.seo.ui.readingSearchHistory",
+  "plugins.seo.ui.readingSearchImpact",
+  "plugins.seo.ui.readingSitePlacement",
+  "plugins.seo.ui.readingSites",
+  "plugins.seo.ui.readingTheLatestCrawl",
+  "plugins.seo.ui.readingTheSite",
+  "plugins.seo.ui.readsClicksAndQueriesFor",
+  "plugins.seo.ui.realUsers",
+  "plugins.seo.ui.realUsersChromeUsersAnd",
+  "plugins.seo.ui.receipts",
+  "plugins.seo.ui.receiptsAppearAfterTheNext",
+  "plugins.seo.ui.referrals",
+  "plugins.seo.ui.referringPages",
+  "plugins.seo.ui.refreshChromeData",
+  "plugins.seo.ui.refreshMachines",
+  "plugins.seo.ui.refused",
+  "plugins.seo.ui.removeSite",
+  "plugins.seo.ui.rendering",
+  "plugins.seo.ui.replies",
+  "plugins.seo.ui.retry",
+  "plugins.seo.ui.returnedAnUnreadableResponse",
+  "plugins.seo.ui.reviewWhichCrawlersTheSite",
+  "plugins.seo.ui.robotsTxtDisallowsCrawling",
+  "plugins.seo.ui.runALabAudit",
+  "plugins.seo.ui.runAReviewNowOn",
+  "plugins.seo.ui.runAdditionalAuditChecks",
+  "plugins.seo.ui.runDeployReview",
+  "plugins.seo.ui.runKeywordGap",
+  "plugins.seo.ui.runLabAudit",
+  "plugins.seo.ui.runOf",
+  "plugins.seo.ui.runOnLocalChrome",
+  "plugins.seo.ui.runWithAgent",
+  "plugins.seo.ui.runWithAgent2",
+  "plugins.seo.ui.runWithPagespeedInsights",
+  "plugins.seo.ui.running",
+  "plugins.seo.ui.runningNow",
+  "plugins.seo.ui.runningNowRunOf",
+  "plugins.seo.ui.runningOf",
+  "plugins.seo.ui.runsOn",
+  "plugins.seo.ui.saveChanges",
+  "plugins.seo.ui.saveList",
+  "plugins.seo.ui.savedToAsAgentSourced",
+  "plugins.seo.ui.scheduleDeployReviews",
+  "plugins.seo.ui.scheduledCrawl",
+  "plugins.seo.ui.search",
+  "plugins.seo.ui.searchAdd",
+  "plugins.seo.ui.searchAddKeywordsWithAi",
+  "plugins.seo.ui.searchAiAnswersAndSocial",
+  "plugins.seo.ui.searchChangedPages",
+  "plugins.seo.ui.searchConsoleAndBingTerms",
+  "plugins.seo.ui.searchConsoleProperty",
+  "plugins.seo.ui.searchConsoleThrough",
+  "plugins.seo.ui.searchFilterCouldNotBe",
+  "plugins.seo.ui.searchHistoryCouldNotBe",
+  "plugins.seo.ui.searchImpact",
+  "plugins.seo.ui.searchImpact2",
+  "plugins.seo.ui.searchImpactCouldNotBe",
+  "plugins.seo.ui.searchIssuesAndPages",
+  "plugins.seo.ui.searchPages",
+  "plugins.seo.ui.searchPlaybooks",
+  "plugins.seo.ui.searchQueries",
+  "plugins.seo.ui.searchSitesPagesQueries",
+  "plugins.seo.ui.searchSources",
+  "plugins.seo.ui.searchVolume",
+  "plugins.seo.ui.searchesWhereYouRank4",
+  "plugins.seo.ui.seeHowSearchFindsYour",
+  "plugins.seo.ui.seenButRarelyClicked",
+  "plugins.seo.ui.selectedPages",
+  "plugins.seo.ui.serveTheKeyAtSo",
+  "plugins.seo.ui.setUpWithAgent",
+  "plugins.seo.ui.severity",
+  "plugins.seo.ui.show",
+  "plugins.seo.ui.shownWhenIsOnline",
+  "plugins.seo.ui.signUps",
+  "plugins.seo.ui.since",
+  "plugins.seo.ui.sinceLastDeploy",
+  "plugins.seo.ui.sinceTheLastDeploy",
+  "plugins.seo.ui.site",
+  "plugins.seo.ui.siteAudit",
+  "plugins.seo.ui.siteDidNotAnswer",
+  "plugins.seo.ui.siteHealth",
+  "plugins.seo.ui.siteName",
+  "plugins.seo.ui.sitePlacementCouldNotBe",
+  "plugins.seo.ui.siteUrl",
+  "plugins.seo.ui.sites",
+  "plugins.seo.ui.sitesCouldNotBeRead",
+  "plugins.seo.ui.sitesYouAddAppearHere",
+  "plugins.seo.ui.skillsYourAgentsRunAgainst",
+  "plugins.seo.ui.socialIsNotInstalledSo",
+  "plugins.seo.ui.socialPost",
+  "plugins.seo.ui.socialReferrals",
+  "plugins.seo.ui.socialReferralsByPost",
+  "plugins.seo.ui.somePlaybooksCouldNotBe",
+  "plugins.seo.ui.speed",
+  "plugins.seo.ui.speedHistoryCouldNotBe",
+  "plugins.seo.ui.speedIndex",
+  "plugins.seo.ui.speedUp",
+  "plugins.seo.ui.startAListByHand",
+  "plugins.seo.ui.state",
+  "plugins.seo.ui.status",
+  "plugins.seo.ui.structuredData",
+  "plugins.seo.ui.submitChangedPagesFrom",
+  "plugins.seo.ui.submitChangedPagesFromThe",
+  "plugins.seo.ui.suggested301Redirects",
+  "plugins.seo.ui.syncSearchConsoleDaily",
+  "plugins.seo.ui.syncSearchConsoleNow",
+  "plugins.seo.ui.tag",
+  "plugins.seo.ui.targetPages",
+  "plugins.seo.ui.targetPagesSet",
+  "plugins.seo.ui.tellsBingAndOthersWhich",
+  "plugins.seo.ui.tellsBingAndOthersWhichPages",
+  "plugins.seo.ui.thatDeployHasNoFinished",
+  "plugins.seo.ui.theBacklinkResearchResultCould",
+  "plugins.seo.ui.theCrawlBefore",
+  "plugins.seo.ui.theElementThePagePainted",
+  "plugins.seo.ui.theIndexnowKeyFileMust",
+  "plugins.seo.ui.theKeywordResearchResultCould",
+  "plugins.seo.ui.theLabRunDidNot",
+  "plugins.seo.ui.theLatestCrawlCouldNot",
+  "plugins.seo.ui.theLatestDeploysIndexnowReceipt",
+  "plugins.seo.ui.thePlaybookWasAddedBut",
+  "plugins.seo.ui.thePublishedIndexnowKeyDoes",
+  "plugins.seo.ui.theReadFailed",
+  "plugins.seo.ui.theSamePostFromLinking",
+  "plugins.seo.ui.theSamePostLinkingA",
+  "plugins.seo.ui.theSiteCouldNotBe",
+  "plugins.seo.ui.theSiteCouldNotBeMoved",
+  "plugins.seo.ui.theSiteDidNotServe",
+  "plugins.seo.ui.theSitemapDisappeared",
+  "plugins.seo.ui.thereIsNoEarlierCrawl",
+  "plugins.seo.ui.thisCrawl",
+  "plugins.seo.ui.thisMachineCannotWatchThe",
+  "plugins.seo.ui.thisSiteCouldNotBe",
+  "plugins.seo.ui.thisSiteHasNoSitemap",
+  "plugins.seo.ui.timeToFirstByte",
+  "plugins.seo.ui.title",
+  "plugins.seo.ui.to",
+  "plugins.seo.ui.toCountConversionsYourHome",
+  "plugins.seo.ui.toVsTo",
+  "plugins.seo.ui.today",
+  "plugins.seo.ui.today2",
+  "plugins.seo.ui.tooFewSamplesYet",
+  "plugins.seo.ui.topFixes",
+  "plugins.seo.ui.totalBlockingTime",
+  "plugins.seo.ui.traditionalSearch",
+  "plugins.seo.ui.training",
+  "plugins.seo.ui.twoOptionalReviewsThatWrite",
+  "plugins.seo.ui.unassigned",
+  "plugins.seo.ui.unassigned2",
+  "plugins.seo.ui.unassigned3",
+  "plugins.seo.ui.undo",
+  "plugins.seo.ui.unknown",
+  "plugins.seo.ui.uploadImage",
+  "plugins.seo.ui.use8To128Letters",
+  "plugins.seo.ui.usedFor",
+  "plugins.seo.ui.userDirectedRetrieval",
+  "plugins.seo.ui.userRetrieval",
+  "plugins.seo.ui.visits",
+  "plugins.seo.ui.visits2",
+  "plugins.seo.ui.visitsAndConversionsThatStarted",
+  "plugins.seo.ui.visitsByPostAppearOnce",
+  "plugins.seo.ui.visitsFromAiAnswersAnd",
+  "plugins.seo.ui.visitsFromPostsAndProfiles",
+  "plugins.seo.ui.volume",
+  "plugins.seo.ui.volumeAndDifficultyFrom",
+  "plugins.seo.ui.volumeDifficultyAndKeywordIdeas",
+  "plugins.seo.ui.warning",
+  "plugins.seo.ui.warnings",
+  "plugins.seo.ui.weeklyCrawl",
+  "plugins.seo.ui.weeksBehind",
+  "plugins.seo.ui.whatChanged",
+  "plugins.seo.ui.whatThePagesSend",
+  "plugins.seo.ui.whatToLookFor",
+  "plugins.seo.ui.wherePositionsAndClicksCome",
+  "plugins.seo.ui.whereVisitsComeFrom",
+  "plugins.seo.ui.withASocialCard",
+  "plugins.seo.ui.withWarnings",
+  "plugins.seo.ui.you",
+  "plugins.seo.ui.yourAgentSearchesClustersAnd",
+  "plugins.seo.ui.yourHome",
+  "plugins.seo.ui.yourHomeRunsAlwaysOn",
   "plugins.social.account.accessToken",
   "plugins.social.account.appPassword",
   "plugins.social.account.clientId",
@@ -15335,11 +17037,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.campaign.fact.posts.detail",
   "plugins.social.campaign.keywords",
   "plugins.social.campaign.keywords.attached",
+  "plugins.social.campaign.keywords.attachedOne",
   "plugins.social.campaign.keywords.missing",
   "plugins.social.campaign.keywords.none",
   "plugins.social.campaign.post.clicks",
+  "plugins.social.campaign.post.clicksOne",
   "plugins.social.campaign.posts",
   "plugins.social.campaign.posts.ended",
+  "plugins.social.campaign.posts.endedOne",
+  "plugins.social.campaign.postsOne",
   "plugins.social.campaign.published",
   "plugins.social.campaign.published.description",
   "plugins.social.campaign.published.none",
@@ -15419,6 +17125,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.keywords",
   "plugins.social.compose.keywords.description",
   "plugins.social.compose.keywords.missing",
+  "plugins.social.compose.keywordsOne",
   "plugins.social.compose.mediaRequired",
   "plugins.social.compose.networks",
   "plugins.social.compose.networks.description",
@@ -15430,6 +17137,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.overrides.description",
   "plugins.social.compose.partial",
   "plugins.social.compose.postNow",
+  "plugins.social.compose.postNowOne",
   "plugins.social.compose.preview",
   "plugins.social.compose.preview.empty",
   "plugins.social.compose.preview.network",
@@ -15450,7 +17158,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.removed",
   "plugins.social.compose.retry",
   "plugins.social.compose.retryKeywordLists",
+  "plugins.social.compose.retryOne",
   "plugins.social.compose.schedule",
+  "plugins.social.compose.scheduleOne",
   "plugins.social.compose.scheduled",
   "plugins.social.compose.site.none",
   "plugins.social.compose.text",
@@ -15482,6 +17192,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.drafts.deleted",
   "plugins.social.drafts.notDeleted",
   "plugins.social.drafts.notSaved",
+  "plugins.social.drafts.proposed",
   "plugins.social.drafts.readFailed",
   "plugins.social.drafts.retry",
   "plugins.social.drafts.untitled",
@@ -15523,6 +17234,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.metric.signUps",
   "plugins.social.metric.site.chooseGoal",
   "plugins.social.metric.site.coverage",
+  "plugins.social.metric.site.coverageOne",
   "plugins.social.metric.site.missing",
   "plugins.social.metric.site.missing.reason",
   "plugins.social.metric.site.none",
@@ -15544,17 +17256,25 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.plug.text",
   "plugins.social.plug.title",
   "plugins.social.posted.approval",
+  "plugins.social.posted.approvalOne",
   "plugins.social.posted.now",
+  "plugins.social.posted.nowOne",
   "plugins.social.posted.scheduled",
+  "plugins.social.posted.scheduledOne",
   "plugins.social.posted.view",
   "plugins.social.posted.viewQueue",
   "plugins.social.publish.unconfirmed",
   "plugins.social.published",
   "plugins.social.published.empty",
   "plugins.social.published.empty.description",
-  "plugins.social.published.metrics",
+  "plugins.social.published.likes",
+  "plugins.social.published.likesOne",
   "plugins.social.published.replies",
   "plugins.social.published.repliesNew",
+  "plugins.social.published.repliesNewOne",
+  "plugins.social.published.repliesOne",
+  "plugins.social.published.views",
+  "plugins.social.published.viewsOne",
   "plugins.social.queue",
   "plugins.social.queue.empty",
   "plugins.social.queue.empty.description",
@@ -15643,6 +17363,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.settings.networks.description",
   "plugins.social.settings.posts",
   "plugins.social.settings.posts.needsYou",
+  "plugins.social.settings.posts.needsYouOne",
   "plugins.social.settings.posts.row",
   "plugins.social.settings.posts.row.detail",
   "plugins.social.settings.readFailed",
@@ -15700,6 +17421,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.readSocialAccount",
   "plugins.social.text.readSocialAccountProfiles",
   "plugins.social.text.readSocialPostContentDigest",
+  "plugins.social.text.readWhatNextPostsCanBuildOn",
   "plugins.social.text.reconcileAScheduledSocialPost",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion",
   "plugins.social.text.reply",
@@ -15710,6 +17432,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.revisedPosts",
   "plugins.social.text.saveAProjectFileAsAnAttachmentQuestion",
   "plugins.social.text.saveASocialDraft",
+  "plugins.social.text.saveProposedPosts",
+  "plugins.social.text.saveProposedPostsQuestion",
   "plugins.social.text.saveThisDraftQuestion",
   "plugins.social.text.scheduleAFollowUpReply",
   "plugins.social.text.scheduleASocialPost",
@@ -15772,6 +17496,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.disabled",
   "plugins.telemetry.exceptions.disabled.description",
   "plugins.telemetry.exceptions.environment",
+  "plugins.telemetry.exceptions.environments",
   "plugins.telemetry.exceptions.events",
   "plugins.telemetry.exceptions.firstSeen",
   "plugins.telemetry.exceptions.grant.failed",
@@ -15779,6 +17504,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.groupedBy",
   "plugins.telemetry.exceptions.invalidInput",
   "plugins.telemetry.exceptions.invalidInput.description",
+  "plugins.telemetry.exceptions.kind.one",
+  "plugins.telemetry.exceptions.kind.other",
   "plugins.telemetry.exceptions.lastSeen",
   "plugins.telemetry.exceptions.latestVersion",
   "plugins.telemetry.exceptions.libraryFrames",
@@ -15817,6 +17544,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.selectedOccurrence",
   "plugins.telemetry.exceptions.service",
   "plugins.telemetry.exceptions.sharedNote",
+  "plugins.telemetry.exceptions.source",
   "plugins.telemetry.exceptions.stackTitle",
   "plugins.telemetry.exceptions.tab.occurrences",
   "plugins.telemetry.exceptions.tab.stackTrace",
@@ -16058,7 +17786,29 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.internal.title",
   "plugins.triage.internal.turnOn",
   "plugins.triage.internal.unavailable",
+  "plugins.triage.kind.backup",
+  "plugins.triage.kind.deployment",
+  "plugins.triage.kind.domain",
+  "plugins.triage.kind.environment",
+  "plugins.triage.kind.healthNotice",
+  "plugins.triage.kind.machineOperation",
+  "plugins.triage.kind.review",
+  "plugins.triage.kind.reviews",
+  "plugins.triage.kind.service",
+  "plugins.triage.kind.workflowRun",
   "plugins.triage.latest.description",
+  "plugins.triage.operation.approvalRequested",
+  "plugins.triage.operation.approvalWaiting",
+  "plugins.triage.operation.notCompleted",
+  "plugins.triage.operation.outcomeUnknown",
+  "plugins.triage.operation.prepareMergeMessageTimeout",
+  "plugins.triage.operation.readiness.blocked",
+  "plugins.triage.operation.readiness.ready",
+  "plugins.triage.operation.readiness.unknown",
+  "plugins.triage.operation.removeAgentCoAuthors",
+  "plugins.triage.operation.reread",
+  "plugins.triage.operation.retired",
+  "plugins.triage.operation.unknown",
   "plugins.triage.pageView",
   "plugins.triage.picker.attach",
   "plugins.triage.picker.attachEntryLabel",
@@ -16344,12 +18094,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sessionLinks.unlinkFailed",
   "plugins.triage.sessionLinks.unlinkNamed",
   "plugins.triage.sessionLinks.unreadable",
+  "plugins.triage.source.tasks",
   "plugins.triage.sourceFailure.code",
   "plugins.triage.sourceFailure.collectionUpdateInstructions",
   "plugins.triage.sourceFailure.collectionUpdateRecovery",
   "plugins.triage.sourceFailure.collectionUpdateRequired",
   "plugins.triage.sourceFailure.connectedAccounts",
   "plugins.triage.sourceFailure.effectAttempted",
+  "plugins.triage.sourceFailure.github_review_own_pull_request",
   "plugins.triage.sourceFailure.phase",
   "plugins.triage.sourceFailure.posthog/not-found",
   "plugins.triage.sourceFailure.reason",
@@ -16367,6 +18119,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.configuration.conflict",
   "plugins.triage.sourceSettings.configuration.outcomeUnknown",
   "plugins.triage.sourceSettings.configuration.raced",
+  "plugins.triage.sourceSettings.configuration.refused",
   "plugins.triage.sourceSettings.configuration.removed",
   "plugins.triage.sourceSettings.configuration.restored",
   "plugins.triage.sourceSettings.configuration.sourceNotAdmitted",
@@ -16427,6 +18180,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.scopesLabel",
   "plugins.triage.sourceSettings.section.description",
   "plugins.triage.sourceSettings.section.title",
+  "plugins.triage.sourceSettings.selection.all",
+  "plugins.triage.sourceSettings.selection.cancel",
+  "plugins.triage.sourceSettings.selection.cannotEncode",
+  "plugins.triage.sourceSettings.selection.chooseOne",
+  "plugins.triage.sourceSettings.selection.count",
+  "plugins.triage.sourceSettings.selection.empty",
+  "plugins.triage.sourceSettings.selection.emptyHelp",
+  "plugins.triage.sourceSettings.selection.include",
+  "plugins.triage.sourceSettings.selection.invalid",
+  "plugins.triage.sourceSettings.selection.loading",
+  "plugins.triage.sourceSettings.selection.more",
+  "plugins.triage.sourceSettings.selection.partial",
+  "plugins.triage.sourceSettings.selection.readFailed",
+  "plugins.triage.sourceSettings.selection.save",
+  "plugins.triage.sourceSettings.selection.search",
+  "plugins.triage.sourceSettings.selection.searchAction",
+  "plugins.triage.sourceSettings.selection.selected",
+  "plugins.triage.sourceSettings.selection.unreadable",
   "plugins.triage.sourceSettings.tryAgain",
   "plugins.triage.sourceSettings.unreachable.noMachine",
   "plugins.triage.sourceSettings.unreachable.title",
@@ -16443,6 +18214,92 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceWrite.refused",
   "plugins.triage.sourceWrite.uncertain",
   "plugins.triage.sourceWrite.uncertain.description",
+  "plugins.triage.status.abandoned",
+  "plugins.triage.status.active",
+  "plugins.triage.status.allPassing",
+  "plugins.triage.status.approved",
+  "plugins.triage.status.approvedWithSuggestions",
+  "plugins.triage.status.archived",
+  "plugins.triage.status.archivedForever",
+  "plugins.triage.status.archivedUntilConditionMet",
+  "plugins.triage.status.archivedUntilEscalating",
+  "plugins.triage.status.assignedToYou",
+  "plugins.triage.status.autoDismissed",
+  "plugins.triage.status.backlog",
+  "plugins.triage.status.blocked",
+  "plugins.triage.status.buildsUnavailable",
+  "plugins.triage.status.canceled",
+  "plugins.triage.status.changesRequested",
+  "plugins.triage.status.checksUnavailable",
+  "plugins.triage.status.closed",
+  "plugins.triage.status.closedAsCompleted",
+  "plugins.triage.status.closedAsNotPlanned",
+  "plugins.triage.status.computing",
+  "plugins.triage.status.conflicts",
+  "plugins.triage.status.critical",
+  "plugins.triage.status.criticalSeverity",
+  "plugins.triage.status.declined",
+  "plugins.triage.status.dismissed",
+  "plugins.triage.status.done",
+  "plugins.triage.status.draft",
+  "plugins.triage.status.escalating",
+  "plugins.triage.status.failing",
+  "plugins.triage.status.failingCount",
+  "plugins.triage.status.failure",
+  "plugins.triage.status.fixed",
+  "plugins.triage.status.high",
+  "plugins.triage.status.highSeverity",
+  "plugins.triage.status.ignored",
+  "plugins.triage.status.inProgress",
+  "plugins.triage.status.level.debug",
+  "plugins.triage.status.level.error",
+  "plugins.triage.status.level.fatal",
+  "plugins.triage.status.level.info",
+  "plugins.triage.status.level.warning",
+  "plugins.triage.status.locked",
+  "plugins.triage.status.low",
+  "plugins.triage.status.medium",
+  "plugins.triage.status.mentioned",
+  "plugins.triage.status.mergeable",
+  "plugins.triage.status.merged",
+  "plugins.triage.status.needsYou",
+  "plugins.triage.status.needsYourDecision",
+  "plugins.triage.status.new",
+  "plugins.triage.status.noPipelines",
+  "plugins.triage.status.noVote",
+  "plugins.triage.status.notSet",
+  "plugins.triage.status.occurrencesInWindow",
+  "plugins.triage.status.ongoing",
+  "plugins.triage.status.open",
+  "plugins.triage.status.openedByYou",
+  "plugins.triage.status.participating",
+  "plugins.triage.status.pendingDeletion",
+  "plugins.triage.status.pendingMerge",
+  "plugins.triage.status.pendingRelease",
+  "plugins.triage.status.priority.high",
+  "plugins.triage.status.priority.low",
+  "plugins.triage.status.priority.medium",
+  "plugins.triage.status.queued",
+  "plugins.triage.status.readyForReview",
+  "plugins.triage.status.regressed",
+  "plugins.triage.status.rejected",
+  "plugins.triage.status.rejectedByPolicy",
+  "plugins.triage.status.reprocessing",
+  "plugins.triage.status.resolved",
+  "plugins.triage.status.reviewRequested",
+  "plugins.triage.status.reviewRequired",
+  "plugins.triage.status.reviewed",
+  "plugins.triage.status.running",
+  "plugins.triage.status.set",
+  "plugins.triage.status.subscribed",
+  "plugins.triage.status.succeeded",
+  "plugins.triage.status.superseded",
+  "plugins.triage.status.suppressed",
+  "plugins.triage.status.toDo",
+  "plugins.triage.status.unhandled",
+  "plugins.triage.status.unknownSeverity",
+  "plugins.triage.status.unresolved",
+  "plugins.triage.status.waitingForAuthor",
   "plugins.triage.surface.absentRoute.exhausted",
   "plugins.triage.surface.absentRoute.incomplete",
   "plugins.triage.surface.absentRoute.retry",
@@ -16978,6 +18835,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.instructionMissing",
   "plugins.triage.surface.session.investigate",
   "plugins.triage.surface.session.linkPending",
+  "plugins.triage.surface.session.linkUncertain",
   "plugins.triage.surface.session.linkedNotOpened",
   "plugins.triage.surface.session.newSessionUnavailable",
   "plugins.triage.surface.session.newSessionUnsupported",
@@ -17016,6 +18874,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.smartPolicy",
   "plugins.triage.surface.smartPolicy.activityFirst",
   "plugins.triage.surface.smartPolicy.attentionFirst",
+  "plugins.triage.surface.sort.created.asc",
+  "plugins.triage.surface.sort.created.desc",
+  "plugins.triage.surface.sort.due.asc",
+  "plugins.triage.surface.sort.due.desc",
+  "plugins.triage.surface.sort.repository.asc",
+  "plugins.triage.surface.sort.repository.desc",
+  "plugins.triage.surface.sort.status.asc",
+  "plugins.triage.surface.sort.status.desc",
+  "plugins.triage.surface.sort.updated.asc",
+  "plugins.triage.surface.sort.updated.desc",
   "plugins.triage.surface.sourceUnavailable",
   "plugins.triage.surface.sources.add",
   "plugins.triage.surface.sources.attention.one",

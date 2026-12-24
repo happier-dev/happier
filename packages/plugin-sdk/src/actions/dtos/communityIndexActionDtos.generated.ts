@@ -93,6 +93,14 @@ export type CommunityIndexActionInputById = {
         reason: string;
         slug: string;
     };
+    readonly "operator.community_index.listing.verification.grant": {
+        reason: string;
+        slug: string;
+    };
+    readonly "operator.community_index.listing.verification.revoke": {
+        reason: string;
+        slug: string;
+    };
     readonly "operator.community_index.listing.purge": {
         reason: string;
         slug: string;
@@ -194,6 +202,12 @@ export type CommunityIndexActionResultById = {
         ok: true;
     };
     readonly "operator.community_index.listing.restore": {
+        ok: true;
+    };
+    readonly "operator.community_index.listing.verification.grant": {
+        ok: true;
+    };
+    readonly "operator.community_index.listing.verification.revoke": {
         ok: true;
     };
     readonly "operator.community_index.listing.purge": {

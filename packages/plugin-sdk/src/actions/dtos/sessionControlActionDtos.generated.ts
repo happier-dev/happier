@@ -458,6 +458,7 @@ export type SessionControlActionResultById = {
                 result: ActionDtoShape_550967890db9b339;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | ActionDtoShape_550967890db9b339;
@@ -470,6 +471,7 @@ export type SessionControlActionResultById = {
                 result: ActionDtoShape_6991545ab857dad8;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | ActionDtoShape_6991545ab857dad8;
@@ -525,6 +527,7 @@ export type SessionControlActionResultById = {
                 result: ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_d8782e5e454a1d42 | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | ActionDtoShape_ffea9e1e6b76ac40 | ActionDtoShape_d8782e5e454a1d42 | ActionDtoShape_df0060ffa2e19483 | ActionDtoShape_86732fcb4472de90;
@@ -591,6 +594,7 @@ export type SessionControlActionResultById = {
                 result: ActionDtoShape_b11aa1f3cdad4ce5 | ActionDtoShape_47e699a0da8ed4b3;
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | ActionDtoShape_47e699a0da8ed4b3;
@@ -678,6 +682,7 @@ export type SessionControlActionResultById = {
                 };
                 operationCredentialUses?: ActionDtoShape_16a808f15ad647d4;
                 automationNotices?: ActionDtoShape_21b72e28e0f3578c;
+                readerNotice?: string | undefined;
             };
         }[];
     } | {

@@ -64,6 +64,7 @@ export type ReviewReadsActionResultById = {
             currentRoundOrdinal: number;
             startedAt: number;
             finishedAt: null | number;
+            currentRoundWorkflowRunId?: string | undefined;
             workflowRunId?: null | string | undefined;
             sourceSessionId?: null | string | undefined;
             sourceSessionSeq?: null | number | undefined;

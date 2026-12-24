@@ -1983,6 +1983,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/actions/failureResponse': () => import('../../plugins/actions/failureResponse.js'),
     '@happier-dev/protocol/plugins/actions/inputSchemaTraversal': () => import('../../plugins/actions/inputSchemaTraversal.js'),
     '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter': () => import('../../plugins/actions/internalProtocolZodAdapter.js'),
+    '@happier-dev/protocol/plugins/actions/internalStep': () => import('../../plugins/actions/internalStep.js'),
     '@happier-dev/protocol/plugins/actions/invocation': () => import('../../plugins/actions/invocation.js'),
     '@happier-dev/protocol/plugins/actions/invocationBindingV1': () => import('../../plugins/actions/invocationBindingV1.js'),
     '@happier-dev/protocol/plugins/actions/json-schema-validation': () => import('../../plugins/actions/jsonSchemaValidation.js'),

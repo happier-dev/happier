@@ -190,6 +190,9 @@ export type PlansActionInputById = {
     readonly "session.retention.leaving.keep": {
         sessionId: string;
     };
+    readonly "session.retention.copy.delete": {
+        sessionId: string;
+    };
     readonly "session.retention.summary.get": {
         [x: string]: never;
     };
@@ -476,6 +479,9 @@ export type PlansActionResultById = {
     };
     readonly "session.retention.leaving.keep": {
         pin: ActionDtoShape_025b0afa833de912;
+    };
+    readonly "session.retention.copy.delete": {
+        success: true;
     };
     readonly "session.retention.summary.get": {
         rule: null | {

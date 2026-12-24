@@ -45,7 +45,6 @@ export type WorkflowAuthoringActionInputById = {
                 visibleTeamId?: null | string | undefined;
                 priority?: 'high' | 'normal' | undefined;
                 maxActiveRuns?: null | number | undefined;
-                postSummaryToSource?: boolean | undefined;
             };
         };
         triggerEdit?: undefined | {
@@ -131,7 +130,6 @@ export type WorkflowAuthoringActionResultById = {
                     visibleTeamId?: null | string | undefined;
                     priority?: 'high' | 'normal' | undefined;
                     maxActiveRuns?: null | number | undefined;
-                    postSummaryToSource?: boolean | undefined;
                 };
             };
             validationIssues: ActionDtoShape_f03635a610e4b76c[];
