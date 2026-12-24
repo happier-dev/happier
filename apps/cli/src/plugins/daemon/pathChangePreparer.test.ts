@@ -54,7 +54,7 @@ import { presentMachineAuthorityV1, type MachineDaemonRightsV1 } from '@happier-
 import { createExternalStoreKind } from '../../../../../packages/plugin-sdk/examples/public-authoring/storeKinds';
 import { evaluatePortableCommonJs } from '../../../../../packages/plugin-sdk/src/test-support/evaluatePortableCommonJs';
 
-const BUNDLED_PLUGIN_ROOT = resolve(import.meta.dirname, '../../../../../packages/plugins/codex');
+const BUNDLED_PLUGIN_MANIFEST_PATH = resolve(import.meta.dirname, '../../../assets/bundled-plugin-manifests/copilot.json');
 
 const roots: string[] = [];
 
@@ -542,10 +542,13 @@ describe('createDaemonPathPluginChangePreparer', () => {
       }),
     });
     const worker = pathToFileURL(resolve(import.meta.dirname, '../authoring/materializationProcess.ts')).href;
+    const sourceRuntime = pathToFileURL(resolve(import.meta.dirname, '../../../../../packages/cli-common/registerSourceRuntime.mjs')).href;
     const envScope = createSpawnHappyCliEnvScope();
     try {
       await withTempHappyCliEntrypoint(async (entrypoint) => {
-        await writeFile(entrypoint, `import { runPluginAuthorMaterializationChild } from ${JSON.stringify(worker)};
+        // A source CLI child runs under the source loader, like the daemon that starts it.
+        await writeFile(entrypoint, `import ${JSON.stringify(sourceRuntime)};
+const { runPluginAuthorMaterializationChild } = await import(${JSON.stringify(worker)});
 await runPluginAuthorMaterializationChild();
 `);
         envScope.patch({
@@ -2662,9 +2665,8 @@ await runPluginAuthorMaterializationChild();
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-bundled-author-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-bundled-author-source-'));
     roots.push(happyHomeDir, pluginRoot);
-    const bundledManifest = JSON.parse(await readFile(
-      join(BUNDLED_PLUGIN_ROOT, '.happier-plugin', 'plugin.json'), 'utf8',
-    )) as Record<string, unknown>;
+    const [, publication] = JSON.parse(await readFile(BUNDLED_PLUGIN_MANIFEST_PATH, 'utf8')) as [string, { manifest: Record<string, unknown> }];
+    const bundledManifest = publication.manifest;
     expect(bundledManifest.id).toMatch(/^happier\./u);
     await mkdir(join(pluginRoot, '.happier-plugin'));
     await mkdir(join(pluginRoot, 'src'));
