@@ -1361,6 +1361,143 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([
+    { allow: true, exit: 'use' }, { allow: false, exit: 'use' }, { allow: true, exit: 'create' }, { allow: true, exit: 'use', administrator: 'none' },
+  ] as const)('with "Also save as a preset" ticked, creates from that preset once cloud runs are allowed ($exit, allowed: $allow, administrator: $administrator)', async ({ allow, exit, administrator }) => {
+    runtimeHost.current = 'native';
+    const { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } = await import('@happier-dev/protocol/machines/managed/enrollmentIdentityV1');
+    // A preset can't carry the administrator access chosen for one computer, so that computer isn't made from it.
+    const identity = administrator ? { ...MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, adminAccessAtCreation: administrator } : undefined;
+    const homeId = `srv_flow_saves_${exit}_${allow}_${administrator}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://flow-saves-${exit}-${allow}-${administrator}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    // The person's own rule for such computers differs from the one the Home uses for those it creates.
+    const untilDelete = { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+    harness.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { machineRetentionDefaultsV1:
+      { v: 1, 'running-only': untilDelete, 'stopped-billed': untilDelete, unknown: untilDelete } } } } });
+    storage.setState({ profileScope: { serverId, accountId: 'owner' }, settingsScope: { serverId, accountId: 'owner' } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-e2b/src/account');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const provider = { pluginId: manifest.id, localId: 'e2b' };
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: account.service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true, configurationRevision: 'selected-config',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] }] } });
+    // The provider's own code runs in the app; only its call to the provider is answered here.
+    const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    const selected = await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(manifest.id);
+    if (selected.kind !== 'available') throw new Error(`Expected the provider's App code: ${selected.code}`);
+    const installed = await installPortableAccountPluginForTest({ manifest: PLUGIN.manifest, accountLifetime, publishProjection: true,
+      origin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+      activate: api => PLUGIN.activateAccount({ ...api, actions: { ...api.actions, register: (id, run) =>
+        api.actions.register(id, id === 'check' ? async () => ({ available: true }) : run) } },
+      { artifactId: 'account-runtime', exportName: 'activateAccount' }) });
+    onTestFinished(() => installed.dispose());
+    const { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema } =
+      await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const stored: ManagedMachinePresetV1[] = [];
+    harness.answer(serverId, '/v1/machines/presets/create', { select: value => {
+      stored.push({ ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: 1 });
+      return { body: { kind: 'saved', preset: stored.at(-1) } };
+    } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored.at(-1) } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+      stored.push(applyManagedMachinePresetUpdateFixture(stored.at(-1)!, ManagedMachinePresetUpdateInputV1Schema.parse(value)));
+      return { body: { kind: 'saved', preset: stored.at(-1) } };
+    } });
+    const secrets: { resourceId: string }[] = [];
+    harness.answer(serverId, '/v1/account/saved-secrets/resources/hosted-credentials', { select: () => ({ body: { resources: secrets.map(secret => ({
+      resourceId: secret.resourceId, revision: 1, displayName: 'Cloud runs', source: 'qualified_connected_account' })) } }) });
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { select: body => {
+      const input = body as (typeof secrets)[number] | undefined;
+      if (!input?.resourceId) return { body: { resources: [] } };
+      secrets.push(input);
+      return { body: { resourceId: input.resourceId, revision: 1 } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { Checkbox } = await import('@happier-dev/plugin-ui/components');
+    const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
+    const { t } = await import('@/text');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const onUse = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(provider)}
+      initialOptionsSelectors={{ templateId: 'base', size: 'small' }} {...(exit === 'use' ? { onUse, startsSession: true } : {})}
+      {...(identity ? { initialEnrollmentIdentity: identity } : {})} sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const footer = async <T,>(read: (footer: Awaited<ReturnType<typeof renderScreen>>) => T | Promise<T>) => {
+      const rendered = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try { return await read(rendered); } finally { await rendered.unmount(); }
+    };
+    const primary = exit === 'use' ? 'managed-config.use' : 'managed-config.create';
+    const ready = () => waitForHomeGovernance(async () =>
+      expect(await footer(rendered => rendered.findByTestId(primary)?.props.disabled), screen.getTextContent()).toBe(false));
+    const cloudRuns = () => screen.tree.findAll(node => node.props.testID === 'managed-config.cloudRuns.switch' && typeof node.props.onValueChange === 'function')[0]?.props as
+      { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void } | undefined;
+    try {
+      await ready();
+      // The permission belongs to the saved preset: without the box there is nothing to allow.
+      expect(cloudRuns()).toBeUndefined();
+      expect(screen.getTextContent()).toContain(t('managedOneOff.restartsFromYourDevices'));
+      await act(async () => screen.tree.findAllByType(Checkbox).find(node => node.props.testID === 'managed-config.flow.save-preset')!.props.onChange(true));
+      // Offered beside the box, off, and no condition for the press.
+      await waitForHomeGovernance(() => expect(cloudRuns(), screen.getTextContent()).toMatchObject({ value: false, disabled: false }));
+      await ready();
+      expect(screen.getTextContent()).toContain(t('managedOneOff.restartsFromYourDevices'));
+      if (allow) {
+        await act(async () => cloudRuns()!.onValueChange(true));
+        await waitForHomeGovernance(() => expect(cloudRuns()!.value).toBe(true));
+        // The Home may now create this computer and start it again.
+        const said = screen.getTextContent();
+        expect(said.includes(t('managedOneOff.noMachineNeededHome', { home: 'Compute', provider: 'E2B' }))).toBe(!identity);
+        expect(said.includes(t('managedOneOff.restartsFromYourDevices'))).toBe(Boolean(identity));
+        expect(said.includes(t('managedOneOff.createdWithoutPreset'))).toBe(Boolean(identity));
+        // "Keep it" shows the rule of whoever creates it: the Home's own, or the person's for a computer their device makes.
+        await screen.pressByTestIdAsync('managed-config.flow.more');
+        await waitForHomeGovernance(() => expect(screen.tree.findAllByType(HappierChoiceField)
+          .find(node => node.props.testID === 'managed-config.flow.keep:retention')?.props.value === 'until-delete').toBe(Boolean(identity)));
+        await ready();
+      }
+      await footer(rendered => rendered.pressByTestIdAsync(primary));
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create'), screen.getTextContent()).toHaveLength(1));
+      const saved = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/create')[0]?.input);
+      if (saved.content.t !== 'plain') throw new Error('Expected plain preset content');
+      expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).hostedProviderSecretRef)
+        .toEqual(allow ? { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } : undefined);
+      expect(secrets).toHaveLength(allow ? 1 : 0);
+      if (exit === 'create') {
+        // The Home's answer to the one admission isn't what this case is about: a refused create is tried again...
+        const admissions = () => harness.requestsFor('/v1/machines/managed/controller/admit');
+        await waitForHomeGovernance(() => expect(admissions(), screen.getTextContent()).toHaveLength(1));
+        expect(admissions()[0]?.input).toMatchObject({ input: { selection: { kind: 'preset', id: saved.id, revision: 1 } } });
+        await waitForHomeGovernance(async () => expect(await footer(rendered => rendered.findByTestId('managed-config.flow.try-again')?.props.disabled), screen.getTextContent()).toBe(false));
+        await footer(rendered => rendered.pressByTestIdAsync('managed-config.flow.try-again'));
+        await waitForHomeGovernance(() => expect(admissions(), screen.getTextContent()).toHaveLength(2));
+        // ...from the preset it saved, not from a second one.
+        expect(admissions()[1]?.input).toMatchObject({ input: { selection: { kind: 'preset', id: saved.id, revision: 2 } } });
+        expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1);
+        return;
+      }
+      await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
+      expect(onUse.mock.lastCall?.[0]).toMatchObject(allow && !identity
+        ? { selection: { kind: 'preset', id: saved.id, revision: 1 }, presetOrigin: { homeCreates: true, name: 'E2B' } }
+        : { selection: { kind: 'one-off' }, ...(identity ? { enrollmentIdentity: identity } : {}) });
+      expect(onUse.mock.lastCall?.[1]).toEqual({ send: true });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['home', 'computer', 'encrypted'] as const)('starts a new cloud preset with the Home where it can run it, also with a computer online (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);

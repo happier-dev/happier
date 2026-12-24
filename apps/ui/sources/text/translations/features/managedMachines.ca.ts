@@ -1107,6 +1107,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Inicia a ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Inicia a ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No cal cap màquina: aquesta app la crea amb el compte de ${provider} de ${account}.`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `No cal cap màquina: ${home} la crea amb el teu compte de ${provider} i la pot tornar a iniciar.`,
+        createdWithoutPreset: 'Un predefinit no pot incloure la data de fi ni l’accés d’administrador d’aquesta màquina, així que aquesta es crea sense.',
         noMachineNeededYours: ({ provider }: { provider: string }) => `No cal cap màquina: aquesta app la crea amb el teu compte de ${provider}.`,
         restartsFromYourDevices: "Quan estigui en pausa, només un dels teus dispositius la pot tornar a iniciar.",
         moreSettings: "Més opcions",

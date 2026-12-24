@@ -1107,6 +1107,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `${provider} の${kind}で開始`,
         startPrimaryOn: ({ provider }: { provider: string }) => `${provider} で開始`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `マシンは不要です：このアプリが ${account} の ${provider} アカウントで作成します。`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `マシンは不要です：${home} があなたの ${provider} アカウントで作成し、再び起動できます。`,
+        createdWithoutPreset: 'プリセットにはこのマシンの終了日や管理者アクセスを保存できないため、このマシンはプリセットを使わずに作成されます。',
         noMachineNeededYours: ({ provider }: { provider: string }) => `マシンは不要です：このアプリがあなたの ${provider} アカウントで作成します。`,
         restartsFromYourDevices: "一時停止した後は、お使いのデバイスからのみ再び起動できます。",
         moreSettings: "その他の設定",

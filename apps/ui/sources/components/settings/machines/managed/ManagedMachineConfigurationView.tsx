@@ -114,6 +114,7 @@ import { managedConfiguratorChoiceOwnsField, managedConfiguratorDimensionChoices
 import { isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRetentionDuration } from './managedRetentionPresentation';
@@ -287,6 +288,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A flow step's More settings and its "Also save as a preset" (lab machine-pick-1204 o-2).
     const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
     const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
+    // The preset this step already saved: trying a refused start again updates it instead of saving a second one.
+    const flowSavedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [repairFailure, setRepairFailure] = React.useState<Readonly<{
         target: ProvisionerRepairTarget; outcome: ManagedProvisionerRepairFailure;
     }> | null>(null);
@@ -559,7 +562,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
-        accountLifetime: props.presetOnly ? catalog.binding : null,
+        accountLifetime: props.presetOnly || flowSavesPreset ? catalog.binding : null,
     });
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
     // A personal preset can name the Home itself, by the provider alone while its account isn't chosen yet. A sandbox
@@ -974,7 +977,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : team.kind === 'bound' && team.state.kind === 'ready' ? t('machinePresets.memberCreateManagersOnly', { team: team.state.team.name })
         : t(team.kind === 'bound' && team.state.kind === 'unavailable' ? 'common.unavailable' : 'common.loading'));
     // Only the person's own preset, which no machine or pool of theirs creates from, can run from the Home.
-    const cloudRunsAccount = props.presetOnly && draft && !draft.controller && !pooledDraft && !teamId && preset?.owner.kind !== 'team'
+    // On the creation step that is the preset "Also save as a preset" makes, where no machine of theirs creates.
+    const cloudRunsAccount = (props.presetOnly ? !draft?.controller : flowSavesPreset && accountAcquire && !!props.flowHeading)
+        && draft && !pooledDraft && !teamId && preset?.owner.kind !== 'team'
         ? readHomeRunnableProviderAccount(draft.provisioner.contribution, draft.credentials, hostedMode) : null;
     const savedCloudRunsAccount = preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials, hostedMode) : null;
     // The permission is about one provider account, so choosing another account leaves the saved one behind.
@@ -985,6 +990,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const presetRetention = draft?.override?.retention ?? draft?.preset?.retention;
     // A preset is reusable; this creation's absolute deadline remains only in its one-off draft.
     const reusablePresetRetention = presetRetention?.kind === 'deadline' ? undefined : presetRetention;
+    // An end date and a chosen administrator access belong to this computer alone; no preset can carry them.
+    const beyondPreset = presetRetention?.kind === 'deadline' || draft?.enrollmentIdentity?.kind === 'dedicatedDaemonUser'
+        && draft.enrollmentIdentity.adminAccessAtCreation !== MANAGED_SERVER_ENROLLMENT_IDENTITY_V1.adminAccessAtCreation;
+    // Saved with that permission, the Home creates this computer from the preset and starts it again by itself.
+    const mayCreateFromSavedPreset = !props.presetOnly && !!cloudRunsAccount && !!cloudRuns && hostedMode === 'plain';
+    const createsFromSavedPreset = mayCreateFromSavedPreset && !beyondPreset;
     // Turning Keep an image ready on is asking for one: the saved preset's own page starts and shows that build.
     const wantsImage = draft?.preparation?.enabled === true && preset?.preparation?.enabled !== true;
     const completedSave = (value: PresetMutationResultV1) => {
@@ -1018,8 +1029,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (isCurrent()) setRepairFailure({ target, outcome: createPluginSurfaceActionFailure('unavailable', 'unavailable') });
         } }
     };
-    const save = async (): Promise<boolean> => {
-        if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return false;
+    const save = async (then?: (saved: OpenedManagedMachinePresetV1) => void) => {
+        if (!saveLaunch || !catalog.homeId || !activeBinding?.isCurrent() || !presetClient || !maySave) return;
         // Editing this preset's choices keeps the private content this editor doesn't show (Project files, Credential broker):
         // the update replaces the whole private body.
         const kept = draft?.preset && preset?.id === draft.preset.id ? preset : null;
@@ -1028,7 +1039,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, preparation: draft?.preparation,
             ...(kept?.projectFiles ? { projectFiles: kept.projectFiles } : {}),
             ...(kept?.credentialBroker === true ? { credentialBroker: true } : {}),
-            ...(props.presetOnly && cloudRuns ? { hostedProviderSecretRef: cloudRuns } : {}),
+            ...((props.presetOnly || cloudRunsAccount) && cloudRuns ? { hostedProviderSecretRef: cloudRuns } : {}),
             creation: { launch: existingLaunchName === undefined ? saveLaunch : { ...saveLaunch, name: existingLaunchName },
                 ...(draft?.controllerPoolId ? { controllerPoolId: draft.controllerPoolId }
                 : { controller: props.presetOnly ? draft?.controller : facts?.controller }),
@@ -1036,24 +1047,28 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ...((draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage) !== undefined
                     ? { wakeOnAcceptedMessage: draft?.override?.wakeOnAcceptedMessage ?? draft?.preset?.wakeOnAcceptedMessage } : {}),
                 ...(limit ? { simultaneousLimit: { maximum: limit } } : {}) } };
-        return submitDraft(saveDraft);
+        await submitDraft(saveDraft, then);
     };
     // The one Save: the edited draft goes to the existing Preset CRUD owner (update of this preset, or a new one).
-    const submitDraft = async (saveDraft: MachinePresetEditDraft): Promise<boolean> => {
-        if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient) return false;
+    const submitDraft = async (saveDraft: MachinePresetEditDraft, then?: (saved: OpenedManagedMachinePresetV1) => void) => {
+        if (!catalog.homeId || !activeBinding?.isCurrent() || !presetClient) return;
         setBusy(true); setError(null);
         const abort = new AbortController(); mutationAbort.current = abort;
-        const callbacks = { signal: abort.signal, onApprovalPending, onApprovalSucceeded: completedSave, onApprovalFailed: (code: string) => failed(code, 'save') };
+        const completed = (value: PresetMutationResultV1) => {
+            completedSave(value);
+            if (value.kind === 'saved' && then && activeBinding.isCurrent()) then(value.preset);
+        };
+        const callbacks = { signal: abort.signal, onApprovalPending, onApprovalSucceeded: completed, onApprovalFailed: (code: string) => failed(code, 'save') };
         try {
         const result = await presetClient.saveDraft({ draft: saveDraft, ...(props.presetOnly && preset ? {
             preset: { ...preset, id: preset.id,
                 // A continued draft keeps the revision of the content it was composed from.
                 revision: continuation?.preset?.id === preset.id ? continuation.preset.revision : preset.revision },
-        } : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
+        } : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
+            : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
-        if (!abort.signal.aborted) { if (result.kind === 'succeeded') { completedSave(result.value); return true; } else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
+        if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
-        return false;
     };
     const maySaveSetupOnly = !!setupOnlyDraft?.name.trim() && (createsSetupOnly || !!preset && preset.archivedAt === undefined) && !!presetClient
         && teamWritable && !!activeBinding?.isCurrent() && !busy;
@@ -1139,6 +1154,47 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             failed(result.code, 'create', describeManagedActionFailureDiagnostic(result.code, result.details, result.requestId, result.failureCause), result, facts?.launch.credentials, failureTarget); }
         } catch { if (!abort.signal.aborted) failed('unavailable', 'create'); }
     };
+    /** Creates from exactly this saved revision, for every way out of the step. */
+    const createFromPreset = async (origin: NonNullable<typeof creationPreset>, name: string, abort: AbortController) => {
+        if (!presetClient || !activeBinding) return;
+        const prepared = await presetClient.prepareAcquireOverride(origin, { launchName: name }, abort.signal);
+        if (!activeBinding.isCurrent() || abort.signal.aborted) return;
+        if (prepared.kind !== 'ready') { failed(prepared.code, 'create'); return; }
+        const selected = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
+            selection: { kind: 'preset', homeId: origin.homeId, id: origin.id, revision: origin.revision },
+            presetContentOverride: prepared.override,
+            presetOrigin: { ...managedMachinePresetOrigin(origin), name } });
+        if (props.onUse) {
+            if (props.createOnUse) props.onUse(selected, { create: true });
+            else if (canPrewarm && prewarm) props.onUse(selected, { prewarmAccountId: activeBinding.accountId });
+            else if (props.startsSession) props.onUse(selected, { send: true });
+            else props.onUse(selected);
+        } else {
+            const created = (value: ManagedMachineActionOutputV1<'machines.managed.acquire'>) => continueCreation(selected, value, abort);
+            const input = buildManagedMachineAcquireInput(selected);
+            if (!input) return;
+            const result = await catalog.client?.execute('machines.managed.acquire', input, { signal: abort.signal,
+                onApprovalPending, managedPresetOrigin: selected.presetOrigin, onApprovalSucceeded: created, onApprovalAdmitted: admitted,
+                onApprovalFailed: (code, failure) => failed(code, 'create', describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause), projectManagedProvisionerFailure(code, failure?.details, failure?.requestId, failure?.failureCause)) });
+            if (result?.kind === 'succeeded') await created(result.value);
+            else if (result?.kind === 'admitted') admitted(result.receipt);
+            else if (result?.kind === 'failed') failed(result.code, 'create', describeManagedActionFailureDiagnostic(result.code, result.details, result.requestId, result.failureCause), result);
+        }
+    };
+    /** The step's one primary; "Also save as a preset" rides along with it: saved first, then used. */
+    const start = () => {
+        const begin = () => { if (props.onUse) void commitUse(); else void create(); };
+        if (!flowSavesPreset) { begin(); return; }
+        void save(savedPreset => {
+            flowSavedPreset.current = savedPreset;
+            if (!createsFromSavedPreset || !hasOpenedManagedMachinePresetCreationV1(savedPreset)) { begin(); return; }
+            setBusy(true);
+            const abort = new AbortController(); mutationAbort.current = abort;
+            void createFromPreset(savedPreset, savedPreset.name, abort)
+                .catch(() => { if (!abort.signal.aborted) failed('unavailable', 'create'); })
+                .finally(() => { if (!abort.signal.aborted && activeBinding?.isCurrent()) setBusy(false); });
+        });
+    };
     const rename = async () => {
         if (!draft || !activeBinding?.isCurrent()) return;
         const name = await Modal.prompt(t('managedMachines.receipt.rename'), undefined, { defaultValue: draft.name });
@@ -1191,7 +1247,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : presentation.kindTitle ? t('managedOneOff.startPrimary', { provider: title, kind: presentation.kindTitle }) : t('managedOneOff.startPrimaryOn', { provider: title });
     const keepInherited = !draft?.override && (!props.presetOnly || !draft?.preset?.retention && draft?.preset?.wakeOnAcceptedMessage === undefined);
     // With cloud runs on, the Home makes this preset's computers and keeps them by its own rule.
-    const keepAs = <T extends NonNullable<typeof defaultPolicy | typeof facts>>(policy: T, inherited: boolean): T => cloudRuns
+    const keepAs = <T extends NonNullable<typeof defaultPolicy | typeof facts>>(policy: T, inherited: boolean): T => (flowSavesPreset ? createsFromSavedPreset : cloudRuns)
         ? { ...policy, retention: resolveHomeMadeMachineRetentionV1(inherited ? undefined : policy.retention, preset?.stopWhenQuiet) } : policy;
     const receipt: ManagedReceiptModel = {
         ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
@@ -1243,8 +1299,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         // After a refusal a flow step's one primary is the way on (lab o-fail "Try again"): a read reads again, a refused
         // Start starts again; its note says what the refusal left undone.
         primary: flowFailure ? { label: errorRecovery?.label ?? t('managedMachines.actions.tryAgain'),
-            onPress: errorRecovery?.onPress ?? (() => { if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
-                else if (props.onUse) void commitUse(); else void create(); }),
+            onPress: errorRecovery?.onPress ?? start,
             disabled: !errorRecovery && (!mayCreate || flowSavesPreset && !maySave), loading: busy,
             testID: 'managed-config.flow.try-again',
             // A refused read sent nothing; only a refused Start leaves a message unsent.
@@ -1253,10 +1308,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             : props.flowHeading && !props.presetOnly ? flowPrimaryLabel
             : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
-            onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview()
-                // "Also save as a preset" rides along with the flow's one primary: saved first, then used.
-                else if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
-                else if (props.onUse) void commitUse(); else void create(); },
+            onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview(); else start(); },
             // Ticked, "Also save as a preset" is part of what Start does: Start waits until the preset can be saved too.
             disabled: props.presetOnly ? !maySave : !mayCreate || flowSavesPreset && !maySave, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
@@ -1361,35 +1413,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (!maySubmit || !activeBinding || !presetClient || !catalog.homeId) return;
             setBusy(true); setError(null);
             const abort = new AbortController(); mutationAbort.current = abort;
-            const send = async (origin: typeof creationPreset) => {
-                const prepared = await presetClient.prepareAcquireOverride(origin, { launchName: name }, abort.signal);
-                if (!activeBinding.isCurrent() || abort.signal.aborted) return;
-                if (prepared.kind !== 'ready') { failed(prepared.code, 'create'); return; }
-                const selected = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
-                    selection: { kind: 'preset', homeId: origin.homeId, id: origin.id, revision: origin.revision },
-                    presetContentOverride: prepared.override,
-                    presetOrigin: { ...managedMachinePresetOrigin(origin), name } });
-                if (props.onUse) {
-                    if (props.createOnUse) props.onUse(selected, { create: true });
-                    else if (canPrewarm && prewarm) props.onUse(selected, { prewarmAccountId: activeBinding.accountId });
-                    else if (props.startsSession) props.onUse(selected, { send: true });
-                    else props.onUse(selected);
-                } else {
-                    const created = (value: ManagedMachineActionOutputV1<'machines.managed.acquire'>) => continueCreation(selected, value, abort);
-                    const input = buildManagedMachineAcquireInput(selected);
-                    if (!input) return;
-                    const result = await catalog.client?.execute('machines.managed.acquire', input, { signal: abort.signal,
-                        onApprovalPending, managedPresetOrigin: selected.presetOrigin, onApprovalSucceeded: created, onApprovalAdmitted: admitted,
-                        onApprovalFailed: (code, failure) => failed(code, 'create', describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause), projectManagedProvisionerFailure(code, failure?.details, failure?.requestId, failure?.failureCause)) });
-                    if (result?.kind === 'succeeded') await created(result.value);
-                    else if (result?.kind === 'admitted') admitted(result.receipt);
-                    else if (result?.kind === 'failed') failed(result.code, 'create', describeManagedActionFailureDiagnostic(result.code, result.details, result.requestId, result.failureCause), result);
-                }
-            };
             try {
                 if (cloudRunsPin) {
                     const saved = async (value: PresetMutationResultV1) => {
-                        if (value.kind === 'saved' && hasOpenedManagedMachinePresetCreationV1(value.preset)) await send(value.preset);
+                        if (value.kind === 'saved' && hasOpenedManagedMachinePresetCreationV1(value.preset)) await createFromPreset(value.preset, name, abort);
                         else failed(value.kind === 'refused' ? value.code : value.kind === 'conflict' ? 'conflict' : 'managed_response_invalid', 'save');
                     };
                     const result = await presetClient.saveDraft({ preset: creationPreset,
@@ -1397,7 +1424,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                         { signal: abort.signal, onApprovalPending, onApprovalSucceeded: saved, onApprovalFailed: code => failed(code, 'save') });
                     if (result.kind === 'succeeded') await saved(result.value);
                     else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail);
-                } else await send(creationPreset);
+                } else await createFromPreset(creationPreset, name, abort);
             } catch { if (!abort.signal.aborted) failed('unavailable', 'create'); }
             finally { if (!abort.signal.aborted && activeBinding.isCurrent()) setBusy(false); }
         };
@@ -1789,10 +1816,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, image: imageCells, location: locationCells, after }}
                 onChange={(dimension, id) => setDraft(current => current ? chooseDimension(current, dimension, id) : current)} />
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
-            {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
+            {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={createsFromSavedPreset
+                ? t('managedOneOff.noMachineNeededHome', { home: homeName, provider: title }) : billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
-            {accountAcquire && !signInNeedsMachine && !homeCreates && !finiteOnly ? <ManagedFlowFactLine
+            {accountAcquire && !signInNeedsMachine && !homeCreates && !createsFromSavedPreset && !finiteOnly ? <ManagedFlowFactLine
                 testID="managed-config.flow.starts-from-your-devices" text={t('managedOneOff.restartsFromYourDevices')} /> : null}
             {nothingToConfigure ? null : <>
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
@@ -1820,6 +1848,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {props.presetId ? null : <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
+            {cloudRunsAccount && activeBinding ? <MachinePresetCloudRunsSection testID="managed-config.cloudRuns" presentation="flow" lifetime={activeBinding}
+                account={cloudRunsAccount} value={cloudRuns} disabled={busy} accountName={billedAccount ?? title}
+                onChange={pin => setCloudRunsChoice({ account: cloudRunsAccount, pin })} /> : null}
+            {mayCreateFromSavedPreset && beyondPreset ? <ManagedFlowFactLine testID="managed-config.flow.without-preset"
+                text={t('managedOneOff.createdWithoutPreset')} /> : null}
             </>}
             {ownSetupNote ? <ManagedFlowFactLine testID="managed-config.own-setup" text={ownSetupNote} /> : null}
             {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}

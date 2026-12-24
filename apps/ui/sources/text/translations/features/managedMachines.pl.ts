@@ -1109,6 +1109,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Uruchom w ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Uruchom w ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `Maszyna niepotrzebna: ta aplikacja tworzy ją na koncie ${provider} ${account}.`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `Maszyna niepotrzebna: ${home} tworzy ją na Twoim koncie ${provider} i może ją ponownie uruchomić.`,
+        createdWithoutPreset: 'Preset nie może przechować daty końcowej ani dostępu administratora tej maszyny, więc ta jest tworzona bez niego.',
         noMachineNeededYours: ({ provider }: { provider: string }) => `Maszyna niepotrzebna: ta aplikacja tworzy ją na Twoim koncie ${provider}.`,
         restartsFromYourDevices: "Gdy jest wstrzymana, ponownie uruchomi ją tylko jedno z Twoich urządzeń.",
         moreSettings: "Więcej ustawień",

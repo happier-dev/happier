@@ -1107,6 +1107,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Démarrer dans ${provider} (${kind})`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Démarrer sur ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `Aucune machine requise : cette app la crée avec le compte ${provider} de ${account}.`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `Aucune machine requise : ${home} la crée avec ton compte ${provider} et peut la redémarrer.`,
+        createdWithoutPreset: 'Un préréglage ne peut pas contenir la date de fin ni l’accès administrateur de cette machine : celle-ci est donc créée sans lui.',
         noMachineNeededYours: ({ provider }: { provider: string }) => `Aucune machine requise : cette app la crée avec ton compte ${provider}.`,
         restartsFromYourDevices: "Une fois en pause, seul l’un de tes appareils peut la redémarrer.",
         moreSettings: "Plus de réglages",

@@ -1107,6 +1107,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `在 ${provider} ${kind}中啟動`,
         startPrimaryOn: ({ provider }: { provider: string }) => `在 ${provider} 上啟動`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `不需要機器：此應用程式會用 ${account} 的 ${provider} 帳戶建立它。`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `不需要機器：${home} 會用你的 ${provider} 帳戶建立它，並能再次啟動它。`,
+        createdWithoutPreset: '預設無法儲存這台機器的結束日期或管理員權限，因此這台機器不使用預設建立。',
         noMachineNeededYours: ({ provider }: { provider: string }) => `不需要機器：此應用程式會用你的 ${provider} 帳戶建立它。`,
         restartsFromYourDevices: "暫停後，只有你的某台裝置才能再次啟動它。",
         moreSettings: "更多設定",

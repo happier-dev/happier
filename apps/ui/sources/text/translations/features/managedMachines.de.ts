@@ -1107,6 +1107,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `In ${provider}-${kind} starten`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Auf ${provider} starten`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `Kein Rechner nötig: Diese App erstellt ihn mit dem ${provider}-Konto von ${account}.`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `Kein Rechner nötig: ${home} erstellt ihn mit deinem ${provider}-Konto und kann ihn wieder starten.`,
+        createdWithoutPreset: 'Eine Vorlage kann das Enddatum oder den Administratorzugriff dieses Rechners nicht speichern, deshalb wird dieser ohne sie erstellt.',
         noMachineNeededYours: ({ provider }: { provider: string }) => `Kein Rechner nötig: Diese App erstellt ihn mit deinem ${provider}-Konto.`,
         restartsFromYourDevices: "Ist er pausiert, kann nur eines deiner Geräte ihn wieder starten.",
         moreSettings: "Weitere Einstellungen",

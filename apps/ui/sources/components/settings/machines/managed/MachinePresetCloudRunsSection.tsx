@@ -11,6 +11,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
+
 const CLOUD_RUNS_CONSENT = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
 
 /**
@@ -26,6 +28,8 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     value: HostedWorkerSecretPinV1 | null;
     disabled?: boolean;
     onChange: (next: HostedWorkerSecretPinV1 | null) => void;
+    /** On a creation step it is one switch line under "Also save as a preset"; the preset's own page gives it a section. */
+    presentation?: 'flow';
 }>) {
     const { value } = props;
     const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
@@ -35,16 +39,22 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     const allowed = value !== null && (read.status !== 'ready' || read.choices.some(choice =>
         choice.resourceId === value.resourceId && choice.revision === value.resourceRevision));
     const title = t('machinePresets.cloudRuns');
+    const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
+    const disabled = props.disabled === true || saving || !allowed && read.status !== 'ready';
+    const change = (next: boolean) => {
+        if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
+        else props.onChange(null);
+    };
+    const failure = <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />;
+    if (props.presentation === 'flow') return <>
+        <ManagedFlowSwitchLine testID={`${props.testID}.switch`} label={title} description={help} value={allowed || saving} disabled={disabled} onChange={change} />
+        {failure}
+    </>;
     return <ItemGroup testID={props.testID} title={t('machinePresets.cloudRunsSection')}>
-        <Item testID={`${props.testID}.row`} title={title} mode="info" showChevron={false} subtitleLines={0}
-            subtitle={t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName })}
+        <Item testID={`${props.testID}.row`} title={title} mode="info" showChevron={false} subtitleLines={0} subtitle={help}
             rightElement={<Switch testID={`${props.testID}.switch`} accessibilityLabel={title} value={allowed || saving}
-                disabled={props.disabled === true || saving || !allowed && read.status !== 'ready'}
-                onValueChange={next => {
-                    if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
-                    else props.onChange(null);
-                }} />} />
-        <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />
+                disabled={disabled} onValueChange={change} />} />
+        {failure}
     </ItemGroup>;
 }
 

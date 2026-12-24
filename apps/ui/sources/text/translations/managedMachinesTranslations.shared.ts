@@ -1124,6 +1124,8 @@ export const managedMachinesEn = {
         startPrimary: ({ provider, kind }: { provider: string; kind: string }) => `Start in ${provider} ${lowerKind(kind)}`,
         startPrimaryOn: ({ provider }: { provider: string }) => `Start on ${provider}`,
         noMachineNeeded: ({ account, provider }: { account: string; provider: string }) => `No machine needed: this app creates it with ${account}’s ${provider} account.`,
+        noMachineNeededHome: ({ home, provider }: { home: string; provider: string }) => `No machine needed: ${home} creates it with your ${provider} account and can start it again.`,
+        createdWithoutPreset: 'A preset can’t hold this machine’s end date or administrator access, so this one is created without it.',
         noMachineNeededYours: ({ provider }: { provider: string }) => `No machine needed: this app creates it with your ${provider} account.`,
         restartsFromYourDevices: "Once it’s paused, only one of your devices can start it again.",
         moreSettings: "More settings",
