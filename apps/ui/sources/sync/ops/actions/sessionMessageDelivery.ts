@@ -15,6 +15,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -334,6 +335,12 @@ export function createSessionMessageDelivery(params: Readonly<{
       const failure = ActionExecuteFailureSchema.safeParse(result);
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
+      // The Home knew before the app that this computer is away. It handed the message to nobody, so it waits there.
+      const refusedAway = failure.success && failure.data.errorCode === 'target_unavailable'
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(failure.data.details).data?.reason === 'machine_offline';
+      if (refusedAway && !isApprovalResult && canWaitAtHome && args.requestedAction?.kind === 'enqueue' && machine?.managedMachineRef === null) {
+        return await waitAtHome(asksForStart ? true : undefined);
+      }
       // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
       if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
         if (!isApprovalResult && canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {

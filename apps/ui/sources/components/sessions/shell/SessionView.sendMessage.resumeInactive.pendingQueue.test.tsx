@@ -1827,9 +1827,30 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
-        { refusal: unavailableHomeSendRefusal, messageKey: 'errors.actionTargetUnavailable' },
-        { refusal: offlineHomeSendRefusal, messageKey: 'errors.machineNotAnswering' },
-    ])('keeps an ordinary Send draft when Home has no daemon route and retries the same input after recovery ($messageKey)', async ({ refusal, messageKey }) => {
+        { session: 'running', starts: undefined },
+        { session: 'stopped', starts: true },
+    ] as const)('leaves a message waiting at the Home when the Home knows before the app that its Machine is away ($session)', async ({ session, starts }) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        setMachineOnline(true);
+        updateSession(session === 'running' ? { active: true, presence: 'online', agentStateVersion: 1 } : { active: false, presence: 0 });
+        homeSendResult = () => offlineHomeSendRefusal;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Send while Happier restarts');
+            await send(screen);
+            const localId = await expectHomeSend({ message: 'Send while Happier restarts' });
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body).toMatchObject({ localId, requestedAction: { v: 1, kind: 'enqueue' } });
+            // The person's setting for stopped Sessions decides; a running one takes the message itself.
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(starts);
+            expect(homeSends).toHaveLength(1);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps an ordinary Send draft when Home refuses it without a reason and retries the same input after recovery', async () => {
         setMachineOnline(true);
         updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
@@ -1841,13 +1862,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe(''));
             expect(alert).not.toHaveBeenCalled();
 
-            // Home can lose its daemon route before the mounted Session receives an offline update.
-            homeSendResult = () => refusal;
+            homeSendResult = () => unavailableHomeSendRefusal;
             const draft = 'Keep this draft through the reconnect';
             await changeText(screen, draft);
             await send(screen);
             const localId = await expectHomeSend({ message: draft });
-            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toBe(messageKey));
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toBe('errors.actionTargetUnavailable'));
             await waitForSubmittedDraft(screen);
             expect(readComposerText(findAgentInput(screen))).toBe(draft);
             expect(findAgentInput(screen).props.isSendDisabled).toBe(false);

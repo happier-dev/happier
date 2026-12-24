@@ -103,6 +103,8 @@ it.each([
                     return await pending;
                 } finally { vi.useRealTimers(); }
             }
+            // Nobody is connected for an ordinary computer that is away; the real forwarder finds that out.
+            if (!managed) return forwardRpcCall({ ...request, io: createSocketRoomDiscoveryHarness(async () => []) });
             const packet = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
             if (!receive) throw new Error('Guest Action receiver was not registered');
             await connectGuest?.();
@@ -223,7 +225,8 @@ it.each([
                         .toMatchObject([{ localId: input.localId, status: 'queued' }]);
                 } else {
                     expect.soft(effects).toEqual([]);
-                    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+                    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+                        ...(managed ? {} : { details: { reason: 'machine_offline' } }) });
                     expect(delivered).toEqual([]);
                     expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
                 }

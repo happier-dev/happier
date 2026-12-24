@@ -173,16 +173,18 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
             || admission.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) return null;
         const guest = await tx.machine.findUnique({ where: { id: binding.machineId }, select: { active: true, lastActiveAt: true } });
-        if (guest && isMachineReachableV1({ machine: serializeMachinePresence(guest) })) return { online: true as const };
+        if (guest && isMachineReachableV1({ machine: serializeMachinePresence(guest) })) return { nothingToStart: true as const };
         const wakeInput = { actorAccountId: binding.accountId, machineId: binding.machineId,
             origin: { kind: 'finite-command' as const, actionRequestId: binding.requestId }, finiteActionId: binding.actionId, requireInspection: true };
         const placement = await readManagedWakeTargetBindingInTx(tx, wakeInput);
-        const joiningStart = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && placement?.wakeState === 'starting';
-        return { online: false as const, joiningStart, wake: projectManagedWakeTarget(wakeInput, placement),
-            controllerCustodianAccountId: placement?.controllerAccountId };
+        // The Home can't start this computer. Forwarding waits out a reconnect and names why it is away.
+        if (!placement) return { nothingToStart: true as const };
+        const joiningStart = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && placement.wakeState === 'starting';
+        return { nothingToStart: false as const, joiningStart, wake: projectManagedWakeTarget(wakeInput, placement),
+            controllerCustodianAccountId: placement.controllerAccountId };
     });
     if (!initial || input.signal.aborted) return { kind: 'unavailable' };
-    if (initial.online) return { kind: 'not-needed', isCurrent };
+    if (initial.nothingToStart) return { kind: 'not-needed', isCurrent };
     // An admitted Start already owns power. Keep this Send's original invocation
     // waiting for guest registration, then let its ordinary Pending owner take input.
     if (initial.joiningStart) return { kind: 'ready', isCurrent };
