@@ -55,7 +55,9 @@ export function copyDesignFrames(
     };
 
     for (const [sourceId, frameId] of ids) {
-        const { frame: original, tokens, assetIds: used, viewport } = sourceBundles.get(sourceId)!.bundle;
+        const { frame: original, tokens, assetIds: used, viewport: pinned } = sourceBundles.get(sourceId)!.bundle;
+        // A design in one size (a square post) keeps it; one that draws at several widths takes the receiving Work's.
+        const viewport = pinned ?? (source.work.viewports.length === 1 ? source.work.viewports[0] : undefined);
         const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = structuredClone(original);
         for (const id of used) assetIds.add(id);
         for (const face of collectDesignFontFaces(source.media?.fontFaces, [frame], tokens.map(mode => mode.tokens))) {

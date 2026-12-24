@@ -18,3 +18,15 @@ it('adds a template beside the frame of a design that has no page of its own', (
     expect(copied.work.nodes[copied.frameIds[0]!]!.title).toBe('Launch week');
     expect(() => copyDesignFrames(work('Ship faster'), { work: work('Launch week') }, { parentId: 'gone', frameRevision: 2 })).toThrow('missing');
 });
+
+it('keeps the one size a template was drawn in, and lets one drawn at several widths follow the design', () => {
+    const square = { id: 'square', name: 'Square', width: 1080, height: 1080 };
+    const wide = { id: 'desktop', name: 'Desktop', width: 1440, height: 900 };
+    const target = { ...work('Ship faster'), viewports: [wide] };
+    const placed = (viewports: typeof wide[]) => {
+        const { work: result, frameIds } = copyDesignFrames(target, { work: { ...work('Launch week'), viewports } }, { frameRevision: 2 });
+        return result.viewports.find(({ id }) => id === result.frames[frameIds[0]!]!.viewportId);
+    };
+    expect(placed([square])).toMatchObject({ width: 1080, height: 1080 });
+    expect(placed([wide, square])).toBeUndefined();
+});
