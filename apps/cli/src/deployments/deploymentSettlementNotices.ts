@@ -16,6 +16,7 @@ import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRec
 import { readDeploymentNoticeMachineLabels, readDeploymentNoticeSubject } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
@@ -60,6 +61,8 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     retryTarget?: DeploymentBackupTargetV1;
     missedSchedule?: Readonly<{ automationId: string; triggerId: string; dueAt: number }>;
     outcome: Parameters<NonNullable<DeploymentBackupRunInputV1['onSettled']>>[0];
+    /** The typed cause of a failed outcome; its owner's words lead the notice. */
+    failureCode?: string;
     degradedWriters?: readonly string[];
     delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
   }>) => {
@@ -68,6 +71,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     const { environment } = input;
     const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
     const recovered = input.outcome === 'succeeded' && !degradedWriters;
+    const reason = input.outcome === 'failed' && input.failureCode ? readDeploymentRefusalRecoveryV1(input.failureCode)?.remedy : undefined;
     try {
       const source = { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
         environmentId: environment.environment.id, check: degradedWriters ? 'writer_restart' as const : input.check } };
@@ -87,7 +91,7 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
             label: input.missedSchedule ? 'Run backup now' : 'Run backup again',
             input: buildDeploymentBackupActionInputV1(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, { ...input.retryTarget,
               expectedRevision: environment.environment.revision, configRevision: input.configRevision }) }] } : {}),
-        body: [`Backup ${input.check}. Operation: ${input.operationId}. Outcome: ${input.outcome}.`,
+        body: [...(reason ? [reason] : []), `Backup ${input.check}. Operation: ${input.operationId}. Outcome: ${input.outcome}.`,
           ...(degradedWriters ? [`Backup completed, but failed to restart writer service(s): ${degradedWriters.join(', ')}.`] : []),
           ...(input.missedSchedule ? [`Missed scheduled backup: ${input.missedSchedule.automationId}/${input.missedSchedule.triggerId}, due at ${input.missedSchedule.dueAt}.`] : []),
           ...(input.configRevision === undefined ? [] : [`Configuration revision: ${input.configRevision}.`]),

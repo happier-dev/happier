@@ -1941,13 +1941,17 @@ Action and P42 binding owner, then backs up the captured serving generation befo
 running the migration. An unavailable destination or serving generation refuses
 the required backup. Security review does not gate development QA.
 
-In 0.3 development, the backup-writing lifecycle initializes a new repository
-only when the pinned restic 0.19.1 `cat config` returns exit 10. Restic classifies
-S3 `NoSuchKey` as absence; wrong passwords, access denial, connection failures
-and unknown outcomes never trigger initialization. The lifecycle consumes the
-repository ID from `init --json`, then requires the same snapshot, tree and
-payload read-back as an existing repository. Test, inventory, verification,
-pruning and restore-source reads do not initialize repositories. Restore
+In 0.3 development, only `deployments.backups.configure` with `initializeAndSave`
+creates a repository, and only when the pinned restic 0.19.1 `cat config` returns
+exit 10. `save` persists a setup only after it read an existing repository, so
+every saved setup has one. Restic classifies S3 `NoSuchKey` as absence; wrong
+passwords, access denial, connection failures and unknown outcomes never trigger
+initialization. No backup run creates a repository: Back up now, the nightly run,
+the backup before a migration and the safety backup before a restore fail with
+`backup_repository_missing` when none is there, for example because the disk that
+holds the folder isn't mounted. Inventory, verification, pruning and
+restore-source reads fail with the same code. Its recovery opens the Environment's
+backup settings, and a failed run's Inbox notice states it. Restore
 preparation retains the recorded repository's S3 region and addressing options.
 This follows restic's [exit-code contract](https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes)
 and pinned [S3 absence classifier](https://github.com/restic/restic/blob/v0.19.1/internal/backend/s3/s3.go).

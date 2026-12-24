@@ -57,6 +57,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
       case 'machines': case 'buildMachineSetup': router.push(machineId ? machinePageHref({ door: 'rail',
         target: { machineId, serverId }, tab: { id: 'setup' } }) : SETTINGS_ROUTES.machines); return;
       case 'registryCredentials': openEnvironmentTab({ tab: 'settings', section: 'registry' }); return;
+      case 'backupSetup': openEnvironmentTab({ tab: 'settings', section: 'backups' }); return;
       case 'connectedAccounts':
         void openAccountSettingsRoute(serverId, () => router.push(SETTINGS_ROUTES.connectedServices)); return;
       case 'store': router.push(PLUGINS_APP_ROUTE); return;

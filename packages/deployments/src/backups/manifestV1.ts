@@ -21,8 +21,13 @@ export function readResticSourceIdsV1(tags: readonly string[]): string[] {
     });
 }
 
-export function resticEvidenceFailureV1(code: 'backup_failed' | 'outcome_unknown'): never {
+export function resticEvidenceFailureV1(code: 'backup_failed' | 'backup_repository_missing' | 'outcome_unknown'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+}
+/** The pinned restic's exit 10 positively says that no repository is there (S3 NoSuchKey, a folder that is gone).
+ * Wrong passwords, access and transport failures exit otherwise. */
+export function resticExitFailureCodeV1(exitCode: number): 'backup_failed' | 'backup_repository_missing' {
+    return exitCode === 10 ? 'backup_repository_missing' : 'backup_failed';
 }
 export function readResticNativeRecordV1(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return resticEvidenceFailureV1('outcome_unknown');
@@ -37,7 +42,7 @@ function nativeValue<T>(read: () => T): T {
 
 /** Native backup output is JSON Lines (status records followed by one terminal summary), not one document. */
 export function readResticBackupSummaryV1(stdout: string, exitCode: number, stdoutTruncated = false): ResticBackupSummaryV1 {
-    if (exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(exitCode));
     if (stdoutTruncated) return resticEvidenceFailureV1('outcome_unknown');
     const rows = stdout.split(/\r?\n/u).filter(line => line.trim()).map(line => readResticNativeRecordV1(readResticNativeJsonV1(line)));
     const summaries = rows.filter(row => row.message_type === 'summary');
@@ -49,7 +54,7 @@ export function readResticBackupSummaryV1(stdout: string, exitCode: number, stdo
 }
 
 export function readResticRepositoryConfigV1(stdout: string, exitCode: number, stdoutTruncated = false): Readonly<{ repositoryId: string; repositoryVersion: 2 }> {
-    if (exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(exitCode));
     if (stdoutTruncated) return resticEvidenceFailureV1('outcome_unknown');
     const config = readResticNativeRecordV1(readResticNativeJsonV1(stdout));
     if (config.version !== 2) return resticEvidenceFailureV1('backup_failed');
@@ -58,7 +63,7 @@ export function readResticRepositoryConfigV1(stdout: string, exitCode: number, s
 
 /** restic 0.19.1 init --json returns the created repository ID directly. */
 export function readResticRepositoryInitializationV1(stdout: string, exitCode: number, stdoutTruncated = false): Readonly<{ repositoryId: string }> {
-    if (exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(exitCode));
     if (stdoutTruncated) return resticEvidenceFailureV1('outcome_unknown');
     const initialized = readResticNativeRecordV1(readResticNativeJsonV1(stdout));
     if (initialized.message_type !== 'initialized') return resticEvidenceFailureV1('outcome_unknown');
@@ -71,7 +76,7 @@ export function readResticNativeSnapshotV1(value: unknown): ResticSnapshotV1 {
         hostname: snapshot.hostname, time: snapshot.time, paths: snapshot.paths, tags: snapshot.tags }));
 }
 export function readResticSnapshotsV1(stdout: string, exitCode: number, stdoutTruncated = false): ResticSnapshotV1[] {
-    if (exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(exitCode));
     if (stdoutTruncated) return resticEvidenceFailureV1('outcome_unknown');
     const snapshots = readResticNativeJsonV1(stdout);
     if (!Array.isArray(snapshots)) return resticEvidenceFailureV1('outcome_unknown');
@@ -98,7 +103,7 @@ export function isResticSnapshotBoundToManifestV1(snapshot: ResticSnapshotV1, ma
 export function readResticSnapshotInventoryV1(stdout: string, exitCode: number, stdoutTruncated = false): Readonly<{
     snapshot: ResticSnapshotV1; totalBytesProcessed?: number; totalFilesProcessed?: number;
 }>[] {
-    if (exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(exitCode));
     if (stdoutTruncated) return resticEvidenceFailureV1('outcome_unknown');
     const rows = readResticNativeJsonV1(stdout);
     if (!Array.isArray(rows)) return resticEvidenceFailureV1('outcome_unknown');

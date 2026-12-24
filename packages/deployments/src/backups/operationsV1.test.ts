@@ -133,7 +133,7 @@ describe('selected repository backup operations', () => {
             const native = boundary({ repositoryExitCode: 10 });
             await expect(operation(name)({ ...input(native), configRevision: manifest.configRevision,
                 manifest, level: 'manifestReadBack', verification, protectedSnapshotIds: [] }))
-                .rejects.toMatchObject({ code: 'backup_failed', step: 'repository' });
+                .rejects.toMatchObject({ code: 'backup_repository_missing', step: 'repository' });
             expect(native.requests.some(request => request.argv.includes('init'))).toBe(false);
             if (name === 'inventoryDeploymentBackupsV1') {
                 expect(native.requests.map(request => request.argv)).toEqual([
@@ -233,6 +233,24 @@ describe('selected repository backup operations', () => {
         expect(await operation('testDeploymentBackupDestinationV1')({ ...input(boundary()), execute }))
             .toEqual({ kind: 'failed', reason, step: 'repository', nativeExitCode: exitCode, remedy });
         expect(requests).toBe(1);
+    });
+
+    it.each([
+        [{ exitCode: 1 }, { reason: 'native_failed' }],
+        [{ exitCode: 0, stdoutTruncated: true }, { reason: 'outcome_unknown' }],
+        [{ exitCode: 0, stdout: '{"message_type":"initialized","id":"invalid"}' }, { reason: 'outcome_unknown' }],
+        [{ exitCode: 0, stdout: JSON.stringify({ id: repositoryId }) }, { reason: 'outcome_unknown' }],
+    ] as const)('writes nothing after a creation that failed or is uncertain: %j', async (created, expected) => {
+        const commands: string[] = [];
+        const execute: DeploymentBackupRunInputV1['execute'] = async request => {
+            const init = request.argv.includes('init');
+            commands.push(init ? 'init' : request.argv.includes('config') ? 'config' : 'other');
+            return { kind: 'completed', exitCode: 10, stdoutTruncated: false,
+                stdout: JSON.stringify({ message_type: 'initialized', id: repositoryId }), ...(init ? created : {}) };
+        };
+        expect(await operation('testDeploymentBackupDestinationV1')({ ...input(boundary()), initializeIfMissing: true, execute }))
+            .toMatchObject({ kind: 'failed', step: 'repository', ...expected });
+        expect(commands).toEqual(['config', 'init']);
     });
 
     it('settles cancelled and malformed repository probes without claiming reachability', async () => {

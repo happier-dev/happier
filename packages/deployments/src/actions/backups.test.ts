@@ -25,8 +25,8 @@ const snapshot = { id: snapshotId, tree: treeId, hostname: `happier-env-${enviro
 
 function nativeBoundary(options: Readonly<{ readBackChecksum?: string; producerExitCode?: number; unknownBackup?: boolean;
   truncatedBackup?: boolean; snapshotsExitCode?: number; missingProducer?: boolean; missingProducerChecksum?: boolean;
-  repositoryExitCode?: number; repositoryOutput?: string; unknownRepository?: boolean; initExitCode?: number; unknownInit?: boolean;
-  initOutput?: string; truncatedInit?: boolean; filename?: string; sourceId?: string }> = {}) {
+  repositoryExitCode?: number; repositoryOutput?: string; unknownRepository?: boolean;
+  filename?: string; sourceId?: string }> = {}) {
   const requests: ResticRequestV1[] = [];
   let initialized = false;
   // Only native process IO is substituted. The parent, request builder and
@@ -38,10 +38,8 @@ function nativeBoundary(options: Readonly<{ readBackChecksum?: string; producerE
       : { ...result(options.repositoryOutput ?? JSON.stringify({ id: repositoryId, version: 2 })),
         exitCode: initialized ? 0 : options.repositoryExitCode ?? 0 };
     if (request.argv.includes('init')) {
-      if (options.unknownInit) return { kind: 'outcome_unknown' as const };
-      initialized = (options.initExitCode ?? 0) === 0;
-      return { ...result(options.initOutput ?? JSON.stringify({ message_type: 'initialized', id: repositoryId,
-        repository: access.repository })), exitCode: options.initExitCode ?? 0, stdoutTruncated: options.truncatedInit ?? false };
+      initialized = true;
+      return result(JSON.stringify({ message_type: 'initialized', id: repositoryId, repository: access.repository }));
     }
     if (request.argv.includes('backup')) return options.unknownBackup ? { kind: 'outcome_unknown' as const }
       : { ...result([JSON.stringify({ message_type: 'status', percent_done: 0.5 }), JSON.stringify({ message_type: 'summary', snapshot_id: snapshotId,
@@ -64,10 +62,11 @@ function nativeBoundary(options: Readonly<{ readBackChecksum?: string; producerE
 type CapturedData = NonNullable<NonNullable<DeploymentEnvironmentContentV1['template']>['data']>[number];
 const data: CapturedData = { engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } };
 async function run(native: ReturnType<typeof nativeBoundary>, signal = new AbortController().signal,
-  capturedData: CapturedData | null = data): Promise<unknown> {
+  capturedData: CapturedData | null = data, onSettled?: owners.DeploymentBackupRunInputV1['onSettled']): Promise<unknown> {
   const run = Reflect.get(owners, 'runDeploymentBackupV1');
   expect(run, 'The actual backup parent must consume native requests and read-back results').toBeTypeOf('function');
-  return run({ environmentId, configuration, ...(capturedData ? { data: [capturedData] } : {}), access, execute: native.execute, signal });
+  return run({ environmentId, configuration, ...(capturedData ? { data: [capturedData] } : {}), access, execute: native.execute, signal,
+    ...(onSettled ? { onSettled } : {}) });
 }
 
 describe('backup Action parent', () => {
@@ -176,18 +175,17 @@ describe('backup Action parent', () => {
     expect(requests.find(request => request.argv.includes('backup') && !request.argv.includes('--stdin'))?.argv).toEqual(expect.arrayContaining(['--', '/happier/source']));
     expect(requests.at(-1)?.argv).toEqual(expect.arrayContaining(['dump', snapshotId, '/happier/source']));
   });
-  it('creates the first verified snapshot only after restic positively reports an absent S3 repository', async () => {
-    // restic 0.19.1 cat config: S3 NoSuchKey -> ErrNoRepository -> exit 10.
-    // The native process boundary supplies its exit contract, never English stderr matching.
+  it('never creates a repository: a place whose repository is gone says so, and setting it up again makes the next run work', async () => {
+    // restic 0.19.1 cat config: no repository there (S3 NoSuchKey, a folder on an unmounted disk) -> exit 10.
     const native = nativeBoundary({ repositoryExitCode: 10 });
-    expect(await run(native)).toMatchObject({ kind: 'verified', manifests: [{ repositoryId, snapshot: { snapshotId } }] });
-    expect(native.requests[0]?.argv).toContain('config');
-    expect(native.requests[1]?.argv).toEqual(expect.arrayContaining(['init', '--repository-version', '2']));
-    expect(native.requests.at(-1)?.argv).toContain('dump');
-    expect(native.requests.every(request => request.argv.includes('s3.bucket-lookup=path')
-      && request.argv.includes('s3.region=us-east-1'))).toBe(true);
-    await expect(run(native)).resolves.toMatchObject({ kind: 'verified' });
-    expect(native.requests.filter(request => request.argv.includes('init'))).toHaveLength(1);
+    const settled: unknown[] = [];
+    await expect(run(native, undefined, data, async (...facts) => { settled.push(facts); })).rejects.toMatchObject({
+      code: 'backup_repository_missing', step: 'repository' });
+    expect(native.requests).toHaveLength(1);
+    expect(settled).toEqual([['failed', 1, 'backup_repository_missing']]);
+    // The setup is the one place that creates it (destinationTestV1).
+    await native.execute(owners.buildResticRequestV1({ environmentId, access, command: { kind: 'init' } }));
+    await expect(run(native)).resolves.toMatchObject({ kind: 'verified', manifests: [{ repositoryId, snapshot: { snapshotId } }] });
   });
 
   it.each([1, 11, 12, 130, 99])('never initializes on restic refusal exit %s', async repositoryExitCode => {
@@ -206,18 +204,6 @@ describe('backup Action parent', () => {
     const existing = nativeBoundary();
     await expect(run(existing)).resolves.toMatchObject({ kind: 'verified' });
     expect(existing.requests.some(request => request.argv.includes('init'))).toBe(false);
-  });
-
-  it.each([
-    { initExitCode: 1, code: 'backup_failed' },
-    { unknownInit: true, code: 'outcome_unknown' },
-    { truncatedInit: true, code: 'outcome_unknown' },
-    { initOutput: '{"message_type":"initialized","id":"invalid"}', code: 'outcome_unknown' },
-    { initOutput: '{"id":"' + repositoryId + '"}', code: 'outcome_unknown' },
-  ])('does not dump or snapshot after failed or uncertain initialization: %j', async ({ code, ...options }) => {
-    const native = nativeBoundary({ repositoryExitCode: 10, ...options });
-    await expect(run(native)).rejects.toMatchObject({ code });
-    expect(native.requests.map(request => request.argv).some(argv => argv.includes('backup'))).toBe(false);
   });
 
   it('returns the exact manifest only after selected-repository snapshot, tree and payload read-back', async () => {

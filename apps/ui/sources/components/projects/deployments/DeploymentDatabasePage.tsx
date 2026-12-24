@@ -506,7 +506,7 @@ export function DeploymentDatabasePage(
       ...(uploadTarget ? { uploadTarget } : {}),
       restore: restoreAction,
       onApproval: props.review.request,
-      ...(props.review.openRecovery ? { onOpenRegistryCredentials: () => props.review.openRecovery?.('registryCredentials') } : {}),
+      ...(props.review.openRecovery ? { onOpenRecovery: props.review.openRecovery } : {}),
     });
   } : null;
 

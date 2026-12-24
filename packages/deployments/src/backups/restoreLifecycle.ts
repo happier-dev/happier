@@ -121,7 +121,7 @@ export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
      * signal/execute already use that owner's forwarded job signal. */
     runProtectedStage<T>(effect: () => Promise<T>): Promise<T>;
 }>;
-type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_integrity_failed' | 'restore_failed'
+type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_repository_missing' | 'backup_integrity_failed' | 'restore_failed'
     | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
 type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
@@ -150,7 +150,7 @@ function codeOf(error: unknown): RestoreFailureCode {
     if (error && typeof error === 'object' && 'code' in error) {
         const code = error.code;
         if (code === 'native_failed') return 'restore_failed';
-        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_integrity_failed' || code === 'restore_failed'
+        if (code === 'backup_required' || code === 'backup_failed' || code === 'backup_repository_missing' || code === 'backup_integrity_failed' || code === 'restore_failed'
             || code === 'stale_input' || code === 'cancelled' || code === 'unsupported_action' || code === 'service_admission_unavailable') return code;
     }
     return 'outcome_unknown';

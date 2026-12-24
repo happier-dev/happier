@@ -194,18 +194,19 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 await publishVerifiedRestoreRecovery(result, settlement);
             } else if (result.kind !== 'prepared') {
                 await publishBackupSettlementNotice({ ...settlement, check: 'restore',
-                    outcome: backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code) });
+                    outcome: backupFailureOutcome(result, result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code),
+                    failureCode: result.code });
             }
             return result;
         } catch (error) {
-            await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: backupFailureOutcome(error) });
+            await publishBackupSettlementNotice({ ...settlement, check: 'restore', outcome: backupFailureOutcome(error), failureCode: codeOf(error) });
             throw error;
         }
     }
     const backupRunNotice = (environment: DeploymentEnvironmentDetailV1, targetLinkId: string,
         operationId: string, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>,
-        retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision) =>
-        publishBackupSettlementNotice({ environment, targetLinkId, operationId, configRevision, check: 'run', outcome, delivery, retryTarget });
+        retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision, failureCode) =>
+        publishBackupSettlementNotice({ environment, targetLinkId, operationId, configRevision, check: 'run', outcome, delivery, retryTarget, failureCode });
     const observeServices = (input: Readonly<{
         environment: DeploymentEnvironmentDetailV1;
         receipt: OwnServerDeploymentReceipt;
@@ -755,9 +756,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     targetLinkId, ...(deploymentId === undefined ? {} : { deploymentId }), machineId: host.machineId,
                     installationId: input.installationId } } : {}) };
             const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome'],
-                failedWriters?: readonly string[]) => {
+                failedWriters?: readonly string[], failureCode?: string) => {
                 void deliveryPromise
-                    .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome,
+                    .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome, failureCode,
                         ...(failedWriters?.length ? { degradedWriters: failedWriters } : {}) }))
                     .catch(noticeError => {
                         if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
@@ -775,7 +776,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             } catch (error) {
                 dispatchSettlementNotice(
                     backupFailureOutcome(error, failureCode(error, signal.aborted)),
-                    degradedWriters?.size ? [...degradedWriters] : undefined,
+                    degradedWriters?.size ? [...degradedWriters] : undefined, codeOf(error),
                 );
                 throw error;
             }
@@ -1794,7 +1795,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 await writeRestoreStep(code === 'outcome_unknown' ? 'outcome_unknown' : 'failed', code);
                                 await publishBackupSettlementNotice({ environment: snapshot.environment, targetLinkId: snapshot.link.id,
                                     operationId: receipt.deployment.actionOperationId, configRevision: backup.configuration.configRevision,
-                                    check: 'restore', outcome: backupFailureOutcome(error), delivery });
+                                    check: 'restore', outcome: backupFailureOutcome(error), failureCode: code, delivery });
                                 throw error;
                             }
                         }

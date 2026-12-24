@@ -22,6 +22,7 @@ import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflo
 import { DeploymentBackupTargetV1Schema, DeploymentPreMigrationBackupV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentNoticeMigrationRecoveryChoices } from './deploymentNoticeRecovery';
 import { createBackupSettlementNotices, createDeploymentSettlementNotices, readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
+import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -394,7 +395,7 @@ describe('settlement notice admission and arrival cost', () => {
     const retryTarget = DeploymentBackupTargetV1Schema.parse({ serverId: host.serverId,
       environmentId: environment.environment.id, targetLinkId: link.id, deploymentId: receipt.deployment.id,
       machineId: link.members[0]!.machineId, installationId: link.members[0]!.installationId });
-    for (const terminal of ['cancelled', 'backup_failed', 'outcome_unknown'] as const) {
+    for (const terminal of ['cancelled', 'backup_failed', 'backup_repository_missing', 'outcome_unknown'] as const) {
       rows.clear();
       const caller = new AbortController();
       const backup = runDeploymentBackupV1({ environmentId: environment.environment.id,
@@ -416,10 +417,10 @@ describe('settlement notice admission and arrival cost', () => {
             caller.abort();
             return { kind: 'outcome_unknown' };
           }
-          return { kind: 'completed', exitCode: 7, stdout: '', stdoutTruncated: false };
+          return { kind: 'completed', exitCode: terminal === 'backup_repository_missing' ? 10 : 7, stdout: '', stdoutTruncated: false };
         },
-        onSettled: (outcome, configRevision) => publishBackup({ environment, targetLinkId: link.id,
-          operationId: `backup-${terminal}`, check: 'run', outcome, configRevision, retryTarget,
+        onSettled: (outcome, configRevision, failureCode) => publishBackup({ environment, targetLinkId: link.id,
+          operationId: `backup-${terminal}`, check: 'run', outcome, configRevision, retryTarget, failureCode,
           delivery: { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } } }),
       });
       await expect(backup).rejects.toMatchObject({ code: terminal });
@@ -435,7 +436,9 @@ describe('settlement notice admission and arrival cost', () => {
         });
         expect(caller.signal.aborted).toBe(terminal === 'outcome_unknown');
         const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
-        if (terminal === 'backup_failed') expect(notice).toMatchObject({ recoveryChoices: [
+        // The notice says why in words, so nobody has to open the run to learn that the disk is missing.
+        if (terminal === 'backup_repository_missing') expect(notice?.body).toContain(readDeploymentFailureRecoveryV1(terminal).remedy);
+        if (terminal === 'backup_failed' || terminal === 'backup_repository_missing') expect(notice).toMatchObject({ recoveryChoices: [
           { actionId: 'deployments.backups.run', input: { ...retryTarget,
             expectedRevision: environment.environment.revision, configRevision: 1 } },
         ] });

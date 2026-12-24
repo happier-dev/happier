@@ -76,7 +76,8 @@ export type DeploymentRestoreSheetInput = Readonly<{
   ) => Promise<DeploymentBackupRestoreResultV1>;
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
-  onOpenRegistryCredentials?: () => void;
+  /** The recoveries this sheet can lead to: pulling the engine's image, and the place that holds the backups. */
+  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup') => void;
   /**
    * The restore points to choose from, read when the sheet opens. Without it the sheet restores `backup`.
    * A point the restore Action can't admit yet is listed but not selectable.
@@ -443,20 +444,20 @@ function DeploymentRestoreSheet(
     </ItemGroup>
   ) : null;
 
-  const registryRecovery = (failure: ActionExecuteFailure | null | undefined) => {
+  const openableRecovery = (failure: ActionExecuteFailure | null | undefined) => {
     if (!failure) return null;
     const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, undefined, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
-    return recovery?.nextAction.destination === 'registryCredentials' ? recovery : null;
+    const destination = recovery?.nextAction.destination;
+    if (!recovery || (destination !== 'registryCredentials' && destination !== 'backupSetup')) return null;
+    const { onOpenRecovery } = props;
+    return { remedy: recovery.remedy, action: onOpenRecovery
+      ? { label: recovery.nextAction.label, onPress: () => { onClose(); onOpenRecovery(destination); } } : undefined };
   };
-  const openRegistry = props.onOpenRegistryCredentials ? () => {
-    onClose();
-    props.onOpenRegistryCredentials?.();
-  } : null;
-  const refusalRegistry = registryRecovery(refusal?.failure);
+  const refusalRecovery = openableRecovery(refusal?.failure);
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
-    const registry = registryRecovery(loadFailure);
+    const loadRecovery = openableRecovery(loadFailure);
     const availableChoices = choices.status === 'ready' ? choices.choices
       : props.fallbackChoice ? [props.fallbackChoice] : [];
     return (
@@ -468,10 +469,9 @@ function DeploymentRestoreSheet(
             {choices.status === 'failed' ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.failed" size="line" kind="error"
                 title={t('projects.deployments.restoreChooseFailed')}
-                reason={registry?.remedy ?? (loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment').reason ?? undefined : undefined)}
+                reason={loadRecovery?.remedy ?? (loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment').reason ?? undefined : undefined)}
                 diagnosticCode={loadFailure?.errorCode}
-                action={registry && openRegistry ? { label: registry.nextAction.label, onPress: openRegistry }
-                  : { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
+                action={loadRecovery?.action ?? { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
             ) : choices.status === 'ready' && availableChoices.length === 0 ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.empty" size="line" kind="empty"
                 title={t('projects.deployments.databaseRestoreNone')} />
@@ -641,10 +641,8 @@ function DeploymentRestoreSheet(
                   ? t('projects.deployments.restoreBackupUnusable')
                   : t('projects.deployments.restoreRefused')
             }
-            reason={refusalRegistry?.remedy}
-            action={openRegistry && refusalRegistry ? {
-              label: refusalRegistry.nextAction.label, onPress: openRegistry,
-            } : undefined}
+            reason={refusalRecovery?.remedy}
+            action={refusalRecovery?.action}
             diagnosticCode={refusal.code}
             diagnosticDetail={refusal.failure ? presentActionFailureOutcome(refusal.failure, 'deployment')
               .technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n') : undefined}

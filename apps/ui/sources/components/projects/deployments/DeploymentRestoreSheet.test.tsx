@@ -12,6 +12,7 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, readDe
 import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionExecuteFailureSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
 import {
@@ -94,7 +95,8 @@ type Answer = (
   | Readonly<{ ok: false; errorCode: string; details?: unknown; failureCause?: ActionFailureCauseV1 }>;
 
 /** Database → Restore of an Environment whose serving deploy kept a pre-migration backup. */
-async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres') {
+async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'postgres',
+  openRecovery?: (destination: DeploymentFailureRecoveryDestinationV1) => void) {
   const homeId = `srv_${'a'.repeat(32)}`;
   const serverId = await homes.addHome({
     name: 'Restore',
@@ -235,7 +237,7 @@ async function renderRestore(answer: Answer, engine: 'postgres' | 'mysql' = 'pos
       database={engine}
       demand={shown}
       phone={false}
-      review={{ pendingId: null, request() {}, open() {} }}
+      review={{ pendingId: null, request() {}, open() {}, ...(openRecovery ? { openRecovery } : {}) }}
       setBindings={null}
       onBack={() => {}}
       onNavigate={() => {}}
@@ -927,6 +929,26 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(summary).toContain('Restore to a PostgreSQL destination where an administrator can install amcheck');
     expect(summary).toContain('ask your administrator to grant the required access');
     expect(summary).not.toContain('pg_restore:');
+  });
+
+  it('says that the place holds no backups any more, and leads to the backup setup', async () => {
+    const recovery = vi.fn();
+    const view = await renderRestore(() => ({ ok: false, errorCode: 'backup_repository_missing' }), 'postgres', recovery);
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.refused');
+      const { readDeploymentFailureRecoveryText } = await import('./deploymentRecoveryText');
+      const { remedy, nextAction } = readDeploymentFailureRecoveryText('backup_repository_missing');
+      expect(view.screen.getTextContent()).toContain(remedy);
+      await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
+      expect(nextAction.destination).toBe('backupSetup');
+      expect(recovery).toHaveBeenCalledWith('backupSetup');
+    } finally { view.dispose(); }
   });
 
   it.each(['restore_prepare_required', 'artifact_read_unavailable'])(

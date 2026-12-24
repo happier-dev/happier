@@ -217,6 +217,7 @@ const reachableFailures = [
     ['rollback_image_unavailable', 'history'],
     ['backup_required', 'settings'],
     ['backup_failed', 'settings'],
+    ['backup_repository_missing', 'backupSetup'],
     ['backup_integrity_failed', 'settings'],
     ['restore_prepare_required', 'settings'],
     ['restore_failed', 'history'],

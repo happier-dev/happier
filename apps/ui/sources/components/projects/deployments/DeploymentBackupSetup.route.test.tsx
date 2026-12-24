@@ -51,7 +51,7 @@ function declaredDestination(localId: string) {
 }
 const { formatMachineBytes } = await import('@/components/machines/vitals/machineVitalsPresentation');
 const { Item } = await import('@/components/ui/lists/Item');
-const { DeploymentBackupSetup, DeploymentBackupSetupSheet, DeploymentBackupDestinationRow, DeploymentBackupScheduleRow } = await import('./DeploymentBackupControls');
+const { DeploymentBackupSetup, DeploymentBackupSetupSheet, DeploymentBackupControls, DeploymentBackupDestinationRow, DeploymentBackupScheduleRow } = await import('./DeploymentBackupControls');
 const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
 const { MachineSetupRecipeInputs } = await import('@/components/settings/machines/managed/MachineSetupRecipeInputs');
@@ -662,6 +662,28 @@ it('opens the existing backup setup sheet for the exact readiness Environment wi
     await screen.pressByTestIdAsync('backups.destination.change');
     await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledWith(expect.objectContaining({
       component: DeploymentBackupSetupSheet, props: expect.objectContaining({ detail, current, sourceChoices }) })));
+
+    // A run that finds no repository leads to that same sheet from its own refusal, not back to the page it stands on.
+    modal.show.mockClear();
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { readDeploymentFailureRecoveryText } = await import('./deploymentRecoveryText');
+    const openRecovery = vi.fn();
+    const outcome = { kind: 'refused' as const, reason: 'other' as const, code: 'backup_repository_missing',
+      failure: { ok: false as const, errorCode: 'backup_repository_missing', error: 'backup_repository_missing' } };
+    const operations = { deployed: true, machineId: null, result: null, run: null, verify: null, prune: null, configRevision: 2,
+      change: { running: false, outcome, outcomeAt: 'backupRun', followup: null, cleanupWarnings: [], press: async () => false, retry() {},
+        banner: { outcome, openRecovery, pending: false, retry() {}, openReview() {} } },
+    } as unknown as React.ComponentProps<typeof DeploymentBackupControls>['operations'];
+    await act(async () => screen.update(<DeploymentBackupControls operations={operations} facts={null} machineName={id => id}
+      testID="backups" setup={{ props: setup, configuration: current }} />));
+    const { remedy, nextAction } = readDeploymentFailureRecoveryText('backup_repository_missing');
+    expect(screen.getTextContent()).toContain(remedy);
+    const press = () => screen.findAllByType(RoundButton).find(node => node.props.title === nextAction.label)?.props.onPress();
+    await waitForHomeGovernance(async () => {
+      await act(async () => { await press(); });
+      expect(modal.show).toHaveBeenCalledWith(expect.objectContaining({ component: DeploymentBackupSetupSheet,
+        props: expect.objectContaining({ current }) }));
+    });
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 

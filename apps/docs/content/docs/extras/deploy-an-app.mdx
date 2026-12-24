@@ -935,6 +935,10 @@ app's connection. This flow uses a recorded backup from the same Environment.
   port ownership before retrying; a failed address step can leave the app deployed.
 - **Test says another backup is using the destination:** wait for that operation
   to finish, then retry Test. Do not run Test alongside the backup or restore.
+- **The backup folder or bucket has no backups any more:** if it is on another
+  disk, connect that disk and run the backup again. If the backups are really
+  gone, open the backup settings, choose **Change…** and then **Create repository
+  and save** to start new ones there. A backup run never starts over by itself.
 - **A backup cannot be selected:** read the reason. A repository snapshot without
   its required capture record is not a usable restore point in this flow.
 - **Restore reports an unknown outcome or recovery needed:** inspect the result

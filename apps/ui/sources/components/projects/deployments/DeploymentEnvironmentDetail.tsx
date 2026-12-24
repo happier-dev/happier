@@ -1225,7 +1225,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),
         onApproval: review.request,
-        onOpenRegistryCredentials: () => openTab('settings', 'registry'),
+        onOpenRecovery: (destination) => openTab('settings', destination === 'backupSetup' ? 'backups' : 'registry'),
       });
     } : null;
     const moveEligibility = readDeploymentMoveEligibility(detail, runtime, activeReceipt, lifetime);

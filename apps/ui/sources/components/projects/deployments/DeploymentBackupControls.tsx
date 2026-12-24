@@ -194,28 +194,39 @@ export function DeploymentBackupControls(props: Readonly<{
   machineName: (machineId: string) => string;
   testID: string;
   onRebindManagedDatabase?: () => void;
+  /** Where the saved setup is on this same page: a failure that needs it opens its sheet instead of leading here again. */
+  setup?: Readonly<{ props: DeploymentBackupSetupProps; configuration: DeploymentBackupConfigurationV1 }> | null;
 }>) {
   const { operations, facts } = props;
+  const environment = props.setup?.props.detail.environment;
+  const projection = usePluginUiProjectionCurrentness({ serverId: environment?.serverId ?? null,
+    machineId: environment?.controllerMachineId ?? null, sections: BACKUP_DESTINATION_SECTIONS });
+  const { open: openSetup, change: setupChange } = useDeploymentBackupSetupOpener(props.setup?.props ?? null, projection, props.setup?.configuration);
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
   const ready = facts?.status === 'ready' ? facts : null;
   const verification = ready?.history?.lastVerification;
   const backups = (ready?.entries ?? []).filter(entry => entry.action === 'backup')
     .sort((a, b) => b.completedAt - a.completedAt);
+  const { banner } = operations.change;
+  const controller = openSetup && banner.openRecovery ? { ...banner,
+    openRecovery: (...at: Parameters<NonNullable<typeof banner.openRecovery>>) => at[0] === 'backupSetup' ? openSetup() : banner.openRecovery?.(...at) } : banner;
   // The rows part by the section's own row rule even though this component, not the section, lists them.
   return withItemGroupDividers(
     <>
       {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} mode="info" /> : null}
-      {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
+      {operations.change.outcome ? <DeployOutcomeBanner controller={controller}
         machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting"
         onRebindManagedDatabase={operations.change.outcomeAt === BACKUP_RUN_AT ? props.onRebindManagedDatabase : undefined} /> : null}
+      {setupChange.outcome ? <DeployOutcomeBanner controller={setupChange.banner}
+        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
       {facts === null || facts.status === 'unavailable' || (ready && !ready.history) ? (
         <SurfaceStateCard testID={`${props.testID}.history.unavailable`} size="line" kind="unavailable" title={t('projects.deployments.databaseHistoryUnavailable')} />
       ) : !ready ? (
         <SurfaceStateCard testID={`${props.testID}.history.loading`} size="line" kind="loading" title={t('common.loading')} />
       ) : backups.length === 0 ? (
         <SurfaceStateCard testID={`${props.testID}.history.empty`} size="line" kind="empty" title={t('projects.deployments.databaseHistoryEmpty')} />
-      ) : backups.map(entry => (
-        <BackupRow key={entry.operationId} entry={entry} operations={operations}
+      ) : backups.map((entry, index) => (
+        <BackupRow key={entry.operationId} entry={entry} operations={operations} latest={index === 0}
           verified={verification?.backupOperationId === entry.operationId && verification.result === 'verified'}
           testID={`${props.testID}.history.${entry.operationId}`} />
       ))}
@@ -223,7 +234,7 @@ export function DeploymentBackupControls(props: Readonly<{
   );
 }
 
-function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: DeploymentBackupOperations; verified: boolean; testID: string }>) {
+function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: DeploymentBackupOperations; latest: boolean; verified: boolean; testID: string }>) {
   const { entry, operations } = props;
   const [open, setOpen] = React.useState(false);
   const backup = t('projects.deployments.databaseHistoryBackup');
@@ -234,6 +245,8 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
     { id: 'repositoryCheck', title: t('projects.deployments.backupRepositoryCheck'), testID: `${props.testID}.repositoryCheck` },
   ] : null;
   const verify = operations.verify;
+  // Only the newest run says why it failed: that is what stands now, also for the older backups under it.
+  const reason = props.latest && entry.state === 'failed' && entry.code ? readDeploymentRefusalRecovery(entry.code)?.remedy : undefined;
   const { theme } = useUnistyles();
   const excludedSchemas = formatDeploymentBackupExcludedSchemas(
     'excludedPostgresSchemas' in entry ? entry.excludedPostgresSchemas : undefined);
@@ -245,12 +258,12 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
       subtitleLeading={entry.state === 'failed'
         ? <StatusDot size={6} color={theme.colors.state.danger.foreground} /> : undefined}
       title={formatAsOfTime(entry.completedAt)}
-      subtitle={entry.state === 'failed' ? t('projects.deployments.databaseHistoryFailed', { action: backup })
+      subtitle={entry.state === 'failed' ? reason ?? t('projects.deployments.databaseHistoryFailed', { action: backup })
         : entry.state === 'cancelled' ? t('projects.deployments.databaseHistoryCancelled', { action: backup })
         : [t('projects.deployments.databaseHistorySnapshots', { count: entry.snapshotIds.length }),
           ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : []),
           ...(excludedSchemas ? [excludedSchemas] : [])].join(' · ')}
-      subtitleLines={excludedSchemas ? 0 : undefined}
+      subtitleLines={excludedSchemas || reason ? 0 : undefined}
       detail={formatElapsedDuration(entry.completedAt - entry.startedAt)}
       mode="info"
       rightElement={checks && verify ? (

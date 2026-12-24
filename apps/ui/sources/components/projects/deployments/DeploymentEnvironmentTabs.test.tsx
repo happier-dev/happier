@@ -1333,7 +1333,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
                 snapshotIds: [snapshot.snapshotId] }] },
             } : { history: { entries: [{ operationId: 'nightly-failed', action: 'backup', state: 'failed', configRevision: 1,
               startedAt: Date.parse('2026-11-06T02:00:00Z'), completedAt: Date.parse('2026-11-06T02:01:00Z'), snapshotIds: [],
-              code: 'backup_failed', step: 'backup' }] } }) }
+              code: 'backup_repository_missing', step: 'repository' }] } }) }
           : actionId === 'deployments.backups.prune' ? { kind: 'pruned', environmentId: detail.environment.id, configRevision: 1,
             forgottenSnapshotIds: ['f'.repeat(64), 'e'.repeat(64)] }
           : actionId === 'deployments.backups.inventory' ? { kind: 'inventory', environmentId: detail.environment.id,
@@ -1375,7 +1375,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
         expect(where).toContain('staging/');
       });
       // Opening Settings reads only the recorded history (the owner's facts); it runs and verifies nothing.
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Backup failed'));
+      // The latest backup failed, so its reason stands above the older ones it may have lost.
+      const { readDeploymentFailureRecoveryText } = await import('./deploymentRecoveryText');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(readDeploymentFailureRecoveryText('backup_repository_missing').remedy));
       expect(effects.map((effect) => effect.actionId)).toEqual(['deployments.backups.history']);
       // One list: each recorded run once, newest first; a failed run offers no checks.
       expect(screen.findByTestId(`${id}.history.nightly-failed`)).not.toBeNull();

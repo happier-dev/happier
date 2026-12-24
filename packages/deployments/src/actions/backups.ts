@@ -4,7 +4,7 @@ import { DeploymentBackupSnapshotV1Schema, DeploymentMysqlBackupMetadataV1Schema
 
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticAccessV1, type ResticCommandV1, type ResticRequestV1 } from '../backups/resticExecutor.js';
 import { readResticBackupManifestV1, readResticBackupSummaryV1,
-    readResticRepositoryConfigV1, readResticRepositoryInitializationV1, readResticSnapshotsV1 } from '../backups/manifestV1.js';
+    readResticRepositoryConfigV1, readResticSnapshotsV1 } from '../backups/manifestV1.js';
 import { backupOperationStepV1, readBackDeploymentBackupManifestV1 } from '../backups/verificationV1.js';
 
 /** Facts supplied by the canonical native execution adapter; dump bytes never cross this result. */
@@ -24,7 +24,7 @@ export type DeploymentBackupRunInputV1 = Readonly<{
     environmentId: string; configuration: DeploymentBackupConfigurationV1; data?: readonly CapturedData[];
     access: ResticAccessV1; signal: AbortSignal;
     /** The admitted host publishes this run's outcome, including safety/pre-migration runs. */
-    onSettled?(outcome: 'succeeded' | 'failed' | 'outcome_unknown' | 'cancelled', configRevision: number): Promise<void>;
+    onSettled?(outcome: 'succeeded' | 'failed' | 'outcome_unknown' | 'cancelled', configRevision: number, failureCode?: string): Promise<void>;
     /** Exact database resolved by the admitted native producer, never a binding key. */
     restoreTargets?: readonly DeploymentBackupRestoreCapture['target'][];
     /** The pre-migration caller binds this completion to its existing receipt CAS.
@@ -61,7 +61,8 @@ export async function runDeploymentBackupV1(input: DeploymentBackupRunInputV1): 
     try { result = await executeDeploymentBackup(input); }
     catch (error) {
         const code = failureCode(error);
-        await input.onSettled?.(code === 'outcome_unknown' || code === 'cancelled' ? code : 'failed', input.configuration.configRevision);
+        if (code === 'outcome_unknown' || code === 'cancelled') await input.onSettled?.(code, input.configuration.configRevision);
+        else await input.onSettled?.('failed', input.configuration.configRevision, code);
         throw error;
     }
     await input.onSettled?.('succeeded', input.configuration.configRevision);
@@ -98,15 +99,10 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             return { source, data, filename: deploymentBackupDumpFilenameV1(adapter, source.service) };
         });
         const configResult = await execute({ kind: 'config' });
-        // The pinned restic's exit 10 positively classifies an absent repository
-        // (S3 NoSuchKey). Authentication, transport and all other failures stay failures.
-        // Only this writing lifecycle initializes; read-only maintenance never does.
-        const initialized = configResult.exitCode === 10 ? await execute({ kind: 'init' }) : undefined;
-        const { repositoryId } = initialized
-            ? await backupOperationStepV1('init', () => readResticRepositoryInitializationV1(
-                initialized.stdout, initialized.exitCode, initialized.stdoutTruncated), initialized)
-            : await backupOperationStepV1('repository', () =>
-                readResticRepositoryConfigV1(configResult.stdout, configResult.exitCode, configResult.stdoutTruncated), configResult);
+        // Saving the setup proves or creates the repository. A run never creates one: a new, empty repository in place
+        // of one that is gone (an unmounted disk) would report a complete backup while every earlier one is lost.
+        const { repositoryId } = await backupOperationStepV1('repository', () =>
+            readResticRepositoryConfigV1(configResult.stdout, configResult.exitCode, configResult.stdoutTruncated), configResult);
         for (const { source, filename, data } of recipes) {
             const backup = await execute(source.kind === 'volume'
                 ? { kind: 'backupPaths', sourceId: source.sourceId, paths: [RESTIC_VOLUME_SOURCE_PATH_V1] }

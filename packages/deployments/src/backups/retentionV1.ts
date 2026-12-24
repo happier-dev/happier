@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentBackupRetentionV1 } from '@happier-dev/deployments/contracts/v1';
 import { isResticSnapshotOwnedV1, readResticNativeJsonV1, readResticNativeRecordV1,
-    readResticNativeSnapshotV1, resticEvidenceFailureV1 } from './manifestV1.js';
+    readResticNativeSnapshotV1, resticEvidenceFailureV1, resticExitFailureCodeV1 } from './manifestV1.js';
 
 export type BackupRetentionV1 = DeploymentBackupRetentionV1;
 
@@ -20,7 +20,7 @@ export function buildResticRetentionArgsV1(retention: BackupRetentionV1): string
 /** Restic decides retention policy; this owner narrows its dry-run removals to owned, unprotected exact snapshots. */
 export function selectResticForgetCandidatesV1(input: Readonly<{ stdout: string; exitCode: number; environmentId: string;
     protectedSnapshotIds: readonly string[] }>): string[] {
-    if (input.exitCode !== 0) return resticEvidenceFailureV1('backup_failed');
+    if (input.exitCode !== 0) return resticEvidenceFailureV1(resticExitFailureCodeV1(input.exitCode));
     if (!input.stdout.trim()) return [];
     const groups = readResticNativeJsonV1(input.stdout);
     if (!Array.isArray(groups)) return resticEvidenceFailureV1('outcome_unknown');

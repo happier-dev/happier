@@ -1033,6 +1033,7 @@ function BackupRows(props: SectionProps) {
       /> : null}
       {operationsHere && props.lifetime && props.review && props.detail.environment.capabilities.manage ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
+          setup={setupProps ? { props: setupProps, configuration: backup } : null}
           machineName={props.machineName} testID={props.testID} />
       ) : null}
       {/* The copy the serving deploy kept before its migration is one of the saved copies; Restore above opens it. */}
