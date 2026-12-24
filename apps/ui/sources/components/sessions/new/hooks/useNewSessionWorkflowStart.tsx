@@ -247,7 +247,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         if (isCurrent()) managed.onAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                     ...recovery,
-                    reviewDelete: census => confirmManagedMachineDeleteReview(draft, lifetime.scope, census),
+                    reviewDelete: (census, machine) => confirmManagedMachineDeleteReview(draft, lifetime.scope, census, machine),
                     startRun: (machineId, managedCreation) => startRun({ machineId, directory: props.selectedPath || '~' }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });

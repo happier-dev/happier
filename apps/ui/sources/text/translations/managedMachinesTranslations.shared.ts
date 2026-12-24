@@ -536,6 +536,7 @@ export const managedMachinesEn = {
         dependencies: {
             title: "References to this machine",
             help: "Deleting removes this machine and its disk. Checked configuration references stay unchanged.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `Deleting removes this machine. Its workspace files stay on ${computer} until you delete them there. Checked configuration references stay unchanged.`,
             activeSessions: "Deleting ends any active sessions on this machine. Wait for work to finish if you want to keep it running.",
             busySessions: ({ sessions }: { sessions: string }) => `Deleting ends these working sessions: ${sessions}. Wait for work to finish before deleting if you want to keep it running.`,
             empty: "No references were found in your checked configuration.",

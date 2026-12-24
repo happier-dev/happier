@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `刪除會結束這些正在工作的工作階段：${sessions}。如果想讓工作繼續，請等它完成後再刪除。`,
             title: "對此機器的參照",
             help: "檢查你的看板、設定檔、機器集區、工作流程與自動化指派以及部署。不檢查工作階段。刪除會移除此機器及其磁碟；參照保持不變。",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `刪除會移除此機器。其工作區檔案會留在 ${computer} 上，直到你在那裡刪除它們。參照保持不變。`,
             empty: "在已檢查的個人設定中未找到參照。",
             partial: "部分參照無法檢查。",
             peopleTitle: "有存取權的人",

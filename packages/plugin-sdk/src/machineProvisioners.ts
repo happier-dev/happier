@@ -37,7 +37,7 @@ export type MachineProvisionerContributionV1 = Readonly<{
   effectReview?: canonical.MachineProvisionerContributionV1['effectReview'];
   prerequisites: readonly Readonly<canonical.MachineProvisionerContributionV1['prerequisites'][number]>[];
   billing: Readonly<{ location: 'local' | 'cloud' | 'unknown'; stoppedBilling: 'billed' | 'not-billed' | 'unknown'; storageCharges?: readonly MachineProvisionerPriceV1[] }>;
-  retention: Readonly<{ supportedIntents: readonly MachineProvisionerNativeIntentV1[]; guestLocalStop?: canonical.MachineProvisionerContributionV1['retention']['guestLocalStop']; finiteOnly?: boolean; deletionNotices?: readonly MachineProvisionerDeletionNoticeV1[]; nativeExpiry?: Readonly<{ kind: 'unused'; afterMs: number }> | Readonly<{ kind: 'deadline'; at: number }> }>;
+  retention: Readonly<{ supportedIntents: readonly MachineProvisionerNativeIntentV1[]; guestLocalStop?: canonical.MachineProvisionerContributionV1['retention']['guestLocalStop']; finiteOnly?: boolean; deleteKeepsWorkspace?: boolean; deletionNotices?: readonly MachineProvisionerDeletionNoticeV1[]; nativeExpiry?: Readonly<{ kind: 'unused'; afterMs: number }> | Readonly<{ kind: 'deadline'; at: number }> }>;
   actions: canonical.MachineProvisionerContributionV1['actions'];
   resize?: canonical.MachineProvisionerContributionV1['resize'];
   snapshot?: canonical.MachineProvisionerContributionV1['snapshot'];

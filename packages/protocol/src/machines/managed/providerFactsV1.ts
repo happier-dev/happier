@@ -153,6 +153,8 @@ export const RetentionCapabilitiesV1Schema = lazyDefinition(() => z.strictObject
   guestLocalStop: z.optional(z.enum(['poweroff', 'process-exit'])),
   /** Omission is unknown; expiry and supported power operations do not imply this fact. */
   finiteOnly: z.optional(z.boolean()),
+  /** Delete leaves the workspace files on the controller; omission says nothing about them. */
+  deleteKeepsWorkspace: z.optional(z.boolean()),
   deletionNotices: z.optional(z.array(ProviderDeletionNoticeV1Schema)),
   nativeExpiry: z.optional(z.union([
     z.strictObject({ kind: z.literal('unused'), afterMs: z.number().check(z.gt(0)) }),

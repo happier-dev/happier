@@ -1258,7 +1258,7 @@ export function useCreateNewSession(params: Readonly<{
                     ...(agentStart ? { agentStart, sentRequest: sentAgentStart!.sentRequest } : {}),
                     retryInstallation: installsAgain,
                     setupRecovery: opts.managedMachineSetupRecovery,
-                    reviewDelete: census => confirmManagedMachineDeleteReview(managedDraft, scope, census),
+                    reviewDelete: (census, machine) => confirmManagedMachineDeleteReview(managedDraft, scope, census, machine),
                     onAcquisitionChange: value => {
                         managedAcquisitionRef.current = value;
                         if (mountedRef.current && isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);

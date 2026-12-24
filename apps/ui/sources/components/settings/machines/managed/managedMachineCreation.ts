@@ -245,7 +245,7 @@ type ManagedMachineCreationRun = Readonly<{
     isCurrent: () => boolean;
     retryInstallation?: boolean;
     setupRecovery?: 'retry' | 'skip' | 'delete';
-    reviewDelete?: (census: MachineReferenceCensusV1) => Promise<boolean>;
+    reviewDelete?: (census: MachineReferenceCensusV1, machine: ManagedMachineReadSnapshotV1) => Promise<boolean>;
     onAcquisitionChange: (value: ManagedMachineAcquisitionDraft) => void;
     onProgress: (value: ManagedMachineCreationProgress) => void;
     onApprovalPending: (value: ActionApprovalRegistration) => void;
@@ -602,7 +602,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         if (!review) return fail('managed_response_invalid');
         if (!input.reviewDelete) return fail('review_required');
         // A request nobody submitted made no computer, so there is nothing to ask about.
-        const confirmed = !input.reviewEnrolledDelete && machine.allocation === 'unsubmitted' || await input.reviewDelete(review.census);
+        const confirmed = !input.reviewEnrolledDelete && machine.allocation === 'unsubmitted' || await input.reviewDelete(review.census, machine);
         if (!current()) return fail('continuation_retired');
         if (!confirmed) {
             // The person stopped work that ran; only work that had failed before keeps its own cause.

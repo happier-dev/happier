@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `削除すると、作業中の次のセッションが終了します: ${sessions}。続けたい作業がある場合は、終わってから削除してください。`,
             title: "このマシンへの参照",
             help: "自分のボード、プロファイル、マシンプール、ワークフローと自動化の割り当て、デプロイを確認します。セッションは確認対象外です。削除するとこのマシンとそのディスクが削除されます。参照は変更されません。",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `削除するとこのマシンが削除されます。ワークスペースのファイルは、${computer} で削除するまでそこに残ります。参照は変更されません。`,
             empty: "確認した自分の設定に参照は見つかりませんでした。",
             partial: "一部の参照を確認できませんでした。",
             peopleTitle: "アクセスできる人",

@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `Beim Löschen enden diese arbeitenden Sessions: ${sessions}. Warte mit dem Löschen, bis die Arbeit fertig ist, wenn er weiterlaufen soll.`,
             title: "Verweise auf diesen Rechner",
             help: "Prüft deine Boards, Profile, Rechnerpools, Workflow- und Automatisierungszuweisungen sowie Bereitstellungen. Sessions werden nicht geprüft. Löschen entfernt diesen Rechner und seine Festplatte; Verweise bleiben unverändert.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `Löschen entfernt diesen Rechner. Seine Arbeitsdateien bleiben auf ${computer}, bis du sie dort löschst. Verweise bleiben unverändert.`,
             empty: "In deiner geprüften Konfiguration wurden keine Verweise gefunden.",
             partial: "Einige Verweise konnten nicht geprüft werden.",
             peopleTitle: "Personen mit Zugriff",

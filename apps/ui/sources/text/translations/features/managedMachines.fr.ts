@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `La suppression met fin à ces sessions en plein travail : ${sessions}. Attends qu’elles aient fini avant de supprimer si tu veux les laisser terminer.`,
             title: "Références à cette machine",
             help: "Vérifie tes tableaux, profils, pools de machines, affectations de workflows et d’automatisations, et déploiements. Les sessions ne sont pas vérifiées. Supprimer retire cette machine et son disque ; les références restent inchangées.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `La suppression retire cette machine. Les fichiers de son espace de travail restent sur ${computer} jusqu’à ce que tu les y supprimes. Les références restent inchangées.`,
             empty: "Aucune référence trouvée dans ta configuration vérifiée.",
             partial: "Certaines références n’ont pas pu être vérifiées.",
             peopleTitle: "Personnes ayant accès",

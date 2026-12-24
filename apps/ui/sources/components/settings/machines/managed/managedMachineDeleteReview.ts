@@ -1,5 +1,6 @@
 import { ManagedDeleteInputV1Schema, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineReferenceCensusV1Schema, type MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { hasProjectedActiveTurnV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -8,12 +9,23 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { storage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Modal } from '@/modal';
 import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
+
+/** What Delete removes. Files that stay behind are named with the computer they stay on. */
+export function describeManagedMachineDeleteEffect(
+    serverId: string, machine: ManagedMachineReadSnapshotV1, retention: RetentionCapabilitiesV1 | undefined,
+): string {
+    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller) return t('managedMachines.dependencies.help');
+    return t('managedMachines.dependencies.helpKeepsWorkspace', { computer:
+        getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
+}
 
 /** Name only Sessions already visible to the exact Account opening this review. */
 export function describeManagedMachineDeleteWork(scope: ServerAccountScope, machineId: string): string {
@@ -55,10 +67,12 @@ export function buildReviewedManagedMachineDeleteInput(
 
 /** Composer presentation of the same reviewed Delete contract as Machines. */
 export function confirmManagedMachineDeleteReview(
-    draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1,
+    draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1, machine: ManagedMachineReadSnapshotV1,
 ): Promise<boolean> {
     return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
-        readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine'), t('managedMachines.dependencies.help'),
+        readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine'),
+        describeManagedMachineDeleteEffect(scope.serverId, machine,
+            ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities),
         ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),
         census.references.length ? census.references.map(reference => reference.name || reference.id).join('\n')
             : t('managedMachines.dependencies.empty'),

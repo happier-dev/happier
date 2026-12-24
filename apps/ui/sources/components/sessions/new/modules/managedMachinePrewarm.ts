@@ -186,7 +186,7 @@ export function startManagedMachinePrewarm(
                 reviewEnrolledDelete: true, signal: controller.signal, isCurrent: () => true,
                 teamCredentialPresentation: input.teamCredentialPresentation,
                 onAcquisitionChange: () => {}, onProgress: () => {}, onApprovalPending: input.onApprovalPending,
-                reviewDelete: async census => reviewed = await confirmManagedMachineDeleteReview(draft, scope, census),
+                reviewDelete: async (census, machine) => reviewed = await confirmManagedMachineDeleteReview(draft, scope, census, machine),
             });
             if (deletion.kind === 'failed' && reviewed !== false) throw new Error(deletion.code);
         }).catch(() => {

@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `Al eliminar, terminan estas sesiones en curso: ${sessions}. Espera a que acabe el trabajo antes de eliminar si quieres que continúe.`,
             title: "Referencias a esta máquina",
             help: "Comprueba tus tableros, perfiles, grupos de máquinas, asignaciones de flujos de trabajo y automatizaciones, y despliegues. No se comprueban las sesiones. Eliminar quita esta máquina y su disco; las referencias no cambian.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `Al eliminarla se quita esta máquina. Los archivos de su espacio de trabajo se quedan en ${computer} hasta que los borres allí. Las referencias no cambian.`,
             empty: "No se encontraron referencias en tu configuración comprobada.",
             partial: "No se pudieron comprobar algunas referencias.",
             peopleTitle: "Personas con acceso",

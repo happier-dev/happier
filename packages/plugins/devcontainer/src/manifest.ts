@@ -80,7 +80,8 @@ export const DEVCONTAINER_MACHINE_PROVISIONER = {
   effectReview: DEVCONTAINER_EFFECT_REVIEW_REQUIREMENT,
   prerequisites: [],
   billing: { location: 'local', stoppedBilling: 'not-billed' },
-  retention: { supportedIntents: ['start', 'stop', 'delete', 'rebuild'] },
+  // Its workspace is a named volume or a folder of the controller, and Delete removes the container only.
+  retention: { supportedIntents: ['start', 'stop', 'delete', 'rebuild'], deleteKeepsWorkspace: true },
   resize: { cpuCores: { kind: 'supported', requiresRestart: false, changes: 'any' },
     memoryBytes: { kind: 'supported', requiresRestart: false, changes: 'any' },
     diskBytes: { kind: 'unsupported', code: 'container_disk_resize_unsupported' } },

@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `删除会结束这些正在工作的会话：${sessions}。如果想让工作继续，请等它完成后再删除。`,
             title: "对此机器的引用",
             help: "检查你的看板、配置、机器池、工作流与自动化分配以及部署。不检查会话。删除会移除此机器及其磁盘；引用保持不变。",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `删除会移除此机器。其工作区文件会留在 ${computer} 上，直到你在那里删除它们。引用保持不变。`,
             empty: "在已检查的个人配置中未找到引用。",
             partial: "部分引用无法检查。",
             peopleTitle: "有访问权限的人",

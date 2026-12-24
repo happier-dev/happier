@@ -524,6 +524,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `Usunięcie kończy te pracujące sesje: ${sessions}. Jeśli chcesz dokończyć pracę, poczekaj z usunięciem, aż się zakończy.`,
             title: "Odwołania do tej maszyny",
             help: "Sprawdza Twoje tablice, profile, pule maszyn, przypisania przepływów pracy i automatyzacji oraz wdrożenia. Sesje nie są sprawdzane. Usunięcie usuwa tę maszynę i jej dysk; odwołania pozostają bez zmian.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `Usunięcie usuwa tę maszynę. Pliki jej obszaru roboczego pozostają na ${computer}, dopóki ich tam nie usuniesz. Odwołania pozostają bez zmian.`,
             empty: "W sprawdzonej konfiguracji Twojego konta nie znaleziono odwołań.",
             partial: "Nie udało się sprawdzić niektórych odwołań.",
             peopleTitle: "Osoby z dostępem",

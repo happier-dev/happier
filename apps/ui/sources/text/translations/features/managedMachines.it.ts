@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `L’eliminazione chiude queste sessioni al lavoro: ${sessions}. Attendi che il lavoro finisca prima di eliminare se vuoi che prosegua.`,
             title: "Riferimenti a questa macchina",
             help: "Controlla le tue bacheche, i profili, i pool di macchine, le assegnazioni di flussi di lavoro e automazioni, e le distribuzioni. Le sessioni non vengono controllate. Eliminare rimuove questa macchina e il suo disco; i riferimenti restano invariati.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `L’eliminazione rimuove questa macchina. I file della sua area di lavoro restano su ${computer} finché non li elimini lì. I riferimenti restano invariati.`,
             empty: "Nessun riferimento trovato nella tua configurazione controllata.",
             partial: "Non è stato possibile controllare alcuni riferimenti.",
             peopleTitle: "Persone con accesso",

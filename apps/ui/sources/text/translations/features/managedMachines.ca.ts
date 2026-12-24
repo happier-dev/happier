@@ -523,6 +523,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             busySessions: ({ sessions }: { sessions: string }) => `Si la suprimeixes, s’acaben aquestes sessions en marxa: ${sessions}. Espera que acabi la feina abans de suprimir-la si vols que continuï.`,
             title: "Referències a aquesta màquina",
             help: "Comprova els teus taulers, perfils, grups de màquines, assignacions de fluxos de treball i automatitzacions, i desplegaments. No es comproven les sessions. Suprimir elimina aquesta màquina i el seu disc; les referències no canvien.",
+            helpKeepsWorkspace: ({ computer }: { computer: string }) => `En suprimir-la, s’elimina aquesta màquina. Els fitxers de l’espai de treball es queden a ${computer} fins que els hi suprimeixis. Les referències no canvien.`,
             empty: "No s’han trobat referències a la teva configuració comprovada.",
             partial: "Algunes referències no s'han pogut comprovar.",
             peopleTitle: "Persones amb accés",
