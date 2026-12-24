@@ -1,18 +1,19 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import type { MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { createAccountPqCurrentBindingSigningInput } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { prepareMachineAccessKeyEnvelopes } from './machineAccessGrantEnvelopeHost';
@@ -30,30 +31,69 @@ vi.mock('axios', async importOriginal => {
   return { ...actual, default: { ...actual.default, get: vi.fn(), post: vi.fn(), patch: vi.fn(), request: vi.fn() } };
 });
 
+const homeId = 'srv_home';
+const installationId = 'installation';
+const ownerAccountId = 'offline-custodian';
 const dataKey = new Uint8Array(32).fill(19);
+/** The owner's recovery secret, which a paired device also holds as its content key. */
 const manager = nacl.box.keyPair();
-const recipient = nacl.box.keyPair();
-const signing = nacl.sign.keyPair();
+const contentRoot = deriveAccountContentRootV2(manager.secretKey);
+const recipientSecret = nacl.randomBytes(32);
+const team: PrincipalRefV1 = { kind: 'team', teamId: 'mixed-team' };
 const callerDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
-const recipientFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
-const page: MachineAccessRecipientCensusResponseV1 = {
-  machineId: 'machine', custodianAccountId: 'offline-custodian', encryptionMode: 'e2ee',
-  machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(callerDataEncryptionKey)), callerDataEncryptionKey,
-  nextCursor: null,
-  content: { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' }).encodeStored({
-    host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
-  }), metadataVersion: 3, daemonState: null, daemonStateVersion: 4 },
-  recipients: [{ recipientAccountId: 'team-member', contentKey: {
-    status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'),
-    contentPublicKey: encodeBase64(recipient.publicKey), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })),
-  }, contentPublicKeyFingerprint: recipientFingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
-};
-const params = { credentials: { token: 'manager-token', encryption: null }, serverHttpBaseUrl: 'https://home.test', serverId: 'home', machineId: 'machine' };
+const replacementEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(20), recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }));
+const machineMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' };
+const accountToken = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+const ownerCredentials = { token: accountToken(ownerAccountId),
+  encryption: { type: 'dataKey' as const, publicKey: manager.publicKey, machineKey: manager.secretKey, contentRoot } };
+const params = { credentials: ownerCredentials, serverHttpBaseUrl: 'https://home.test', serverId: 'home', serverIdentityId: homeId, machineId: 'machine' };
+
+/** The computer's published metadata after its owner shared it with the Team. */
+async function shareWithTeam(metadata: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let shared = metadata;
+  expect(await updateMachineOwnerShareStatementV1({ contentRoot, randomBytes: nacl.randomBytes,
+    identity: { homeId, accountId: ownerAccountId, machineId: 'machine', installationId },
+    change: { principal: team, role: 'use' }, port: {
+      read: async () => ({ status: 'ready', metadata: shared, metadataVersion: 0 }),
+      compareAndSwap: async write => { shared = write.metadata; return { status: 'applied', metadata: shared, metadataVersion: 1 }; },
+    } })).toBe('applied');
+  return shared;
+}
+
+async function enroll(accountId: string, recoverySecret: Uint8Array) {
+  const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId, homeId, recoverySecret, randomBytes: nacl.randomBytes });
+  return { signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk };
+}
+
+async function openMachineKey(encryptedDataKey: string, recoverySecret: Uint8Array) {
+  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+  return openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(encryptedDataKey), purpose: 'machine', recipient, kem: await loadXWingDraft11() });
+}
+
+let sharedMetadata: Record<string, unknown>;
+let ownerRecipient: Awaited<ReturnType<typeof enroll>>;
+let page: MachineAccessRecipientCensusResponseV1;
+beforeAll(async () => {
+  sharedMetadata = await shareWithTeam(machineMetadata);
+  ownerRecipient = await enroll(ownerAccountId, manager.secretKey);
+  const member = await enroll('team-member', recipientSecret);
+  page = {
+    machineId: 'machine', installationId, custodianAccountId: ownerAccountId, encryptionMode: 'e2ee',
+    machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(callerDataEncryptionKey)), callerDataEncryptionKey,
+    nextCursor: null,
+    content: { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' }).encodeStored(sharedMetadata),
+      metadataVersion: 3, daemonState: null, daemonStateVersion: 4 },
+    recipients: [{ recipientAccountId: 'team-member', teamIds: ['mixed-team'], ...member,
+      contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(member.signedXWingRecipient.binding)),
+      encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+  };
+});
 
 describe('trusted Machine key envelope continuation', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delivers a current Machine key from Manage custody using the authenticated HTTP worklist', async () => {
+  it('delivers the current Machine key of the owner to a person their share record names', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: page }).mockResolvedValue({ status: 200, data: { ...page, recipients: [] } });
     vi.mocked(axios.patch).mockResolvedValue({ status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } });
     expect(await prepareMachineAccessKeyEnvelopes({ ...params, resolveTransferableMachineDataKey: async current =>
@@ -61,7 +101,7 @@ describe('trusted Machine key envelope continuation', () => {
     })).toEqual({ kind: 'prepared' });
     const request = vi.mocked(axios.patch).mock.calls[0]![1] as { recipientKeyEnvelopes: { encryptedDataKey: string }[]; expectedCallerDataEncryptionKey: string };
     expect(request.expectedCallerDataEncryptionKey).toBe(callerDataEncryptionKey);
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(request.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(dataKey);
+    expect(await openMachineKey(request.recipientKeyEnvelopes[0]!.encryptedDataKey, recipientSecret)).toEqual(dataKey);
   });
 
   it('refuses stale recipient bindings returned by the commit owner', async () => {
@@ -70,28 +110,24 @@ describe('trusted Machine key envelope continuation', () => {
     expect(await prepareMachineAccessKeyEnvelopes({ ...params, resolveTransferableMachineDataKey: async () => dataKey })).toEqual({ kind: 'unavailable', code: 'recipient_binding_changed' });
   });
 
-  it('a current foreign Manage holder opens only its delivered recipient tuple', async () => {
-    let delivered = false;
+  it.each([
+    { holder: 'reads only its own copy of the key', resolver: {} },
+    { holder: 'already opened the key', resolver: { resolveTransferableMachineDataKey: async () => dataKey } },
+  ])('sends nothing from a Manage holder who is not the owner and $holder', async ({ resolver }) => {
     vi.mocked(axios.get).mockImplementation(async url => String(url).endsWith('/v1/machines/machine')
-      ? { status: 200, data: { machine: { id: 'machine', ...page.content, dataEncryptionKey: callerDataEncryptionKey,
-        access: { custodian: { accountId: 'offline-custodian', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } }
-      : { status: 200, data: { ...page, recipients: delivered ? [] : page.recipients } });
-    vi.mocked(axios.patch).mockImplementation(async () => {
-      delivered = true;
-      return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
-    });
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'manager-account' })).toString('base64url')}.signature`;
-    expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials: { token,
-      encryption: { type: 'dataKey', publicKey: manager.publicKey, machineKey: manager.secretKey },
-    } })).toEqual({ kind: 'prepared' });
-    const body = vi.mocked(axios.patch).mock.calls[0]![1] as { recipientKeyEnvelopes: { encryptedDataKey: string }[] };
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(dataKey);
+      ? { status: 200, data: { machine: { id: 'machine', installationId, ...page.content, dataEncryptionKey: callerDataEncryptionKey,
+        access: { custodian: { accountId: ownerAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } }
+      : { status: 200, data: page });
+    // The same key material as the owner: only the Account decides.
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params, ...resolver,
+      credentials: { ...ownerCredentials, token: accountToken('manager-account') } })).toEqual({ kind: 'pending_holder' });
+    expect(axios.patch).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
   });
 
   it('does not turn a readable owner envelope into transferability authority', async () => {
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: page });
-    expect(await prepareMachineAccessKeyEnvelopes(params)).toEqual({ kind: 'pending_holder' });
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params, resolveTransferableMachineDataKey: async () => null })).toEqual({ kind: 'pending_holder' });
     expect(axios.patch).not.toHaveBeenCalled();
   });
 
@@ -101,7 +137,7 @@ describe('trusted Machine key envelope continuation', () => {
         ? { status: 200, data: { ...page, encryptionMode: 'plain', callerDataEncryptionKey: null, recipients: [] } }
         : { status: 403, data: { error: 'credential_scope_denied' } });
     const requestHeaders = vi.fn(async () => ({ 'X-Action-Authority': 'signed' }));
-    expect(await prepareMachineAccessKeyEnvelopes({ ...params, requestHeaders })).toEqual({ kind: 'prepared' });
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials: { token: 'manager-token', encryption: null }, requestHeaders })).toEqual({ kind: 'prepared' });
     expect(axios.patch).not.toHaveBeenCalled();
   });
 
@@ -116,12 +152,19 @@ describe('trusted Machine key envelope continuation', () => {
     expect(axios.patch).not.toHaveBeenCalled();
   });
 
-  it('refuses a changed owner/caller/content tuple on the final worklist recheck', async () => {
+  it.each([
+    { changed: 'owner key', tuple: { machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(replacementEnvelope)) } },
+    { changed: 'caller key', tuple: { callerDataEncryptionKey: replacementEnvelope } },
+  ])('ends the pass when the $changed changed on the final worklist recheck', async ({ tuple }) => {
+    // The person is still waiting, so a pass that went on would send a second time.
     vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: page })
-      .mockResolvedValue({ status: 200, data: { ...page, content: { ...page.content, metadataVersion: 4 }, recipients: [] } });
+      .mockResolvedValue({ status: 200, data: { ...page, ...tuple } });
     vi.mocked(axios.patch).mockResolvedValue({ status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } });
     expect(await prepareMachineAccessKeyEnvelopes({ ...params, resolveTransferableMachineDataKey: async () => dataKey }))
       .toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
+    expect(vi.mocked(axios.patch).mock.calls.map(([, body]) => body)).toEqual([
+      expect.objectContaining({ expectedCallerDataEncryptionKey: callerDataEncryptionKey, expectedMachineOwnerEnvelopeFingerprint: page.machineOwnerEnvelopeFingerprint }),
+    ]);
   });
 
   it('repairs a later Team join from a fresh worklist without another grant mutation', async () => {
@@ -133,12 +176,12 @@ describe('trusted Machine key envelope continuation', () => {
     vi.mocked(axios.patch).mockResolvedValue({ status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } });
     expect(await prepareMachineAccessKeyEnvelopes({ ...params, resolveTransferableMachineDataKey: async () => dataKey })).toEqual({ kind: 'prepared' });
     const body = vi.mocked(axios.patch).mock.calls[0]![1] as { recipientKeyEnvelopes: { encryptedDataKey: string }[] };
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(dataKey);
+    expect(await openMachineKey(body.recipientKeyEnvelopes[0]!.encryptedDataKey, recipientSecret)).toEqual(dataKey);
   });
 
   it('keeps independently keyed retained unsafe ciphertext pending without an envelope PATCH', async () => {
     const unsafeMetadata = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' }).encodeStored({
-      host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
+      ...sharedMetadata,
       privateWorkspace: { projectPath: '/private/project', token: 'retained-private-content' },
     });
     vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { ...page, content: { ...page.content, metadata: unsafeMetadata } } });
@@ -149,16 +192,16 @@ describe('trusted Machine key envelope continuation', () => {
 
   it('custodian preparation uses the captured Home transport and refetches the exact prepared basis', async () => {
     let delivered = false;
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'offline-custodian' })).toString('base64url')}.signature`;
+    const { token } = ownerCredentials;
     vi.mocked(axios.get).mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content',
       } };
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (String(url).endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {
-        id: 'machine', ...page.content, dataEncryptionKey: callerDataEncryptionKey,
+        id: 'machine', installationId, ...page.content, dataEncryptionKey: callerDataEncryptionKey,
         keyBasis: { dataEncryptionKey: callerDataEncryptionKey, metadataVersion: 3, daemonStateVersion: 4 },
-        access: { custodian: { accountId: 'offline-custodian', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+        access: { custodian: { accountId: ownerAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
       } } };
       return { status: 200, data: { ...page, recipients: delivered ? [] : page.recipients } };
     });
@@ -166,21 +209,20 @@ describe('trusted Machine key envelope continuation', () => {
       delivered = true;
       return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
     });
-    const credentials = { token, encryption: { type: 'dataKey' as const, publicKey: manager.publicKey, machineKey: manager.secretKey } };
-    const owner = await ApiClient.create(credentials);
+    const owner = await ApiClient.create(ownerCredentials);
     const prepared = await owner.prepareMachineContentKey('machine', { request: async request =>
       axios.get<unknown>(`https://home.test${request.path}`, { headers: { 'X-Action-Authority': 'signed' } }),
     });
     expect(prepared.encryptionKey).toEqual(dataKey);
     const channel = await createRequesterCurrentnessSocketHarness();
-    const observation = acquireRequesterAccountEncryptionCurrentness({ token, accountId: 'offline-custodian', serverBaseUrl: 'https://home.test' });
+    const observation = acquireRequesterAccountEncryptionCurrentness({ token, accountId: ownerAccountId, serverBaseUrl: 'https://home.test' });
     try {
       await observation.read();
       const initial = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption')).length;
       vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
       for (let tick = 0; tick < 3; tick++) {
         await vi.advanceTimersByTimeAsync(200_000);
-        const result = await prepareMachineAccessKeyEnvelopes({ ...params, credentials, requestHeaders: async () => ({ 'X-Action-Authority': 'signed' }) });
+        const result = await prepareMachineAccessKeyEnvelopes({ ...params, requestHeaders: async () => ({ 'X-Action-Authority': 'signed' }) });
         expect(result).toEqual({ kind: 'prepared' });
       }
       expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption')).length - initial).toBe(0);
@@ -194,10 +236,10 @@ describe('trusted Machine key envelope continuation', () => {
       }
       vi.useRealTimers();
       await channel.disconnect();
-      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials })).toEqual({ kind: 'prepared' });
-      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials,
+      expect(await prepareMachineAccessKeyEnvelopes(params)).toEqual({ kind: 'prepared' });
+      expect(await prepareMachineAccessKeyEnvelopes({ ...params,
         isCredentialCurrent: () => false })).toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
-      expect(await prepareMachineAccessKeyEnvelopes({ ...params, credentials,
+      expect(await prepareMachineAccessKeyEnvelopes({ ...params,
         signal: AbortSignal.abort() })).toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
     } finally { vi.useRealTimers(); await observation.dispose(); await channel.close(); }
     expect(axios.post).not.toHaveBeenCalled();
@@ -208,24 +250,25 @@ describe('trusted Machine key envelope continuation', () => {
     // legacy Machines use the recovery secret and publish no owner envelope.
     const historicalKey = manager.secretKey;
     const ownerSecret = variant === 'dataKey' ? historicalKey : deriveAccountMachineKeyFromRecoverySecret(historicalKey);
-    const ownerPublic = nacl.box.keyPair.fromSecretKey(ownerSecret).publicKey;
     const historicalCodec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: historicalKey, encryptionVariant: variant === 'dataKey' ? 'dataKey' : 'legacy' });
-    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: historicalKey, recipientPublicKey: ownerPublic, randomBytes: nacl.randomBytes })) : null;
-    const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation',
-      ...(variant === 'mixed-legacy' ? {} : { privateWorkspace: { token: 'retained-private-content' } }) };
+    let ownerEnvelope: string | null = variant === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: historicalKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes })) : null;
+    // The grant itself writes the first share record; the other computers are already shared.
+    const editedMetadata = variant === 'mixed-legacy' ? { ...machineMetadata, displayName: 'Edited workstation' }
+      : { ...sharedMetadata, displayName: 'Edited workstation', privateWorkspace: { token: 'retained-private-content' } };
     let metadata = historicalCodec.encodeStored(editedMetadata);
     let revision = 3;
     let converted = false;
     let deliveredKey: Uint8Array | null = null;
-    const machine = () => ({ id: 'machine', metadata, metadataVersion: revision, daemonState: null, daemonStateVersion: revision,
+    const machine = () => ({ id: 'machine', installationId, metadata, metadataVersion: revision, daemonState: null, daemonStateVersion: revision,
       dataEncryptionKey: ownerEnvelope, keyBasis: { dataEncryptionKey: ownerEnvelope, metadataVersion: revision, daemonStateVersion: revision },
-      access: { custodian: { accountId: 'offline-custodian', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
+      access: { custodian: { accountId: ownerAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
     vi.mocked(axios.get).mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (String(url).endsWith('/v1/machines/machine')) return { status: 200, data: { machine: machine() } };
+      if (String(url).endsWith('/content-key/transition')) return { status: 200, data: { machine: machine(), accountRecipient: ownerRecipient } };
       if (!ownerEnvelope) return { status: 409, data: { kind: 'refused', code: 'encryption_material_unavailable' } };
       return { status: 200, data: { ...page, callerDataEncryptionKey: ownerEnvelope,
-        recipients: [...(deliveredKey ? [] : page.recipients), ...(variant === 'mixed-legacy' ? [{ recipientAccountId: 'plain-member',
+        recipients: [...(deliveredKey ? [] : page.recipients), ...(variant === 'mixed-legacy' ? [{ recipientAccountId: 'plain-member', teamIds: ['mixed-team'],
           contentKey: { status: 'unavailable' as const, reason: 'plain_account' as const }, contentPublicKeyFingerprint: null,
           encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] : [])],
         machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(ownerEnvelope)),
@@ -233,37 +276,45 @@ describe('trusted Machine key envelope continuation', () => {
     });
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       const transition = body as { next: { dataEncryptionKey: string; metadata: string } };
+      const raw = historicalCodec.decodeStored(metadata);
       ownerEnvelope = transition.next.dataEncryptionKey;
       metadata = transition.next.metadata;
       revision += 1;
       converted = true;
-      const opened = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: ownerSecret });
+      const opened = await openMachineKey(ownerEnvelope, historicalKey);
       expect(opened).not.toEqual(historicalKey);
-      expect(createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: opened!, encryptionVariant: 'dataKey' }).decodeStored(metadata)).toEqual(editedMetadata);
+      expect(createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: opened!, encryptionVariant: 'dataKey' }).decodeStored(metadata)).toEqual(raw);
+      expect(raw).toMatchObject(editedMetadata);
       return { status: 200, data: { kind: 'committed', machine: machine() } };
     });
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'offline-custodian' })).toString('base64url')}.signature`;
-    const credentials = { token,
-      encryption: variant !== 'dataKey' ? { type: 'legacy' as const, secret: historicalKey }
-        : { type: 'dataKey' as const, publicKey: ownerPublic, machineKey: ownerSecret },
-    };
+    const { token } = ownerCredentials;
+    const credentials = variant === 'dataKey' ? ownerCredentials : { token, encryption: { type: 'legacy' as const, secret: historicalKey } };
     if (variant === 'mixed-legacy') {
-      const principal = { kind: 'team', teamId: 'mixed-team' } as const;
+      const channel = await createRequesterCurrentnessSocketHarness();
+      channel.server.on('connection', socket => socket.on('machine-update-metadata', (write, ack) => {
+        expect(write).toMatchObject({ machineId: 'machine', expectedVersion: revision, expectedDataEncryptionKey: null });
+        metadata = write.metadata;
+        revision += 1;
+        ack({ result: 'success', version: revision, metadata });
+      }));
       vi.mocked(axios.request).mockImplementation(async request => ({ status: 200, data: request.method === 'PUT'
-        ? { kind: 'saved', grant: { machineId: 'machine', principal, level: 'view' }, readiness: 'refused', canPrepareKeys: true }
+        ? { kind: 'saved', grant: { machineId: 'machine', principal: team, level: 'view' }, readiness: 'refused', canPrepareKeys: true }
         : { malformed: true } }));
       vi.mocked(axios.patch).mockImplementation(async (_url, body) => {
         const input = body as { recipientKeyEnvelopes: { encryptedDataKey: string }[] };
-        deliveredKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey });
+        expect(input.recipientKeyEnvelopes).toHaveLength(1);
+        deliveredKey = await openMachineKey(input.recipientKeyEnvelopes[0]!.encryptedDataKey, recipientSecret);
         return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
       });
       const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"machines.access.grant.set": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createAccountServerActionDeps({ token, credentials,
-        serverId: 'home', serverHttpBaseUrl: params.serverHttpBaseUrl }),
+        serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: params.serverHttpBaseUrl }),
       } as unknown as ActionExecutorDeps);
-      expect(await executor.execute('machines.access.grant.set', { serverId: 'home', machineId: 'machine', principal, level: 'view' },
-        { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: true, result: { kind: 'saved', readiness: 'refused', canPrepareKeys: true } });
-      const currentKey = ownerEnvelope ? openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: ownerSecret }) : null;
+      try {
+        expect(await executor.execute('machines.access.grant.set', { serverId: 'home', machineId: 'machine', principal: team, level: 'view' },
+          { surface: 'cli', authority: 'present_user', serverId: 'home' })).toMatchObject({ ok: true, result: { kind: 'saved', readiness: 'refused', canPrepareKeys: true } });
+      } finally { await channel.close(); }
+      const currentKey = ownerEnvelope ? await openMachineKey(ownerEnvelope, historicalKey) : null;
       expect(deliveredKey).not.toBeNull();
       expect(deliveredKey).toEqual(currentKey);
       expect(deliveredKey).not.toEqual(historicalKey);
@@ -276,39 +327,21 @@ describe('trusted Machine key envelope continuation', () => {
   });
 
   it('delivers the key when the computer reported its state after the owner opened it', async () => {
-    const homeId = 'srv_home';
-    const recoverySecret = nacl.randomBytes(32);
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'offline-custodian' })).toString('base64url')}.signature`;
-    const enroll = async (accountId: string, secret: Uint8Array) => {
-      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId, homeId, recoverySecret: secret, randomBytes: nacl.randomBytes });
-      return { signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk };
-    };
-    let published: Record<string, unknown> = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' };
-    expect(await updateMachineOwnerShareStatementV1({ contentRoot: deriveAccountContentRootV2(recoverySecret), randomBytes: nacl.randomBytes,
-      identity: { homeId, accountId: 'offline-custodian', machineId: 'machine', installationId: 'installation' },
-      change: { principal: { kind: 'account', accountId: 'guest' }, role: 'use' }, port: {
-        read: async () => ({ status: 'ready', metadata: published, metadataVersion: 0 }),
-        compareAndSwap: async write => { published = write.metadata; return { status: 'applied', metadata: published, metadataVersion: 1 }; },
-      } })).toBe('applied');
-    const owner = await enroll('offline-custodian', recoverySecret);
-    const guest = await enroll('guest', nacl.randomBytes(32));
-    let row = { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: recoverySecret, encryptionVariant: 'legacy' }).encodeStored(published),
+    let row = { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: manager.secretKey, encryptionVariant: 'legacy' }).encodeStored(sharedMetadata),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 1, dataEncryptionKey: null as string | null };
-    const machine = () => ({ id: 'machine', managedMachineRef: null, ...row,
+    const machine = () => ({ id: 'machine', installationId, managedMachineRef: null, ...row,
       keyBasis: { dataEncryptionKey: row.dataEncryptionKey, metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
-      access: { custodian: { accountId: 'offline-custodian', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
+      access: { custodian: { accountId: ownerAccountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
     let delivered = false;
     vi.mocked(axios.get).mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (path === '/v1/machines/machine') return { status: 200, data: { machine: machine() } };
-      if (path.endsWith('/content-key/transition')) return { status: 200, data: { machine: machine(), accountRecipient: owner } };
-      return { status: 200, data: { ...page, installationId: 'installation', callerDataEncryptionKey: row.dataEncryptionKey,
+      if (path.endsWith('/content-key/transition')) return { status: 200, data: { machine: machine(), accountRecipient: ownerRecipient } };
+      return { status: 200, data: { ...page, callerDataEncryptionKey: row.dataEncryptionKey,
         machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(row.dataEncryptionKey!)),
         content: { metadata: row.metadata, metadataVersion: row.metadataVersion, daemonState: null, daemonStateVersion: row.daemonStateVersion },
-        recipients: delivered ? [] : [{ recipientAccountId: 'guest', ...guest, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(guest.signedXWingRecipient.binding)),
-          encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] } };
+        recipients: delivered ? [] : page.recipients } };
     });
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       const { next } = body as { next: { dataEncryptionKey: string; metadata: string } };
@@ -318,24 +351,25 @@ describe('trusted Machine key envelope continuation', () => {
       return { status: 200, data: { kind: 'committed', machine: committed } };
     });
     vi.mocked(axios.patch).mockImplementation(async (_url, body) => {
-      expect(body).toMatchObject({ expectedDaemonStateVersion: 3, recipientKeyEnvelopes: [{ recipientAccountId: 'guest' }] });
+      expect(body).toMatchObject({ expectedDaemonStateVersion: 3, recipientKeyEnvelopes: [{ recipientAccountId: 'team-member' }] });
       delivered = true;
-      return { status: 200, data: { appliedRecipientAccountIds: ['guest'], skippedRecipientAccountIds: [] } };
+      return { status: 200, data: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
     });
-    expect(await prepareMachineAccessKeyEnvelopes({ ...params, serverIdentityId: homeId,
-      credentials: { token, encryption: { type: 'legacy', secret: recoverySecret } } })).toEqual({ kind: 'prepared' });
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params,
+      credentials: { token: ownerCredentials.token, encryption: { type: 'legacy', secret: manager.secretKey } } })).toEqual({ kind: 'prepared' });
     expect(delivered).toBe(true);
   });
 
-  it('the UI holder uses the same current worklist and real recipient crypto', async () => {
+  it('the App of the owner uses the same current worklist and real recipient crypto', async () => {
     let committed = false;
-    expect(await prepareCurrentMachineDataKeyEnvelopes({ serverId: 'home', machineId: 'machine',
+    expect(await prepareCurrentMachineDataKeyEnvelopes({ serverId: 'home', homeId, machineId: 'machine',
+      shareOwner: { accountId: ownerAccountId, contentRoot },
       isHostScopeCurrent: () => true,
       resolveTransferableMachineDataKey: async () => dataKey,
       transport: {
         fetchPage: async () => ({ ...page, recipients: committed ? [] : page.recipients }),
         patchPage: async request => {
-          expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(request.recipientKeyEnvelopes[0]!.encryptedDataKey), recipientSecretKeyOrSeed: recipient.secretKey })).toEqual(dataKey);
+          expect(await openMachineKey(request.recipientKeyEnvelopes[0]!.encryptedDataKey, recipientSecret)).toEqual(dataKey);
           committed = true;
           return { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] };
         },

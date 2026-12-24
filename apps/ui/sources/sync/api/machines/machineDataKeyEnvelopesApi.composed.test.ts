@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,6 +14,9 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { MachineUpdateMetadataRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
@@ -29,37 +34,74 @@ import { readScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncr
 
 await loadSyncSingletonForTests();
 
+const homeId = 'srv_00000000-0000-4000-8000-000000000027';
+const installationId = 'installation';
+const aliceAccess = { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage' as const,
+    resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+
+/** Alice's published computer metadata after she shared it with the Team. */
+async function shareWithTeam<T extends object>(machineId: string, recoverySecret: Uint8Array, metadata: T): Promise<T> {
+    let shared: Record<string, unknown> = Object.fromEntries(Object.entries(metadata));
+    expect(await updateMachineOwnerShareStatementV1({ contentRoot: deriveAccountContentRootV2(recoverySecret), randomBytes: nacl.randomBytes,
+        identity: { homeId, accountId: 'alice', machineId, installationId },
+        change: { principal: { kind: 'team', teamId: 'mixed-team' }, role: 'use' }, port: {
+            read: async () => ({ status: 'ready', metadata: shared, metadataVersion: 0 }),
+            compareAndSwap: async write => { shared = write.metadata; return { status: 'applied', metadata: shared, metadataVersion: 1 }; },
+        } })).toBe('applied');
+    return { ...metadata, ownerShareStatement: shared.ownerShareStatement };
+}
+
+/** The Home's real Socket.IO endpoint; the App's own connection dials it. */
+async function serveHomeSocket() {
+    const http = createServer();
+    const server = new Server(http, { path: '/v1/updates/' });
+    await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Missing loopback Home');
+    return { server, serverUrl: `http://127.0.0.1:${address.port}`, close: async () => {
+        server.disconnectSockets(true);
+        await new Promise<void>(resolve => server.close(() => resolve()));
+    } };
+}
+
 describe('captured Machine recipient preparation transport', () => {
-    it('runs one exact preparation pass for a cold row without a recipient-work fact', async () => {
+    it('runs one exact preparation pass for the owner’s cold row, and none for a computer they only manage', async () => {
         const secret = new Uint8Array(32).fill(62);
         const author = await Encryption.create(secret);
         author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const id = 'recipient-unknown-fact';
         const key = new Uint8Array(32).fill(11);
-        await author.initializeMachines(new Map([[id, key]]));
+        const managedId = 'recipient-managed-only';
+        await author.initializeMachines(new Map([[id, key], [managedId, key]]));
         const envelope = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
-        const machine = createMachineFixture({ id, storageMode: 'e2ee',
-            access: { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage',
-                resourceMode: 'e2ee', accessState: 'ready' } });
-        const row = { ...machine, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
-            metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
+        const machine = createMachineFixture({ id, storageMode: 'e2ee', access: aliceAccess });
+        const row = { ...machine, installationId, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
+            metadata: await author.getMachineEncryption(id)!.encryptMetadata(await shareWithTeam(id, secret, machine.metadata!)),
             metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: envelope, keyBasis: { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 0 } };
-        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://recipient-unknown-fact.test',
+        const managed = { ...row, id: managedId, access: { ...aliceAccess, custodian: { accountId: 'carol', displayName: 'Carol' } } };
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://recipient-unknown-fact.test', serverIdentityId: homeId,
             accountId: 'alice', accountMode: 'e2ee',
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
             route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
-                machineId: id, custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                machineId: request.path.split('/')[3], installationId, encryptionMode: 'e2ee',
+                custodianAccountId: request.path.includes(managedId) ? 'carol' : 'alice',
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(envelope)),
                 callerDataEncryptionKey: envelope, nextCursor: null,
                 content: { metadata: row.metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [],
             }) : undefined });
         try {
-            await prepareMachineDataKeyEnvelopesForMachines({ scope: { serverId: home.homes.resource!.id, accountId: 'alice' },
-                machines: [row], publishedRows: [row], recipientChangeCursors: new Map(), isCurrent: () => true });
-            expect(home.requests.filter(request => request.path.endsWith('/data-key-envelopes')).map(request => request.method))
-                .toEqual(['GET']);
+            const scope = { serverId: home.homes.resource!.id, accountId: 'alice' };
+            await prepareMachineDataKeyEnvelopesForMachines({ scope,
+                machines: [row, managed], publishedRows: [row, managed], recipientChangeCursors: new Map(), isCurrent: () => true });
+            const envelopeRequests = () => home.requests.filter(request => request.path.endsWith('/data-key-envelopes'))
+                .map(request => [request.method, request.path.split('/')[3]]);
+            expect(envelopeRequests()).toEqual([['GET', id]]);
+            // Asked explicitly, a Manage holder with an open key still sends nothing for its owner.
+            expect(await prepareMachineDataKeyEnvelopesForScope({ scope, machineId: managedId,
+                resolveTransferableMachineDataKey: async () => key })).toEqual({ kind: 'pending_holder' });
+            expect(envelopeRequests()).toEqual([['GET', id], ['GET', managedId]]);
         } finally { await home.dispose(); }
     });
 
@@ -68,37 +110,12 @@ describe('captured Machine recipient preparation transport', () => {
         const author = await Encryption.create(secret);
         author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const envelope = encodeBase64(await author.encryptEncryptionKey(new Uint8Array(32).fill(12), { suite: 'legacy', purpose: 'machine' }));
-        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://native-worker-unavailable.test',
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://native-worker-unavailable.test', serverIdentityId: homeId,
             accountId: 'alice', accountMode: 'e2ee',
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
             route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
-                machineId: 'shared-machine', custodianAccountId: 'carol', encryptionMode: 'e2ee',
-                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(envelope)),
-                callerDataEncryptionKey: envelope, nextCursor: null,
-                content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [],
-            }) : undefined });
-        const { NativeCryptoWorkerUnavailableError, NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON } = await import('@/sync/encryption/nativeCryptoWorker/types');
-        try {
-            await expect(prepareMachineDataKeyEnvelopesForScope({ scope: { serverId: home.homes.resource!.id, accountId: 'alice' },
-                machineId: 'shared-machine', isCurrent: () => true,
-                resolveTransferableMachineDataKey: async () => {
-                    throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
-                } })).resolves.toEqual({ kind: 'unavailable', code: 'native_crypto_worker_unavailable' });
-        } finally { await home.dispose(); }
-    });
-
-    it('reports an unavailable shipped phone worker instead of an unavailable Machine', async () => {
-        const secret = new Uint8Array(32).fill(63);
-        const author = await Encryption.create(secret);
-        author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-        const envelope = encodeBase64(await author.encryptEncryptionKey(new Uint8Array(32).fill(12), { suite: 'legacy', purpose: 'machine' }));
-        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://native-worker-unavailable.test',
-            accountId: 'alice', accountMode: 'e2ee',
-            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
-            credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
-            route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
-                machineId: 'shared-machine', custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                machineId: 'shared-machine', installationId, custodianAccountId: 'alice', encryptionMode: 'e2ee',
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(envelope)),
                 callerDataEncryptionKey: envelope, nextCursor: null,
                 content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [],
@@ -120,20 +137,18 @@ describe('captured Machine recipient preparation transport', () => {
         const ids = Array.from({ length: 128 }, (_, index) => `recipient-scale-${index}`);
         const keys = new Map(ids.map((id, index) => [id, new Uint8Array(32).fill((index % 200) + 1)]));
         await author.initializeMachines(keys);
-        const access = { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage' as const,
-            resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         let revision = 1;
         let machines = await Promise.all(ids.map(async id => {
-            const machine = createMachineFixture({ id, access, storageMode: 'e2ee' });
+            const machine = createMachineFixture({ id, access: aliceAccess, storageMode: 'e2ee' });
             const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
-            return { ...machine, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
-                metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
+            return { ...machine, installationId, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
+                metadata: await author.getMachineEncryption(id)!.encryptMetadata(await shareWithTeam(id, secret, machine.metadata!)),
                 metadataVersion: revision, daemonState: null, daemonStateVersion: revision,
                 keyBasis: { dataEncryptionKey: envelope, metadataVersion: revision, daemonStateVersion: revision },
                 dataEncryptionKey: envelope, recipientWorkPending: false, recipientWorkCursor: 0 };
         }));
         const rowsById = () => new Map(machines.map(machine => [machine.id, machine]));
-        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://recipient-scale.test',
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://recipient-scale.test', serverIdentityId: homeId,
             accountId: 'alice', accountMode: 'e2ee',
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
@@ -141,7 +156,7 @@ describe('captured Machine recipient preparation transport', () => {
                 if (!request.path.endsWith('/data-key-envelopes')) return undefined;
                 const machine = rowsById().get(request.path.split('/')[3]!);
                 if (!machine?.dataEncryptionKey) return Response.json({ kind: 'refused', code: 'machine_unavailable' });
-                return Response.json({ machineId: machine.id, custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                return Response.json({ machineId: machine.id, installationId, custodianAccountId: 'alice', encryptionMode: 'e2ee',
                     machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(machine.keyBasis!.dataEncryptionKey!)),
                     callerDataEncryptionKey: machine.dataEncryptionKey, nextCursor: null,
                     content: { metadata: machine.metadata, metadataVersion: machine.metadataVersion,
@@ -184,10 +199,8 @@ describe('captured Machine recipient preparation transport', () => {
         const ids = ['sync-recipient-a', 'sync-recipient-b'];
         const keys = new Map(ids.map((id, index) => [id, new Uint8Array(32).fill(index + 7)]));
         await author.initializeMachines(keys);
-        const access = { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage' as const,
-            resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const authored = await Promise.all(ids.map(async id => {
-            const machine = createMachineFixture({ id, activeAt: Date.now(), access });
+            const machine = createMachineFixture({ id, activeAt: Date.now(), access: aliceAccess });
             const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
             return { ...machine, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
                 metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
@@ -203,9 +216,9 @@ describe('captured Machine recipient preparation transport', () => {
             route: request => {
                 if (request.path === '/v1/machines') return Response.json(rows);
                 if (!request.path.endsWith('/data-key-envelopes')) return undefined;
-                // A current holder's missing recipient key is retryable at the next census,
+                // The owner's missing published key is retryable at the next census,
                 // not once for every display/hydration publication of this census.
-                return Response.json({ machineId: request.path.split('/')[3], custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                return Response.json({ machineId: request.path.split('/')[3], custodianAccountId: 'alice', encryptionMode: 'e2ee',
                     machineOwnerEnvelopeFingerprint: null, callerDataEncryptionKey: null, nextCursor: null,
                     content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] });
             } });
@@ -216,9 +229,11 @@ describe('captured Machine recipient preparation transport', () => {
             const reads = () => home.requests.filter(request => request.path.endsWith('/data-key-envelopes'));
             await sync.refreshMachines();
             await vi.waitFor(() => expect(ids.map(id => storage.getState().machines[id]?.metadataVersion)).toEqual([1, 1]));
+            await vi.waitFor(() => expect(reads()).toHaveLength(ids.length));
             await flushHookEffects({ cycles: 12, turns: 2 });
             expect.soft(reads().map(request => request.path.split('/')[3]).sort()).toEqual([...ids].sort());
             await sync.refreshMachines();
+            await vi.waitFor(() => expect(reads()).toHaveLength(ids.length * 2));
             await flushHookEffects({ cycles: 12, turns: 2 });
             expect(reads().map(request => request.path.split('/')[3]).sort()).toEqual([...ids, ...ids].sort());
         } finally { await home.dispose(); }
@@ -259,32 +274,34 @@ describe('captured Machine recipient preparation transport', () => {
 
     it('retries an unprepared recipient on a later census even under the same current authority', async () => {
         const secret = new Uint8Array(32).fill(27);
-        const access = { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage' as const,
-            resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+        const author = await Encryption.create(secret);
+        author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const key = new Uint8Array(32).fill(28);
+        const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
+        const metadata = encodeBase64((await new AES256Encryption(key).encrypt([{ host: 'fleet', platform: 'linux', happyCliVersion: '0.3',
+            homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }]))[0]!);
         const ids = Array.from({ length: 12 }, (_, index) => `fleet-${index}`);
-        const rowFor = (id: string) => ({ id, revokedAt: null, replacedByMachineId: null, storageMode: 'e2ee', dataEncryptionKey: null,
-            metadata: encodeBase64(encryptLegacy({ host: id, platform: 'linux', happyCliVersion: '0.2',
-                homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }, secret)),
-            metadataVersion: 1, daemonState: null, daemonStateVersion: 0, access, recipientWorkPending: true, recipientWorkCursor: 0 });
+        const rowFor = (id: string) => ({ id, revokedAt: null, replacedByMachineId: null, storageMode: 'e2ee' as const, dataEncryptionKey, metadata,
+            metadataVersion: 1, daemonState: null, daemonStateVersion: 0, access: aliceAccess, recipientWorkPending: true, recipientWorkCursor: 0 });
         const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://fleet-read.test',
             accountId: 'alice', accountMode: 'e2ee',
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
             credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
-            // This device does not hold the key yet, so the preparation ends pending rather than prepared.
+            // The Home names no current owner key yet, so the preparation ends pending rather than prepared.
             route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
-                machineId: request.path.split('/')[3], custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                machineId: request.path.split('/')[3], custodianAccountId: 'alice', encryptionMode: 'e2ee',
                 machineOwnerEnvelopeFingerprint: null, callerDataEncryptionKey: null, nextCursor: null,
                 content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] })
                 : Response.json({ kind: 'refused', code: 'machine_unavailable' }) });
         const scope = { serverId: home.homes.resource!.id, accountId: 'alice' };
-        const machines = ids.map(id => createMachineFixture({ id, access }));
-        const publishedRows = ids.map(id => ({ ...createMachineFixture({ id, access }), ...rowFor(id) }));
+        const machines = ids.map(id => createMachineFixture({ id, access: aliceAccess }));
+        const publishedRows = ids.map(id => ({ ...createMachineFixture({ id, access: aliceAccess }), ...rowFor(id) }));
         const isCurrent = () => true;
         try {
             for (let census = 0; census < 3; census++) {
                 await prepareMachineDataKeyEnvelopesForMachines({ scope, machines, publishedRows, recipientChangeCursors: new Map(), isCurrent });
             }
-            const requests = home.requests.filter(request => request.path.startsWith('/v1/machines/'));
+            const requests = home.requests.filter(request => request.path.startsWith('/v1/machines/fleet-'));
             expect(requests.filter(request => request.path.endsWith('/data-key-envelopes'))).toHaveLength(ids.length * 3);
             expect(requests.filter(request => !request.path.endsWith('/data-key-envelopes'))).toEqual([]);
         } finally { await home.dispose(); }
@@ -351,7 +368,6 @@ describe('captured Machine recipient preparation transport', () => {
         const recipient = nacl.box.keyPair();
         const signing = nacl.sign.keyPair();
         // Both Accounts are enrolled: the Home publishes their signed current recipients, and new keys seal only to those.
-        const homeId = 'srv_00000000-0000-4000-8000-000000000027';
         const contentRoot = deriveAccountContentRootV2(secret);
         const ownerRecipient = await makeSignedAccountResourceRecipient({ homeId, accountId: 'alice', recoverySecret: secret });
         const bobRecipient = await makeSignedAccountResourceRecipient({ homeId, accountId: 'bob', recoverySecret: new Uint8Array(32).fill(28) });
@@ -363,7 +379,9 @@ describe('captured Machine recipient preparation transport', () => {
         // recovery-secret ciphertext, encryptionVariant='legacy', dataEncryptionKey=null.
         let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
             : variant === 'malformed-present' ? encodeBase64(new Uint8Array([0, 1, 2])) : null;
-        const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.2', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation', username: 'alice' };
+        const ownMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.2', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation', username: 'alice' };
+        // The grant itself writes the first share record; the other computers are already shared.
+        const editedMetadata = variant === 'mixed-legacy' ? ownMetadata : await shareWithTeam('machine', secret, ownMetadata);
         const editedState = { status: 'running', pid: 42, httpPort: 4321 };
         let metadata = encodeBase64(usesDataKey ? (await new AES256Encryption(owner.secretKey).encrypt([editedMetadata]))[0]! : encryptLegacy(editedMetadata, secret));
         let daemonState = encodeBase64(usesDataKey ? (await new AES256Encryption(owner.secretKey).encrypt([editedState]))[0]! : encryptLegacy(editedState, secret));
@@ -373,11 +391,22 @@ describe('captured Machine recipient preparation transport', () => {
         let censusGate: Promise<void> | undefined;
         let censusEntered: (() => void) | undefined;
         const fingerprint = bobRecipient.verified.bindingFingerprint;
-        const row = () => ({ id: 'machine', dataEncryptionKey: ownerEnvelope, metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision,
+        const row = () => ({ id: 'machine', installationId, dataEncryptionKey: ownerEnvelope, metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision,
             keyBasis: { dataEncryptionKey: ownerEnvelope, metadataVersion: revision, daemonStateVersion: revision },
             access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const } });
+        const homeSocket = variant === 'mixed-legacy' ? await serveHomeSocket() : null;
+        homeSocket?.server.on('connection', socket => socket.on('machine-update-metadata', (raw, acknowledge) => {
+            const write = MachineUpdateMetadataRequestSchema.parse(raw);
+            if (write.expectedVersion !== revision || write.expectedDataEncryptionKey !== ownerEnvelope) {
+                acknowledge({ result: 'error' });
+                return;
+            }
+            metadata = write.metadata;
+            revision++;
+            acknowledge({ result: 'success', version: revision, metadata });
+        }));
         const home = await serveAccountHomes({ homes: [
-            { key: 'resource', serverUrl: 'https://machine-custodian.test', serverIdentityId: homeId, accountId: 'alice', accountMode: 'e2ee',
+            { key: 'resource', serverUrl: homeSocket?.serverUrl ?? 'https://machine-custodian.test', serverIdentityId: homeId, accountId: 'alice', accountMode: 'e2ee',
                 encryptionCurrentness: () => usesDataKey
                     ? createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: owner.secretKey, publicKey: owner.publicKey })
                     : createLegacyAccountEncryptionCurrentnessFixture({ secret }),
@@ -386,6 +415,9 @@ describe('captured Machine recipient preparation transport', () => {
             { key: 'focused', serverUrl: 'https://machine-focused-custodian.test', accountId: 'cara' },
         ], route: async request => {
             if (request.home !== 'resource') return undefined;
+            // A Home reached over plain HTTP proves its saved identity first.
+            if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
             if (request.path.endsWith('/data-key-envelopes') && request.method === 'GET' && censusGate) {
                 censusEntered?.();
                 await censusGate;
@@ -418,15 +450,15 @@ describe('captured Machine recipient preparation transport', () => {
                 return Response.json({ appliedRecipientAccountIds: ['bob'], skippedRecipientAccountIds: [] });
             }
             if (request.path.endsWith('/data-key-envelopes') && (!ownerEnvelope || variant === 'malformed-present')) return Response.json({ kind: 'refused', code: 'encryption_material_unavailable' }, { status: 409 });
-            if (request.path.endsWith('/data-key-envelopes')) return Response.json({ machineId: 'machine', custodianAccountId: 'alice', encryptionMode: 'e2ee',
+            if (request.path.endsWith('/data-key-envelopes')) return Response.json({ machineId: 'machine', installationId, custodianAccountId: 'alice', encryptionMode: 'e2ee',
                 machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(ownerEnvelope!)), callerDataEncryptionKey: ownerEnvelope, nextCursor: null,
-                content: { metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision }, recipients: [...(delivered ? [] : [{ recipientAccountId: 'bob',
+                content: { metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision }, recipients: [...(delivered ? [] : [{ recipientAccountId: 'bob', teamIds: ['mixed-team'],
                     contentKey: recipientBindingAvailable ? { status: 'available', accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),
                         contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) }
                         : { status: 'unavailable', reason: 'encryption_setup_required' },
                     ...(recipientBindingAvailable ? bobRecipient.projection : {}),
                     contentPublicKeyFingerprint: recipientBindingAvailable ? fingerprint : null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }]),
-                    ...(variant === 'mixed-legacy' ? [{ recipientAccountId: 'plain-member', contentKey: { status: 'unavailable', reason: 'plain_account' },
+                    ...(variant === 'mixed-legacy' ? [{ recipientAccountId: 'plain-member', teamIds: ['mixed-team'], contentKey: { status: 'unavailable', reason: 'plain_account' },
                         contentPublicKeyFingerprint: null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] : [])] });
             return undefined;
         } });
@@ -456,7 +488,8 @@ describe('captured Machine recipient preparation transport', () => {
             expect(delivered).not.toBeNull();
             expect(delivered).not.toEqual(owner.secretKey);
             expect(delivered).not.toEqual(secret);
-            expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(metadata)]))[0]).toEqual(editedMetadata);
+            expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(metadata)]))[0]).toEqual(variant === 'mixed-legacy'
+                ? { ...editedMetadata, ownerShareStatement: { t: 'encrypted', c: expect.any(String) } } : editedMetadata);
             expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(daemonState)]))[0]).toEqual(editedState);
             const physical = machineRequests();
             expect(physical.every(request => request.home === 'resource' && request.accountId === 'alice')).toBe(true);
@@ -465,16 +498,31 @@ describe('captured Machine recipient preparation transport', () => {
                 expect(physical.filter(request => request.path === '/v1/machines/machine')).toHaveLength(1);
             }
             if (variant === 'dataKey') {
-                const staleListRow = row();
+                // A later record of the same key goes on from an older list observation.
+                const olderListRow = row();
                 revision++;
                 delivered = null;
-                const staleListPreparation = { scope, machineId: 'machine', initialMachineRow: staleListRow };
-                expect(await prepareMachineDataKeyEnvelopesForScope(staleListPreparation))
+                expect(await prepareMachineDataKeyEnvelopesForScope({ scope, machineId: 'machine', initialMachineRow: olderListRow }))
+                    .toEqual({ kind: 'prepared' });
+                expect(delivered).toEqual(currentKey);
+                // Another key since that observation ends the pass before disclosure.
+                const replacedKeyListRow = row();
+                const replacementKey = new Uint8Array(32).fill(29);
+                ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'self', contentRoot,
+                    dataKey: replacementKey, randomBytes: nacl.randomBytes }));
+                const replaced = await new AES256Encryption(replacementKey).encrypt([editedMetadata, editedState]);
+                metadata = encodeBase64(replaced[0]!);
+                daemonState = encodeBase64(replaced[1]!);
+                revision++;
+                delivered = null;
+                const sent = () => machineRequests().filter(request => request.method === 'PATCH').length;
+                const beforeReplacedKey = sent();
+                expect(await prepareMachineDataKeyEnvelopesForScope({ scope, machineId: 'machine', initialMachineRow: replacedKeyListRow }))
                     .toEqual({ kind: 'unavailable', code: 'machine_key_changed' });
-                expect(delivered).toBeNull();
-                // The fresh census fences a stale list observation before disclosure.
+                expect(sent()).toBe(beforeReplacedKey);
                 // A later unseeded attempt still uses the ordinary fresh owner path.
                 expect(await prepareMachineDataKeyEnvelopesForScope({ scope, machineId: 'machine' })).toEqual({ kind: 'prepared' });
+                expect(delivered).toEqual(replacementKey);
                 const accountModeReads = () => home.httpRequests.filter(request =>
                     request.home === 'resource' && request.path === '/v1/account/encryption').length;
                 const beforeRepeatedPreparation = accountModeReads();
@@ -508,7 +556,7 @@ describe('captured Machine recipient preparation transport', () => {
                 await refresh(7);
                 expect(censusReads() - before).toBe(2); // Admission plus the existing final empty census.
                 expect(delivered).toEqual(preparedKey);
-                expect(machineRequests().filter(request => request.method === 'PATCH')).toHaveLength(3);
+                expect(machineRequests().filter(request => request.method === 'PATCH')).toHaveLength(4);
                 await refresh(8);
                 expect(censusReads() - before).toBe(2);
                 const entered = createDeferred<void>();
@@ -567,6 +615,6 @@ describe('captured Machine recipient preparation transport', () => {
                     .toMatchObject({ kind: 'unavailable' });
                 expect(machineRequests().slice(beforeRetiredScope)).toEqual([]);
             }
-        } finally { await home.dispose(); }
+        } finally { await home.dispose(); await homeSocket?.close(); }
     });
 });
