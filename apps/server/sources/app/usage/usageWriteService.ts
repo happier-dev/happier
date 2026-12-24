@@ -1,5 +1,5 @@
 import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { deleteNativeUsageSourceCoverage, invalidateNativeUsageSourceCoverage, nativeUsageCoverageKey, readNativeUsageCoverageSequence, recordUsageAccountingChange, saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
+import { dropNativeUsageSourceCoverage, invalidateNativeUsageSourceCoverage, nativeUsageCoverageKey, recordUsageAccountingChange, saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
 import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { createHash, randomUUID } from "node:crypto";
@@ -411,7 +411,6 @@ function toUsageEventCreateInput(
     overlap?: NormalizedUsageOverlap,
     parsedSubject: UsageNativeAccountingSubject | null = request.subject ?? readStoredNativeSubject(request.metadata),
     parsedRuntimeAccounting: ReturnType<typeof readUsageAccountingMetadata> = readUsageAccountingMetadata(request.metadata),
-    nativeCoverageSequence?: number,
 ) {
     return {
         accountId,
@@ -450,7 +449,7 @@ function toUsageEventCreateInput(
         costBreakdown: request.cost.breakdown ? JSON.stringify(request.cost.breakdown) : null,
         contextUsedTokens: request.context?.usedTokens ?? null,
         contextWindowTokens: request.context?.windowTokens ?? null,
-        metadata: accountingMetadataForWrite(request, overlap, parsedSubject, parsedRuntimeAccounting, nativeCoverageSequence),
+        metadata: accountingMetadataForWrite(request, overlap, parsedSubject, parsedRuntimeAccounting),
     } satisfies Prisma.UsageEventUncheckedCreateInput;
 }
 
@@ -522,12 +521,10 @@ function accountingMetadataForWrite(
     overlap?: NormalizedUsageOverlap,
     subject: UsageNativeAccountingSubject | null = request.subject ?? readStoredNativeSubject(request.metadata),
     runtime: ReturnType<typeof readUsageAccountingMetadata> = readUsageAccountingMetadata(request.metadata),
-    nativeCoverageSequence?: number,
 ): Record<string, unknown> | null {
     const metadata = { ...request.metadata };
     delete metadata.usageAttribution;
     delete metadata.replayObservationId;
-    delete metadata.nativeCoverageSequence;
     if (request.attribution) metadata.usageAttribution = request.attribution;
     const { nativeSessionKey: _declaredSession, responseKey: _declaredResponse, ...runtimeEvidence } = runtime ?? {};
     if (runtime?.nativeSessionKey || runtime?.responseKey) metadata.usageAccounting = { ...runtimeEvidence, ...overlap };
@@ -547,7 +544,6 @@ function accountingMetadataForWrite(
         // Persist the agent identity as a plain JSON object so a stored replay compares by value.
         accountingSubject: { ...subject, agent: { ...subject.agent } },
         captureOrigin: request.subject ? 'native' : 'runtime',
-        ...(nativeCoverageSequence !== undefined ? { nativeCoverageSequence } : {}),
         usageAccounting: {
             ...evidence,
             path: request.subject ? 'native' : 'runtime',
@@ -711,7 +707,8 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
         // A dated no-op leaves the root's history intact. Lifetime deletion can
         // still retire a source whose only retained evidence is its coverage fact.
         if (deletedEventCount === 0 && (startMs !== undefined || endMs !== undefined)) return { ok: true, deletedEventCount: 0 };
-        const droppedCoverage = await deleteNativeUsageSourceCoverage(tx, accountId, request.machineId, request.sourceRootKey);
+        const droppedCoverage = await dropNativeUsageSourceCoverage(tx, accountId, request.machineId, request.sourceRootKey,
+            startMs !== undefined || endMs !== undefined);
         if (deletedEventCount === 0 && !droppedCoverage) return { ok: true, deletedEventCount: 0 };
         await refreshTeamCredentialUsageCountersInTx(tx, {
             resourceIds: [...resourceIds],
@@ -1010,7 +1007,6 @@ type NativeUsageBatchRow = {
     write?: <T>(operation: (tx: Tx) => Promise<T>) => Promise<T>;
     settled?: UsageEvent;
     changed?: UsageEventIngestRequest;
-    coverageSequence?: number;
 };
 
 type NativeUsageBatchResult = {
@@ -1036,7 +1032,6 @@ function prepareBulkNativeInsertRow(
     idempotencyKey: string,
     authority: NativeUsageBatchAuthority,
     witnesses: ReadonlyMap<string, boolean>,
-    coverageSequence?: number,
 ): { data: Prisma.UsageEventUncheckedCreateInput; request: NativeUsageEvent; linkedSessionId?: string } | null {
     const { nativeSessionLink: _nativeSessionLink, ...event } = incoming;
     let request: NativeUsageEvent = event;
@@ -1058,7 +1053,7 @@ function prepareBulkNativeInsertRow(
         }
     }
     const overlap = normalizeUsageOverlap(accountId, request, subject);
-    const data = toUsageEventCreateInput(accountId, request, emptySessionUsageAttribution(), idempotencyKey, overlap, subject, null, coverageSequence);
+    const data = toUsageEventCreateInput(accountId, request, emptySessionUsageAttribution(), idempotencyKey, overlap, subject, null);
     return { data, request, linkedSessionId: subject.linkedSessionId };
 }
 
@@ -1165,7 +1160,7 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
                 while (cursor < keyed.length) {
                     const { event, key } = keyed[cursor]!;
                     if (event.sessionId || existing.has(key) || duplicatedInBatch.has(key)) break;
-                    const prepared = prepareBulkNativeInsertRow(accountId, event, key, authority, witnesses, sourceCoverage?.sequence);
+                    const prepared = prepareBulkNativeInsertRow(accountId, event, key, authority, witnesses);
                     if (!prepared) break;
                     bulkRows.push(prepared);
                     cursor++;
@@ -1204,7 +1199,6 @@ export async function recordNativeUsageEventBatch(accountId: string, events: rea
             const { event, key } = keyed[index]!;
             const batch: NativeUsageBatchRow = {
                 authority, witnesses, idempotencyKey: key, existing: existing.get(key) ?? null, deferredCounters,
-                coverageSequence: sourceCoverage?.sequence,
             };
             let result: RecordUsageEventResult;
             try {
@@ -1411,16 +1405,10 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
                     ? existing.sessionId : undefined;
                 const settledRequest = retainedLink
                     ? { ...request, subject: { ...request.subject, linkedSessionId: retainedLink } } : request;
-                const previousSequence = readNativeUsageCoverageSequence(existing.metadata);
                 const next = toUsageEventCreateInput(accountId, settledRequest, attribution, idempotencyKey, overlap,
-                    settledRequest.subject ?? null, parsedRuntimeAccounting, previousSequence);
+                    settledRequest.subject ?? null, parsedRuntimeAccounting);
                 if (Object.entries(next).some(([key, value]) => !isDeepStrictEqual(Reflect.get(existing, key), value)
                     && !(key === 'metadata' && isSameNativeRecordMetadata(existing.metadata, value)))) {
-                    const incomingSequence = batch?.coverageSequence;
-                    if (incomingSequence !== undefined && incomingSequence > (previousSequence ?? 0)) {
-                        next.metadata = accountingMetadataForWrite(settledRequest, overlap, settledRequest.subject ?? null,
-                            parsedRuntimeAccounting, incomingSequence);
-                    }
                     await write(async writeTx => {
                         const updated = await writeTx.usageEvent.update({
                             where: { id: existing.id, observedAt: existing.observedAt,
@@ -1461,7 +1449,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             return { ok: true, event: { id: existing.id, createdAt: existing.createdAt } };
         }
 
-        const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting, batch?.coverageSequence);
+        const next = toUsageEventCreateInput(accountId, request, attribution, idempotencyKey, overlap, subject, parsedRuntimeAccounting);
         const create = { ...next, executionRunId: attribution.executionRunId };
         const settled = await write(async writeTx => {
             if (retainedBoundary) {

@@ -7,6 +7,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { createUsageEventRetentionRule } from "@/app/retention/rules/usageEventRetentionRule";
 import { evaluateTeamCredentialUsageCountersInTx } from "@/app/teams/credentials/teamCredentialUsageCounters";
+import { nativeUsageCoverageKind } from "@/app/usage/nativeUsageSourceCoverage";
 import { usageAccountingProjectionKey } from "@/app/usage/query/usageAccountingProjectionKey";
 import { eventRouter } from "@/app/events/eventRouter";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -119,6 +120,16 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
         await db.usageAccountingProjection.createMany({
             data: [
                 {
+                    // How far a computer's source was read: current however old it is.
+                    recordKey: "native-coverage",
+                    accountId: custodian.id,
+                    kind: nativeUsageCoverageKind,
+                    observedAtMs: BigInt(Date.parse("2026-09-05T10:00:00.000Z")),
+                    validFromMs: 1n,
+                    validUntilMs: null,
+                    payload: "complete",
+                },
+                {
                     recordKey: oldPointKey,
                     accountId: custodian.id,
                     kind: "point",
@@ -139,8 +150,8 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
             ],
         });
 
-        // Total projections: 3 teamSpend (day 09-05, day 09-07, month 09) + 2 point = 5.
-        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(5);
+        // Total projections: 3 teamSpend (day 09-05, day 09-07, month 09) + 2 point + 1 native coverage = 6.
+        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(6);
 
         const basePolicy = readRetentionPolicyFromEnv({});
         const sweepNow = new Date("2026-09-08T13:00:00.000Z"); // days: 1 -> cutoff = 2026-09-07T13:00:00.000Z
@@ -151,7 +162,7 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
             now: sweepNow, batchSize: 100, maxDeletesPerRulePerRun: 100, dryRun: false,
         });
         expect(keepForever.deleted).toBe(0);
-        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(5);
+        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(6);
 
         // dryRun must report expired projections (day 09-05 + oldPoint = 2) across paginated passes without deleting.
         const previewRule = createUsageEventRetentionRule();
@@ -166,10 +177,10 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
         expect(dry1.deleted).toBe(1);
         expect(dry1.hasMore).toBe(true);
         expect(dry2.deleted).toBe(1);
-        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(5);
+        expect(await db.usageAccountingProjection.count({ where: { accountId: custodian.id } })).toBe(6);
 
         // Enforcing sweep with 0 UsageEvent rows must still prune the 2 expired UsageAccountingProjection rows
-        // and preserve the 3 active/overlapping rows (day 09-07, month 09, recentPoint).
+        // and preserve the 4 current rows (day 09-07, month 09, recentPoint, native coverage).
         const enforced = await createUsageEventRetentionRule().run({
             policy: { ...basePolicy, enabled: true, domains: { ...basePolicy.domains, usageEvents: { mode: "delete_older_than", days: 1 } } },
             now: sweepNow, batchSize: 100, maxDeletesPerRulePerRun: 100, dryRun: false,
@@ -179,7 +190,8 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
             where: { accountId: custodian.id },
             select: { recordKey: true, validUntilMs: true },
         });
-        expect(remaining).toHaveLength(3);
+        expect(remaining).toHaveLength(4);
+        expect(remaining.map((r) => r.recordKey)).toContain("native-coverage");
         expect(remaining.map((r) => r.recordKey)).toContain(recentPointKey);
         expect(remaining.map((r) => r.recordKey)).not.toContain(oldPointKey);
 

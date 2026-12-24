@@ -217,6 +217,20 @@ export function registerNativeUsageCoverageRouteTests() {
         });
     });
 
+    it('takes the first fact of a source without reading the usage already stored', async () => {
+        await withSource(async ({ send }) => {
+            await send([event('earlier-usage', day + 10, day + 10, false)]);
+            let usageReads = 0;
+            const stop = observePrismaRequests(db, { after(request) {
+                if (request.model === 'UsageEvent' || (request.action === 'queryRaw' && JSON.stringify(request.args).includes('UsageEvent'))) usageReads++;
+            } });
+            try {
+                expect(await send([], { sequence: 1, status: 'partial', sourceRootKey: 'first-seen' })).toEqual({ acknowledgedCount: 0 });
+            } finally { stop(); }
+            expect(usageReads).toBe(0);
+        });
+    });
+
     it('refuses observations attached to another root’s coverage fact', async () => {
         await withSource(async ({ send, read }) => {
             const observation = event('other-root', day + 10, day + 10, true);

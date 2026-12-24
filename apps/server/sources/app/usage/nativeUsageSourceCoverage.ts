@@ -9,8 +9,8 @@ import { isPrismaUniqueConstraintError } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
-import { sessionEvidenceSql } from './query/sessionEvidenceSql';
 
+/** One small fact per source, current whatever its age: retention keeps it, so it always turns older news away. */
 export const nativeUsageCoverageKind = 'native_coverage';
 export type NativeUsageCoverageSource = Pick<UsageNativeSourceCoverage, 'machineId' | 'agent' | 'sourceRootKey'>;
 
@@ -62,8 +62,7 @@ function coveragePayload(fact: UsageNativeSourceCoverage): string {
     return partialPayloadPrefix + JSON.stringify({ machineId: fact.machineId, agentId } satisfies PartialNativeUsageSource);
 }
 
-/** Selects the facts below. They describe a current gap, so their age says nothing. */
-export const partialNativeUsageWhere = { kind: nativeUsageCoverageKind, payload: { startsWith: partialPayloadPrefix } } satisfies Prisma.UsageAccountingProjectionWhereInput;
+const partialNativeUsageWhere = { kind: nativeUsageCoverageKind, payload: { startsWith: partialPayloadPrefix } } satisfies Prisma.UsageAccountingProjectionWhereInput;
 
 /** Reads what coveragePayload wrote. */
 export function decodePartialNativeUsageSource(payload: string): PartialNativeUsageSource {
@@ -100,12 +99,6 @@ export function isSameNativeUsageCoverageSource(left: NativeUsageCoverageSource,
         && left.agent.localId === right.agent.localId && left.sourceRootKey === right.sourceRootKey;
 }
 
-export function readNativeUsageCoverageSequence(metadata: unknown): number | undefined {
-    if (!metadata || typeof metadata !== 'object') return undefined;
-    const sequence = Reflect.get(metadata, 'nativeCoverageSequence');
-    return typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence > 0 ? sequence : undefined;
-}
-
 export function recordUsageAccountingChange(tx: Tx, accountId: string) {
     return markAccountChanged(tx, { accountId, kind: 'account', entityId: USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 });
 }
@@ -132,25 +125,6 @@ export async function saveNativeUsageSourceCoverage(tx: Tx, accountId: string, f
         if (!updated.count) throw new TransactionReplayRequiredError('native-coverage-overlap');
         return previous.payload !== payload;
     }
-    // A projection may have expired while old traffic was in flight. A newer
-    // retained row still prevents old traffic from recreating it.
-    const { column, text, json, type } = sessionEvidenceSql();
-    const { sql, raw } = prismaRuntime;
-    const metadata = column('metadata');
-    const stampedSequence = raw(`CASE WHEN ${type(json(metadata, 'nativeCoverageSequence'))} IN ('number', 'integer')
-        THEN CAST(${text(metadata, 'nativeCoverageSequence')} AS DECIMAL(20, 0)) END`);
-    const newerRows = await tx.$queryRaw<{ id: string }[]>(sql`
-        SELECT ${raw(column('id'))} FROM ${raw(column('UsageEvent'))}
-        WHERE ${raw(column('accountId'))} = ${accountId}
-          AND ${raw(column('machineId'))} = ${fact.machineId}
-          AND ${raw(text(metadata, 'captureOrigin'))} = 'native'
-          AND ${raw(text(metadata, 'accountingSubject', 'sourceRootKey'))} = ${fact.sourceRootKey}
-          AND ${raw(text(metadata, 'accountingSubject', 'agent', 'pluginId'))} = ${fact.agent.pluginId}
-          AND ${raw(text(metadata, 'accountingSubject', 'agent', 'localId'))} = ${fact.agent.localId}
-          AND ${stampedSequence} > ${sequence}
-        LIMIT 1`);
-    if (newerRows.length) return false;
-
     try {
         await tx.usageAccountingProjection.create({ data: {
             recordKey, accountId, kind: nativeUsageCoverageKind,
@@ -178,11 +152,13 @@ export async function invalidateNativeUsageSourceCoverage(tx: Tx, accountId: str
     }
 }
 
-export async function deleteNativeUsageSourceCoverage(tx: Tx, accountId: string, machineId: string,
-    sourceRootKey: string): Promise<boolean> {
-    const result = await tx.usageAccountingProjection.deleteMany({ where: { accountId, kind: nativeUsageCoverageKind,
-        itemKey: hash([machineId, sourceRootKey]),
-    } });
+/** After a dated delete a fact stays and only loses its completeness, so an older completion cannot return beside the rows kept. */
+export async function dropNativeUsageSourceCoverage(tx: Tx, accountId: string, machineId: string,
+    sourceRootKey: string, keepsOtherRows: boolean): Promise<boolean> {
+    const where = { accountId, kind: nativeUsageCoverageKind, itemKey: hash([machineId, sourceRootKey]) };
+    const result = keepsOtherRows
+        ? await tx.usageAccountingProjection.updateMany({ where: { ...where, payload: 'complete' }, data: { payload: 'invalidated' } })
+        : await tx.usageAccountingProjection.deleteMany({ where });
     return result.count > 0;
 }
 
