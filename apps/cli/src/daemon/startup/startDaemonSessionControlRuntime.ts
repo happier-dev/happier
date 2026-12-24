@@ -15066,6 +15066,7 @@ export async function startDaemonSessionControlRuntime(
                     const identity = tracked.hostedSession && !tracked.scopedSessionRequester && (openedRuntimeDescriptor || providerSessionId !== null)
                       ? {
                         providerSessionId,
+                        ...(operation.replacesProviderSessionId ? { replacesProviderSessionId: operation.replacesProviderSessionId } : {}),
                         ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
                         ...(operation.nativeExternalTranscriptSource
                           ? { nativeExternalTranscriptSource: operation.nativeExternalTranscriptSource } : {}),

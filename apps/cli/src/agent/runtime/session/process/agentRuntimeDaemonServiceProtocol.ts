@@ -326,6 +326,8 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   providerSessionId: z.nullable(OpaqueIdSchema),
   openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
   awaitProviderSessionIdPersistence: z.optional(z.literal(true)),
+  /** The unused conversation the Agent no longer has; only this saved ID gives way to the new one. */
+  replacesProviderSessionId: z.optional(OpaqueIdSchema),
   nativeExternalTranscriptSource: z.optional(ExternalSessionsSourceSchema),
   ownerRuntimeFacts: z.optional(SessionOwnerRuntimeFactsSchema),
 }).check(z.refine((operation) => !operation.openedRuntimeDescriptor || operation.phase === 'commit', {

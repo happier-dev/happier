@@ -1852,28 +1852,39 @@ export function createNativeAgentSessionOperations(
 async function isLostConversationUnused(input: Readonly<{
     error: unknown;
     providerSessionId: string;
-    session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'flush' | 'readSessionTurnsProjection' | 'fetchCommittedTranscriptIdentitySnapshot'>;
+    /** Why this opening may only be the named conversation, if so. */
+    onlyNamedBecause: 'exact_conversation_required' | 'agent_opens_no_new_one' | null;
+    session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'flush' | 'readSessionTurnsProjection' | 'fetchCommittedTranscriptIdentitySnapshot'>;
     signal: AbortSignal;
 }>): Promise<boolean> {
     if (input.signal.aborted || classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', error: input.error, startupPhase: 'client_start',
     }).code !== 'AGENT_RESUME_PROVIDER_STATE_MISSING') return false;
+    const keepsRefusal = (because: string): false => {
+        logger.infoFile('[NativeAgentSession] The Agent no longer has the conversation; no new one is opened', {
+            sessionId: input.session.sessionId, because });
+        return false;
+    };
+    if (input.onlyNamedBecause) return keepsRefusal(input.onlyNamedBecause);
     const metadata = input.session.getMetadataSnapshot();
-    if (!metadata || readProviderSessionIdSessionState(metadata).value !== input.providerSessionId
-        || metadata.externalSessionV1 || metadata.externalHistoryImportV1 || 'forkV1' in metadata) return false;
+    const saved = metadata ? readProviderSessionIdSessionState(metadata).value : null;
+    if (!metadata || saved === null) return keepsRefusal('saved_conversation_unreadable');
+    if (saved !== input.providerSessionId) return keepsRefusal('another_conversation_saved');
+    if (metadata.externalSessionV1 || metadata.externalHistoryImportV1 || 'forkV1' in metadata) return keepsRefusal('history_from_elsewhere');
     try {
         await input.session.flush();
         const [turns, transcript] = await Promise.all([
             input.session.readSessionTurnsProjection(),
             input.session.fetchCommittedTranscriptIdentitySnapshot({ signal: input.signal }),
         ]);
+        if (turns === null || !transcript.complete) return keepsRefusal('history_incomplete');
         // Happier's own failure notices are no answers, and a turn that failed before phase `turn` never reached the Agent.
-        return turns !== null && transcript.complete
-            && transcript.rows.every(row => row.role === 'user' || row.meta?.runtimeIssueV1 !== undefined)
-            && turns.turns.every(({ status, lastRuntimeIssue }) => status === 'failed'
-                && lastRuntimeIssue?.failureCause !== undefined && lastRuntimeIssue.failureCause.phase !== 'turn');
-    } catch {
-        return false;
+        if (!transcript.rows.every(row => row.role === 'user' || row.meta?.runtimeIssueV1 !== undefined)) return keepsRefusal('answers_exist');
+        if (!turns.turns.every(({ status, lastRuntimeIssue }) => status === 'failed'
+            && lastRuntimeIssue?.failureCause !== undefined && lastRuntimeIssue.failureCause.phase !== 'turn')) return keepsRefusal('a_turn_reached_the_agent');
+        return true;
+    } catch (error) {
+        return keepsRefusal(`history_unreadable: ${error instanceof Error ? error.name : 'unknown'}`);
     }
 }
 
@@ -2139,6 +2150,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let resumeId = openIntent.kind === 'resume'
                 ? openIntent.providerSessionId
                 : null;
+            let replacesProviderSessionId: string | null = null;
             const strictNativeResumeIdentity = openIntent.kind === 'resume'
                 && openIntent.strictNativeResumeIdentity === true;
             const parsedForkSource = openIntent.kind === 'fork'
@@ -3415,6 +3427,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     providerSessionId?: string;
                     openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
                     awaitProviderSessionIdPersistence?: true;
+                    replacesProviderSessionId?: string;
                     nativeExternalTranscriptSource?: NativeTranscriptSource;
                     ownerRuntimeFacts?: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts;
                 }>,
@@ -3611,11 +3624,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 try {
                     session = await openWithStartupFallback();
                 } catch (error) {
-                    if (!resumeId || strictNativeResumeIdentity || !sessionCapabilities.open.includes('create')
-                        || !await isLostConversationUnused({
-                            error, providerSessionId: resumeId, session: hostRuntimeParams.session, signal,
-                        })) throw error;
+                    if (!resumeId || !await isLostConversationUnused({
+                        error, providerSessionId: resumeId, session: hostRuntimeParams.session, signal,
+                        onlyNamedBecause: strictNativeResumeIdentity ? 'exact_conversation_required'
+                            : sessionCapabilities.open.includes('create') ? null : 'agent_opens_no_new_one',
+                    })) throw error;
                     logger.infoFile('[NativeAgentSession] The Agent kept no conversation because nobody used it yet; opening a new one', { sessionId });
+                    replacesProviderSessionId = resumeId;
                     resumeId = null;
                     openRequest = buildOpenRequest();
                     assertGenerationCurrent();
@@ -3653,7 +3668,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 type ReportedIdentity = Readonly<{ providerSessionId: string; nativeExternalTranscriptSource?: NativeTranscriptSource }>;
                 const attestProviderIdentity = async (identity: ReportedIdentity) => {
                     assertGenerationCurrent();
-                    await attestOpenOutcome('commit', { ...identity, awaitProviderSessionIdPersistence: true });
+                    await attestOpenOutcome('commit', { ...identity, awaitProviderSessionIdPersistence: true,
+                        ...(replacesProviderSessionId ? { replacesProviderSessionId } : {}) });
                 };
                 let reportedIdentity: ReportedIdentity | null = null;
                 observeProviderSessionId = (providerSessionId, nativeSessionLogPath) => {

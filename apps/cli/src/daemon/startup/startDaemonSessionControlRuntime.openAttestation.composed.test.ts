@@ -1,3 +1,4 @@
+import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { deriveLinkFromHostedMetadata, readProviderSessionIdSessionState } from '@happier-dev/agents';
 import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
@@ -956,6 +957,8 @@ it('records the real Codex rollout through a hosted owner Start and Send', async
 
 async function openNativeReplayFixture(
   owner: Awaited<ReturnType<typeof createProtectedExternalReplayFixture>>, resume?: string,
+  /** The Agent no longer has the resumed conversation, and nobody ever used it. */
+  lost = false,
 ) {
   const { fixture, credentials } = owner;
   const { sessionId } = fixture;
@@ -971,7 +974,9 @@ async function openNativeReplayFixture(
     agent: { ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId },
     lease: { ...createLease('codex'), pluginId },
     createSessionHostServiceOwners,
-    runtime: { sessions: { open: async () => ({
+    ...(lost ? { sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false } } : {}),
+    runtime: { sessions: { open: async request => lost && request.kind === 'resume' ? Promise.reject(Object.assign(
+      new Error('Unknown conversation'), { diagnostic: buildAgentResumeStateMissingDiagnostic({ providerErrorCode: -32602 }) })) : ({
       send: async () => ({ status: 'admitted' as const }),
       watch: listener => {
         listeners.add(listener);
@@ -1011,12 +1016,16 @@ async function openNativeReplayFixture(
   if (!createRuntime) throw new Error('Expected the native runtime factory');
   const runtime = await createRuntime({
     directory: fixture.cwd, metadata: {}, machineId: 'machine',
-    session: createNativeSessionClientTestPort(sessionId, { canWriteOwnerMetadata: () => false }),
+    session: createNativeSessionClientTestPort(sessionId, { canWriteOwnerMetadata: () => false, ...(lost ? {
+      getMetadataSnapshot: () => createTestMetadata({ codexSessionId: resume }), flush: async () => undefined,
+      readSessionTurnsProjection: async () => ({ v: 1, sessionId, updatedAt: 1, turns: [] }),
+      fetchCommittedTranscriptIdentitySnapshot: async () => ({ complete: true, rows: [] }),
+    } : {}) }),
     transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
     setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
     observeDaemonIdentityPublication: ({ result }: { result: Promise<unknown> }) => pendingIdentityReports.push(result),
   } as never);
-  expect(runtime.daemonOpenIdentityPublication).toBe(resume ? 'descriptor' : 'create');
+  expect(runtime.daemonOpenIdentityPublication).toBe(resume && !lost ? 'descriptor' : 'create');
   const unsubscribe = runtime.operations.subscribeRuntimeEvents(() => {});
   return { codexHome, async report(providerSessionId: string, nativeSessionLogPath?: string) {
     for (const listener of listeners) {
@@ -1105,6 +1114,24 @@ it('preserves the original protected External replay source when a resumed runne
       error: { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed' } });
     const exact = deriveLinkFromHostedMetadata(await owner.readForReplay(), { requireExactSource: true });
     expect(exact).toMatchObject({ remoteSessionId: replayNativeId, source });
+  } finally {
+    await native.dispose();
+  }
+});
+
+it('saves the new conversation of a protected Session whose unused one is gone, and forgets where the old one was', async () => {
+  const owner = await createProtectedExternalReplayFixture({
+    codexSessionId: replayNativeId,
+    runtimeDescriptorV1: { ...replayDescriptor, nativeExternalTranscriptSource: { machineId: 'machine', remoteSessionId: replayNativeId,
+      source: { kind: 'codexHome', home: 'user', homePath: '/fixture/gone-codex', rolloutPath: '/fixture/gone-codex/sessions/rollout-gone.jsonl' } } },
+  });
+  const native = await openNativeReplayFixture(owner, replayNativeId, true);
+  try {
+    const next = '33333333-3333-3333-3333-333333333333';
+    await native.report(next);
+    const metadata = await owner.readForReplay();
+    expect(metadata).toMatchObject({ codexSessionId: next });
+    expect(JSON.stringify(metadata)).not.toContain('gone-codex');
   } finally {
     await native.dispose();
   }

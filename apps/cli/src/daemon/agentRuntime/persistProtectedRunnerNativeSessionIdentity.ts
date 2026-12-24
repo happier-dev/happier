@@ -31,6 +31,7 @@ type ProtectedRunnerOwnerPublication =
       kind: 'open';
       identity?: Readonly<{
         providerSessionId: string | null;
+        replacesProviderSessionId?: string;
         openedRuntimeDescriptor?: RuntimeDescriptorV1;
         nativeExternalTranscriptSource?: ExternalSessionsSource;
       }>;
@@ -88,7 +89,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         const metadata = record as Metadata;
         const providerSessionId = identity?.providerSessionId ?? null;
         const storedProviderSessionId = providerSessionId !== null ? readProviderSessionIdSessionState(metadata).value : null;
-        const needsProviderIdentity = providerSessionId !== null && (storedProviderSessionId === null
+        const needsProviderIdentity = providerSessionId !== null && (storedProviderSessionId === null || storedProviderSessionId === identity?.replacesProviderSessionId
           || (identity?.nativeExternalTranscriptSource !== undefined && storedProviderSessionId === providerSessionId));
         if (opened && !(isOwner && (opened.start || opened.providerBinding))
           && !identity?.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
@@ -126,7 +127,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
         if (!needsProviderIdentity) return updated;
         const metadataKey = getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null;
         // A late address for the same provider ID keeps the log path associated with that ID.
-        const logPathKey = storedProviderSessionId !== null && metadataKey ? getAgentNativeSessionLogPathMetadataKey(metadataKey) : null;
+        const logPathKey = storedProviderSessionId === providerSessionId && metadataKey ? getAgentNativeSessionLogPathMetadataKey(metadataKey) : null;
         const storedLogPath = logPathKey ? record[logPathKey] : undefined;
         return writeProviderSessionIdSessionState(updated, {
           metadataKey,

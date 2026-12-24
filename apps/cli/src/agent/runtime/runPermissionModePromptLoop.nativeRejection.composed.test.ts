@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
+import { logger } from '@/ui/logger';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageQueue2 } from './modeMessageQueue';
@@ -170,14 +171,14 @@ describe('native prompt loop non-admission recovery', () => {
             opened: ['create', 'resume'], delivered: ['first', 'second'] },
         { name: 'opens new when a restarted Session never had a message', saved: 'never-used', turns: [undeliveredTurn, openingFailedTurn],
             opened: ['resume', 'create'], delivered: ['first', 'second'] },
-        { name: 'refuses when the lost conversation had an answer', saved: 'lost', turns: [answeredTurn, openingFailedTurn], opened: ['resume'] },
-        { name: 'refuses when an older Session has answers but no turns', saved: 'lost', turns: [], answers: true, opened: ['resume'] },
-        { name: 'refuses when the turns are unknown', saved: 'lost', turns: null, opened: ['resume'] },
-        { name: 'refuses when the person named a conversation of their own', resume: 'own', turns: [], opened: ['resume'] },
+        { name: 'refuses when the lost conversation had an answer', saved: 'lost', turns: [answeredTurn, openingFailedTurn], opened: ['resume'], because: 'a_turn_reached_the_agent' },
+        { name: 'refuses when an older Session has answers but no turns', saved: 'lost', turns: [], answers: true, opened: ['resume'], because: 'answers_exist' },
+        { name: 'refuses when the turns are unknown', saved: 'lost', turns: null, opened: ['resume'], because: 'history_incomplete' },
+        { name: 'refuses when the person named a conversation of their own', resume: 'own', turns: [], opened: ['resume'], because: 'saved_conversation_unreadable' },
         { name: 'refuses when the lost conversation came from outside', saved: 'lost', turns: [], opened: ['resume'],
-            imported: { externalHistoryImportV1: { v: 1 } } },
+            imported: { externalHistoryImportV1: { v: 1 } }, because: 'history_from_elsewhere' },
     ] as ReadonlyArray<Readonly<{ name: string; opened: readonly string[]; delivered?: readonly string[]; later?: boolean; answers?: boolean;
-        saved?: string; resume?: string; imported?: Record<string, unknown>;
+        saved?: string; resume?: string; imported?: Record<string, unknown>; because?: string;
         turns?: ReadonlyArray<typeof openingFailedTurn | typeof undeliveredTurn | typeof answeredTurn> | null }>>)('$name', async scenario => {
         const abort = new AbortController();
         const agentId = 'acme-first-message';
@@ -248,6 +249,8 @@ describe('native prompt loop non-admission recovery', () => {
                 directory: '/tmp/first-message', ...(resume ? { resume, existingSessionId: sessionId } : {}),
             }),
         });
+        const said = vi.spyOn(logger, 'infoFile');
+        onTestFinished(() => said.mockRestore());
         const opening = plan.config.createSessionRuntime({
             directory: '/tmp/first-message', metadata, machineId: 'machine', session, transcriptSession: session,
             messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
@@ -259,6 +262,8 @@ describe('native prompt loop non-admission recovery', () => {
             expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, startupPhase: 'client_start' }).code)
                 .toBe('AGENT_RESUME_PROVIDER_STATE_MISSING');
             expect(opened).toEqual(scenario.opened);
+            // The log names the one condition that kept the refusal.
+            expect(said).toHaveBeenCalledWith(expect.any(String), { sessionId, because: scenario.because });
             return;
         }
         const runtime = (await opening).operations;
