@@ -1319,8 +1319,10 @@ remaining patch while private operands, including the watcher selection, are
 removed before Home storage.
 
 Before enabling pull-request previews, connect a GitHub account that can read
-the Project's repository through Settings → Previews → Connect GitHub. The
-editor uses the same eligible Connected Account inventory as Deploy on push.
+the Project's repository through Settings → Previews → Connect GitHub. A
+fine-grained token needs Contents and Pull requests (read), and Webhooks and
+Commit statuses (write); the link in the connect form opens GitHub with the
+permissions Happier uses already chosen. The editor uses the same eligible Connected Account inventory as Deploy on push.
 It uses a sole connection automatically and lets you choose among several.
 The reviewed update binds the exact chosen account to the watcher setup Action.
 The Home attaches the PR admission listener and the receipt watcher to the
