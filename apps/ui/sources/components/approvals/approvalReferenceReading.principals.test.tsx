@@ -3,7 +3,8 @@ import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { applyTeamProjection } from '@/sync/store/teams/teamsSnapshots';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import * as React from 'react';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -347,6 +348,20 @@ describe('approval principal names', () => {
         expect(remounted.getCurrent()).toMatchObject({ text: 'Ada Lovelace', named: true });
         expect(remounted.getCurrent().resolving).not.toBe(true);
         await remounted.unmount();
+    });
+
+    it('names a Team its open page already reads when the Home resolves no sharing name for it', async () => {
+        const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://administered-team.test',
+            accountId: 'viewer', serverIdentityId: 'srv_administered_team' });
+        // The Home's owner administers a Team without being its member, so it is no sharing recipient of theirs.
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [] } });
+        applyTeamProjection({ scope: { serverId: home, accountId: 'viewer' }, address: { serverId: home, teamId },
+            team: teamSummaryFixture({ id: teamId, name: 'Design studio' }), observedAt: 1 });
+        const reference = { kind: 'team' as const, id: teamId };
+        const hook = await renderHook(() => useApprovalReferenceReading(reference, reference.id, home), { flushOptions: { cycles: 25 } });
+        await flushHookEffects({ cycles: 25 });
+        expect(hook.getCurrent()).toMatchObject({ text: 'Design studio', named: true });
+        await hook.unmount();
     });
 
     it('does no principal discovery for another reference and keeps an undiscoverable Account literal', async () => {

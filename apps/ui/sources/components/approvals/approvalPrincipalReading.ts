@@ -8,6 +8,7 @@ import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentati
 import { readSharePrincipalNames, SharePrincipalNamesContext, useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { getTeamMember } from '@/sync/ops/teams/teamMemberOperations';
+import { getTeamSnapshot } from '@/sync/store/teams/teamsSnapshots';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 
 function approvalPrincipal(reference: ApprovalActionReference | undefined): PrincipalRefV1 | null {
@@ -42,7 +43,10 @@ export async function readApprovalPrincipalName(reference: ApprovalActionReferen
     if (!subject) return null;
     // An optional name never grants access; an unavailable identity keeps the approval's exact literal.
     const names = await readSharePrincipalNames([subject], scope, signal, isCurrent);
-    return names.get(sharePrincipalKey(subject)) ?? null;
+    const name = names.get(sharePrincipalKey(subject));
+    if (name || reference?.kind !== 'team') return name ?? null;
+    // A Home administrator manages Teams that are no sharing recipient of theirs: the Team's own page has read it.
+    return getTeamSnapshot(scope, { serverId: scope.serverId, teamId: reference.id })?.data?.name ?? null;
 }
 
 /** One exact read per mounted principal and credential lifetime, with no directory scan or render-driven refresh. */
