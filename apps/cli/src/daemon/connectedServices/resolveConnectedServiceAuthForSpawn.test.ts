@@ -1090,7 +1090,8 @@ describe('resolveConnectedServiceAuthForSpawn V4 group ingress', () => {
       if (scenario === 'profile_revoked') {
         await expect(launch).rejects.toMatchObject({ kind: 'reconnect_required' });
       } else if (scenario === 'unfenced') {
-        await expect(launch).rejects.toMatchObject({ kind: 'active_profile_missing' });
+        // The login exists but this version can't use it safely, so it isn't reported as missing.
+        await expect(launch).rejects.toMatchObject({ kind: 'present_but_unusable' });
       } else {
         await expect(launch).rejects.toThrow('requester_account_context_unavailable');
       }
@@ -1436,7 +1437,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({
         materialization: {
           kind: 'httpHeaders',
-          origins: ['https://chatgpt.com'],
+          origin: 'https://chatgpt.com',
           headerNames: ['authorization', 'chatgpt-account-id'],
         },
       })]));
@@ -1566,7 +1567,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     expect(JSON.stringify(connectedServiceAuth?.env)).not.toContain(record.oauth.refreshToken);
   });
 
-  it.each([false, true])('does not forward a revisioned Gemini token through the private materializer (resume: %s)', async (resume) => {
+  it.each([false, true])('starts Gemini with the picked key under its declared names only (resume: %s)', async (resume) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-gemini-qualified-materialization-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-gemini-qualified-materialization-server-'));
     const record = buildConnectedServiceCredentialRecord({
@@ -1575,7 +1576,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       profileId: 'work',
       kind: 'token',
       token: {
-        token: 'gemini-token-must-not-reach-private-materializer',
+        token: 'picked-gemini-key',
         providerAccountId: null,
         providerEmail: null,
       },
@@ -1618,7 +1619,6 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
           : null
       ),
     } as unknown as ApiClient;
-    const contributions = getResolvedContributionRegistry();
 
     const missingSnapshotResult = await Promise.allSettled([
       resolveConnectedServiceAuthForSpawn({
@@ -1704,17 +1704,12 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         vendorResumeId: 'gemini-existing-native-session',
         resumeReachabilityRequired: true,
       } : {}),
-      resolveQualifiedPurposeBindingSnapshot: (bindings) =>
-        resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-          agentId: 'gemini',
-          bindings,
-          contributions,
-        }),
     });
 
     expect(connectedServiceAuth?.requestAuthPurposeBindings).toEqual([]);
-    expect(JSON.stringify(connectedServiceAuth?.env))
-      .not.toContain(record.token.token);
+    const pickedKey = record.token.token;
+    expect(Object.fromEntries(Object.entries(connectedServiceAuth?.env ?? {}).filter(([, value]) => value.includes(pickedKey))))
+      .toEqual({ GEMINI_API_KEY: pickedKey, GOOGLE_API_KEY: pickedKey });
   });
 
   it('fetches, decrypts, and materializes auth for a spawn', async () => {
@@ -2651,7 +2646,6 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
         profileId: 'primary', bindingKind: 'group_member', groupId: 'codex-main', groupGeneration: 5 }))
         .toMatchObject({ state: 'loaded_data', confidence: 'confirmed', meters: [
           expect.objectContaining({ remainingPct: remainingPercent, limitScope: 'account', modelId: null }),
-          expect.anything(),
         ] });
     }
     if (!allowed) {
@@ -3683,8 +3677,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       ...params,
       materializationKey: 'session-legacy-backup',
     })).rejects.toMatchObject({
-      name: 'ConnectedServiceSpawnAuthGroupAuthorityError',
-      kind: 'active_profile_missing',
+      name: 'ConnectedServiceCredentialResolutionError',
+      kind: 'present_but_unusable',
       serviceId: 'happier.agent.codex/openai-codex',
     });
     expect(api.getConnectedServiceCredentialSealed).not.toHaveBeenCalledWith({
@@ -4052,7 +4046,9 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     if (!narrowOAuth) {
       throw new Error('test fixture expected OAuth credentials');
     }
-    expect(JSON.stringify(connectedServiceAuth?.env)).not.toContain(narrowOAuth.accessToken);
+    // The pool's current member signs the Agent in; no other member's sign-in is handed over.
+    expect(connectedServiceAuth?.env.ANTHROPIC_OAUTH_TOKEN).toBe(narrowOAuth.accessToken);
+    expect(JSON.stringify(connectedServiceAuth?.env)).not.toMatch(/primary-stale-access|healthy-access/);
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     expect(updateConnectedServiceCredentialHealth).not.toHaveBeenCalled();
   });
@@ -4241,7 +4237,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     if (!narrowOneOAuth) {
       throw new Error('test fixture expected OAuth credentials');
     }
-    expect(JSON.stringify(connectedServiceAuth?.env)).not.toContain(narrowOneOAuth.accessToken);
+    expect(connectedServiceAuth?.env.ANTHROPIC_OAUTH_TOKEN).toBe(narrowOneOAuth.accessToken);
+    expect(JSON.stringify(connectedServiceAuth?.env)).not.toMatch(/narrow-two-access|healthy-access/);
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     expect(updateConnectedServiceCredentialHealth).not.toHaveBeenCalled();
   });

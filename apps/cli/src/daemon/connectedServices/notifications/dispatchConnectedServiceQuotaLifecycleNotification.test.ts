@@ -10,7 +10,11 @@ import { setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } 
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { decodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import type { StoredCredentials } from '@/persistence';
 import { x25519 } from '@noble/curves/ed25519';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decryptWithDataKey } from '@/api/encryption';
@@ -76,8 +80,21 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
   it('commits opted-in witnessed notices through the keyless plain Account Artifact owner, never hydration or unavailable E2EE material', async () => {
     const created: Array<Record<string, unknown>> = [];
     // Creation first reads the private occurrence id and then the private list; neither holds the notice yet.
-    artifactNetwork.get.mockImplementation(async (url: string) => new URL(url).pathname === '/v1/artifacts'
-      ? { status: 200, data: [] } : { status: 404, data: { error: 'artifact_not_found' } });
+    const homeId = 'srv_quota_notice_home';
+    let sealCurrentness: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>> | undefined;
+    artifactNetwork.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v1/artifacts') return { status: 200, data: [] };
+      if (sealCurrentness && pathname === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1.split('?')[0]) return { status: 200, data: sealCurrentness };
+      return { status: 404, data: { error: 'artifact_not_found' } };
+    });
+    // The Home proves the current key of the Account that signs in; a notice is sealed to that key only.
+    const encryptedStoreFor = async (credentials: StoredCredentials) => {
+      sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeId);
+      return createAccountArtifactStore({ credentials, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    };
+    const dataKeyCredentials = (accountId: string, machineKey: Uint8Array, contentRoot: Uint8Array) => ({ token: accountToken(accountId),
+      encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey), contentRoot } });
     artifactNetwork.post.mockImplementation(async (_url, wire: Record<string, unknown>) => {
       // Model the actual Artifact create boundary's unique id, including after dismissal.
       if (created.some(row => row.id === wire.id)) return { status: 409, data: { error: 'conflict' } };
@@ -108,22 +125,20 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
       .rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
     expect(created).toHaveLength(1);
     const secret = new Uint8Array(32).fill(7);
-    const encryptedStore = createAccountArtifactStore({ credentials: { token: accountToken('other-owner'), encryption: {
-      type: 'dataKey', machineKey: secret, publicKey: x25519.getPublicKey(secret) } }, getAccountEncryptionMode: async () => 'e2ee' });
+    const credentials = dataKeyCredentials('other-owner', secret, deriveAccountContentRootV2(secret));
+    const encryptedStore = await encryptedStoreFor(credentials);
     await dispatchNotification({ ...base, usageNoticeArtifactStore: { accountId: 'other-owner', store: encryptedStore }, transition });
     expect(created).toHaveLength(2);
     expect(JSON.stringify(created[1])).not.toContain('weekly');
-    const key = openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(String(created[1].dataEncryptionKey), 'base64'),
-      recipientSecretKeyOrSeed: secret });
-    expect(key).not.toBeNull();
-    expect(decryptWithDataKey(Buffer.from(String(created[1].header), 'base64'), key!)).toMatchObject({
+    const { dataKey } = await openResourceDataKey({ credentials, mode: 'e2ee', purpose: 'account-notice',
+      dataEncryptionKey: String(created[1].dataEncryptionKey) });
+    expect(decryptWithDataKey(Buffer.from(String(created[1].header), 'base64'), dataKey!)).toMatchObject({
       kind: 'account_notice.v1', notice: { kind: 'pace', evidence: { meterId: 'weekly' } } });
     await dispatchNotification({ ...base, usageNoticeArtifactStore: { accountId: 'other-owner', store: encryptedStore }, transition });
     expect(created).toHaveLength(2);
     const differentSecret = new Uint8Array(32).fill(8);
-    const differentEncryptedStore = createAccountArtifactStore({ credentials: { token: accountToken('other-owner'), encryption: {
-      type: 'dataKey', machineKey: differentSecret, publicKey: x25519.getPublicKey(differentSecret) } },
-      getAccountEncryptionMode: async () => 'e2ee' });
+    const differentEncryptedStore = await encryptedStoreFor(
+      dataKeyCredentials('other-owner', differentSecret, deriveAccountContentRootV2(differentSecret)));
     await dispatchNotification({ ...base, usageNoticeArtifactStore: { accountId: 'other-owner', store: differentEncryptedStore }, transition });
     expect(created).toHaveLength(3);
     expect(created[2].id).not.toBe(created[1].id);
@@ -131,13 +146,12 @@ describe('dispatchConnectedServiceQuotaLifecycleNotificationAsync', () => {
     // Recovery-secret and data-key credentials represent the same Account key,
     // not separate machines or separate notice occurrences.
     const recoverySecret = new Uint8Array(32).fill(9);
-    const legacyStore = createAccountArtifactStore({ credentials: { token: accountToken('legacy-owner'), encryption: { type: 'legacy', secret: recoverySecret } },
-      getAccountEncryptionMode: async () => 'e2ee' });
+    const legacyStore = await encryptedStoreFor({ token: accountToken('legacy-owner'), encryption: { type: 'legacy', secret: recoverySecret } });
     await dispatchNotification({ ...base, usageNoticeArtifactStore: { accountId: 'legacy-owner', store: legacyStore }, transition });
     expect(created).toHaveLength(4);
     const accountKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
-    const accountKeyStore = createAccountArtifactStore({ credentials: { token: accountToken('legacy-owner'), encryption: {
-      type: 'dataKey', machineKey: accountKey, publicKey: x25519.getPublicKey(accountKey) } }, getAccountEncryptionMode: async () => 'e2ee' });
+    const accountKeyStore = await encryptedStoreFor(
+      dataKeyCredentials('legacy-owner', accountKey, deriveAccountContentRootV2(recoverySecret)));
     await dispatchNotification({ ...base, usageNoticeArtifactStore: { accountId: 'legacy-owner', store: accountKeyStore }, transition });
     expect(created).toHaveLength(4);
   });

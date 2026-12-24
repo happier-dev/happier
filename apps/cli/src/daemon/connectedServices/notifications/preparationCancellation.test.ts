@@ -60,7 +60,8 @@ describe('connected-service notification preparation cancellation', () => {
     const request = { settings: snapshot.settings, operationContext, pluginNotifications: null,
       event: { topic: 'notify_me' as const, message: 'notification' } };
     await expect(dispatchActivityNotificationAsync({ ...request, signal: controller.signal })).rejects.toBe(reason);
-    expect(observedSignal).toBe(controller.signal);
+    // Callers share one read; it is cancelled with this caller's reason when nobody waits for it any more.
+    expect(observedSignal).toMatchObject({ aborted: true, reason });
     const send = vi.fn(async () => true);
     await expect(dispatchActivityNotificationAsync({ ...request, operationContext: undefined,
       notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
@@ -114,6 +115,6 @@ describe('connected-service notification preparation cancellation', () => {
     });
     await expect(readSavedSecretCatalogForOperation({ expectedScopeKey: snapshot.scopeKey, operationContext,
       signal: controller.signal, refreshCatalog: true })).rejects.toBe(reason);
-    expect(observedSignal).toBe(controller.signal);
+    expect(observedSignal).toMatchObject({ aborted: true, reason });
   });
 });
