@@ -493,8 +493,9 @@ export async function expectColdHomeLaunch(
             } else {
                 await vi.waitFor(() => expect(identityReadStarted).toBe(true));
                 if (connection === 'blocked') {
-                    expect(authenticatedRequests.map(url => new URL(url).pathname))
-                        .toEqual(['/v1/account/encryption/currentness']);
+                    // The launch asks who this is, what the Home offers and where its changes stand, and no content yet.
+                    expect(authenticatedRequests.map(url => new URL(url).pathname).sort())
+                        .toEqual(['/v1/account/encryption/currentness', '/v1/features/authenticated', '/v2/cursor']);
                     expect(peekServerReachabilityState(serverUrl, credentials.token)).toBeNull();
                     expect(screen.findHostByTestId('home-unreachable')).toBeNull();
                     await act(async () => { releaseBlockedRead.resolve(); });

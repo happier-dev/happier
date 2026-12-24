@@ -82,6 +82,7 @@ export async function expectPhoneSessionsLaunchWaits(ending: 'machines-answer' |
     const machine = createPlainMachineRowFixture({ id: 'phone-launch-machine', accountId });
     const machinesRequested = createDeferred<void>();
     const machinesAnswer = createDeferred<void>();
+    const discussionsRequested = createDeferred<void>();
     const discussionsAnswer = createDeferred<void>();
     const launch = startTestLaunchCurtain();
     let homeAnswers = true;
@@ -102,8 +103,9 @@ export async function expectPhoneSessionsLaunchWaits(ending: 'machines-answer' |
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             // My work also reads the Account's Workflow Runs; until that read settles the list cannot say it is empty.
             if (path === '/v3/automations/runs/workflow-storage') return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
-            // My work's other kinds: while one is still loading its list draws that kind's own waiting row.
+            // My work's other kinds: a first answer still pending is part of the list's one loading scene.
             if (path === DISCUSSION_HTTP_PATHS_V1.collection) {
+                discussionsRequested.resolve();
                 await discussionsAnswer.promise;
                 return Response.json(DiscussionListResponseV1Schema.parse({ discussions: [], nextCursor: null }));
             }
@@ -146,10 +148,10 @@ export async function expectPhoneSessionsLaunchWaits(ending: 'machines-answer' |
     };
     try {
         await machinesRequested.promise;
-        // Sessions have answered empty while Discussions still show their pending row.
+        await discussionsRequested.promise;
+        // Sessions have answered empty while Discussions are still on their way.
         await vi.waitFor(() => {
             expect(storage.getState().sessionListIndexByServerId[account.serverId]).toEqual([]);
-            expect(listRowIds()).toContain(discussionsWait);
         }, { timeout: 10_000 });
         expect(screen.findHostByTestId('sessions-empty-state-list')).toBeNull();
         expect(screen.findHostByTestId('home-unreachable')).toBeNull();

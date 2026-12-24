@@ -61,9 +61,11 @@ vi.mock('@/auth/context/AuthContext', () => ({
     useAuth: () => ({ logout: vi.fn(async () => {}) }),
 }));
 
-vi.mock('@/hooks/session/useNavigateToSession', () => ({
-    useNavigateToSession: () => vi.fn(),
-}));
+vi.mock('@/hooks/session/useNavigateToSession', () => {
+    // The hook hands out one function across renders.
+    const navigateToSession = vi.fn();
+    return { useNavigateToSession: () => navigateToSession };
+});
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => testState.enabledFeatures.has(featureId),
