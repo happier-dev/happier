@@ -16998,7 +16998,7 @@ const sessionAccessTranslations = { "zh-Hant": {
         browseMore: "瀏覽全部",
         allLoaded: "已載入全部結果",
         levelHelp: { view: "閱讀工作階段", edit: "指揮代理；代理隨後會在此工作階段的機器上為對方工作，並可使用那裡的檔案、金鑰和已登入的帳戶", admin: "也可管理工作階段存取" },
-        steeringScopeNotice: "指揮代理不是隔離的聊天：工作目錄和署名不會限制 shell、檔案系統或網路存取。",
+        steeringScopeNotice: "代理在這裡為你工作時，可以讀取你的其他工作階段。所有有存取權的人都能看到它的回答。可以指揮它的人能透過它使用整台機器及其網路，而不僅是工作目錄。",
     } } as const;
 
 return { sessionAccessTranslations };

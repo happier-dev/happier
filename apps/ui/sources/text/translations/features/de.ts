@@ -17090,7 +17090,7 @@ const sessionAccessTranslations = { "de": {
         browseMore: "Alle durchsuchen",
         allLoaded: "Alle Ergebnisse geladen",
         levelHelp: { view: "die Session lesen", edit: "den Agenten steuern, der dann für diese Person auf dem Rechner der Session arbeitet, mit den Dateien, Schlüsseln und Anmeldungen dort", admin: "auch den Session-Zugriff verwalten" },
-        steeringScopeNotice: "Die Steuerung ist kein isolierter Chat: Arbeitsordner und Namensanzeige begrenzen keinen Shell-, Dateisystem- oder Netzwerkzugriff.",
+        steeringScopeNotice: "Wenn der Agent hier für dich arbeitet, kann er deine anderen Sessions lesen. Alle mit Zugriff können lesen, was er antwortet. Wer steuern darf, erreicht über ihn den ganzen Rechner und dessen Netzwerk, nicht nur den Arbeitsordner.",
     } } as const;
 
 return { sessionAccessTranslations };

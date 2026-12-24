@@ -17125,7 +17125,7 @@ const sessionAccessTranslations = { "fr": {
         browseMore: "Tout parcourir",
         allLoaded: "Tous les résultats sont chargés",
         levelHelp: { view: "lire la session", edit: "diriger l’Agent, qui travaille alors pour cette personne sur la machine de la session, avec les fichiers, les clés et les comptes connectés qui s’y trouvent", admin: "gérer aussi l’accès à la Session" },
-        steeringScopeNotice: "Diriger n’est pas une discussion isolée : le dossier de travail et le nom affiché ne limitent pas l’accès au shell, au système de fichiers ou au réseau.",
+        steeringScopeNotice: "Quand l’Agent travaille pour toi ici, il peut lire tes autres sessions. Toute personne ayant accès peut lire ses réponses. À travers lui, les personnes qui peuvent diriger atteignent toute la machine et son réseau, pas seulement le dossier de travail.",
     } } as const;
 
 return { sessionAccessTranslations };

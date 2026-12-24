@@ -16978,7 +16978,7 @@ const sessionAccessTranslations = { "zh-Hans": {
         browseMore: "浏览全部",
         allLoaded: "已加载全部结果",
         levelHelp: { view: "阅读会话", edit: "指挥智能体；智能体随后会在此会话的机器上为对方工作，并可使用那里的文件、密钥和已登录的账户", admin: "还可管理会话访问" },
-        steeringScopeNotice: "指挥智能体不是隔离的聊天：工作目录和署名不会限制 shell、文件系统或网络访问。",
+        steeringScopeNotice: "智能体在这里为你工作时，可以读取你的其他会话。所有有访问权限的人都能看到它的回答。可以指挥它的人能通过它使用整台机器及其网络，而不仅是工作目录。",
     } } as const;
 
 return { sessionAccessTranslations };

@@ -16988,7 +16988,7 @@ const sessionAccessTranslations = { "es": {
         browseMore: "Explorar todo",
         allLoaded: "Todos los resultados cargados",
         levelHelp: { view: "leer la sesión", edit: "dirigir al Agente, que entonces trabaja para esa persona en la máquina de la sesión, con los archivos, las claves y las cuentas con sesión iniciada que hay en ella", admin: "también gestionar el acceso a la sesión" },
-        steeringScopeNotice: "Dirigir no es un chat aislado: la carpeta de trabajo y el nombre del autor no restringen el acceso al shell, al sistema de archivos ni a la red.",
+        steeringScopeNotice: "Cuando el Agente trabaja para ti aquí, puede leer tus otras sesiones. Todos los que tienen acceso pueden leer lo que responde. A través de él, quien puede dirigir llega a toda la máquina y a su red, no solo a la carpeta de trabajo.",
     } } as const;
 
 return { sessionAccessTranslations };

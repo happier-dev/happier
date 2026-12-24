@@ -108,5 +108,5 @@ export const sessionAccessTranslationsEnglish = { "en": {
         browseMore: "Browse all",
         allLoaded: "All results loaded",
         levelHelp: { view: "read the session", edit: "direct the Agent, which then works for them on this Session’s machine, with the files, keys and sign-ins there", admin: "also manage Session access" },
-        steeringScopeNotice: "Steering is not an isolated chat: the working folder and byline do not restrict shell, filesystem, or network access.",
+        steeringScopeNotice: "When the Agent works for you here, it can read your other Sessions. Everyone with access can read what it answers. Through it, people who can steer reach the whole machine and its network, not only the working folder.",
     } } as const;

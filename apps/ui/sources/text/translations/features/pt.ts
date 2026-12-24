@@ -17083,7 +17083,7 @@ const sessionAccessTranslations = { "pt": {
         browseMore: "Explorar tudo",
         allLoaded: "Todos os resultados carregados",
         levelHelp: { view: "ler a sessão", edit: "orientar o Agente, que então trabalha para essa pessoa na máquina da sessão, com os arquivos, as chaves e as contas conectadas que estão nela", admin: "também gerenciar o acesso à sessão" },
-        steeringScopeNotice: "Orientar não é uma conversa isolada: a pasta de trabalho e o nome do autor não restringem o acesso ao shell, ao sistema de arquivos ou à rede.",
+        steeringScopeNotice: "Quando o Agente trabalha para você aqui, ele pode ler suas outras sessões. Todos com acesso podem ler o que ele responde. Por meio dele, quem pode orientar alcança a máquina inteira e a rede dela, não só a pasta de trabalho.",
     } } as const;
 
 return { sessionAccessTranslations };

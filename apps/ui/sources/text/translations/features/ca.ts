@@ -17089,7 +17089,7 @@ const sessionAccessTranslations = { "ca": {
         browseMore: "Explora-ho tot",
         allLoaded: "Tots els resultats carregats",
         levelHelp: { view: "llegir la sessió", edit: "dirigir l’Agent, que llavors treballa per a aquesta persona a la màquina de la sessió, amb els fitxers, les claus i els comptes amb sessió iniciada que hi ha", admin: "també gestionar l’accés a la sessió" },
-        steeringScopeNotice: "Dirigir no és un xat aïllat: la carpeta de treball i el nom de l’autor no limiten l’accés a l’intèrpret d’ordres, al sistema de fitxers o a la xarxa.",
+        steeringScopeNotice: "Quan l’Agent treballa per a tu aquí, pot llegir les teves altres sessions. Tothom que hi té accés pot llegir el que respon. A través d’ell, qui pot dirigir arriba a tota la màquina i a la seva xarxa, no només a la carpeta de treball.",
     } } as const;
 
 return { sessionAccessTranslations };
