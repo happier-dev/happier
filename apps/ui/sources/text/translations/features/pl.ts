@@ -25169,8 +25169,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         encryptionBody: 'Ta zawartość jest szyfrowana end-to-end. Skonfiguruj szyfrowanie na tym koncie, aby ją otworzyć.',
         keysTitle: 'Oczekiwanie na klucze',
         keysBody: 'To urządzenie nie ma jeszcze kluczy szyfrowania tego uruchomienia. Spróbuj ponownie, gdy będą dostępne.',
-        storageTitle: 'Magazyn jest niedostępny',
-        storageBody: 'Happier nie mógł uzyskać dostępu do magazynu.',
+        storageTitle: 'Nie udało się odczytać danych z Twojego Home',
+        storageBody: 'Twój Home nie odpowiedział lub nie mógł odczytać swoich danych. Spróbuj ponownie za chwilę.',
         openSettings: 'Otwórz ustawienia',
     },
     contentReasons: {

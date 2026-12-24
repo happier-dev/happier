@@ -366,13 +366,14 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             const spec = specsById.get(actionId);
             return spec === undefined ? [] : [{ ...actionOption(spec), id: optionId(suffix) }];
         });
-        const actionSearch = {
+        // An Action this menu already lists as its own row is not found a second time.
+        const actionSearch = (listed: readonly string[]) => ({
             kind: 'dynamic' as const, id: 'action-search', title: t('workflows.page.blocks.menuAction'),
             resolverKey: resolverKeyParts.join("\u0001"),
             visibleWhen: (input: string) => input.trim().length > 0,
             debounceMs: 0, loadingSkeletonRows: 0,
-            resolve: async () => ({ options: allActionOptions }),
-        };
+            resolve: async () => ({ options: allActionOptions.filter(option => !listed.some(id => option.id === optionId(`action:${id}`))) }),
+        });
         if (props.purpose === 'verb') {
             const verbIcon = (name: React.ComponentProps<typeof Icon>['name']) => () => <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
             // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
@@ -403,7 +404,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                         { id: optionId('verb-another'), label: t('workflows.sentence.verbs.anotherMenu'), subtitle: t('workflows.sentence.verbs.anotherSub'),
                             subtitleLines: 2, icon: verbIcon(WORKFLOW_BLOCK_KIND_GLYPH.action), openStep: actionsStep },
                     ] },
-                    actionSearch,
+                    actionSearch(['machines.command.run', 'session.message.send']),
                 ],
             };
         }
@@ -446,7 +447,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     kind: 'static' as const, id: 'workflow-search', title: t('workflows.page.blocks.menuRun'),
                     options: [...listBuiltinWorkflowReferenceOptions(), ...libraryOptions].map(workflowOption),
                 }] : []),
-                actionSearch,
+                actionSearch(['webhooks.call', 'machines.command.run']),
             ],
         };
     }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.retry, library.status,

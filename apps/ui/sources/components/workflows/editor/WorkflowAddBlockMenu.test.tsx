@@ -221,6 +221,29 @@ describe('workflow Add Action picker', () => {
         expect(onAdd).toHaveBeenCalledWith({ kind: 'action', actionId: 'notifications.notify_me' });
         expect(catalogSerializations).toBe(0);
     });
+    it.each([
+        ['add-root', 'add-command', undefined],
+        ['verb-root', 'add-verb-command', 'verb'],
+    ] as const)('lists a command once when the search in %s finds it', async (step, option, purpose) => {
+        await serveActionCatalog();
+        const { Pressable } = await import('react-native');
+        const screen = await renderScreen(<WorkflowAddBlockMenu purpose={purpose} scopeLabel="Workflow" testID="add" onAdd={vi.fn()}
+            renderTrigger={({ toggle }) => <Pressable testID="open" onPress={toggle} />} />);
+        await screen.pressByTestIdAsync('open');
+        const { Item } = await import('@/components/ui/lists/Item');
+        const rows = () => screen.findAllByType(Item).map(node => String(node.props.testID)).filter(id => id.startsWith(`selection-list:${step}:option:`));
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAllByType(Item).find(node => node.props.testID === `selection-list:${step}:option:${option}` && !node.props.disabled)).toBeDefined();
+        });
+        const input = screen.findAll((node) => (node.type as unknown) === 'TextInput' && typeof node.props.onChangeText === 'function')[0]!;
+        await act(async () => { input.props.onChangeText('Run a command'); });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(rows()[0]).toBe(`selection-list:${step}:option:${option}`);
+        });
+        expect(rows()).not.toContain(`selection-list:${step}:option:add-action:machines.command.run`);
+    });
     it('finds a built-in workflow by name from the top-level search and inserts it (DESIGN-9 N45)', async () => {
         const onAdd = vi.fn();
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);

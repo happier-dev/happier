@@ -25080,8 +25080,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
         encryptionBody: 'Este contenido está cifrado de extremo a extremo. Configura el cifrado de esta cuenta para abrirlo.',
         keysTitle: 'Esperando las claves',
         keysBody: 'Este dispositivo aún no tiene las claves de cifrado de esta ejecución. Inténtalo de nuevo cuando estén disponibles.',
-        storageTitle: 'El almacenamiento no está disponible',
-        storageBody: 'Happier no pudo acceder al almacenamiento.',
+        storageTitle: 'No se pudo leer de tu Home',
+        storageBody: 'Tu Home no respondió o no pudo leer sus datos. Inténtalo de nuevo en un momento.',
         openSettings: 'Abrir ajustes',
     },
     contentReasons: {

@@ -253,6 +253,7 @@ function EditorIdentity(props: BodyProps) {
                 onPress={() => router.pushRetainingCurrent(buildBotTemplateEditorRoute({ draftArtifactId: props.artifactId,
                     sourceSessionRef: props.buffer.getSnapshot().draft.sourceSessionRef, presentation: 'page' }) as never)} /> : null}
             <ItemRowActions title={t('common.moreActions')} overflowOnly overflowTriggerTestID="bot-template-editor:more"
+                overflowTriggerAccessibilityLabel={t('common.moreActions')}
                 actions={[{ id: 'bot-template-editor:copy-to', title: t('artifacts.browser.actions.copyTo'), icon: 'copy', onPress: copy },
                     ...(remove ? [{ id: 'bot-template-editor:delete', title: t('botTemplates.deleteTemplateEllipsis'), icon: 'trash' as const,
                         destructive: true, onPress: () => { void remove(); } }] : [])]} />

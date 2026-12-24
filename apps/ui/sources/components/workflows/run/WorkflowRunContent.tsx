@@ -1500,6 +1500,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const overflowControl = menuActions.length === 0 ? null : (
         <ItemRowActions
             title={t('common.moreActions')}
+            overflowTriggerAccessibilityLabel={t('common.moreActions')}
             actions={menuActions}
             compactThreshold={Number.POSITIVE_INFINITY}
             compactActionIds={[]}

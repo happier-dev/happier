@@ -4762,7 +4762,7 @@ describe('WorkflowRunContent', () => {
       onRunAgain: vi.fn(),
     });
     expect(screen.findByTestId('workflow-run-delete')).toBeNull();
-    expect(screen.findByTestId('workflow-run-overflow')).toBeTruthy();
+    expect(screen.findByTestId('workflow-run-overflow')?.props.accessibilityLabel).toBe('common.moreActions');
   });
 
   it('offers Save as workflow from the frozen managed definition through the actions menu', async () => {

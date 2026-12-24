@@ -583,8 +583,8 @@ export const en = {
         encryptionBody: 'This is end-to-end encrypted. Set up encryption on this account to open it.',
         keysTitle: 'Waiting for keys',
         keysBody: 'This device does not have the encryption keys for this run yet. Try again after your keys are available.',
-        storageTitle: 'Storage is unavailable',
-        storageBody: 'Happier could not access storage.',
+        storageTitle: 'Couldn’t read from your Home',
+        storageBody: 'Your Home didn’t answer, or couldn’t read its data. Try again in a moment.',
         openSettings: 'Open Settings',
     },
     contentReasons: {

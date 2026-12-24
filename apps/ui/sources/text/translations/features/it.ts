@@ -25141,8 +25141,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         encryptionBody: 'Questo contenuto è crittografato end-to-end. Configura la crittografia di questo account per aprirlo.',
         keysTitle: 'In attesa delle chiavi',
         keysBody: 'Questo dispositivo non ha ancora le chiavi di crittografia di questa esecuzione. Riprova quando saranno disponibili.',
-        storageTitle: 'Archivio non disponibile',
-        storageBody: 'Happier non ha potuto accedere all’archivio.',
+        storageTitle: 'Impossibile leggere dal tuo Home',
+        storageBody: 'Il tuo Home non ha risposto o non è riuscito a leggere i suoi dati. Riprova tra un momento.',
         openSettings: 'Apri le impostazioni',
     },
     contentReasons: {

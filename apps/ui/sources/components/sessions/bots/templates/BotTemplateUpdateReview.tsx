@@ -175,7 +175,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
             version={review.instance.acceptedVersion === review.upstream.release.version ? review.instance.acceptedVersion
                 : `${review.instance.acceptedVersion} → v${review.upstream.release.version}`}
             actions={review.instance.follow && !finished ? <ItemRowActions title={t('common.moreActions')} overflowOnly
-                overflowTriggerTestID="bot-template-update:more" actions={[{ id: 'bot-template-update:stop',
+                overflowTriggerTestID="bot-template-update:more" overflowTriggerAccessibilityLabel={t('common.moreActions')} actions={[{ id: 'bot-template-update:stop',
                     title: t('botTemplateRecipient.stopFollowing'), icon: 'bell-slash', disabled: busy,
                     onPress: () => { void update.stop(); } }]} /> : undefined} />
         {update.errorCode ? <SurfaceStateCard kind="error" title={t('botTemplates.unavailable')} diagnosticCode={update.errorCode}

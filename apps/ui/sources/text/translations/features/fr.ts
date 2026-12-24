@@ -25218,8 +25218,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         encryptionBody: 'Ce contenu est chiffré de bout en bout. Configure le chiffrement de ce compte pour l’ouvrir.',
         keysTitle: 'En attente des clés',
         keysBody: 'Cet appareil ne possède pas encore les clés de chiffrement de cette exécution. Réessaie lorsqu’elles seront disponibles.',
-        storageTitle: 'Stockage indisponible',
-        storageBody: 'Happier n’a pas pu accéder au stockage.',
+        storageTitle: 'Impossible de lire depuis votre Home',
+        storageBody: 'Votre Home n’a pas répondu ou n’a pas pu lire ses données. Réessayez dans un instant.',
         openSettings: 'Ouvrir les réglages',
     },
     contentReasons: {

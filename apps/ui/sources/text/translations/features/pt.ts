@@ -25126,8 +25126,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         encryptionBody: 'Este conteúdo está encriptado de ponta a ponta. Configure a encriptação desta conta para o abrir.',
         keysTitle: 'À espera das chaves',
         keysBody: 'Este dispositivo ainda não tem as chaves de encriptação desta execução. Tente novamente quando estiverem disponíveis.',
-        storageTitle: 'O armazenamento está indisponível',
-        storageBody: 'O Happier não conseguiu aceder ao armazenamento.',
+        storageTitle: 'Não foi possível ler do seu Home',
+        storageBody: 'O seu Home não respondeu ou não conseguiu ler os seus dados. Tente novamente dentro de momentos.',
         openSettings: 'Abrir definições',
     },
     contentReasons: {

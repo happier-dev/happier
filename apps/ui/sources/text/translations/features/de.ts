@@ -24638,8 +24638,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         encryptionBody: 'Dieser Inhalt ist Ende-zu-Ende-verschlüsselt. Richte die Verschlüsselung für dieses Konto ein, um ihn zu öffnen.',
         keysTitle: 'Warten auf Schlüssel',
         keysBody: 'Diesem Gerät fehlen noch die Verschlüsselungsschlüssel für diesen Lauf. Versuche es erneut, sobald sie verfügbar sind.',
-        storageTitle: 'Speicher nicht verfügbar',
-        storageBody: 'Happier konnte nicht auf den Speicher zugreifen.',
+        storageTitle: 'Von deinem Home konnte nichts gelesen werden',
+        storageBody: 'Dein Home hat nicht geantwortet oder konnte seine Daten nicht lesen. Versuche es gleich noch einmal.',
         openSettings: 'Einstellungen öffnen',
     },
     contentReasons: {
