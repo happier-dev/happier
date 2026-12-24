@@ -113,6 +113,7 @@ export function useLinkedWorkbench(
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
   const { pending, ready, revision } = usePluginHostReadiness(target.kind === 'worktree');
+  const { revision: machineReturns } = usePluginHostReadiness();
   const sharedScope = usePluginUiEphemeralSharedScope();
   const oneTimeTarget = isOneTimeConnectionTarget(target);
   // The target key keeps the same mounted reads when only the relation or host readiness changes.
@@ -132,6 +133,13 @@ export function useLinkedWorkbench(
   const current = settled?.client === client ? settled : undefined;
   const mounted = current?.result.status === 'ready' ? current.result : undefined;
   const reopening = mounted !== undefined && current?.attempt !== attempt;
+  // A saved connection opens without waiting for the page's Machine, so only one that failed asks again on its return.
+  const seenReturns = React.useRef(machineReturns);
+  React.useEffect(() => {
+    if (seenReturns.current === machineReturns) return;
+    seenReturns.current = machineReturns;
+    if (target.kind !== 'worktree' && current?.result.status === 'unavailable') retry();
+  }, [machineReturns, current, retry, target.kind]);
   const connection = React.useRef({ client, ready, pending, revision });
   React.useLayoutEffect(() => {
     const previous = connection.current;

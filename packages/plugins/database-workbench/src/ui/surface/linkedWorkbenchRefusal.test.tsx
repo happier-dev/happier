@@ -150,6 +150,26 @@ it('reads again by itself when the Machine of an open database returns', async (
   } finally { await page.dispose(); }
 });
 
+it('opens a database by itself when its Machine returns after the page was opened without it', async () => {
+  let offline = true;
+  const page = await openSavedConnection({
+    watchResource: async () => {
+      if (offline) throw new PluginError({ code: 'machine_offline', retryable: true });
+      return { digest };
+    },
+    readResource: async () => ({ contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) }),
+    executeAction: async () => { throw new PluginError({ code: 'machine_offline', retryable: true }); } });
+  try {
+    const surface = page.context.surface;
+    await page.updateSurface({ ...surface, machineConnectionPending: false, machineExecutionReady: false });
+    expect(await settledText('Try again')).toBe(true);
+    expect(document.body.textContent).not.toContain(READY_ONLY);
+    offline = false;
+    await page.updateSurface({ ...surface, machineConnectionPending: false, machineExecutionReady: true });
+    expect(await settledText(READY_ONLY)).toBe(true);
+  } finally { await page.dispose(); }
+});
+
 // A database opened once keeps no address, so a reload can't reach it again: the page says so instead of blaming the
 // database, and offers no retry that can only fail.
 it('says a database opened once has to be connected again', async () => {
