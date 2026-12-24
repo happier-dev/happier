@@ -27,7 +27,7 @@ import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readReviewedServiceMoveInput, isReviewedServiceMoveChild } from '@/api/externalActionExecutionAuthorization';
-import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { logger } from '@/ui/logger';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -1118,13 +1118,18 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       if (terminal.kind === 'found') assertActionOutputContract('projects.service.relocate', terminal.operation.result);
     } finally { service.finishStop(); await h.close(); }
   });
-  it.each(['unavailable', 'not-starting'] as const)(
+  it.each(['unavailable', 'not-starting', 'not reached: the destination refuses the Start itself'] as const)(
     'settles a forwarded Move with the delivered destination refusal when SOURCE claim is %s', async mode => {
     const h = await createHarness('projects.service.relocate', 'allowed', false, 'srv_portableHome', undefined, true);
     const service = await h.seedMoveService();
     const call = machineRpcTransport.callExactMachineRpc;
+    const startMethod = getActionSpec('localServices.launcher.start').bindings!.rpcMethod;
+    const refusedStart = mode !== 'unavailable' && mode !== 'not-starting';
     let claims = 0;
     vi.spyOn(machineRpcTransport, 'callExactMachineRpc').mockImplementation(async params => {
+      // The other computer answers that it didn't begin: nothing about this Start is unknown.
+      if (refusedStart && params.method === startMethod) throw createRpcCallError({ error: 'The requester sign-in is missing',
+        errorCode: 'requester_account_context_unavailable', effectAttempted: false });
       if (params.method === 'actionOperation.serviceMoveStart.claim.v1') {
         claims++;
         if (mode === 'not-starting') return { kind: 'refused', reasonCode: 'service_move_not_starting' };
@@ -1136,9 +1141,10 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       service.finishStop();
       const terminal = ActionOperationGetV1ResponseSchema.parse(await h.prepareSignedMove({ sourceCoordinator: true,
         executeMove: service.request }));
-      const errorCode = mode === 'unavailable' ? 'service_move_start_authority_unavailable' : 'service_move_not_starting';
-      expect(claims, JSON.stringify(terminal)).toBe(1);
-      expect(h.rpcOutcomes).toContainEqual(expect.objectContaining({ phase: 'installed.moveChildResponse',
+      const errorCode = refusedStart ? 'requester_account_context_unavailable'
+        : mode === 'unavailable' ? 'service_move_start_authority_unavailable' : 'service_move_not_starting';
+      expect(claims, JSON.stringify(terminal)).toBe(refusedStart ? 0 : 1);
+      if (!refusedStart) expect(h.rpcOutcomes).toContainEqual(expect.objectContaining({ phase: 'installed.moveChildResponse',
         result: expect.objectContaining({ errorCode }) }));
       expect(h.serviceInstances().filter(instance => instance.workspace.rootPath === h.workerRef.rootPath)).toHaveLength(0);
       expect(service.snapshot().state).toBe('stopped');

@@ -244,10 +244,11 @@ export function createProjectServiceRelocationRoute(input: Readonly<{
                 const result = await execute('localServices.launcher.start', projectServiceMoveStartInput(startRequest, destination));
                 signal?.throwIfAborted();
                 if (!result.ok) {
-                    // These acknowledgements refuse this Start before establishment.
+                    // The other computer says it didn't begin, or refuses this Start before establishment.
                     // Already-claimed can describe an earlier admitted Start, so it
                     // cannot establish native absence and retains the unknown path.
-                    const denied = result.errorCode === 'service_move_start_authority_unavailable'
+                    const denied = result.effectAttempted === false
+                        || result.errorCode === 'service_move_start_authority_unavailable'
                         || result.errorCode === 'service_move_not_starting'
                         || result.errorCode === 'project_service_runtime_unavailable';
                     return { status: denied ? 'denied' as const : 'failed' as const,
