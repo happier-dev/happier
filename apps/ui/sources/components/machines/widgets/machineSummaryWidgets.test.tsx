@@ -711,6 +711,43 @@ describe('Vitals widget (lab rw V, VS)', () => {
     }
   });
 
+  it.each([2, 20])('offers Retry for a first reading that failed, and asks only that one of %i Machines again', async size => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const sampledAt = Date.now();
+    const machines = Array.from({ length: size }, (_, index) => createMachineFixture({
+      id: `first-${size}-${index}`, active: true, activeAt: sampledAt, daemonState: { resources },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    const failing = machines[1]!.id;
+    let answers = false;
+    boundary.rpc.mockImplementation(async ({ machineId }) => {
+      if (machineId === failing && !answers) throw new Error('transport unavailable');
+      return {
+        state: 'reporting', sample: sample(sampledAt),
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+        attention: { level: 'calm', reasons: [] },
+      };
+    });
+    const keys = machines.map(({ id }) => ({ serverId, machineId: id }));
+    await Promise.all(keys.map(key => machineResourceStore.read({ ...key, expectedAccountId: 'owner', view: 'summary' })));
+    const popover = await renderScreen(<MachineSummaryFreshnessLine machineKeys={keys} fallback={null} />);
+    const page = await renderHook(() => useMachineSummaryFreshnessFacts(keys, 'page'));
+    try {
+      expect(page.getCurrent().map(fact => fact.testID)).toEqual(['page.unread', 'page.retry']);
+      expect(popover.getTextContent()).toContain('machineVitals.states.unreadableTitle');
+      boundary.rpc.mockClear();
+      await popover.pressByTestIdAsync('machines.summary.stale-action');
+      await vi.waitFor(() => expect(boundary.rpc).toHaveBeenCalled());
+      await act(async () => flushHookEffects());
+      expect(boundary.rpc.mock.calls.map(([call]) => call.machineId)).toEqual([failing]);
+      answers = true;
+      await act(async () => { page.getCurrent()[1]!.onPress!(); });
+      await vi.waitFor(() => expect(page.getCurrent().map(fact => fact.testID)).toEqual(['page.live']));
+      expect(boundary.rpc.mock.calls.map(([call]) => call.machineId)).toEqual([failing, failing]);
+      expect(popover.findByTestId('machines.summary.stale')).toBeNull();
+    } finally { await page.unmount(); }
+  });
+
   it('reads only the published summary for a freshness change across 400 held Machines', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const sampledAt = Date.now();

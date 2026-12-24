@@ -7,6 +7,7 @@ import type { MachineResourceKey } from '@/sync/domains/machines/resources/machi
 import { retryMachineResourceSummaries } from '@/sync/domains/machines/resources/retryMachineResourceSummaries';
 import { readMachineResourceReadStatus, readMachineResourceStaleAt } from '@/sync/domains/machines/resources/machineResourceAvailability';
 import { useMachineDaemonReadIdentities } from '@/sync/domains/machines/useMachineDaemonReadTarget';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
@@ -14,10 +15,12 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
  * How current the summaries a surface shows are, from the held answers themselves (no clock of its own: it
  * advances on store notifications and on render). `staleSince` is the oldest held sample of a summary that stopped
  * answering (MPG-18 stale, or a read that failed twice); `slow` is a first failed watch (M-15), every value kept;
- * `held` says any summary has arrived at all. `retry` is the one recovery for every summary shown.
+ * `unread` is a Machine whose first read failed, so it has no value at all; `held` says any summary has arrived.
+ * `retry` is the one recovery: it asks again only the Machines whose answer is missing, late or old.
  */
 export function useMachineSummaryFreshness(machineKeys: readonly MachineResourceKey[]): Readonly<{
     staleSince: number | null;
+    unread: MachineResourceKey | null;
     slow: boolean;
     held: boolean;
     retry: () => void;
@@ -27,13 +30,13 @@ export function useMachineSummaryFreshness(machineKeys: readonly MachineResource
     const inputs = React.useMemo(() => qualifiedKeys.map(key => ({ ...key, view: 'summary' as const })), [qualifiedKeys]);
     const source = React.useMemo(() => createSummaryFreshnessSource(inputs), [inputs]);
     const freshness = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
-    const retry = React.useCallback(() => retryMachineResourceSummaries(qualifiedKeys), [qualifiedKeys]);
+    const retry = React.useCallback(() => retryMachineResourceSummaries(qualifiedKeys.filter((_, index) => isBehind(inputs[index]!))), [inputs, qualifiedKeys]);
     return React.useMemo(() => ({ ...freshness, retry }), [freshness, retry]);
 }
 
 type SummaryInput = Parameters<typeof machineResourceStore.getState>[0];
-type FreshnessFacts = Readonly<{ staleSince: number | null; slow: boolean; held: boolean }>;
-const EMPTY_FRESHNESS: FreshnessFacts = { staleSince: null, slow: false, held: false };
+type FreshnessFacts = Readonly<{ staleSince: number | null; unread: MachineResourceKey | null; slow: boolean; held: boolean }>;
+const EMPTY_FRESHNESS: FreshnessFacts = { staleSince: null, unread: null, slow: false, held: false };
 
 function readSummaryFreshness(input: SummaryInput) {
     const state = machineResourceStore.getState(input);
@@ -41,27 +44,38 @@ function readSummaryFreshness(input: SummaryInput) {
         sampledAt: state.summary?.sampledAt ?? null,
         staleAt: readMachineResourceStaleAt(state),
         status: readMachineResourceReadStatus(state),
+        // A sign-in the Machine's own row recovers is not a reading to retry.
+        unread: state.status === 'error' && !state.summary && !state.failure?.recovery,
     };
+}
+
+function isBehind(input: SummaryInput): boolean {
+    const row = readSummaryFreshness(input);
+    return row.status !== undefined || Date.now() >= row.staleAt;
 }
 
 /** Resource publications identify the one fact to replace. React consistency reads use the held sentence facts. */
 function createSummaryFreshnessSource(inputs: readonly SummaryInput[]) {
     const rows = new Map<number, ReturnType<typeof readSummaryFreshness>>();
     const slow = new Set<number>();
+    const unread = new Set<number>();
     const stale = new Map<number, number>();
     let nextExpiry = Infinity;
     let readAt = -Infinity;
     let oldest: number | null = null;
     let value = EMPTY_FRESHNESS;
     const publish = () => {
-        if (value.staleSince !== oldest || value.slow !== (slow.size > 0) || value.held !== (rows.size > 0)) {
-            value = { staleSince: oldest, slow: slow.size > 0, held: rows.size > 0 };
+        const missing = unread.size > 0 ? inputs[Math.min(...unread)]! : null;
+        if (value.staleSince !== oldest || value.unread !== missing || value.slow !== (slow.size > 0) || value.held !== (rows.size > 0)) {
+            value = { staleSince: oldest, unread: missing, slow: slow.size > 0, held: rows.size > 0 };
         }
         return value;
     };
     const replace = (index: number, row: ReturnType<typeof readSummaryFreshness>, now: number) => {
         if (row.status === 'slow') slow.add(index);
         else slow.delete(index);
+        if (row.unread) unread.add(index);
+        else unread.delete(index);
         if (row.sampledAt === null) rows.delete(index);
         else rows.set(index, row);
         const previousStale = stale.get(index);
@@ -91,6 +105,7 @@ function createSummaryFreshnessSource(inputs: readonly SummaryInput[]) {
         const now = Date.now();
         rows.clear();
         slow.clear();
+        unread.clear();
         stale.clear();
         nextExpiry = Infinity;
         oldest = null;
@@ -116,39 +131,49 @@ function createSummaryFreshnessSource(inputs: readonly SummaryInput[]) {
     };
 }
 
+/** One failed Machine is named, so a fleet's line never reads as if all of it were unavailable. */
+function useUnreadText(unread: MachineResourceKey | null): string | null {
+    const name = useServerScopedMachineLabel(unread?.serverId, unread?.machineId);
+    if (unread === null) return null;
+    return name ? t('machineVitals.states.unreadableTitle', { machine: name }) : t('common.unavailable');
+}
+
 /**
  * A page header's freshness facts for the summaries it shows (MPG-11, §13 rule 9): "Live" while they answer,
- * "As of 10:42 · Retry" once they stopped, "Slow to answer · Retry" after a first failed watch; nothing until a
+ * "As of 10:42 · Retry" once they stopped, the Machine it can't read at all with Retry, "Slow to answer · Retry" after a first failed watch; nothing until a
  * summary has arrived, or when the page shows none (no keys).
  */
 export function useMachineSummaryFreshnessFacts(machineKeys: readonly MachineResourceKey[], testIDPrefix: string): readonly PageHeaderMetaFact[] {
-    const { staleSince, slow, held, retry } = useMachineSummaryFreshness(machineKeys);
+    const { staleSince, unread, slow, held, retry } = useMachineSummaryFreshness(machineKeys);
+    const unreadText = useUnreadText(unread);
     return React.useMemo((): readonly PageHeaderMetaFact[] => {
         const retryFact: PageHeaderMetaFact = { key: 'retry', text: t('common.retry'), onPress: retry, accessibilityLabel: t('common.retry'), testID: `${testIDPrefix}.retry` };
         if (staleSince !== null) {
             return [{ key: 'freshness', text: t('surfaceState.asOf', { time: formatAsOfTime(staleSince) }), testID: `${testIDPrefix}.stale` }, retryFact];
         }
+        if (unreadText !== null) return [{ key: 'freshness', text: unreadText, testID: `${testIDPrefix}.unread` }, retryFact];
         if (slow) return [{ key: 'freshness', text: t('machineSummary.slowReason'), testID: `${testIDPrefix}.slow` }, retryFact];
         return held ? [{ key: 'freshness', text: t('machineVitals.live'), testID: `${testIDPrefix}.live` }] : [];
-    }, [held, retry, slow, staleSince, testIDPrefix]);
+    }, [held, retry, slow, staleSince, testIDPrefix, unreadText]);
 }
 
 /**
  * "As of 10:42 · Retry" while the summaries a surface shows stopped answering (MPG-18 stale, or a read that
  * failed twice): the oldest held sample's time and the one recovery, as the machine page's chip says it. A
- * first failed watch is only "Slow to answer · Retry" with every value kept (M-15). Otherwise the surface's
+ * first read that failed names its Machine, and a first failed watch is only "Slow to answer · Retry" with every value kept (M-15). Otherwise the surface's
  * own line (`fallback`) stands. The strips themselves dim one step; this line is the only words about it.
  * The chip gives way before Retry does, so it fits a 372 px popover in any locale.
  */
 export function MachineSummaryFreshnessLine(props: Readonly<{ machineKeys: readonly MachineResourceKey[]; fallback: React.ReactNode }>) {
-    const { staleSince, slow, retry } = useMachineSummaryFreshness(props.machineKeys);
-    if (staleSince === null && !slow) return <>{props.fallback}</>;
+    const { staleSince, unread, slow, retry } = useMachineSummaryFreshness(props.machineKeys);
+    const unreadText = useUnreadText(unread);
+    if (staleSince === null && unreadText === null && !slow) return <>{props.fallback}</>;
     return (
         <SurfaceFreshnessLine
             testID="machines.summary.stale"
             presentation="chip"
             asOf={staleSince}
-            reason={staleSince === null ? t('machineSummary.slowReason') : ''}
+            reason={staleSince === null ? unreadText ?? t('machineSummary.slowReason') : ''}
             action={{ label: t('common.retry'), onPress: retry }}
         />
     );
