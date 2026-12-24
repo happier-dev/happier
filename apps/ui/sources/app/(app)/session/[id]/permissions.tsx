@@ -59,7 +59,7 @@ function SessionRemotePermissionGrantsBody() {
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
         return (
-            <SessionInvalidLinkFallback />
+            <SessionInvalidLinkFallback hydration={routeHydrationState} />
         );
     }
 

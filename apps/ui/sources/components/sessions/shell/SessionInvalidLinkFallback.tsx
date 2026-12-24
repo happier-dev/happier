@@ -15,7 +15,10 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { getServerProfileById, listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
+
+import { SessionBlockedSurfaceCard } from './SessionBlockedSurfaceCard';
 
 const styles = StyleSheet.create(() => ({
     chooser: { flex: 1, width: '100%', alignSelf: 'center' },
@@ -100,12 +103,27 @@ function SessionInvalidLinkMessage() {
  * them; a link no Home is known to hold (`homeChoice: 'unknown'`) is never answered
  * by the focused Home — the person chooses which saved Home to open it on, with no
  * preselection, and that choice opens the exact qualified route.
+ *
+ * A Session page passes the read that failed: a Session its Team refuses to this sign-in is no broken link,
+ * so it leads to that Team's sign-in like the Session itself.
  */
 export function SessionInvalidLinkFallback(props: Readonly<{
     sessionId?: string;
     candidateServerIds?: readonly string[];
     homeChoice?: 'unknown';
+    hydration?: SessionRouteHydrationState;
 }> = {}) {
+    if (props.hydration?.kind === 'missing' && props.hydration.cause === 'team_authentication_required') {
+        return (
+            <View style={{ flex: 1, justifyContent: 'center' }}>
+                <SessionBlockedSurfaceCard
+                    state={{ kind: 'team_sign_in_required', signInTeamId: props.hydration.signInTeamId ?? null }}
+                    collaborationAvailable={false}
+                    serverId={props.hydration.serverId ?? null}
+                />
+            </View>
+        );
+    }
     if (props.sessionId && props.candidateServerIds && props.candidateServerIds.length > 1) {
         return <SessionHomeChooser sessionId={props.sessionId} candidateServerIds={props.candidateServerIds} descriptionKey="session.whichHomeDescription" />;
     }

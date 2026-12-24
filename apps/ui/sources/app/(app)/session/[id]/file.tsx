@@ -100,7 +100,7 @@ export function FileScreen() {
     }, [deepLinkAnchor, filePath, initialView, isUnsafeFilePath, openDetailsTab, routeScope, router, sessionHydrated, sessionId, shouldRedirect, shouldUseDetailsScreen]);
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState) || (!filePath && !isUnsafeFilePath)) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
     if (isUnsafeFilePath) return null;
     if (!sessionHydrated) {

@@ -35,7 +35,7 @@ export function SessionUsageScreenRoute() {
     );
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
 
     if (!isSessionRouteHydrationAvailable(routeHydrationState)) {

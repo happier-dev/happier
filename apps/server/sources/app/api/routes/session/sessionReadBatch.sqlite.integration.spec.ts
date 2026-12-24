@@ -1518,7 +1518,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             };
             const required = await read();
             expect(required[0]).toMatchObject({ detail: { status: 200 }, turns: { status: 200 }, messages: { status: 200 } });
-            expect(required[1]).toMatchObject({ detail: { status: 403, body: { error: 'team_authentication_required' } },
+            expect(required[1]).toMatchObject({ detail: { status: 403, body: { error: 'team_authentication_required', signInTeamId: team.id } },
                 messages: { status: 403, body: { error: 'team_authentication_required' } } });
             vi.stubEnv('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED', '0');
             try {

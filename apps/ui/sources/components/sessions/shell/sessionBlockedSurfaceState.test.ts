@@ -30,6 +30,22 @@ describe('Session blocked surface precedence', () => {
         },
     );
 
+    it.each([true, false])('names the Team sign-in a Session needs, with its one next step (cached: %s)', (sessionPresent) => {
+        const state = resolveSessionBlockedSurfaceState({
+            authSurfaceState: null,
+            routeHydrationState: { kind: 'missing', sessionId: 's1', cause: 'team_authentication_required', signInTeamId: 'team-acme' },
+            sessionPresent,
+            contentAvailability: sessionPresent ? 'ready' : null,
+        });
+        expect(state).toEqual({ kind: 'team_sign_in_required', signInTeamId: 'team-acme' });
+        if (state?.kind !== 'team_sign_in_required') throw new Error('Expected the Team sign-in state');
+        expect(projectSessionBlockedSurfacePresentation(state, { collaborationAvailable: false })).toMatchObject({
+            title: t('teams.entry.ssoRequiredTitle'),
+            reason: t('teams.entry.ssoRequiredBody'),
+            action: { intent: 'sign_in_to_team', label: t('teams.entry.signInToTeam') },
+        });
+    });
+
     it('keeps denial ahead of encrypted delivery state', () => {
         expect(resolveSessionBlockedSurfaceState({
             authSurfaceState: null,

@@ -94,7 +94,7 @@ export function SessionRunDetailsScreen() {
             {!hydrateReady && !hydrateMissing ? (
                 <ActivitySpinner size="small" color={theme.colors.text.secondary} />
             ) : !sessionId || !runId || hydrateMissing ? (
-                <SessionInvalidLinkFallback />
+                <SessionInvalidLinkFallback hydration={routeHydrationState} />
             ) : (
                 <DetailsStartSheetHost><SessionExecutionRunDetailsView
                     ref={detailsRef}

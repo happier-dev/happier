@@ -66,12 +66,14 @@ function createMissingState(
     sessionId: string,
     serverId: string | undefined,
     cause: Extract<SessionRouteHydrationState, { kind: 'missing' }>['cause'],
+    signInTeamId?: string,
 ): SessionRouteHydrationState {
     return {
         kind: 'missing',
         sessionId,
         ...(serverId ? { serverId } : {}),
         cause,
+        ...(signInTeamId ? { signInTeamId } : {}),
     };
 }
 
@@ -218,6 +220,7 @@ function useSessionHydration(
                                     normalizedSessionId,
                                     routeServerId ?? (normalizeRouteId(result.serverId) || undefined),
                                     result.cause,
+                                    result.signInTeamId,
                                 ),
                             });
                             return;
@@ -336,7 +339,8 @@ export function useReadSessionRouteHydration(
         includeTurnsProjection: options?.includeTurnsProjection ?? options?.hydrateMessages !== false,
     }, true);
     // The route read owns absence; a loaded list/cache alone cannot establish it.
-    useDestinationPageTitle(result.kind === 'missing' ? t('errors.sessionDeleted') : undefined);
+    useDestinationPageTitle(result.kind !== 'missing' ? undefined
+        : t(result.cause === 'team_authentication_required' ? 'teams.entry.ssoRequiredTitle' : 'errors.sessionDeleted'));
     return result;
 }
 

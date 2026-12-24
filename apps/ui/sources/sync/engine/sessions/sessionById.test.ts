@@ -1567,11 +1567,11 @@ describe('fetchAndApplySessionById', () => {
   });
 
   it.each([
-    [403, 'team_authentication_required'],
-    [503, 'team_authentication_unavailable'],
-  ] as const)('returns a per-Session Team authentication refusal (%s) instead of Account sign-out', async (status, error) => {
+    [403, 'team_authentication_required', { signInTeamId: 'team-acme' }],
+    [503, 'team_authentication_unavailable', {}],
+  ] as const)('returns a per-Session Team authentication refusal (%s) instead of Account sign-out', async (status, error, signIn) => {
     const applySessions = vi.fn();
-    const request = vi.fn(async () => Response.json({ error }, { status }));
+    const request = vi.fn(async () => Response.json({ error, ...signIn }, { status }));
 
     await expect(fetchAndApplySessionById({
       sessionId: 's_team_auth',
@@ -1585,7 +1585,7 @@ describe('fetchAndApplySessionById', () => {
       request,
       applySessions,
       log: { log: () => {} },
-    })).resolves.toMatchObject({ ok: false, session: null, errorCode: error, httpStatus: status });
+    })).resolves.toEqual({ ok: false, session: null, errorCode: error, httpStatus: status, ...signIn });
 
     expect(applySessions).not.toHaveBeenCalled();
   });

@@ -32,7 +32,7 @@ export function SessionTabGroupsRoute() {
     const machineIds = React.useMemo(() => machineId ? [machineId] : [], [machineId]);
     const machineName = useMachineDisplayNamesById(machineIds, serverId ? { serverId } : undefined)[machineId ?? ''] ?? t('common.machine');
 
-    if (!sessionId || isSessionRouteHydrationMissing(hydration)) return <SessionInvalidLinkFallback />;
+    if (!sessionId || isSessionRouteHydrationMissing(hydration)) return <SessionInvalidLinkFallback hydration={hydration} />;
     if (!isSessionRouteHydrationAvailable(hydration)) return <ActivitySpinner size="small" />;
     return <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
         <BrowserTabGroupsPage sessionId={sessionId} serverId={serverId} machineId={machineId} machineName={machineName} />

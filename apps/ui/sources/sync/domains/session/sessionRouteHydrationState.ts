@@ -4,7 +4,9 @@ export type SessionRouteHydrationMissingCause =
     | 'forbidden'
     | 'auth_unavailable'
     /** The by-ID owner settled that this tuple's metadata cannot be opened; retrying returns the same answer. */
-    | 'metadata_unavailable';
+    | 'metadata_unavailable'
+    /** The Team that shares this Session does not accept the current sign-in; `signInTeamId` names it. */
+    | 'team_authentication_required';
 
 export type SessionRouteHydrationRetryCause =
     | 'network'
@@ -35,6 +37,7 @@ export type SessionRouteHydrationState =
         sessionId: string;
         serverId?: string;
         cause: SessionRouteHydrationMissingCause;
+        signInTeamId?: string;
     }>;
 
 export type EnsureSessionVisibleForRouteResult =
@@ -48,6 +51,7 @@ export type EnsureSessionVisibleForRouteResult =
         sessionId: string;
         serverId?: string;
         cause: SessionRouteHydrationMissingCause;
+        signInTeamId?: string;
         errorCode?: string;
     }>
     | Readonly<{
@@ -85,7 +89,7 @@ export function createAwaitingPushSessionRouteResult(sessionId: string, serverId
 
 export function readTerminalSessionRouteMissingCause(errorCode: string): SessionRouteHydrationMissingCause | null {
     return errorCode === 'not_found' || errorCode === 'unauthorized' || errorCode === 'forbidden'
-        || errorCode === 'metadata_unavailable' ? errorCode : null;
+        || errorCode === 'metadata_unavailable' || errorCode === 'team_authentication_required' ? errorCode : null;
 }
 
 export function readRetryableSessionRouteCause(errorCode: string): SessionRouteHydrationRetryCause {

@@ -4941,7 +4941,8 @@ class Sync {
                                     readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, rowServerId, normalized));
                                 if (patch && rowServerId) storage.getState().applyServerScopedSessionListRowPatches(rowServerId, [patch]);
                             }
-                            return { ...createMissingSessionRouteResult(normalized, preferredServerId, missingCause), errorCode: code };
+                            return { ...createMissingSessionRouteResult(normalized, preferredServerId, missingCause), errorCode: code,
+                                ...(result.signInTeamId ? { signInTeamId: result.signInTeamId } : {}) };
                         }
                         return { ...createRetryableSessionRouteResult(
                             normalized,

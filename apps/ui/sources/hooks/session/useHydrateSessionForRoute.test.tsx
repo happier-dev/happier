@@ -425,6 +425,16 @@ describe('useHydrateSessionForRoute', () => {
         expect(ensureSessionVisibleForMessageRouteSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('settles on the Team sign-in a Session needs instead of asking again', async () => {
+        ensureSessionVisibleForMessageRouteSpy.mockResolvedValueOnce({
+            kind: 'missing', sessionId: 'session-1', cause: 'team_authentication_required', signInTeamId: 'team-acme',
+        });
+        const hook = await renderHook(() => useHydrateSessionForRoute('session-1', 'route.hydrate'));
+        await flushHookEffects({ cycles: 1, turns: 1 });
+        expect(hook.getCurrent()).toMatchObject({ kind: 'missing', cause: 'team_authentication_required', signInTeamId: 'team-acme' });
+        expect(ensureSessionVisibleForMessageRouteSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('does not replace an unknown route Home with an already hydrated active-Home Session', async () => {
         ensureSessionVisibleForMessageRouteSpy.mockResolvedValue({
             kind: 'missing', sessionId: 'session-1', serverId: 'stale-route-server', cause: 'not_found',

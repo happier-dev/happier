@@ -254,7 +254,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
 }>;
 export type SessionDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionByIdResponseSchema> }
-    | { status: 403; body: { error: 'team_authentication_required' } }
+    | { status: 403; body: { error: 'team_authentication_required'; signInTeamId: string } }
     | { status: 404; body: { error: 'Session not found' } }
     | { status: 409; body: ReturnType<typeof createSessionMetadataPrivacyUpgradeRequiredResponse> }
     | { status: 426; body: z.infer<typeof OperationUpdateRequiredV1Schema> | z.infer<typeof AnyClientUpgradeRequiredV1Schema> }
@@ -276,9 +276,11 @@ function assembleSessionOwnerMetadataDetail(row: z.infer<typeof V2SessionByIdRes
         agentState, agentStateVersion, dataEncryptionKey, share, effectiveAccess });
 }
 
-function sessionDetailDenial(status: Exclude<SessionAccessOperationDecision['status'], 'allowed'>): SessionDetailResponse {
-    if (status === 'authentication_required') return { status: 403, body: { error: 'team_authentication_required' } };
-    if (status === 'authentication_unavailable') return { status: 503, body: { error: 'team_authentication_unavailable' } };
+function sessionDetailDenial(decision: Exclude<SessionAccessOperationDecision, { status: 'allowed' }> | undefined): SessionDetailResponse {
+    if (decision?.status === 'authentication_required') {
+        return { status: 403, body: { error: 'team_authentication_required', signInTeamId: decision.signInTeamId } };
+    }
+    if (decision?.status === 'authentication_unavailable') return { status: 503, body: { error: 'team_authentication_unavailable' } };
     return { status: 404, body: { error: 'Session not found' } };
 }
 
@@ -1018,7 +1020,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
         result.set(id, {
             kind: 'response',
             response: !admission || admission.status !== 'allowed'
-                ? sessionDetailDenial(admission?.status ?? 'unavailable')
+                ? sessionDetailDenial(admission)
                 : { status: 426, body: input.storedContentCompatibility.upgradeRequired ?? buildAccountStoredContentUpgradeRequired() },
         });
     }
@@ -1286,7 +1288,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 for (const id of batch) {
                     const admission = admissions.get(id);
                     result.set(id, { kind: 'response', response: !admission || admission.status !== 'allowed'
-                        ? sessionDetailDenial(admission?.status ?? 'unavailable')
+                        ? sessionDetailDenial(admission)
                         : { status: 426, body: input.storedContentCompatibility.upgradeRequired ?? buildAccountStoredContentUpgradeRequired() } });
                 }
                 if (!candidates.length) return result;
@@ -1473,7 +1475,7 @@ const V2SessionStatusByIdResponseSchema = z.strictObject({
 
 type SessionStatusDetailResponse =
     | { status: 200; body: z.infer<typeof V2SessionStatusByIdResponseSchema> }
-    | { status: 403; body: { error: "team_authentication_required" } }
+    | { status: 403; body: { error: "team_authentication_required"; signInTeamId: string } }
     | { status: 404; body: { error: "Session not found" } }
     | { status: 426; body: z.infer<typeof OperationUpdateRequiredV1Schema> | z.infer<typeof AnyClientUpgradeRequiredV1Schema> }
     | { status: 503; body: { error: "team_authentication_unavailable" } };
@@ -1522,7 +1524,7 @@ async function readSessionStatusDetail(
         );
         const admission = admissions.get(row.id);
         if (!admission || admission.status !== "allowed") {
-            const denial = sessionDetailDenial(admission?.status ?? "unavailable");
+            const denial = sessionDetailDenial(admission);
             return denial as SessionStatusDetailResponse;
         }
         if (
@@ -1783,7 +1785,7 @@ export function registerSessionListingRoutes(app: Fastify) {
                 200: z.union([V2SessionByIdResponseSchema, V2SessionStatusByIdResponseSchema, AdmittedSessionBrowserPolicyV1Schema]),
                 304: z.undefined(),
                 403: z.union([
-                    z.strictObject({ error: z.literal("team_authentication_required") }),
+                    z.strictObject({ error: z.literal("team_authentication_required"), signInTeamId: z.string() }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
                 ]),
@@ -1815,9 +1817,9 @@ export function registerSessionListingRoutes(app: Fastify) {
             const result = await captureReadSnapshot(async tx => {
                 const decision = await resolveSessionAccessForOperation(tx, { accountId: request.userId,
                     sessionId: input.sessionId, capability: 'readTranscript', authentication: input.authentication });
-                if (decision.status !== 'allowed') return sessionDetailDenial(decision.status);
+                if (decision.status !== 'allowed') return sessionDetailDenial(decision);
                 const policy = await readAdmittedSessionBrowserPolicyInTx(tx, input.sessionId);
-                return policy ? { status: 200, body: policy } as const : sessionDetailDenial('unavailable');
+                return policy ? { status: 200, body: policy } as const : sessionDetailDenial(undefined);
             });
             return reply.code(result.status).send(result.body);
         }

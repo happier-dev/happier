@@ -509,6 +509,8 @@ type SessionByIdReadResult = {
     | HydratedSessionMetadataTupleMutationSnapshot
     | null;
   errorCode?: string;
+  /** With `team_authentication_required`: the Team whose own sign-in opens this Session. */
+  signInTeamId?: string;
   httpStatus?: number;
 };
 
@@ -604,7 +606,9 @@ async function fetchAndApplySessionByIdWithHistory(
   if (!responseOk) {
     const teamAuthenticationRefusal = isUnknownRecord(body) ? body.error : undefined;
     if ((responseStatus === 403 || responseStatus === 503) && isSessionTeamAuthenticationRefusalCode(teamAuthenticationRefusal)) {
-      return { ok: false, session: null, errorCode: teamAuthenticationRefusal, httpStatus: responseStatus };
+      const signInTeamId = isUnknownRecord(body) && typeof body.signInTeamId === 'string' ? body.signInTeamId : undefined;
+      return { ok: false, session: null, errorCode: teamAuthenticationRefusal, httpStatus: responseStatus,
+        ...(signInTeamId ? { signInTeamId } : {}) };
     }
     // Detail refusals concern this Session, including parts of a successful
     // Account read-batch. They do not invalidate the Account connection.

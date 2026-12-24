@@ -224,7 +224,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
 
     // Show loader while waiting for session and messages to load
     if (sessionMissingAfterHydration) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
 
     if (!session || !messagesLoaded) {

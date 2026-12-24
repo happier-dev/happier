@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -39,5 +39,25 @@ describe('Session Home chooser', () => {
         expect(text).toContain(address);
         const renderedLabels = screen.findAllByType('Text' as never).map((node) => node.props.children);
         expect(renderedLabels).not.toContain('home.example.test');
+    });
+});
+
+describe('A Session page this sign-in cannot open', () => {
+    it('leads to the sign-in of the Team that shares the Session, on the Session\'s own Home', async () => {
+        const serverId = await homes.addHome({ name: 'Studio', serverUrl: 'https://studio.example.test', accountId: 'member' });
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={null}>
+                <SessionInvalidLinkFallback hydration={{ kind: 'missing', sessionId: 's1', serverId,
+                    cause: 'team_authentication_required', signInTeamId: 'team-acme' }} />
+            </InjectedAuthProvider>,
+        );
+        expect(screen.getTextContent()).toContain(t('teams.entry.ssoRequiredTitle'));
+        expect(screen.findByTestId('session-invalid-link')).toBeNull();
+        await screen.pressByTestIdAsync('session-team-sign-in-required-action');
+        const { router } = await import('expo-router');
+        expect(router.push).toHaveBeenCalledOnce();
+        const target = new URL(String(vi.mocked(router.push).mock.calls[0]![0]), 'https://app.example.test');
+        expect(target.pathname).toBe('/teams/team-acme/sign-in');
+        expect(target.searchParams.get('serverId')).toBe(serverId);
     });
 });

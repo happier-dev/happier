@@ -90,4 +90,16 @@ describe('resolveSessionViewHeaderProps blocked surfaces', () => {
             expect(denied.rightElement).toBeUndefined();
         }
     });
+
+    it('does not call a Session deleted when it only needs the Team\'s sign-in', () => {
+        for (const session of [createSessionFixture({ id: 'blocked-session' }), null]) {
+            const refused = resolveSessionViewHeaderProps({
+                ...createHeaderInput(session),
+                routeHydrationState: { kind: 'missing', sessionId: 'blocked-session', cause: 'team_authentication_required', signInTeamId: 'team-acme' },
+                blockedSurface: 'team_sign_in_required',
+            });
+            expect(refused.title).toBe('This Team needs a different sign-in');
+            expect(refused.rightElement).toBeUndefined();
+        }
+    });
 });

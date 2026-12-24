@@ -4133,6 +4133,23 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(activeEncryption.getSessionEncryption(sessionId)).toBeNull();
     });
 
+    it('settles a Session its Team refuses to this sign-in with the Team that has the way in', async () => {
+        const sessionId = 'deep_link_team_sign_in';
+        const activeServer = await upsertServerProfile({ serverUrl: 'http://localhost:52753', name: 'Active' });
+        await setActiveServerId(activeServer.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const { sync } = await import('./sync');
+        (sync as any).credentials = { token: tokenForSub('account-a'), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') };
+        (sync as any).encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const refusal = { error: 'team_authentication_required', signInTeamId: 'team-acme' };
+        requestMock.mockImplementation(async (path: string) => path.endsWith('/v2/sessions/read-batch')
+            ? Response.json({ results: [{ sessionId, detail: { status: 403, body: refusal } }] })
+            : Response.json(refusal, { status: 403 }));
+
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, serverId: activeServer.id }))
+            .resolves.toMatchObject({ kind: 'missing', sessionId, cause: 'team_authentication_required', signInTeamId: 'team-acme' });
+    });
+
     it('fails closed on an unknown explicit route Home without requesting the active Home', async () => {
         const sessionId = 'deep_link_stale_route_server_id';
         const activeServer = await upsertServerProfile({ serverUrl: 'http://localhost:52753', name: 'Active' });

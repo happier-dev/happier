@@ -43,7 +43,7 @@ export function WorkspaceRouteBody() {
             ? serializeSessionPaneUrlState({ rightTabId: 'resources' }) : {}) } });
     }, [href, phone, presented, ready, router, serverId, target.status]);
 
-    if (!sessionId || isSessionRouteHydrationMissing(hydration)) return <SessionInvalidLinkFallback />;
+    if (!sessionId || isSessionRouteHydrationMissing(hydration)) return <SessionInvalidLinkFallback hydration={hydration} />;
     if (!phone) return null;
     if (ready && serverId && target.status === 'ready') {
         return <SessionResourcesView key={JSON.stringify([serverId, sessionId, target.machineId])} presentation="page" onBack={close}

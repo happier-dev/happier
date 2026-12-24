@@ -11,6 +11,8 @@ import { t } from '@/text';
 
 import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 
+import { presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
+
 import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 
 /**
@@ -24,6 +26,8 @@ import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 export type SessionBlockedSurfaceState =
     | Readonly<{ kind: 'account_recovery'; auth: SessionAuthSurfaceState }>
     | Readonly<{ kind: 'access_denied' }>
+    /** The Team that shares this Session accepts another sign-in than the current one. */
+    | Readonly<{ kind: 'team_sign_in_required'; signInTeamId: string | null }>
     /** The by-ID owner settled that this Session's stored details cannot be read; not a deletion. */
     | Readonly<{ kind: 'details_unreadable' }>
     | Readonly<{ kind: 'content_blocked'; availability: BlockedSessionContentAvailability }>;
@@ -52,6 +56,10 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
         return { kind: 'access_denied' };
     }
 
+    if (routeMissing?.cause === 'team_authentication_required') {
+        return { kind: 'team_sign_in_required', signInTeamId: routeMissing.signInTeamId ?? null };
+    }
+
     if (routeMissing?.cause === 'metadata_unavailable') {
         return { kind: 'details_unreadable' };
     }
@@ -67,7 +75,8 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
 export type SessionBlockedSurfaceActionIntent =
     | 'account_encryption_setup'
     | 'retry_session_hydration'
-    | 'open_session_access';
+    | 'open_session_access'
+    | 'sign_in_to_team';
 
 export type SessionBlockedSurfaceAction = Readonly<{
     intent: SessionBlockedSurfaceActionIntent;
@@ -113,6 +122,21 @@ export function projectSessionBlockedSurfacePresentation(
             reason: t('session.access.removedBody'),
             diagnosticCode: 'session_access_denied',
             action: null,
+            secondaryAction: null,
+        };
+    }
+
+    if (state.kind === 'team_sign_in_required') {
+        // The same words as the Team's own page for the same refusal.
+        const presentation = presentTeamEntryUnavailableReason('sso_required');
+        return {
+            testID: 'session-team-sign-in-required',
+            kind: 'warning',
+            iconName: presentation?.glyph ?? 'key',
+            title: presentation?.title ?? t('session.access.authenticationRequired'),
+            reason: presentation?.body ?? '',
+            diagnosticCode: 'team_authentication_required',
+            action: state.signInTeamId ? { intent: 'sign_in_to_team', label: t('teams.entry.signInToTeam') } : null,
             secondaryAction: null,
         };
     }

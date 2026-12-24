@@ -49,7 +49,12 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
 })));
 type SessionReadFailureV1 = {
   status: 400 | 401 | 403 | 404 | 409 | 426 | 429 | 500 | 503;
-  body: { error: string; code?: string } | AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1;
+  body: {
+    error: string;
+    code?: string;
+    /** The Team whose own sign-in opens this Session, when that is what the refusal asks for. */
+    signInTeamId?: string;
+  } | AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1;
 };
 
 /** Read the Home's structured cause while excluding human-readable error text. */
@@ -66,7 +71,7 @@ const SessionReadFailureV1Schema: z.ZodMiniType<SessionReadFailureV1> = lazyZodS
   status: z.union([z.literal(400), z.literal(401), z.literal(403), z.literal(404),
     z.literal(409), z.literal(426), z.literal(429), z.literal(500), z.literal(503)]),
   body: z.union([
-    z.strictObject({ error: z.string(), code: z.optional(z.string()) }),
+    z.strictObject({ error: z.string(), code: z.optional(z.string()), signInTeamId: z.optional(z.string()) }),
     AnyClientUpgradeRequiredV1Schema,
     OperationUpdateRequiredV1Schema,
   ]),

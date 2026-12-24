@@ -105,7 +105,7 @@ export function CommitScreen() {
     }, [openDetailsTab, routeScope, router, sessionHydrated, sessionId, sha, shouldRedirect, shouldUseDetailsScreen]);
 
     if (!sessionId || !sha || isSessionRouteHydrationMissing(routeHydrationState)) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
     if (!sessionHydrated) {
         return (

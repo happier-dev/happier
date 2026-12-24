@@ -343,7 +343,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     headers: { 'x-test-user-id': viewer.id, 'x-happier-account-stored-content-protocol': '4',
                         ...(qualified ? { 'x-test-authentication-evidence': JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge' }]) } : {}) },
                     payload: { sessionIds: [session.id], accessProjectionVersion: 1, includeTurns: false } })).json()).results[0]?.detail;
-                expect(await read()).toEqual({ status: 403, body: { error: 'team_authentication_required' } });
+                expect(await read()).toEqual({ status: 403, body: { error: 'team_authentication_required', signInTeamId: team.id } });
                 expect(await read(true)).toMatchObject({ status: 200 });
                 vi.stubEnv(feature, '0');
                 expect(await read(true)).toEqual({ status: 503, body: { error: 'team_authentication_unavailable' } });

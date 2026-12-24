@@ -200,7 +200,7 @@ export function SessionDetailsDestinationBody() {
     if (redirectingToCockpit) return null;
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
 
     return (

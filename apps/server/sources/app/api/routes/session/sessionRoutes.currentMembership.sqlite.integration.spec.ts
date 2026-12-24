@@ -322,7 +322,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
                     expect(result.statusCode, result.body).toBe(200);
                     const current = await app.inject(request);
                     expect(current.statusCode, current.body).toBe(statusCode);
-                    expect(current.json()).toEqual({ error });
+                    expect(current.json()).toEqual({ error, ...(statusCode === 403 ? { signInTeamId: team.id } : {}) });
                 } finally {
                     barrier.stop();
                     barrier.release();

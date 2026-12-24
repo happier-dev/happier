@@ -134,7 +134,7 @@ export function SessionLogScreen() {
     }, [metadataLogPath, refreshTail, resolvedSessionId, sessionHydrated]);
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
-        return <SessionInvalidLinkFallback />;
+        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
     }
 
     if (!sessionHydrated) {
