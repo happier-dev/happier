@@ -8,6 +8,7 @@ import type { ManagedMachineCreationProgress } from '@/components/settings/machi
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { isManagedMachineResourceAbsent } from '@/components/settings/machines/managed/managedMachineResource';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
 
 /** What the Home's own row says about a computer it is still starting. Null once it is no longer on its way. */
@@ -22,16 +23,23 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
 }
 
 /**
- * What happens to the cloud computer a waiting Run needs ("Starting Always on · Install Happier"), from the Home's row of
- * the computer it makes for that Run, in the creation owner's words. Null for every other Run, and for a person the Home
- * does not tell which computer it is.
+ * What happens to the computer a waiting Run needs, for every place that shows the Run. A computer the Home makes for the
+ * Run speaks in the creation owner's words ("Starting Always on · Install Happier"); a saved computer the Run is assigned
+ * to says that it is starting or that the Run waits for it to come online. Null for every other Run, once that computer is
+ * there, and for a person the Home does not tell which computer it is.
  */
 export function useWorkflowRunComputerStart(serverId: string | null | undefined,
     run: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'machineId'> | null | undefined, active: boolean): string | null {
-    const runId = active && serverId && run?.state === 'queued' && run.machineId === null ? run.id : null;
+    const waiting = active && serverId && run?.state === 'queued' ? run : null;
+    const assigned = useMachinePresenceSummary(serverId, waiting?.machineId ?? null);
+    const runId = waiting?.machineId === null ? waiting.id : null;
     const homes = React.useMemo(() => runId && serverId ? [serverId] : [], [runId, serverId]);
     const { machinesByServerId } = useManagedMachineInventory(homes);
     const machine = runId && serverId ? machinesByServerId[serverId]?.find(row => row.creationRequestId === runId) : undefined;
+    if (waiting?.machineId && assigned.name) {
+        return assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name })
+            : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : null;
+    }
     if (!machine) return null;
     const progress = readComputerStartProgress(machine);
     const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);

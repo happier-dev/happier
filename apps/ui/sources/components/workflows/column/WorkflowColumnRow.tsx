@@ -73,7 +73,9 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
   const stateWord = readWorkflowLibraryStateWord(facts.state);
   const queued = facts.state === 'queued';
   const stateText = stateWord === null ? null
-    : queued ? <WorkflowLibraryStateWord state={facts.state} needsYouRunId={null} />
+    : queued ? <WorkflowLibraryStateWord state={facts.state} needsYouRunId={null}
+        // One line has no room beside the name for more than that it waits.
+        queuedRunId={lines === 1 ? null : facts.queuedRunId} />
     : facts.state === 'needsYou' ? <StatusWord variant="attention" label={stateWord} /> : <Text style={styles.quiet}>{stateWord}</Text>;
   // State beats history: at one line the state word takes the strip's place (lab "Lines × details").
   const strip = details.recentRuns && facts.strip !== null && !(lines === 1 && stateText !== null)

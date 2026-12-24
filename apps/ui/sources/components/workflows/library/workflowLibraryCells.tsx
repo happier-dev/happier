@@ -13,6 +13,8 @@ import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewStepsV1 } f
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
+import { useStorage, useWorkflowRun } from '@/sync/domains/state/storage';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
@@ -85,6 +87,8 @@ export type WorkflowLibraryRowFacts = Readonly<{
   strip: WorkflowRunStrip | null;
   state: WorkflowLibraryRowState;
   needsYouRunId: string | null;
+  /** The Run behind `queued`: what its computer does says more than that it waits. */
+  queuedRunId: string | null;
 }>;
 
 const EMPTY_AGENTS: readonly PluginContributionIdentityV1[] = Object.freeze([]);
@@ -135,6 +139,7 @@ export function readWorkflowLibraryRowFacts(
         : needsYou
           ? (lastRun?.id ?? null)
           : null,
+      queuedRunId: lastRun?.state === 'queued' ? lastRun.id : null,
     };
   }
   if (row.group === 'fromPlugins') {
@@ -149,6 +154,7 @@ export function readWorkflowLibraryRowFacts(
       strip: null,
       state: null,
       needsYouRunId: null,
+      queuedRunId: null,
     };
   }
   const { definition } = row;
@@ -172,6 +178,7 @@ export function readWorkflowLibraryRowFacts(
         : readWorkflowLibraryActiveRunState(summary)
           ?? (definition.triggers.length > 0 && definition.triggers.every((trigger) => trigger.enabled === false) ? 'off' : null),
     needsYouRunId: summary?.needsYouRunId ?? null,
+    queuedRunId: summary?.recent.find(run => run.state === 'queued')?.runId ?? null,
   };
 }
 
@@ -310,14 +317,18 @@ export const WorkflowLibraryStateWord = React.memo(
     props: Readonly<{
       state: WorkflowLibraryRowState;
       needsYouRunId: string | null;
+      queuedRunId?: string | null;
       onOpenRun?: (runId: string) => void;
       testID?: string;
     }>,
   ) {
+    const scope = useStorage(state => state.profileScope);
+    const queuedRun = useWorkflowRun(props.state === 'queued' ? props.queuedRunId : null, { scope });
+    const computerStart = useWorkflowRunComputerStart(scope?.serverId, queuedRun?.summary, props.state === 'queued');
     const word = readWorkflowLibraryStateWord(props.state);
     if (word === null) return null;
     if (props.state === 'queued') {
-      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={word} labelVariant="phrase" labelNumberOfLines={1}
+      return <StatusPill testID={props.testID} variant="neutral" chrome="plain" label={computerStart ?? word} labelVariant="phrase" labelNumberOfLines={1}
         leading={<WorkflowRunStateMark presentation={describeWorkflowRunState('queued')} size={ICON_SIZE.xs} />} />;
     }
     if (props.state === 'needsYou') {
@@ -445,6 +456,7 @@ export function buildWorkflowLibraryFields(
           <WorkflowLibraryStateWord
             state={facts.state}
             needsYouRunId={facts.needsYouRunId}
+            queuedRunId={facts.queuedRunId}
             onOpenRun={openRun}
             testID={`workflows-home:row:${row.key}:${facts.state === 'needsYou' ? 'needsYou' : 'state'}`}
           />
@@ -471,6 +483,7 @@ export function buildWorkflowLibraryCard(
         <WorkflowLibraryStateWord
           state={facts.state}
           needsYouRunId={facts.needsYouRunId}
+          queuedRunId={facts.queuedRunId}
           onOpenRun={openRun}
           testID={`workflows-home:card:${row.key}:state`}
         />

@@ -655,7 +655,7 @@ function useLibraryAnatomy(
         bylineLead: lines === 1 ? undefined : (row) => {
             const facts = readFacts(row);
             return facts.state === null ? null : <WorkflowLibraryStateWord state={facts.state} needsYouRunId={null}
-                testID={`workflows-home:row:${row.key}:state`} />;
+                queuedRunId={facts.queuedRunId} testID={`workflows-home:row:${row.key}:state`} />;
         },
         // A list row ends with its recent runs; a narrow table falls back to list rows, so it keeps the same end (the table
         // itself never draws a list fact, and a card draws the strip in its own foot).

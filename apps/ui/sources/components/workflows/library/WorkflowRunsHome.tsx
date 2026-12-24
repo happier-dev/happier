@@ -34,6 +34,7 @@ import { WorkflowListExtensionDemand, WORKFLOW_RUNS_COLLECTION_ID } from './Work
 import { WorkflowRunsViewGroupBy, WorkflowRunsViewMenu } from './WorkflowsViewMenu';
 import { resolveWorkflowRunRowDetails, workflowRunRowDetailChoices } from './workflowLibraryCells';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
+import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 
 import {
@@ -61,10 +62,11 @@ const readRunResultLabel = (row: WorkflowRunCollectionRow): string | null => row
 
 /** The Result cell owns the run's state: glyph and word, coloured only for needs you and failed (review 10). */
 export const WorkflowRunResult = React.memo(function WorkflowRunResult(
-  props: Readonly<{ row: WorkflowRunCollectionRow; testID?: string }>,
+  props: Readonly<{ row: WorkflowRunCollectionRow; serverId: string | null | undefined; testID?: string }>,
 ) {
   const { status } = props.row;
-  const label = readRunResultLabel(props.row);
+  const computerStart = useWorkflowRunComputerStart(props.serverId, props.row.run.summary, status?.state === 'queued');
+  const label = computerStart ?? readRunResultLabel(props.row);
   if (label === null) return null;
   const variant = WORK_STATUS_PILL_VARIANT[status?.tone ?? 'neutral'];
   return (
@@ -302,6 +304,7 @@ export function WorkflowRunsPage(props: Readonly<{
           render: (row) => (
             <WorkflowRunResult
               row={row}
+              serverId={model.runs.serverId}
               testID={`workflow-runs:row:${row.key}:result`}
             />
           ),
@@ -322,7 +325,7 @@ export function WorkflowRunsPage(props: Readonly<{
         ].filter(Boolean).join(' · ') || null : undefined,
         // The list row has no State column, so its result leads line 2 for every Run that has one: a failure the person
         // has seen turns quiet, never silent (RN-1). The Result cell colours only needs you and failed.
-        bylineLead: (row) => readRunResultLabel(row) === null ? null : <WorkflowRunResult row={row} />,
+        bylineLead: (row) => readRunResultLabel(row) === null ? null : <WorkflowRunResult row={row} serverId={model.runs.serverId} />,
         listFact: (row) =>
           row.createdAt === undefined ? null : formatTime(row.createdAt),
         fields,

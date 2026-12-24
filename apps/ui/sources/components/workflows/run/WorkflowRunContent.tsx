@@ -8,6 +8,7 @@ import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
@@ -214,6 +215,8 @@ export type WorkflowRunContentProps = Readonly<{
     machineLastSeenAt?: number | null;
     /** Qualified power/wake presentation from the canonical Machine status owner. */
     machineStatus?: WorkStatusPresentation;
+    /** The sleeping computer this Run stands still on, and the one step that helps, from the waiting-machine owner. */
+    waitingMachine?: PluginUiWaitingMachine | null;
     /** A quiet observation request, independent of durable Run controls. */
     notificationOperation?: React.ReactNode;
     /** The same start controller's pending/refusal, retained when its composer is dismissed. */
@@ -926,8 +929,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const setupMachine = React.useMemo(() => (props.run.machineId && props.machineName
         ? { id: props.run.machineId, name: props.machineName } : null), [props.machineName, props.run.machineId]);
     const invocationStatusContext = React.useMemo(() => ({ runStopPending: stopPending,
-        machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId }),
-    [stopPending, props.machineReachable, props.machineName, props.run.machineId]);
+        machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId, machineStatus: props.machineStatus }),
+    [stopPending, props.machineReachable, props.machineName, props.machineStatus, props.run.machineId]);
     const terminalOutcome = React.useMemo((): Readonly<{
         kind: 'open_result'; invocationId: string;
     } | {
@@ -1581,6 +1584,14 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     </Text>
                     </WordCrossFade>
                 </View>
+                {props.waitingMachine?.reason ? <Text testID={`${testIDPrefix}-machine-reason`} style={[styles.provenance, styles.outcomeDetail]}>
+                    {props.waitingMachine.reason}
+                </Text> : null}
+                {props.waitingMachine?.action ? <HappierPressable testID={`${testIDPrefix}-machine-start`} accessibilityRole="button"
+                    onPress={props.waitingMachine.action.onPress}
+                    style={({ pressed }) => [styles.actionTarget, styles.outcomeDetail, pressed ? styles.pressed : null]}>
+                    <Text style={styles.action}>{props.waitingMachine.action.label}</Text>
+                </HappierPressable> : null}
                 {/* The failed step the outcome names by its number, by its title (WAVE-ACCEPT-1118D c1). */}
                 {failedStep?.title ? <Text testID={`${testIDPrefix}-failed-step-title`} numberOfLines={1}
                     style={[styles.provenance, styles.outcomeDetail]}>{failedStep.title}</Text> : null}

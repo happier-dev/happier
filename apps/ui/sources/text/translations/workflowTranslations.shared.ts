@@ -1080,6 +1080,7 @@ export const en = {
         attentionReviewSentence: ({ step }: { step: string }) => `${step} is waiting for your review.`,
         waitingSentence: 'This run is waiting for you.',
         runningStepSentence: ({ step }: { step: string }) => `${step} is running.`,
+        machineAsleepSentence: ({ machine }: { machine: string }) => `The run is paused until ${machine} is running again.`,
         parkedReviewSentence: 'Nothing else can run until you review.',
         parkedReviewCount: ({ count }: { count: number }) => `${count} ${count === 1 ? "result needs" : "results need"} review.`,
         attentionApprovalSentence: ({ step }: { step: string }) => `${step} needs your permission.`,

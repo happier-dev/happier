@@ -729,6 +729,18 @@ describe('workflow library page anatomy', () => {
                             : []);
                 }
             }
+            // The waiting Run's sleeping computer is woken for it: the Workflow's state says so instead of only that it waits.
+            const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            const waitingId = cases.find(({ id }) => id === 'waiting')!.definitionId;
+            await act(async () => {
+                storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: false, activeAt: 1,
+                    managedInputRuntime: { nativeReady: false, wakeState: 'starting', state: 'starting' } })]);
+                storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'append', nextCursor: null, lastSuccessfulRefreshAt: 1,
+                    runs: [createWorkflowRunSummaryFixture({ id: 'run-waiting', sourceArtifactId: waitingId, state: 'queued', machineId: 'guest' })] });
+            });
+            await vi.waitFor(() => expect(findAllHostTestInstances(screen.findAllByTestId(`workflows-home:row:${waitingId}:chrome`)[0]!,
+                node => node.children.some(child => typeof child === 'string')).flatMap(node => node.children).join(' '))
+                .toContain('managedWake.starting'));
         } finally {
             windowSize.width = previousWidth;
             await screen.unmount();

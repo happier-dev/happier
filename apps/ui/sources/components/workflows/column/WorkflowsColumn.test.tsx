@@ -729,6 +729,12 @@ describe('WorkflowsColumn', () => {
             expect(rowText).toContain(new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(Date.parse(queued.createdAt)));
             expect(screen.findHostByTestId(`${testID}:waiting`)).not.toBeNull();
             expect(String(screen.findHostByTestId(testID)!.props.accessibilityLabel)).toContain('workflows.runState.queued');
+            // Its sleeping computer is woken for it: the row says so instead of only that it waits.
+            const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            await act(async () => { storage.getState().applyMachines([createMachineFixture({ id: queued.machineId!, active: false, activeAt: 1,
+                managedInputRuntime: { nativeReady: false, wakeState: 'starting', state: 'starting' } })]); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(testID)!.findAll(node => typeof node.props.children === 'string')
+                .map(node => node.props.children).join(' ')).toContain('managedWake.starting'));
         } finally {
             await screen.unmount();
         }

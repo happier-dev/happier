@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { CollectionRowSelectionWindow } from '@/components/ui/lists/collection/CollectionRowSelectionWindow';
@@ -140,6 +141,7 @@ export const WorkflowRunsColumnRows = React.memo(
                   >
                     <WorkflowRunColumnRow
                       row={row}
+                      serverId={model.runs.serverId}
                       selection={selection}
                       selected={selected}
                       formatTime={formatTime}
@@ -161,6 +163,7 @@ export const WorkflowRunsColumnRows = React.memo(
 const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   props: Readonly<{
     row: WorkflowRunCollectionRow;
+    serverId: string | null | undefined;
     selection: ListMultiSelectionStore;
     selected: boolean;
     formatTime: (at: number) => string;
@@ -173,6 +176,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   const onOpen = React.useCallback(() => router.push(row.route as never), [router, row.route]);
   const { status } = row;
   const queued = status?.state === 'queued' ? describeWorkflowRunState('queued') : null;
+  const computerStart = useWorkflowRunComputerStart(props.serverId, row.run.summary, queued !== null);
   const mark = queued !== null ? (
     <WorkflowRunStateMark presentation={queued} size={ICON_SIZE.xs} testID={`${props.testID}:waiting`} />
   ) : status === null || (status.tone === 'neutral' && status.bucket !== 'working') ? null : (
@@ -187,7 +191,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   // Lines 1 is the name alone; Lines 2 adds the run's subject (and a plugin's context detail); Lines 3 adds who started
   // it and how long it took when those details are on. The sidebar row has one line under its name, so they share it.
   const { lines, details, readPluginDetail } = props.display;
-  const line = lines === 1 ? null : [row.quietOutcome, row.setUpBy, row.subject, readPluginDetail(row, 'context')].filter(Boolean).join(' · ') || null;
+  const line = lines === 1 ? null : [computerStart ?? row.quietOutcome, row.setUpBy, row.subject, readPluginDetail(row, 'context')].filter(Boolean).join(' · ') || null;
   // Lines 3 is its own line under the subject (lab "Lines × details"), as the Runs page list draws it.
   const lineThree = lines === 3 ? [
     details.startedBy ? row.startedBy : null,
@@ -195,7 +199,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
   ].filter(Boolean).join(' · ') || null : null;
   const pluginMark = readPluginDetail(row, 'mark');
   const outcomeIsSubtitle = lines !== 1 && row.quietOutcome !== null;
-  const stateWord = outcomeIsSubtitle ? null : queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
+  const stateWord = outcomeIsSubtitle ? null : (lines === 1 ? computerStart : null) ?? queued?.label ?? row.quietOutcome ?? status?.word ?? row.result;
   return (
     <CollectionNavigationRow
       multiSelection={multiSelection}

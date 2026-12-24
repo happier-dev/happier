@@ -177,6 +177,11 @@ function icon(name: IconName): WorkflowLifecycleMarker {
     return { kind: 'icon', icon: name };
 }
 
+/** Work on a sleeping computer keeps its place but does not move. */
+function markerOnMachine(marker: WorkflowLifecycleMarker, machineStatus: WorkStatusPresentation | null | undefined): WorkflowLifecycleMarker {
+    return marker === ACTIVITY && machineStatus?.state === 'stopped' ? icon('pause-circle') : marker;
+}
+
 /**
  * The complete marker table. It is a record rather than a switch so a
  * Protocol addition fails to compile here — at the one owner — instead of
@@ -211,6 +216,8 @@ export type WorkflowInvocationLifecycleContext = Readonly<{
     blockKind?: string | null;
     machineReachable?: boolean;
     machineName?: string | null;
+    /** The managed computer's own state while it is not running: work in flight on it stands still. */
+    machineStatus?: WorkStatusPresentation;
     runStopPending?: boolean;
 }>;
 
@@ -232,7 +239,8 @@ export function resolveWorkflowInvocationWorkStatus(
         ? t('workflows.review.waitTitle')
         : t(`workflows.invocationState.${lifecycle}`);
     const attention = !structural && WORKFLOW_ATTENTION_LIFECYCLES.includes(lifecycle);
-    return resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...context, lifecycle, word: label, inAttentionWindow: attention } });
+    return resolveWorkStatusTone({ kind: 'workflow_step', facts: { ...context, lifecycle, word: label, inAttentionWindow: attention,
+        machineStatus: context?.runStopPending || WORKFLOW_LIFECYCLE_SHAPES[lifecycle].marker === ACTIVITY ? context?.machineStatus : undefined } });
 }
 
 /**
@@ -253,7 +261,7 @@ export function describeWorkflowInvocationLifecycle(
         lifecycle,
         label: status.word,
         variant: WORK_STATUS_PILL_VARIANT[status.tone],
-        marker: shape.marker,
+        marker: markerOnMachine(shape.marker, context?.machineStatus),
         attention: status.bucket === 'needs_you',
         terminal: isTerminalWorkflowInvocationLifecycle(lifecycle),
         inheritsRunStop: context?.runStopPending === true
@@ -317,7 +325,7 @@ export function describeWorkflowRunState(
         // catches up. A running parent may still own concurrent work.
         marker: facts.inAttentionWindow === true && (state === 'queued' || state === 'claimed' || context?.approvalOnly === true)
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
-            : shape.marker,
+            : markerOnMachine(shape.marker, facts.machineStatus),
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
         attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')
             : status.bucket === 'needs_you' ? t('workStatus.buckets.needs_you') : null,

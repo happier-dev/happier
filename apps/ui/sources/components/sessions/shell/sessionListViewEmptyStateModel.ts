@@ -1,4 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ALL_SESSION_LIST_STARTERS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionsLibraryTab } from '@happier-dev/protocol/actions/scopeActionFamily';
 
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
@@ -236,7 +237,10 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
         return {
             mode: 'empty',
             titleKey: 'sessionsList.queryNoMatchesTitle',
-            descriptionKey: 'sessionsList.queryNoMatchesDescription',
+            // Only runs a person started show by default, so a schedule's run is missing without the list saying why.
+            descriptionKey: input.filters.show.length === 1 && input.filters.show[0] === 'runs'
+                && !ALL_SESSION_LIST_STARTERS_V1.every(starter => input.filters.startedBy.includes(starter))
+                ? 'sessionsList.runsQuery.startersLeftOut' : 'sessionsList.queryNoMatchesDescription',
             action: 'clear_filters',
         };
     }

@@ -903,6 +903,12 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
             ? t('workflows.run.attentionWaitSentence', { step: params.attention.step })
             : t('workflows.run.attentionReviewSentence', { step: params.attention.step });
     }
+    // Nothing runs while its computer sleeps or changes state, whichever step it had reached.
+    const onMachine = params.machine?.status;
+    if ((run.state === 'running' || run.state === 'claimed') && onMachine) {
+        if (onMachine.state === 'stopped') return t('workflows.run.machineAsleepSentence', { machine: params.machine!.name });
+        if (onMachine.state === 'starting' || onMachine.state === 'stopping') return onMachine.word;
+    }
     // With no known step the status word says it all: the line reads "Running" alone (owner R2, 2026-11-15).
     if (run.state === 'running') return params.runningStep
         ? t('workflows.run.runningStepSentence', { step: params.runningStep })

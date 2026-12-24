@@ -4143,10 +4143,12 @@ describe('WorkflowRunContent', () => {
     expect(skipped.findByTestId('workflow-run-machine-unavailable')).toBeNull();
     await skipped.unmount();
 
+    const startMachine = vi.fn();
     const sleeping = await renderContent({
       machineName: 'Build box',
       machineReachable: false,
-      machineStatus: { state: 'asleep', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
+      machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
+      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Start', onPress: startMachine } },
     });
     expect(
       sleeping.findByTestId('workflow-run-machine-unavailable'),
@@ -4154,7 +4156,12 @@ describe('WorkflowRunContent', () => {
     expect(sleeping.getTextContent()).not.toContain(
       'workflows.run.machineUnavailable',
     );
-    expect(sleeping.getTextContent()).toContain('workflows.runState.running');
+    // It waits for its computer, says so once, and offers the computer's own Start.
+    expect(sleeping.getTextContent()).toContain('workflows.run.machineAsleepSentence');
+    expect(sleeping.getTextContent()).not.toContain('workflows.runState.running');
+    expect(sleeping.getTextContent()).not.toContain('workflows.invocationState.running');
+    await sleeping.pressByTestIdAsync('workflow-run-machine-start');
+    expect(startMachine).toHaveBeenCalledOnce();
     await sleeping.unmount();
 
     const lost = await renderContent({

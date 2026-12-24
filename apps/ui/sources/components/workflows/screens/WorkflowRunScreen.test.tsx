@@ -776,6 +776,8 @@ it('renders an executing Run once for a native Start and stays quiet on unchange
         managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' as const } };
     await act(async () => store.getState().applyMachines([asleep], false, source));
     expect(readContentProps()?.machineStatus?.word).toBe(t('managedPower.asleep'));
+    // Nothing here says this person may start it, so the way on is the computer's page.
+    expect(readContentProps()?.waitingMachine?.action?.label).toBe(t('runs.openMachine'));
     commits = 0;
     await act(async () => store.getState().applyMachines([{ ...asleep,
         managedInputRuntime: { nativeReady: false, wakeState: null, state: 'starting' } }], false, source));
@@ -2470,9 +2472,18 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.errorLabel).toBeNull();
         expect(readContentProps()?.onReload).toBeUndefined();
         expect(readContentProps()?.onCancel).toBeTypeOf('function');
+        // Its computer sleeps: the page says what the Run waits for, not only that something is asleep.
+        const { t } = await import('@/text');
+        const machine = getStorage().getState().machines[run.machineId!]!;
+        await act(async () => getStorage().getState().applyMachines([{ ...machine, active: false, activeAt: Date.now(), presenceProtocolVersion: 1 as const,
+            managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } }], false, { sourceServerId: servedHomeId, sourceAccountId: 'account-a' }));
+        const { getMachineDisplayName } = await import('@/utils/sessions/machineUtils');
+        await vi.waitFor(() => expect(readContentProps()?.computerStart)
+            .toBe(t('workflows.run.waitsForMachineOnline', { machine: getMachineDisplayName(machine)! })));
+        expect(readContentProps()?.machineStatus).toBeUndefined();
     });
 
-    it('names a claimed scheduled Run and keeps the map loading while its Machine accepts custody', async () => {
+    it('names a claimed scheduled Run and shows no loading map while its Machine accepts custody', async () => {
         getStorage().getState().updateArtifact(await sourceArtifact('owner'));
         const run = createWorkflowRunSummaryFixture({ state: 'claimed', workflowCustodyState: 'pending', sourceArtifactId,
             origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
@@ -2489,7 +2500,9 @@ describe('WorkflowRunScreen', () => {
 
         expect.soft(readContentProps()?.title).toBe('Source');
         expect.soft(readContentProps()?.errorLabel).toBeNull();
-        expect.soft(screen.findByTestId('workflow-run-invocations-loading')).not.toBeNull();
+        // There is nothing to load yet: the header alone says that it starts.
+        expect.soft(screen.findByTestId('workflow-run-header')).not.toBeNull();
+        expect.soft(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
         expect(screen.findHostByTestId('workflow-run-flow-unavailable')).toBeNull();
     });
 

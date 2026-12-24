@@ -124,6 +124,20 @@ describe('resolveSessionListViewEmptyState', () => {
         });
     });
 
+    it('says that runs started by a schedule are left out when only runs you started are shown', () => {
+        const read = (filters: Partial<Parameters<typeof resolveSessionListViewEmptyState>[0]['filters']>) => resolveSessionListViewEmptyState({
+            presentation: { kind: 'ready', complete: true }, visibleSessionCount: 0,
+            filters: { ...globalDefaults, show: ['runs'], ...filters }, defaults: globalDefaults,
+            viewContext: { kind: 'global' }, includeInactive: true, hasHiddenInactiveSessions: false,
+        });
+        expect(read({})).toMatchObject({ titleKey: 'sessionsList.runsQuery.noMatches',
+            descriptionKey: 'sessionsList.runsQuery.startersLeftOut', action: 'clear_filters' });
+        expect(read({ startedBy: ['you', 'other_account', 'triggers', 'agents'] }))
+            .toMatchObject({ descriptionKey: 'sessionsList.queryNoMatchesDescription' });
+        expect(read({ show: ['sessions'], tagIds: { include: [{ serverId: 'home-a', tagId: 'urgent' }], exclude: [] } }))
+            .toMatchObject({ descriptionKey: 'sessionsList.queryNoMatchesDescription' });
+    });
+
     it('keeps the personal-scope recovery inside Team Sessions', () => {
         const teamDefaults = {
             ...createSessionListViewFilterDefaults(),

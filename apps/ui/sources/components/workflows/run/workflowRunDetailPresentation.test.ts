@@ -720,6 +720,18 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunOutcomeLabel({ ...context, state: 'claimed', inAttentionWindow: true, waitingOnlyForYou: false }))
             .toBe(t('workflows.runState.waiting_for_review'));
     });
+    it('says a Run whose computer sleeps or wakes is waiting for it, never that its step is running', () => {
+        const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
+        const run = createWorkflowRunSummaryFixture({ state: 'running' });
+        const sentence = (nativeState: 'asleep' | 'starting') => {
+            const status = resolveManagedMachineWorkStatus({ online: false, nativeState, machineName: 'B cloud' })!;
+            return { word: status.word, line: formatWorkflowRunOutcomeSentence({ run, coverage, runningStep: 'Check the fix',
+                machine: { name: 'B cloud', reachable: false, status } }) };
+        };
+        expect(sentence('asleep').line).toBe(t('workflows.run.machineAsleepSentence', { machine: 'B cloud' }));
+        const starting = sentence('starting');
+        expect(starting.line).toBe(starting.word);
+    });
     // R12 M3 (FIN ruling): the headline says a queued Run waits for its Machine only when presence says it is offline.
     it('says a queued Run waits for its offline Machine, and nothing about it when online, unknown or running', () => {
         const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };

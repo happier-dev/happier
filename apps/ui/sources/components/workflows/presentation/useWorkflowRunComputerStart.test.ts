@@ -4,10 +4,12 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { t } from '@/text';
@@ -60,6 +62,33 @@ it('follows the computer made for a waiting Run through each step as the Home pu
         await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
         expect(other.getCurrent()).toBeNull();
         expect(running.getCurrent()).toBeNull();
-        await Promise.all([shown, other, running].map(hook => hook.unmount()));
+        for (const hook of [shown, other, running]) await hook.unmount();
+    } finally { await homes.dispose(); }
+});
+
+it('says what happens to the saved computer a waiting Run is assigned to, asleep, starting and awake', async () => {
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://run-computer-wake.test', serverIdentityId: 'srv_run_computer_wake', accountId: 'owner' }],
+        route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [] }) : undefined,
+    });
+    const serverId = homes.homes.a!.id;
+    const show = (state: 'asleep' | 'starting' | null, active: boolean) => act(async () => {
+        const at = Date.now();
+        getStorage().getState().applyMachines([createMachineFixture({ id: 'guest', updatedAt: at, active, activeAt: active ? at : at - 3_600_000,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Always on' },
+            managedInputRuntime: { nativeReady: state === null, wakeState: state, state } })]);
+    });
+    const assigned = { id: 'run-1', state: 'queued' as const, machineId: 'guest' };
+    try {
+        await show('asleep', false);
+        const shown = await renderHook(() => useWorkflowRunComputerStart(serverId, assigned, true));
+        const running = await renderHook(() => useWorkflowRunComputerStart(serverId, { ...assigned, state: 'running' }, true));
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('workflows.run.waitsForMachineOnline', { machine: 'Always on' })));
+        await show('starting', false);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBe(t('managedWake.starting', { machine: 'Always on' })));
+        expect(running.getCurrent()).toBeNull();
+        await show(null, true);
+        await waitForHomeGovernance(() => expect(shown.getCurrent()).toBeNull());
+        for (const hook of [shown, running]) await hook.unmount();
     } finally { await homes.dispose(); }
 });

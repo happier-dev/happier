@@ -4,6 +4,7 @@ import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEng
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import * as React from 'react';
+import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -1166,6 +1167,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         managedMachine: managedInventory.machinesByEnrolledMachineIdByServerId[activeAccountScope.serverId]?.[runMachineId],
     }) ?? undefined : undefined;
     const computerStart = useWorkflowRunComputerStart(activeAccountScope?.serverId, summary, activelyViewed);
+    const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
+        activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed') ? runMachineId : null);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
     const failureToAcknowledge = props.acknowledgeFailure && activelyViewed && contentBelongsToActiveScope && detail && visibleAcceptedContext
@@ -2603,14 +2606,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
                 machineNamePending={summary.machineId !== null && runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}
-                machineStatus={runMachineStatus}
+                // A Run that waits to start says what its computer does for it, not only the computer's state.
+                machineStatus={computerStart === null ? runMachineStatus : undefined}
+                waitingMachine={runMachineStatus?.state === 'stopped' ? waitingMachine : null}
                 {...(runMachineId === null
                     ? {}
                     : { machineReachable: runMachineReachable })}
                 title={runTitle.title}
                 titlePending={runTitle.kind === 'pending'}
                 definition={visibleDefinition}
-                mapUnavailable={visibleDefinition !== null || loadingRunContent ? undefined
+                // Before its Machine accepts a Run there is nothing to load: its header says what it waits for.
+                mapUnavailable={visibleDefinition !== null || loadState === 'loading' ? undefined
                     : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}

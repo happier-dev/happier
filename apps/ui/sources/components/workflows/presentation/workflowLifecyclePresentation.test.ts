@@ -146,6 +146,15 @@ describe('describeWorkflowInvocationLifecycle', () => {
         expect(describeWorkflowInvocationLifecycle('running').terminal).toBe(false);
     });
 
+    it('shows a step on a sleeping computer as asleep and still, and leaves the steps after it alone', () => {
+        const machineStatus = { state: 'stopped', word: 'Asleep', bucket: 'idle', tone: 'neutral', attentionType: null, glyph: 'neutral' } as const;
+        const paused = { kind: 'icon', icon: 'pause-circle' };
+        expect(describeWorkflowInvocationLifecycle('running', { machineStatus })).toMatchObject({ label: 'Asleep', marker: paused, terminal: false });
+        expect(describeWorkflowInvocationLifecycle('pending', { machineStatus }).label).toBe('workflows.invocationState.pending');
+        expect(describeWorkflowInvocationLifecycle('completed', { machineStatus }).label).toBe('workflows.invocationState.completed');
+        expect(describeWorkflowRunState('running', { machineStatus })).toMatchObject({ label: 'Asleep', marker: paused });
+    });
+
     it('shows in-flight work with live feedback and settled work with a static marker', () => {
         expect(describeWorkflowInvocationLifecycle('running').marker.kind).toBe('activity');
         expect(describeWorkflowInvocationLifecycle('admitting').marker.kind).toBe('activity');

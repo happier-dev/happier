@@ -223,7 +223,9 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     const name = displayName.kind === 'name' ? displayName.value
         : props.fallbackName ?? formatWorkflowRunDisplayName({ kind: 'unknown' });
     const unreadable = displayName.kind === 'unavailable' ? formatWorkflowRunDisplayName(displayName) : null;
-    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary, { machineReachable, machineName }) });
+    const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary,
+        // The line beneath already says what the Run waits for.
+        computerStart ? {} : { machineReachable, machineName }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
         ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];

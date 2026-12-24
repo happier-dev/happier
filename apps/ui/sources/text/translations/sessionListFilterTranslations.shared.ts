@@ -21,6 +21,7 @@ export const en = {
         more: "More runs may be available",
         moreDescription: "This view includes loaded runs. Search older runs to continue.",
         noMatches: "No runs match",
+        startersLeftOut: "Runs started by triggers or agents are left out. Change Started by in the filter to see them.",
         teamEmpty: "This Team has no runs",
         teamDescription: "Runs shared with this Team will appear here.",
         browseAll: "Show all runs",
