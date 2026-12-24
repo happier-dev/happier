@@ -4254,6 +4254,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
               providerAccountUsageStore: accountUsageStore, connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
               qualifiedConnectedAccountEstablishedRuntimeOwner: establishedRuntimeOwner,
               resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4', listScheduledQualifiedConnectedAccounts: async () => [profile],
+              // Only a member of the running Session's pool is read again when its reading goes stale.
+              listQualifiedConnectedAccountGroupQuotaTargets: async () => [{ profile, groupGeneration: 4 }],
             });
             await runtime.connectedServiceQuotasLoopHandle?.stop();
             if (!runtime.connectedServiceQuotasCoordinator) throw new Error('Missing real quota coordinator');
