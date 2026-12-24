@@ -254,6 +254,37 @@ describe('useNewSessionBackendTargetState', () => {
         expect(hook.getCurrent().backendTarget).toBe(selected);
         await hook.unmount();
     });
+    it.each([
+        { name: 'nothing was chosen before', lastUsedAgent: null, others: 'ready', expected: 'codex' },
+        { name: 'the person used it before', lastUsedAgent: 'claude', others: 'ready', expected: 'claude' },
+        { name: 'no other Agent can run there', lastUsedAgent: null, others: 'missing', expected: 'claude' },
+    ] as const)('starts on $expected when the default Agent is missing on the Machine and $name', async ({ lastUsedAgent, others, expected }) => {
+        const home = await network.addHome('https://missing-default.test', 'missing-default-account');
+        const scope = { serverId: home.id, accountId: 'missing-default-account' };
+        const machine = createMachineFixture({ id: `missing-default-machine-${lastUsedAgent}-${others}`, active: false });
+        storage.setState({ profileScope: scope, machineListByServerId: { [home.id]: [machine] } });
+        rememberLastUsedBackendSelection(storage.getState().settingsScope, { lastUsedAgent, lastUsedBackendTarget: null });
+        const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+        const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const candidates = (['claude', 'codex'] as const).map(agentId => resolvedEntryFixture({
+            ...configuredPreferredEntries[0]!, backendTarget: { kind: 'backend', backendId: agentId },
+            backendTargetKey: `agent:happier.agent.${agentId}/${agentId}`, backendId: agentId, agentId,
+            catalogAgentId: agentId, builtInAgentId: agentId, iconAgentId: agentId, title: agentId, subtitle: agentId,
+        }));
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const hook = await renderHook(() => useNewSessionBackendTargetState({ entries: candidates, projectionPhase: 'ready',
+            machineTarget: { machineId: machine.id, serverId: home.id, load: false } }));
+        expect(hook.getCurrent().selectedCatalogAgentId).toBe('claude');
+        await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 1,
+            items: candidates.map(entry => MachineAgentInventoryItemSchema.parse({ agentId: entry.agentId, title: entry.title,
+                installed: entry.agentId === 'codex' && others === 'ready', version: null, latestVersion: null,
+                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })),
+        }));
+        expect(hook.getCurrent().selectedCatalogAgentId).toBe(expected);
+        expect(hook.getCurrent().authoredBackendTarget).toBeNull();
+        await hook.unmount();
+    });
     it('follows an Account-purpose default without selecting an unrelated configured definition while loading', async () => {
         const home = await network.addHome('https://configured-default.test', 'configured-default-account');
         const scope = { serverId: home.id, accountId: 'configured-default-account' };

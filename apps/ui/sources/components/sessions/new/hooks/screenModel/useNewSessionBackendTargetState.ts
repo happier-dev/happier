@@ -17,7 +17,9 @@ import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessio
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
-import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
+import { isMachineAgentExecutionStateBlockingV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
 function findEntryByTarget(
     entries: ReadonlyArray<ResolvedBackendCatalogEntry>,
@@ -120,22 +122,22 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         params.projectionPhase,
         params.tempBackendTarget,
     ]);
+    // A credential-purpose default expresses Account intent. Native probes
+    // and sibling readiness never participate in choosing the target.
+    const purposeBindings = purposeCatalog.value;
+    const purposeDefaultTargets = React.useMemo(() => followsAccountPurposeDefault && purposeBindings
+        ? params.entries.filter(({ agentCatalogEntry: agent }) => agent.identity
+            && resolveAgentConnectedAccountPurposeDefaults({
+                purposeBindings,
+                consumer: agent.identity, declarations: agent.connectedAccounts,
+            }).some(purpose => purpose.target !== null || purpose.teamResource !== null)).map(entry => entry.backendTarget)
+        : [], [followsAccountPurposeDefault, params.entries, purposeBindings]);
     const initialBackendTarget = React.useMemo(() => {
         if (explicitRouteTarget) return explicitRouteTarget;
         if (explicitDraftTarget) return explicitDraftTarget;
         if (isBundledAgentId(params.tempAgentType)) return { kind: 'backend' as const, backendId: params.tempAgentType };
         if (params.managedBackendTarget) return params.managedBackendTarget;
         const availableBackendTargets = params.entries.map((entry) => entry.backendTarget);
-        const purposeBindings = purposeCatalog.value;
-        // A credential-purpose default expresses Account intent. Native probes
-        // and sibling readiness never participate in choosing the target.
-        const purposeDefaultTargets = followsAccountPurposeDefault && purposeBindings
-            ? params.entries.filter(({ agentCatalogEntry: agent }) => agent.identity
-                && resolveAgentConnectedAccountPurposeDefaults({
-                    purposeBindings,
-                    consumer: agent.identity, declarations: agent.connectedAccounts,
-                }).some(purpose => purpose.target !== null || purpose.teamResource !== null)).map(entry => entry.backendTarget)
-            : [];
         if (preservedPluginTarget && purposeDefaultTargets.length === 0) {
             return preservedPluginTarget;
         }
@@ -159,8 +161,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         params.tempAgentType,
         params.managedBackendTarget,
         preservedPluginTarget,
-        followsAccountPurposeDefault,
-        purposeCatalog.value,
+        purposeDefaultTargets,
     ]);
     const [baseTarget, setBackendTargetState] = React.useState<PersistedBackendTargetRefV2>(() => initialBackendTarget);
     // A saved selection can arrive after mount. Hydrate it before committing
@@ -170,6 +171,22 @@ export function useNewSessionBackendTargetState(params: Readonly<{
         && !backendTargetKeysMatch(baseTarget, initialBackendTarget)) {
         setBackendTargetState(initialBackendTarget);
     }
+    // Nobody chose this Agent. When the Machine says it can't run there, start on one that can.
+    const isBuiltInDefault = followsAccountPurposeDefault && purposeDefaultTargets.length === 0
+        && !lastUsedAgent && !lastUsedBackendTarget;
+    const observedAgents = useObservedMachineAgents({ serverId: params.machineTarget?.serverId,
+        machineId: isBuiltInDefault ? params.machineTarget?.machineId : null }).agents;
+    const defaultAgent = isBuiltInDefault
+        ? findMachineAgentForBackendTargetKey(observedAgents, resolveBackendTargetKeyV2(baseTarget)) : null;
+    const defaultCannotRun = Boolean(defaultAgent && !defaultAgent.stale
+        && isMachineAgentExecutionStateBlockingV1(resolveMachineAgentExecutionStateV1({ inventoryState: defaultAgent.state })));
+    const runnableTarget = React.useMemo(() => {
+        if (!defaultCannotRun) return null;
+        const ready = resolvePreferredBackendTarget({ machineAgents: observedAgents, lastUsedAgent: null,
+            availableBackendTargets: params.entries.map(entry => parseBackendTargetKeyV2(entry.backendTargetKey)) });
+        return ready ? findEntryByTarget(params.entries, ready)?.backendTarget ?? null : null;
+    }, [defaultCannotRun, observedAgents, params.entries]);
+    if (runnableTarget && !params.isSending) setBackendTargetState(runnableTarget);
     const setBackendTarget = React.useCallback<React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>>((next) => {
         if (params.isSending) return;
         setHasExplicitUserSelection(true);
@@ -221,7 +238,7 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     );
     const selectedInventoryAgentId = matched && matched.kind !== 'configuredBackend' ? matched.agentId : undefined;
     // Probe the displayed choice; alternatives are demanded when the picker opens.
-    const inventoryDemanded = params.machineTarget?.inventoryDemanded === true;
+    const inventoryDemanded = params.machineTarget?.inventoryDemanded === true || defaultCannotRun;
     const machineAgents = useMachineAgents({
         machineId: params.machineTarget?.machineId ?? null,
         serverId: params.machineTarget?.serverId,
