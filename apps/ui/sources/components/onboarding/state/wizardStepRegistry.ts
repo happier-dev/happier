@@ -29,6 +29,7 @@ const onboardingVisible = (stepId: WizardStepId) => (context: WizardContext): bo
 const wizardStepRegistryEntries = [
     {
         id: 'welcome',
+        planet: 'welcome',
         titleKey: 'setupOnboarding.welcomeTitle',
         subtitleKey: 'setupOnboarding.welcomeBody',
         kind: 'entry',
@@ -38,6 +39,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'relay_select',
+        planet: 'deep',
         titleKey: 'setupOnboarding.preAuthTitle',
         subtitleKey: 'setupOnboarding.preAuthBody',
         ...baseRelayStep,
@@ -45,6 +47,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'desktop_handoff',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.webRelayHostHandoffTitle',
         subtitleKey: 'setupOnboarding.webRelayHostHandoffBody',
         kind: 'choice',
@@ -58,6 +61,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth',
+        planet: 'place',
         titleKey: 'setupOnboarding.resumeIntentTitle',
         subtitleKey: 'setupOnboarding.resumeIntentBody',
         kind: 'auth',
@@ -67,6 +71,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_restore',
+        planet: 'deep',
         titleKey: 'setupOnboarding.authRestoreTitle',
         subtitleKey: 'setupOnboarding.authRestoreSubtitle',
         // Each way titles itself: Approve from a device you use, the recovery key, the camera.
@@ -79,6 +84,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_secret_key',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.authSecretKeyTitle',
         subtitleKey: 'setupOnboarding.authSecretKeySubtitle',
         kind: 'recovery',
@@ -89,6 +95,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_email_password',
+        planet: 'deep',
         titleKey: 'settingsAccount.nativePassword.title',
         bodyOwnsHeading: true,
         kind: 'auth',
@@ -100,6 +107,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_oauth_browser_wait',
+        planet: 'night',
         titleKey: 'common.login',
         bodyOwnsHeading: true,
         kind: 'auth',
@@ -109,6 +117,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_certificate',
+        planet: 'deep',
         titleKey: 'welcome.signInWithCertificate',
         bodyOwnsHeading: true,
         kind: 'auth',
@@ -120,6 +129,7 @@ const wizardStepRegistryEntries = [
         // A Home reached by its link or address, then that Home's own sign-in (owner 11-13: steps of the
         // welcome, not a sheet over it). Each pane titles itself, so the host draws no heading.
         id: 'connect_home',
+        planet: 'deeper',
         titleKey: 'homesJourneys.pathDirectTitle',
         bodyOwnsHeading: true,
         kind: 'auth',
@@ -131,6 +141,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_service_select',
+        planet: 'deep',
         titleKey: 'welcome.chooseSignInService',
         subtitleKey: 'welcome.signInServiceUrlPrompt',
         kind: 'auth',
@@ -140,6 +151,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'auth_lost_access',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.authLostAccessTitle',
         subtitleKey: 'setupOnboarding.authLostAccessSubtitle',
         // The step titles itself under its key mark, with what is left on this Home as its purpose line.
@@ -152,6 +164,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'host_relay_local',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.hostHereTitle',
         subtitleKey: 'setupOnboarding.hostHereSubtitle',
         kind: 'setup',
@@ -163,6 +176,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'host_relay_remote',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.relayOnRemoteComputerTitle',
         subtitleKey: 'setupOnboarding.relayOnRemoteComputerSubtitle',
         kind: 'choice',
@@ -176,6 +190,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'relay_access',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.relayAccessWizardTitle',
         subtitleKey: 'settings.relayAccess.footer',
         kind: 'setup',
@@ -191,6 +206,7 @@ const wizardStepRegistryEntries = [
     },
     {
         id: 'relay_access_prereqs',
+        planet: 'deeper',
         titleKey: 'setupOnboarding.relayAccessWizardTitle',
         subtitleKey: 'settings.relayAccess.footer',
         kind: 'setup',

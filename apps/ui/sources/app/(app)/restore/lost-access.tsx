@@ -15,6 +15,7 @@ export default function LostAccessScreen() {
         <AuthRouteStepFrame
             routeBack
             testID="restore-lost-access-wizard"
+            planet="deeper"
             progress={{ index: 1, count: 3 }}
             title={t('setupOnboarding.authLostAccessTitle')}
             subtitle={t('setupOnboarding.authLostAccessSubtitle')}

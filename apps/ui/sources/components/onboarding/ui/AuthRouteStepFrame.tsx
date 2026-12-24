@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
@@ -44,6 +45,8 @@ type RouteStepProps = Readonly<{
     footerHint?: React.ReactNode;
     /** The round mark over the heading naming what the step is about ({@link StepMark}). */
     mark?: React.ReactNode;
+    /** The planet's pose behind the step, when it is not one step in from the welcome. */
+    planet?: WelcomePlanetState;
     children?: React.ReactNode;
 }>;
 
@@ -137,6 +140,7 @@ export function UnauthenticatedRouteStep(props: Omit<RouteStepProps, 'title'> & 
         <UnauthenticatedRouteShell
             testID={props.shellTestID ?? `unauth-shell-${props.testID}`}
             stepId={props.stepId ?? props.testID}
+            planet={props.planet}
             onBack={props.backDisabled ? undefined : props.onBack}
         >
             {body}
@@ -189,6 +193,7 @@ export function AuthRouteStepFrame(props: AuthRouteStepFrameProps) {
                 testID={props.testID}
                 embedded={props.embedded}
                 stepId={props.stepId}
+                planet={props.planet}
                 title={props.bodyOwnsHeading ? undefined : props.title}
                 subtitle={props.bodyOwnsHeading ? undefined : props.subtitle}
                 subtitleTestID={props.subtitleTestID}

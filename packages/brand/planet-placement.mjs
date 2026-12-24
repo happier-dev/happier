@@ -19,9 +19,7 @@ const WELCOME_POSES = {
   deeper: [0.88, 0.82, 0.7],
   night: [0.8, 0.72, 0.5],
   place: [0.72, 0.665, 2.1],
-  placeDeep: [0.84, 0.76, 2.45],
   team: [0.74, 0.68, -0.9],
-  sheet: [0.84, 0.76, 0.35],
 };
 
 export function horizonPlanetGeometry(pane, { phone = false, composerTop, limb, radius } = {}) {
@@ -50,7 +48,6 @@ export function welcomePlanetPose(state, pane, { phone = false } = {}) {
   return {
     R, cx: pane.width / 2, cy: limb + R, rotate: -1.5, halo: WELCOME_HALO, limb, spin: 1.65 + spin,
     ...(state === 'welcomeDim' && { dim: 0.45, reveal: 0.55 }),
-    ...(state === 'sheet' && { dim: 0.55 }),
     ...(state === 'night' && { reveal: 0.14, glow: 1.25 }),
     ...(state === 'team' && { light: WELCOME_TEAM_LIGHT }),
   };

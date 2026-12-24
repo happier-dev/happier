@@ -73,6 +73,7 @@ export default function Restore() {
         <AuthRouteStepFrame
             routeBack
             testID="restore-manual-wizard"
+            planet="deeper"
             title={t('setupOnboarding.authSecretKeyTitle')}
             subtitle={t('setupOnboarding.authSecretKeySubtitle')}
             onBack={() => safeRouterBack({ router, fallbackHref: '/restore' })}

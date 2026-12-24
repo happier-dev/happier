@@ -31,7 +31,7 @@ test('a settled planet is byte equal to the static frame at its selected intensi
 
 test('the default planet ink is full-colour across signed-out poses', () => {
     const pane = { width: view.w, height: view.h };
-    for (const pose of ['welcome', 'deep', 'night', 'sheet', 'welcomeDim']) {
+    for (const pose of ['welcome', 'deep', 'night', 'place', 'team', 'welcomeDim']) {
         const geometry = welcomePlanetPose(pose, pane, { phone: true });
         const options = { geometry, digits: true, soft: true };
         const full = render([planetGlyphLayer({ ...options, intensity: 'full' })]);

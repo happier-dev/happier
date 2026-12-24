@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -20,6 +21,7 @@ export function UnauthenticatedRouteShell(props: Readonly<{
     testID: string;
     /** Identifies what the workflow pane presents. */
     stepId: string;
+    planet?: WelcomePlanetState;
     onBack?: () => void;
     children: React.ReactNode;
 }>) {
@@ -34,6 +36,7 @@ export function UnauthenticatedRouteShell(props: Readonly<{
                 testID={props.testID}
                 stepId={props.stepId}
                 isWelcomeStep={false}
+                planet={props.planet}
                 showMobileWordmark
                 onBack={props.onBack}
             >

@@ -36,7 +36,7 @@ function TeamSignInStateShell(props: Readonly<{
     stepId: string;
     onBack: () => void;
 }>) {
-    return <UnauthenticatedRouteShell testID="team-sign-in-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
+    return <UnauthenticatedRouteShell testID="team-sign-in-shell" planet="team" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
 }
 
 /** A terminal answer about this Team link or its Home, read as one step like Team join's. */
@@ -54,6 +54,7 @@ function TeamSignInStateStep(props: Readonly<{
     return (
         <UnauthenticatedRouteStep
             shellTestID="team-sign-in-shell"
+            planet="team"
             stepId={props.stepId}
             testID={props.testID}
             title={props.title}

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
@@ -34,6 +35,9 @@ export type UnauthenticatedSplitShellProps = Readonly<{
      * rendering of `WelcomeFooterLinks` in the workflow pane.
      */
     isWelcomeStep: boolean;
+
+    /** The step's planet pose; the welcome's sunrise or one step in when the step names none. */
+    planet?: WelcomePlanetState;
 
     /** Shows the compact mobile product mark without turning the step into welcome content. */
     showMobileWordmark?: boolean;
@@ -89,7 +93,7 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
     }, []);
     const presentation = props.workflowPresentation ?? 'padded';
     const measureColumn = presentation !== 'fullBleed';
-    const planetState = props.isWelcomeStep ? 'welcome' : 'deep';
+    const planetState = props.planet ?? (props.isWelcomeStep ? 'welcome' : 'deep');
     return (
         <View ref={fieldHost} collapsable={false} testID={props.testID ?? 'unauth-shell'}
             style={[styles.root, !props.transparentCanvas && styles.canvas]} onTouchEnd={onTouchEnd}>

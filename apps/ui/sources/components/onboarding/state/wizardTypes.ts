@@ -1,3 +1,4 @@
+import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 import type { TranslationKey } from '@/text';
 import type { RelayAccessProviderId } from '@happier-dev/cli-common/relayAccess/catalog';
 
@@ -57,6 +58,11 @@ export type WizardStepDefinition = Readonly<{
      */
     directEntry?: boolean;
     kind: WizardStepKind;
+    /**
+     * The planet behind the step: it sinks one pose in (`deep`), then another (`deeper`), turns to a new Home
+     * (`place`), or stands with its light behind it while the person is away in the browser (`night`).
+     */
+    planet: WelcomePlanetState;
     surface: WizardMode;
     canSkip: boolean;
     visibleWhen: (context: WizardContext) => boolean;

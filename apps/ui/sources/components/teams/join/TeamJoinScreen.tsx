@@ -53,6 +53,7 @@ function TeamJoinStateStep(props: Readonly<{
     return (
         <UnauthenticatedRouteStep
             shellTestID="team-join-shell"
+            planet="team"
             stepId={props.stepId}
             testID={props.testID}
             title={props.title}
@@ -71,7 +72,7 @@ function TeamJoinStateShell(props: Readonly<{
     stepId: string;
     onBack: () => void;
 }>) {
-    return <UnauthenticatedRouteShell testID="team-join-shell" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
+    return <UnauthenticatedRouteShell testID="team-join-shell" planet="team" stepId={props.stepId} onBack={props.onBack}>{props.children}</UnauthenticatedRouteShell>;
 }
 
 /**

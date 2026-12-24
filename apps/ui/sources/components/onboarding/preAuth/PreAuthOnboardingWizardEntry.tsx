@@ -314,12 +314,21 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         />
     );
     const stepId = props.recovery ? 'e2ee-password-recovery' : controller.stepId;
+    // The Welcome's light dims while the sign-in service, or the Home this page signs in to, cannot be reached.
+    const unreachable = accountServiceEntry.status === 'unavailable'
+        || (authEntryOptions.homeTarget != null && authEntryOptions.serverAvailability === 'unavailable'
+            && accountServiceEntry.selectedInWelcome !== true
+            && (authEntryOptions.requestedHomeTarget != null || accountServiceEntry.status === 'not_offered'));
+    const planet = props.recovery ? undefined
+        : controller.stepId === 'welcome' && unreachable ? 'welcomeDim'
+            : getWizardStepDefinition(controller.stepId).planet;
     const shellTestID = props.testID ?? (props.recovery ? 'unauth-shell-e2ee-password-recovery' : resolveUnauthShellRouteTestId(stepId));
     const renderClassicShell = (children: React.ReactNode) => (
         <View style={{ flex: 1 }}>
             <UnauthenticatedSplitShell
                 stepId={stepId}
                 isWelcomeStep={stepId === 'welcome'}
+                planet={planet}
                 showMobileWordmark={!!props.recovery}
                 onBack={props.recovery ? props.onRecoveryBack : controller.onBack ?? undefined}
                 footerAccessory={props.recovery ? undefined : workflowFooterAccessory}

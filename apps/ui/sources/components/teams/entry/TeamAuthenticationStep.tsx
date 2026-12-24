@@ -20,6 +20,7 @@ export function TeamAuthenticationStep(props: Readonly<{
     return (
         <UnauthenticatedRouteShell
             testID="team-auth-step-shell"
+            planet="team"
             stepId={`team-auth-step:${selection.action.methodId}:${selection.action.action}`}
             onBack={props.onBack}
         >

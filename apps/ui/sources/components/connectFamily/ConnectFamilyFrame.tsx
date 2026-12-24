@@ -70,6 +70,7 @@ export function ConnectFamilyFrame(props: ConnectFamilyFrameProps) {
         shellTestID={props.shellTestID ?? `unauth-shell-${stepId}`}
         stepId={stepId}
         testID={props.testID}
+        planet={props.end === 'team' ? 'team' : undefined}
         title={props.title}
         titleTestID={props.titleTestID}
         subtitle={props.subtitle}

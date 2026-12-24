@@ -296,6 +296,40 @@ describe('PreAuthOnboardingWizardEntry', () => {
         await standardCleanup();
     });
 
+    it.each([
+        ['relay_select', 'deep'],
+        ['host_relay_remote', 'deeper'],
+        ['auth', 'place'],
+        ['auth_oauth_browser_wait', 'night'],
+    ] as const)('stands the planet in the pose of the step %s', async (stepId, planet) => {
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        wizardControllerMock.current = { ...wizardControllerMock.current, stepId };
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        expect(screen.findByType('UnauthenticatedSplitShell' as never).props.planet).toBe(planet);
+    });
+
+    it('dims the Welcome planet while the Home the person chose cannot be reached', async () => {
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        // The sign-in service is still being read; only the Home's answer changes.
+        runtimeFetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+        const reachable = { ...authEntryOptionsState.current, requestedHomeTarget: authEntryOptionsState.current.homeTarget };
+        authEntryOptionsState.current = reachable;
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        const planet = () => screen.findByType('UnauthenticatedSplitShell' as never).props.planet;
+        expect(planet()).toBe('welcome');
+        authEntryOptionsState.current = { ...reachable, serverAvailability: 'unavailable' };
+        await screen.update(<PreAuthOnboardingWizardEntry testID="again" />);
+        expect(planet()).toBe('welcomeDim');
+        authEntryOptionsState.current = reachable;
+    });
+
+    it('dims the Welcome planet when the sign-in service cannot be reached', async () => {
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        runtimeFetchMock.mockRejectedValue(new TypeError('offline'));
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await vi.waitFor(() => expect(screen.findByType('UnauthenticatedSplitShell' as never).props.planet).toBe('welcomeDim'));
+    });
+
     it('renders the unauth split shell on narrow web with a bare, non-fullscreen wizard', async () => {
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
         const screen = await renderScreen(React.createElement(PreAuthOnboardingWizardEntry));

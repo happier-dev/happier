@@ -1198,6 +1198,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         return (
             <UnauthenticatedRouteStep
                 shellTestID="team-auth-entry-shell"
+                planet="team"
                 stepId={`team-auth-entry:${loadState.kind}`}
                 testID={testID}
                 status
