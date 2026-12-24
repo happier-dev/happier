@@ -8,12 +8,14 @@ const LOCAL_PORT = 49_161;
 // The device's certificate store and the local endpoint it dials with: held outside the App.
 const device = vi.hoisted(() => ({
     certificate: true,
+    expired: false,
     async prepareBinding() {
+        if (device.expired) return { status: 'failed', code: 'client_certificate_expired' };
         return device.certificate ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
     },
     async startEndpoint() { return { handle: '1', port: 49_161, capability: 'local-header' }; },
     async stopEndpoint() {},
-    async isEndpointListening() { return device.certificate; },
+    async isEndpointListening() { return device.certificate && !device.expired; },
     async removeBinding() {
         device.certificate = false;
         return { status: 'removed', previousBindingId: 'approved' };
@@ -34,12 +36,13 @@ const connection = await import('./connectionManager');
 const runtime = await import('@/sync/domains/server/serverRuntime');
 const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storageStore');
-const { removeHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
+const { homeClientCertificateEndpointActivity, removeHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 
 beforeEach(async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
     device.certificate = true;
+    device.expired = false;
     await homes.reset();
 });
 afterEach(async () => {
@@ -49,7 +52,7 @@ afterEach(async () => {
     await homes.reset();
 });
 
-it('says a certificate is needed after the person removes the one the open Home requires', async () => {
+async function openProtectedHome({ iroh }: { iroh: boolean }) {
     const serverUrl = 'https://gateway.example.test';
     const serverId = await homes.addHome({ name: 'gateway', serverUrl, accountId: 'account-gateway', active: false });
     const homeServerIdentityId = 'srv_gateway';
@@ -57,7 +60,7 @@ it('says a certificate is needed after the person removes the one the open Home 
     await adoptHomeProfile({ source: 'url', descriptor: {
         v: 1, homeServerIdentityId, canonicalServerUrl: serverUrl, revision: 1, endpoints: [
             { kind: 'https', url: serverUrl },
-            { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+            ...(iroh ? [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] }] : []),
         ],
     } });
     setRuntimeFetch(async (input, init) => {
@@ -75,11 +78,29 @@ it('says a certificate is needed after the person removes the one the open Home 
     await runtime.setActiveServer({ serverId });
     await connection.switchConnectionToActiveServer();
     expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
+    return serverUrl;
+}
+
+it('says a certificate is needed after the person removes the one the open Home requires', async () => {
+    const serverUrl = await openProtectedHome({ iroh: true });
 
     await expect(removeHomeClientCertificate(serverUrl)).resolves.toBeNull();
 
     await vi.waitFor(() => expect(storage.getState().homeAdmission?.verdict).toEqual({
         kind: 'refused', code: 'client_certificate_required', retryable: false,
+    }));
+    expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
+});
+
+it.each([true, false])('says the certificate has expired when that happened while the App was away (also offers Iroh: %s)', async (iroh) => {
+    await openProtectedHome({ iroh });
+
+    homeClientCertificateEndpointActivity.markSuspended();
+    device.expired = true;
+    await homeClientCertificateEndpointActivity.markForeground();
+
+    await vi.waitFor(() => expect(storage.getState().homeAdmission?.verdict).toEqual({
+        kind: 'refused', code: 'client_certificate_expired', retryable: false,
     }));
     expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(false);
 });

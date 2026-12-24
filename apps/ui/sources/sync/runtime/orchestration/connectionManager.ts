@@ -63,6 +63,7 @@ import {
     refreshHeldDesktopHomeClientCertificate,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     getAppliedActiveServerId,
@@ -609,6 +610,23 @@ type HeldFocusedHomeLease = Readonly<{
 const heldFocusedHomeLeases = new Set<HeldFocusedHomeLease>();
 let certificateRecoveryStarted = false;
 
+/** Closes the open Home and opens it again from the start, so its answer or refusal is what the page shows. */
+async function reopenHomeAfterCertificateLoss(endpoint: PreparedHomeCertificateEndpoint): Promise<void> {
+    const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
+    if (!held || !releaseActiveServerRuntimeOrigin({ target: held.target, leaseId: held.leaseId })) return;
+    const applied = getAppliedActiveServerSnapshot();
+    if (applied.serverId === held.target.serverId && applied.generation === held.target.generation) {
+        publishAppliedActiveServerRuntimeAvailability(false);
+        retireRefusedHomeRequests();
+        abortServerFetches();
+        // The closed Home is being opened again; that attempt's answer is what the page shows.
+        publishHomeAdmission(applied, { kind: 'connecting' });
+    }
+    // The Home may take this device without a certificate; otherwise its refusal names what is missing.
+    await releaseFocusedHomeLeases([held]);
+    await retryActiveHomeConnection();
+}
+
 function startActiveCertificateRecoveryLifecycle(): void {
     if (certificateRecoveryStarted) return;
     certificateRecoveryStarted = true;
@@ -616,22 +634,14 @@ function startActiveCertificateRecoveryLifecycle(): void {
         const endpoint = getActiveServerCertificateEndpoint();
         if (endpoint?.endpoint.leaseId !== leaseId) return;
         if (change === 'removed') {
-            const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
-            if (!held || !releaseActiveServerRuntimeOrigin({ target: held.target, leaseId })) return;
-            const applied = getAppliedActiveServerSnapshot();
-            if (applied.serverId === held.target.serverId && applied.generation === held.target.generation) {
-                publishAppliedActiveServerRuntimeAvailability(false);
-                retireRefusedHomeRequests();
-                abortServerFetches();
-                // The closed Home is being opened again; that attempt's answer is what the page shows.
-                publishHomeAdmission(applied, { kind: 'connecting' });
-            }
-            // The Home may take this device without a certificate; otherwise its refusal names what is missing.
-            fireAndForget(releaseFocusedHomeLeases([held]).then(() => retryActiveHomeConnection()),
-                { tag: 'connectionManager.removedHomeCertificate' });
+            fireAndForget(reopenHomeAfterCertificateLoss(endpoint), { tag: 'connectionManager.removedHomeCertificate' });
             return;
         }
-        fireAndForget(retryActiveHomeConnection(endpoint), {
+        fireAndForget(retryActiveHomeConnection(endpoint).catch(async (error: unknown) => {
+            // The certificate itself can't be used any more, for example because it expired while the App was away.
+            if (!readHomeClientCertificateFailure(error)) throw error;
+            await reopenHomeAfterCertificateLoss(endpoint);
+        }), {
             tag: 'connectionManager.retryActiveServerConnection.certificateChanged',
         });
     });
