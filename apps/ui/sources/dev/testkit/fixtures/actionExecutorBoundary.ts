@@ -26,6 +26,8 @@ export function createUiActionExecutorBoundary(deps: ActionExecutorDeps, account
       const { bindPresentUserActionConfirmation } = await import('@/sync/ops/actions/presentUserConfirmation');
       return executor.execute(actionId, input, bindPresentUserActionConfirmation(actionId, input, {
         ...accountContext(context), actionCaller: { kind: 'host' },
+        // The UI front door names every confirmed press, so its answer also covers an Ask.
+        actionRequestId: context?.actionRequestId ?? `confirmed:${actionId}`,
       }));
     },
   };

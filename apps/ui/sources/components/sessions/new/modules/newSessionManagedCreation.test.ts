@@ -429,7 +429,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.cancel': ['ui'],
         // The Agent-policy case permits the compute recipe's ordinary role seed.
         'machines.roles.set': ['agent'],
-    } });
+    }, actions: { 'machines.managed.references.get': { enabled: true, approvalRequiredSurfaces: ['ui'] } } });
     const actions: Array<{ actionId: string; input: unknown }> = [];
     const additionalConfirmations: string[] = [];
     let acceptedAcquireRequestId: string | undefined;

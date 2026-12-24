@@ -558,7 +558,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
                 const correlation = { ...resource, serverId: input.scope.serverId, operationId: found.operation.operationId, taskId };
                 const answered = prompt.kind === 'administrator.establish'
                     ? await answerManagedCreationEstablish({ prompt, isCurrent: current,
-                        respond: password => executeApproved('machines.managed.bootstrap.respond', {
+                        respond: password => executeConfirmed('machines.managed.bootstrap.respond', {
                             ...correlation, purpose: 'establish', promptId: prompt.promptId, password }),
                         // No answer means no administrator, so the paid creation is cancelled through its own Action.
                         decline: () => executeConfirmed('machines.managed.cancel', { ...resource,
@@ -566,9 +566,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
                     })
                     : prompt.kind === 'auth.approveRemoteProvisioning' && isManagedMachineEnrollmentRequester(promptMachine, input.scope.accountId)
                     ? await approveManagedMachineEnrollment({ prompt, correlation,
-                        respond: answer => executeApproved('machines.managed.bootstrap.respond', answer) })
+                        respond: answer => executeConfirmed('machines.managed.bootstrap.respond', answer) })
                     : await answerManagedCreationPrompt({ prompt, isCurrent: current,
-                        respond: approved => executeApproved('machines.managed.bootstrap.respond', {
+                        respond: approved => executeConfirmed('machines.managed.bootstrap.respond', {
                             ...correlation, purpose: 'approve', prompt, approved }),
                     });
                 if (!current()) return fail('continuation_retired');
@@ -616,7 +616,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (deletes) {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
         // Cancel removes what the creation allocated (owner ruling 2026-12-05), once the person says so.
-        const census = await executeApproved('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
+        const census = await executeConfirmed('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
         if (!current()) return fail('continuation_retired');
         if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
         const review = qualifyManagedMachineDeleteReview(machine, census.value);

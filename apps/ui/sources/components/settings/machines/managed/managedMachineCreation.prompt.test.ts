@@ -46,7 +46,7 @@ describe('owner managed creation prompts', () => {
         }));
     });
 
-    it.each([false, true])('answers one-off host trust through the existing prompt and response owners (retained=%s)', async retained => {
+    it.each([[false, false], [true, false], [false, true]])('answers one-off host trust through the existing prompt and response owners (retained=%s, Ask for the answer=%s)', async (retained, asks) => {
         const controller = { machineId: 'controller', installationId: 'installation' };
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };
         let machine: ManagedMachineFullV1 = { id: 'paid', homeId: 'home', custodianAccountId: 'owner', controller, launch,
@@ -62,13 +62,15 @@ describe('owner managed creation prompts', () => {
             domainRef: { kind: 'managedMachine', id: machine.id, controller, resource: machine.resource,
                 ...(!machine.enrolledMachineId ? { bootstrapTask: { id: 'trust-task', taskKind: 'remote.ssh.bootstrapMachine.v1', prompt } } : {}) } });
         const responses: unknown[] = [];
+        const askedAgain: string[] = [];
         const waits: unknown[] = [];
         const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
                 'machines.managed.acquire': ['ui'], 'machines.managed.get': ['ui'],
-                'machines.managed.bootstrap.respond': ['ui'], 'action.operations.get': ['ui'],
-            } });
+                'action.operations.get': ['ui'],
+            }, actions: asks ? { 'machines.managed.bootstrap.respond': { enabled: true, approvalRequiredSurfaces: ['ui'] } } : {} });
         const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
             readActionsSettings: () => settings,
+            presentUserActionConfirmation: async ({ actionId }) => { askedAgain.push(actionId); return true; },
             // Home persistence and controller RPC are the external boundaries; Action admission and prompt correlation stay real.
             managedMachineAction: async request => request.actionId === 'machines.managed.get' ? machine
                 : request.actionId === 'machines.managed.acquire' ? { managedId: machine.id, operation: { operationId: 'install' } }
@@ -110,6 +112,8 @@ describe('owner managed creation prompts', () => {
                 onApprovalPending: () => { throw new Error('Unexpected second approval'); } });
             expect(result).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
             expect(question).toHaveBeenCalledOnce();
+            // The person's answer is the yes: the App asks nothing on top of it.
+            expect(askedAgain).toEqual([]);
             expect(responses).toEqual([{ machineId: controller.machineId, taskId: 'trust-task', expectedPromptKind: 'ssh.trustHost', answer: { trusted: true } }]);
             expect(waits).toEqual([expect.objectContaining({ operationId: 'install', waitForTerminal: true, includeManagedPrompt: true }),
                 expect.objectContaining({ operationId: 'install', waitForTerminal: true, includeManagedPrompt: true })]);
