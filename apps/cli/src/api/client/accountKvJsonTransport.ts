@@ -3,12 +3,13 @@ import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1, isRotatedAccountContentRootV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSessionDataKeyCipher } from '@/api/encryption';
@@ -169,12 +170,13 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
  */
 function makePredecessorHistoryReader(input: Readonly<{
   credentials: StoredCredentials; serverBaseUrl: string; signal?: AbortSignal; shouldContinue?: () => boolean;
-  authorizationHeaders?: Readonly<Record<string, string>>; currentness: AccountEncryptionIdentity;
+  authorizationHeaders?: Readonly<Record<string, string>>; signingKeyFingerprint: string | null | undefined;
   contentRoot: Uint8Array; rotatedContentKeyFingerprint: string;
 }>): ((signal?: AbortSignal) => Promise<RecoverySelectedResealHistory | null>) | undefined {
   const { token, encryption, credentialProvenance, requesterSessionCredentialScope } = input.credentials;
+  const { signingKeyFingerprint } = input;
   const accountId = readAccountIdFromToken(token);
-  if (!accountId || !encryption || !input.currentness.signingKeyFingerprint
+  if (!accountId || !encryption || !signingKeyFingerprint
     || credentialProvenance === 'api_token' || requesterSessionCredentialScope?.requesterSession) return undefined;
   const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
   if (!locator) return undefined;
@@ -200,7 +202,7 @@ function makePredecessorHistoryReader(input: Readonly<{
     requireCurrent(signal);
     if (!homeId) return null;
     const history = await readCliAccountRecoveryResealHistory({ homeId, accountId, locator,
-      contentRoot: input.contentRoot, signingKeyFingerprint: input.currentness.signingKeyFingerprint,
+      contentRoot: input.contentRoot, signingKeyFingerprint,
       rotatedContentKeyFingerprint: input.rotatedContentKeyFingerprint,
       ...(encryption.type === 'legacy' ? { recoverySecret: encryption.secret } : {}),
       read: async (path, body) => {
@@ -224,6 +226,22 @@ function makePredecessorHistoryReader(input: Readonly<{
   };
 }
 
+/**
+ * A plain Account's Home names no replaced key, so only the keys kept from before the change to plain can prove one.
+ * Undefined when they come from before a replacement: those keys open the older content directly.
+ */
+async function readKeptKeysPredecessorHistory(params: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]) {
+  const { encryption } = params.credentials;
+  const locator = encryption && encryption.type !== 'dataKey' ? encryption.recoveryLocator : undefined;
+  const { contentRoot } = resolveAccountProofKeys(params.credentials, 'historical');
+  if (!params.predecessorHistoryHome || !locator || !contentRoot) return undefined;
+  const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+  return makePredecessorHistoryReader({ ...params, ...params.predecessorHistoryHome,
+    serverBaseUrl: params.predecessorHistoryHome.serverBaseUrl.replace(/\/+$/, ''), contentRoot,
+    signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+    rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) });
+}
+
 /** Prove key custody against the Account identity already admitted by the operation. */
 export async function resolveCliAccountContentStorageForIdentity(params: Readonly<{
   currentness: AccountEncryptionIdentity; credentials: StoredCredentials; signal?: AbortSignal; shouldContinue?: () => boolean;
@@ -242,7 +260,9 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   const writePolicy = { accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null };
   const admittedWritePolicy = admitAccountWritePolicy({ mode: currentness.mode, ...writePolicy });
   if (currentness.mode === 'plain') {
-    return { mode: 'plain' as const, material: null, admittedWritePolicy, ...recipientReadiness, ...unavailableHistory };
+    const readPredecessorHistory = params.predecessor === 'read' ? await readKeptKeysPredecessorHistory(params) : undefined;
+    requireCurrent();
+    return { mode: 'plain' as const, material: null, admittedWritePolicy, ...recipientReadiness, readPredecessorHistory };
   }
   const encryption = params.credentials.encryption;
   const crypto = (() => {
@@ -264,7 +284,7 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
       ? { ...material, contentRoot } : { type: 'contentRoot' as const, contentRoot };
     const historyHome = params.predecessorHistoryHome;
     const readPredecessorHistory = historyHome && makePredecessorHistoryReader({ ...params, ...historyHome,
-      serverBaseUrl: historyHome.serverBaseUrl.replace(/\/+$/, ''), contentRoot,
+      serverBaseUrl: historyHome.serverBaseUrl.replace(/\/+$/, ''), contentRoot, signingKeyFingerprint: currentness.signingKeyFingerprint,
       rotatedContentKeyFingerprint: currentness.rotatedContentKeyFingerprint });
     return { mode: 'e2ee' as const, encryption, material: admittedMaterial, writePolicy, admittedWritePolicy,
       ...recipientReadiness, readPredecessorHistory };

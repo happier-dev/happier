@@ -15,6 +15,9 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 type GetSessionTranscriptErrorResult = Extract<SessionTranscriptGetResult, Readonly<{ ok: false }>>;
 
@@ -228,15 +231,23 @@ export async function getSessionTranscript(
   const budget = { rowsRemaining: Math.max(40, limit * 20), payloadBytesSeen: { value: 0 } };
   const result = await getSessionTranscriptWithContext(params, child, budget);
   if (!result.ok || result.hasMore || result.items.length >= limit || budget.rowsRemaining === 0) return result;
-  const lineage = await fetchForkTranscriptSegments({
+  const admittedCurrentness = sessionTarget.accountEncryptionCurrentness;
+  const readLineage = (history?: ResourceDataKeyHistory) => fetchForkTranscriptSegments({
     credentials: params.credentials,
+    ...(history ? { history } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     accountEncryptionMode: historyView.accountMode,
     startingSessionId: child.sessionId,
     startingRawSession: child.rawSession,
     startingMetadata: historyView.ownerMetadata,
     maxDepth: SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS + 1,
-  }).catch(() => {
+  });
+  // Ancestors from before a recovery-key replacement open with the Account's signed history, read at most once.
+  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 });
+  const lineage = await (admittedCurrentness && authorizationHeaders !== null
+    ? withCliReadRecoveryHistory({ credentials: params.credentials, admittedCurrentness,
+      ...(authorizationHeaders ? { authorizationHeaders } : {}), ...(params.signal ? { signal: params.signal } : {}) }, readLineage)
+    : readLineage()).catch(() => {
     params.signal?.throwIfAborted();
     return null;
   });

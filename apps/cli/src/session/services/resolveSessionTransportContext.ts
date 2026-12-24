@@ -28,11 +28,11 @@ import type {
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
     openSessionEncryptionContextFromCredentials,
+    openSessionForRead,
     readEncryptedSessionSharedMetadata,
     readSessionOwnerMetadataViewFromOpenedContent,
     resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
-    tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
@@ -361,22 +361,6 @@ export async function resolveSessionTransportContext(
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
     const readHistoryView = params.usage === 'transcript-read';
     const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
-    if (mode === 'plain') {
-        return {
-            ok: true,
-            sessionId: resolved.sessionId,
-            rawSession,
-            accountEncryptionCurrentness,
-            ...(readHistoryView ? { historyView: {
-                accountMode,
-                ownerMetadata: tryDecryptSessionOwnerMetadataView({
-                    rawSession, credentials: params.credentials, accountEncryptionMode: accountMode,
-                }),
-            } } : {}),
-            ctx: null,
-            mode,
-        };
-    }
     // A read may open a Session written before a recovery-key replacement with the Account's signed
     // history, fetched at most once and only when current custody cannot open the key. The history owner
     // decides eligibility against the currentness this resolution already admitted. A write uses it only to
@@ -386,6 +370,25 @@ export async function resolveSessionTransportContext(
         ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
+    if (mode === 'plain') {
+        let ownerMetadata: Record<string, unknown> | null = null;
+        try {
+            if (readHistoryView) ({ ownerMetadata } = await openSessionForRead({
+                rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, ...(history ? { history } : {}),
+            }));
+        } finally {
+            history?.dispose();
+        }
+        return {
+            ok: true,
+            sessionId: resolved.sessionId,
+            rawSession,
+            accountEncryptionCurrentness,
+            ...(readHistoryView ? { historyView: { accountMode, ownerMetadata } } : {}),
+            ctx: null,
+            mode,
+        };
+    }
     let ctx: Awaited<ReturnType<typeof openSessionEncryptionContextFromCredentials>>;
     let servedSession = rawSession;
     let ownerMetadata: Record<string, unknown> | null = null;

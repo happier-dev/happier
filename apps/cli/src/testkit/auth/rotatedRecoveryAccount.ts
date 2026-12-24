@@ -25,7 +25,7 @@ import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
-import { createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
+import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
   createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 
 /** Everything that selects a Home or a sign-in in a CLI process's environment; a new process starts without them. */
@@ -98,6 +98,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   const { homeId, accountId, account } = input;
   const state = {
     phase: 'replaced' as 'original' | 'replaced',
+    /** `plain`: the Account stopped encrypting; its Home then names no key, and still serves the signed history. */
+    mode: 'e2ee' as 'e2ee' | 'plain',
     servedHome: homeId,
     canonicalOrigin: null as string | null,
     descriptorRevision: 1,
@@ -198,7 +200,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return { status: 'signed_out' };
   });
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
-  const currentness = () => state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
+  const currentness = () => state.mode === 'plain' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
+    : state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
   app.get('/v1/account/encryption/currentness', async (_request, reply) => {
     state.currentnessReads += 1;
     if (state.currentnessStatus !== 200) return reply.code(state.currentnessStatus).send({});

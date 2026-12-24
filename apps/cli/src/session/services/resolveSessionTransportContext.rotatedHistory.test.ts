@@ -4,7 +4,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
@@ -103,6 +103,62 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read'))).toMatchObject({
         result: { thrown: 'server_unreachable' }, currentnessReads: 1, historyReads: 1 });
       expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it('shows the parent of a fork made on this computer, whose owner details are from before the replacements', async () => {
+    await withTempDir('rotated-session-fork-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { getSessionTranscript } = await import('./getSessionTranscript');
+      const { writeAccountE2eeCustodyForServerId, readStoredCredentialsForServerId } = await import('@/persistence');
+      const { configuration } = await import('@/configuration');
+      const ownerDetails = (metadata: Parameters<typeof createSessionOwnerMetadataV1>[0]['metadata']) => {
+        const created = createSessionOwnerMetadataV1({ metadata });
+        if (!created.ok) throw new Error('Expected owner metadata');
+        return created.ownerMetadata;
+      };
+      const sealRetired = (metadata: Parameters<typeof ownerDetails>[0]) => {
+        return sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: ownerDetails(metadata), randomBytes: getRandomBytes,
+          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
+      };
+      const place = { path: '/work', host: 'computer', machineId: 'machine-1' };
+      const forked = { ...place, forkV1: { v: 1 as const, parentSessionId: 'parent', parentCutoffSeqInclusive: 1, createdAtMs: 1,
+        strategy: 'transcript_replay' as const } };
+      const message = (text: string) => ({ role: 'user', content: { type: 'text', text } });
+      f.home.state.sessions.set('parent', createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('parent'), ...f.sharedRow('parent', f.appStarted), encryptionMode: 'e2ee',
+        ownerMetadata: sealRetired(place) }));
+      f.home.state.messages.set('parent', [{ seq: 1, createdAt: 1, messageRole: 'user', content: { t: 'encrypted',
+        c: encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', message('in the parent'))) } }]);
+      f.home.state.sessions.set('fork', createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('fork'), encryptionMode: 'plain', metadataLayoutVersion: 1,
+        metadata: JSON.stringify({ v: 1 }), ownerMetadata: sealRetired(forked) }));
+      f.home.state.messages.set('fork', [{ seq: 1, createdAt: 2, messageRole: 'user', content: { t: 'plain', v: message('in the fork') } }]);
+      const read = async (credentials: typeof f.credentials) => {
+        const { result, historyReads } = await f.counted(() => getSessionTranscript({ credentials, idOrPrefix: 'fork',
+          includeInheritedHistory: true, includeRaw: true }));
+        if (!(result as { ok?: boolean }).ok) throw new Error(`Expected a transcript: ${JSON.stringify(result)}`);
+        const { ok, items, diagnostics } = result as Extract<Awaited<ReturnType<typeof getSessionTranscript>>, { ok: true; diagnostics: unknown }>;
+        return { ok, texts: (items as readonly { raw?: { content?: { text?: string } } }[]).map(item => item.raw?.content?.text),
+          incomplete: diagnostics.inheritedHistoryIncomplete, historyReads };
+      };
+      const whole = { ok: true, texts: ['in the parent', 'in the fork'], incomplete: undefined };
+      const encrypted = await read(f.credentials);
+      expect(encrypted).toMatchObject(whole);
+      expect(encrypted.historyReads).toBeGreaterThan(0);
+
+      // The Account then moved to unencrypted, which rewrites its owner details but no Session key. It kept its keys here:
+      // older content still opens, for reading only.
+      for (const [id, metadata] of [['parent', place], ['fork', forked]] as const) {
+        f.home.state.sessions.set(id, { ...f.home.state.sessions.get(id)!, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerDetails(metadata)) });
+      }
+      expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, token, 'historical')).toBe(true);
+      f.home.state.mode = 'plain';
+      const kept = (await readStoredCredentialsForServerId(configuration.activeServerId))!;
+      expect(await read(kept)).toMatchObject(whole);
+      expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read', kept))).toMatchObject({
+        result: { ok: true, ctx: { encryptionKey: f.appStarted.dataKey } }, historyReads: 1 });
+      expect(await f.counted(() => f.resolve('current', f.current.dataEncryptionKey!, 'read', kept))).toMatchObject({
+        result: { ok: true, ctx: { encryptionKey: f.current.dataKey } }, historyReads: 0 });
     });
   });
 
