@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
-import type { CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
+import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import type { CommittedTranscriptAdmission, CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
@@ -56,6 +57,17 @@ export function createCommittedExecutionRunTranscriptPublisher(params: Readonly<
     });
     if (!admission.persisted) throw createExecutionRunTranscriptCustodyError();
   };
+}
+
+/** A finished answer waits for Home, until the Run is ended: then being stored on this computer is enough. */
+export function readExecutionRunAnswerAdmission(controller: ExecutionRunBackendController): CommittedTranscriptAdmission {
+  controller.homeDeliveryWait ??= new AbortController();
+  return { signal: controller.backend.getRuntimeLifetimeSignal(), requireDelivery: true,
+    localCustodySuffices: controller.homeDeliveryWait.signal };
+}
+
+export function endExecutionRunHomeDeliveryWait(controller: ExecutionRunBackendController): void {
+  (controller.homeDeliveryWait ??= new AbortController()).abort();
 }
 
 export function createExecutionRunTranscriptCustodyError(): Error & { code: string } {

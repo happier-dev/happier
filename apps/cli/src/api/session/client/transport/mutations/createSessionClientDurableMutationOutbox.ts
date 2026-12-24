@@ -3275,6 +3275,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 })
             : undefined;
         const beginDeliverySignal = opts.beginDeliverySignal;
+        const localCustodySuffices = opts.admission?.localCustodySuffices;
         const requiredDelivery = beginDeliverySignal
             // A retained Begin may need another flush. Only its Home receipt,
             // final refusal or the originating handle's cancellation ends this wait.
@@ -3283,7 +3284,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 throw error;
             })
             : opts.admission?.requireDelivery === true
-                ? waitForAcknowledgedDelivery(deliveryMutationId, opts.admission)
+                ? waitForAcknowledgedDelivery(deliveryMutationId, localCustodySuffices ? {
+                    ...opts.admission, signal: AbortSignal.any([opts.admission.signal, localCustodySuffices]),
+                } : opts.admission).catch(error => {
+                    // The row is stored above, and this outbox keeps sending it after its owner stops waiting.
+                    if (!localCustodySuffices?.aborted) throw error;
+                })
                 : null;
         const flushObservation = opts.awaitFlush === true && !requiredDelivery && isTranscriptDeliveryMutation(admittedMutation)
             ? new AbortController() : null;

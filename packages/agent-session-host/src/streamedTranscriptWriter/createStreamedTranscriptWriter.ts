@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { EphemeralSendOutcome } from '../ephemeralSendOutcome.js';
 
 import type { ACPProvider } from '../sessionMessageTypes.js';
-import type { CommittedTranscriptAdmission } from '../transcriptPort.js';
+import { isCommittedTranscriptAdmissionSatisfied, type CommittedTranscriptAdmission } from '../transcriptPort.js';
 import {
   resolveInitialCheckpointDelayMs,
   resolveCheckpointIntervalMs,
@@ -587,8 +587,9 @@ export function createStreamedTranscriptWriter(
       const { state, interruptedReason } = intent;
       clearDurableCheckpointTimer(segment);
       clearLiveSnapshotTimer(segment);
-      const didFlush = () => didSegmentDurablyFlush(segment, state)
-        && (!opts.admission?.requireDelivery || segment.lastCommittedDelivered);
+      const didFlush = () => isCommittedTranscriptAdmissionSatisfied(opts.admission, {
+        persisted: didSegmentDurablyFlush(segment, state), delivered: segment.lastCommittedDelivered,
+      });
       if (opts.keepOpen && didFlush()) continue;
       requestLivePublication(segment, intent);
       drainPromises.push((async () => {

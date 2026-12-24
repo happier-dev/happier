@@ -190,7 +190,8 @@ import type {
   NativeAgentSessionRunTranscriptTarget,
 } from '@/agent/runtime/registry/engineRegistryTypes';
 import { runWithExecutionRunTranscriptCustody, createExecutionRunTranscriptProjection } from './messages/sessionStateEmission';
-import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCustodyError } from './executionRunTranscriptPublisher';
+import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
+import { createExecutionRunTranscriptCustodyError, isExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission } from './executionRunTranscriptPublisher';
 import { logger } from '@/ui/logger';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -884,8 +885,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             const terminal = body.type === 'task_complete' || body.type === 'turn_failed' || body.type === 'turn_cancelled';
             const requiresDeliveredResult = terminal || isExecutionRunCommittedAssistantResult(body, runScopedOpts);
             const publicationOptions = requiresDeliveredResult ? { ...runScopedOpts, admission: {
+              ...readExecutionRunAnswerAdmission(controller),
               ...runScopedOpts.admission,
-              signal: runScopedOpts.admission?.signal ?? controller.backend.getRuntimeLifetimeSignal(),
               requireDelivery: true,
             } } : runScopedOpts;
             const replyObservation = { controller, runId, session: parentSession, sidechainId, body, options: runScopedOpts,
@@ -899,8 +900,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             const result = await projected(provider, body, refusals ? {
               ...publicationOptions, meta: { ...publicationOptions.meta, [EXECUTION_RUN_REPLY_REFUSALS_META_KEY]: refusals },
             } : publicationOptions);
-            if (body.type !== 'task_complete' && result.persisted && (!requiresDeliveredResult || result.delivered)) {
-              await observeExecutionRunCommittedReply(replyObservation);
+            if (body.type !== 'task_complete' && isCommittedTranscriptAdmissionSatisfied(publicationOptions.admission, result)) {
+              await observeExecutionRunCommittedReply({ ...replyObservation, awaitsHome: requiresDeliveredResult && !result.delivered });
             }
             return result;
           },
@@ -1020,11 +1021,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const options = { localId: randomUUID(), ...(meta ? { meta } : {}), createdAt: finishedAtMs,
       provenance: { kind: 'non_dependent' as const, source: 'external' as const },
-      admission: { signal: controller.backend.getRuntimeLifetimeSignal(), requireDelivery: true } };
+      admission: readExecutionRunAnswerAdmission(controller) };
     const committed = await transcript.enqueueAgentMessageCommitted(provider, body, options);
-    if (!committed.persisted || !committed.delivered) throw createExecutionRunTranscriptCustodyError();
+    if (!isCommittedTranscriptAdmissionSatisfied(options.admission, committed)) throw createExecutionRunTranscriptCustodyError();
     await observeExecutionRunCommittedReply({ controller, runId, session, sidechainId: body.sidechainId,
-      body, options, source: 'host_structured_completion',
+      body, options, awaitsHome: !committed.delivered, source: 'host_structured_completion',
       isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) });
   }
 
@@ -1035,7 +1036,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       meta: { source: 'runtime', runtimeEventKind: 'turn-complete', runtimeTurnId: turnId },
       provenance: { kind: 'non_dependent', source: 'external' },
     });
-    if (!terminal?.persisted || !terminal.delivered) throw createExecutionRunTranscriptCustodyError();
+    if (!terminal || !isCommittedTranscriptAdmissionSatisfied(readExecutionRunAnswerAdmission(controller), terminal)) {
+      throw createExecutionRunTranscriptCustodyError();
+    }
   }
 
   /**
@@ -1092,8 +1095,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (turn.diagnostic || !turn.inputIds?.length || !isCurrent()) return;
       const completedInput = controller.lastInputTurn;
       if (completedInput?.turnId !== turn.turnId || completedInput.state !== 'completed') return;
-      const flushed = await controller.streamWriter?.flushAll({ reason: 'turn-end',
-        admission: { signal: controller.backend.getRuntimeLifetimeSignal(), requireDelivery: true } });
+      const admission = readExecutionRunAnswerAdmission(controller);
+      const flushed = await controller.streamWriter?.flushAll({ reason: 'turn-end', admission });
       if (!isCurrent()) return;
       const currentInput = controller.lastInputTurn;
       if (currentInput?.turnId !== turn.turnId) return;
@@ -1101,8 +1104,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && segment.sidechainId === sidechainId && segment.sawText
         && segment.meta?.runtimeTurnId === turn.turnId);
       if (answer && !currentInput.committedResultLocalId) {
-        if (!answer.didDeliver) throw createExecutionRunTranscriptCustodyError();
-        controller.lastInputTurn = { ...currentInput, committedResultLocalId: answer.localId };
+        if (!isCommittedTranscriptAdmissionSatisfied(admission, { persisted: answer.didDurablyFlush, delivered: answer.didDeliver })) {
+          throw createExecutionRunTranscriptCustodyError();
+        }
+        controller.lastInputTurn = { ...currentInput, committedResultLocalId: answer.localId,
+          ...(answer.didDeliver ? {} : { resultAwaitsHome: true }) };
       }
       await this.commitRunCompletionMarker(runId, controller, turn.turnId, turn.finishedAtMs);
     };
@@ -3599,7 +3605,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             return;
           }
           if (result.kind === 'streamed') {
-            controller.lastInputTurn = { ...inputTurn, committedResultLocalId: result.localId };
+            controller.lastInputTurn = { ...inputTurn, committedResultLocalId: result.localId,
+              ...(result.awaitsHome ? { resultAwaitsHome: true } : {}) };
           } else {
             await this.commitRunCompletionMessage({ runId, controller, provider: this.parentProvider,
               body: { type: 'message', message: result.text, sidechainId }, meta: { ...result.meta, runtimeTurnId: turnId }, finishedAtMs });

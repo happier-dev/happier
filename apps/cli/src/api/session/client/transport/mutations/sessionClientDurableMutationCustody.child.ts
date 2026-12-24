@@ -121,6 +121,41 @@ async function runRuntimeStage(args: readonly string[]): Promise<void> {
     }));
 }
 
+/** A stopped Run's answer: stored here, sent to a Home that never acknowledges it. */
+async function runStoppedAnswerStage(args: readonly string[]): Promise<void> {
+    const [sessionId, sentPath, returnedPath] = args;
+    if (!sessionId || !sentPath || !returnedPath) throw new Error('Missing stopped answer arguments');
+    const socket: SessionClientDurableMutationSocket = {
+        connected: true,
+        emit: () => undefined,
+        emitWithAck: async (_event, ...eventArgs) => {
+            await writeFile(sentPath, JSON.stringify(eventArgs[0]));
+            return await new Promise(() => undefined);
+        },
+    };
+    const outbox = createRuntimeSessionClientDurableMutationOutbox({
+        token: 'runtime-token', sessionId, flushOnReady: false,
+        getSocket: () => socket, requestReconnect: () => undefined,
+    });
+    await outbox.awaitReady();
+    await outbox.setSessionSyncPendingInputServerContract({
+        mode: 'session_sync_v2_pending_input_v1', runtimeActivity: 'v2', pendingInput: 'v1',
+        publisherAuthority: 'indeterminate', sessionConnectionEpoch: 1, socket,
+        transcriptTransport: { mode: 'session_transcript_observation_v1' },
+    });
+    const stop = new AbortController();
+    const answer = outbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+        sessionId, localId: 'stopped-answer', content: 'the finished answer', createdAt: 400,
+        provenance: { kind: 'non_dependent', source: 'external' },
+    }), { admission: { signal: new AbortController().signal, requireDelivery: true, localCustodySuffices: stop.signal } });
+    await waitForFile(sentPath);
+    stop.abort();
+    await writeFile(`${returnedPath}.tmp`, JSON.stringify(await answer));
+    await rename(`${returnedPath}.tmp`, returnedPath);
+    // Stay alive until the test kills this process.
+    await waitForFile(`${returnedPath}.never`);
+}
+
 async function runDaemonStage(args: readonly string[]): Promise<void> {
     const [sessionId] = args;
     if (!sessionId) throw new Error('Missing daemon stage session id');
@@ -425,6 +460,7 @@ const [mode, ...args] = process.argv.slice(2);
 if (mode === 'legacy-stale-writer') await runLegacyStaleWriter(args);
 else if (mode === 'runtime-stage') await runRuntimeStage(args);
 else if (mode === 'daemon-stage') await runDaemonStage(args);
+else if (mode === 'stopped-answer-stage') await runStoppedAnswerStage(args);
 else if (mode === 'runtime-recovery') await runRuntimeRecovery(args);
 else if (mode === 'daemon-recovery') await runDaemonRecovery(args);
 else if (mode === 'wait-cancel-stage') await runWaitCancel(args, false);

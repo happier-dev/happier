@@ -29,7 +29,8 @@ import {
   type ExecutionRunTimeoutError,
 } from '../errors';
 import { logger } from '@/ui/logger';
-import { createExecutionRunTranscriptCustodyError, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
+import { createExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -58,7 +59,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   publishInputReply?: (reply: Readonly<{
     turnId: string;
     finishedAtMs: number;
-    result: { kind: 'failed' } | { kind: 'cancelled' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string }
+    result: { kind: 'failed' } | { kind: 'cancelled' } | { kind: 'terminal_no_result' } | { kind: 'streamed'; localId: string; awaitsHome?: true }
       | { kind: 'message'; text: string; meta?: Readonly<Record<string, unknown>> };
   }>) => Promise<void>;
   /** Admission result for a caller that recovered this bounded Run together with its next input. */
@@ -215,7 +216,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
 
     let continuing = false;
-    let streamedAnswer: Readonly<{ turnId: string; localId: string | null }> | undefined;
+    let streamedAnswer: Readonly<{ turnId: string; localId: string | null; awaitsHome?: true }> | undefined;
     // A recovery input belongs to the Session's queue too, so its sender is owed this Run's answer.
     let recoveredTurnOpen = backendCtrl.pendingInputAcceptance !== undefined;
     let repliedTurnId: string | null = null;
@@ -245,8 +246,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
       closeInputTurn(turnId, 'completed');
       const rawText = backendCtrl.buffer.trim();
       const finishedAtMs = args.getNowMs();
-      const localId = streamedAnswer?.turnId === turnId ? streamedAnswer.localId : null;
-      await args.publishInputReply?.({ turnId, finishedAtMs, result: localId ? { kind: 'streamed', localId }
+      const streamed = streamedAnswer?.turnId === turnId ? streamedAnswer : null;
+      await args.publishInputReply?.({ turnId, finishedAtMs, result: streamed?.localId
+        ? { kind: 'streamed', localId: streamed.localId, ...(streamed.awaitsHome ? { awaitsHome: true } : {}) }
         : !shouldMaterializeInTranscript ? { kind: 'terminal_no_result' }
         : { kind: 'message', text: describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) } });
     }
@@ -261,13 +263,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
     /** Ends the visible stream of a finished turn and remembers the answer it delivered. */
     async function flushEndedTurn(): Promise<void> {
       const turnId = readUnansweredTurnId();
+      const admission = turnId ? readExecutionRunAnswerAdmission(backendCtrl) : undefined;
       const flushed = await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end',
-        ...(turnId ? { admission: { signal: backendCtrl.backend.getRuntimeLifetimeSignal(), requireDelivery: true } } : {}),
+        ...(admission ? { admission } : {}),
       });
       if (!turnId) return;
       const answer = flushed?.segments.findLast(segment => segment.kind === 'assistant' && segment.sidechainId === sidechainId
         && segment.sawText && segment.meta?.runtimeTurnId === turnId);
-      streamedAnswer = answer ? { turnId, localId: answer.didDeliver ? answer.localId : null } : undefined;
+      const stored = answer !== undefined && isCommittedTranscriptAdmissionSatisfied(admission,
+        { persisted: answer.didDurablyFlush, delivered: answer.didDeliver });
+      streamedAnswer = answer ? { turnId, localId: stored ? answer.localId : null,
+        ...(stored && !answer.didDeliver ? { awaitsHome: true } : {}) } : undefined;
     }
 
     async function prepareNextTurn(input: AgentSessionInput, interrupted: boolean): Promise<AgentSessionInput> {
@@ -721,7 +727,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         result = { kind: 'terminal_no_result' };
       } else if (streamed && (recoveredTurnOpen || streamedAnswer) && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
         if (!streamedAnswer?.localId) throw createExecutionRunTranscriptCustodyError();
-        result = { kind: 'streamed', localId: streamedAnswer.localId };
+        result = { kind: 'streamed', localId: streamedAnswer.localId, ...(streamedAnswer.awaitsHome ? { awaitsHome: true } : {}) };
       } else {
         const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
         result = { kind: 'message', text: sidechainMessage, ...(meta ? { meta } : {}) };

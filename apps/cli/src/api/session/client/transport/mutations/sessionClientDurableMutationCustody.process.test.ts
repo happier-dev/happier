@@ -112,6 +112,34 @@ describe('session client durable mutation custody across processes', () => {
         expect(await readJson(committedPath)).toMatchObject({ ...reply.expected, status: 'cancelled' });
     }, 120_000);
 
+    it('sends a stopped Run’s answer again under the same identity after the process dies before Home acknowledged it', async () => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-stopped-answer-'));
+        const sessionId = 'c123456789012345678901240';
+        const sentPath = join(homeDir, 'sent.json');
+        const returnedPath = join(homeDir, 'returned.json');
+        const recoveredPath = join(homeDir, 'recovered.json');
+        const stage = startChild({ mode: 'stopped-answer-stage', args: [sessionId, sentPath, returnedPath], homeDir });
+        const stageExit = stage.completion.catch((error: unknown) => error);
+        onTestFinished(async () => {
+            if (stage.child.exitCode === null && stage.child.signalCode === null) stage.child.kill('SIGKILL');
+            await stageExit;
+            await rm(homeDir, { recursive: true, force: true });
+        });
+
+        await Promise.race([waitForFile(returnedPath), stage.completion]);
+        expect(await readJson(returnedPath)).toMatchObject({ persisted: true, delivered: false, localId: 'stopped-answer' });
+        expect(await readJson(sentPath)).toMatchObject({ localId: 'stopped-answer' });
+        stage.child.kill('SIGKILL');
+        await stageExit;
+        expect(stage.child.signalCode).toBe('SIGKILL');
+
+        // Home stores one row per local id, so the repeated send is the same answer. A second restart has nothing left.
+        await startChild({ mode: 'runtime-recovery', args: [sessionId, recoveredPath], homeDir }).completion;
+        expect(await readJson(recoveredPath)).toMatchObject({ deliveredTranscriptLocalIds: ['stopped-answer'] });
+        await startChild({ mode: 'runtime-recovery', args: [sessionId, recoveredPath], homeDir }).completion;
+        expect(await readJson(recoveredPath)).toMatchObject({ deliveredTranscriptLocalIds: [] });
+    }, 120_000);
+
     it('characterizes legacy stale-snapshot loss then preserves disjoint journals through restart and ACK', async () => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-custody-process-'));
         const controlDir = await mkdtemp(join(tmpdir(), 'happier-custody-control-'));

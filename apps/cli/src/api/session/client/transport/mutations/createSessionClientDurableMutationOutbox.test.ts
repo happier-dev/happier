@@ -1211,6 +1211,46 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         }
     });
 
+    it('returns a required transcript delivery once it is stored when its owner stops waiting for Home, and still sends it once', async () => {
+        const saving = createDeferred();
+        persistenceMocks.save.mockImplementationOnce(async () => { await saving.promise; }).mockResolvedValue(undefined);
+        const socket = createConnectedSocket();
+        socket.connected = false;
+        const acknowledge = socket.emitWithAck;
+        const sent: unknown[] = [];
+        socket.emitWithAck = async (event, payload) => {
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) sent.push((payload as { localId?: unknown }).localId);
+            return await acknowledge(event, payload);
+        };
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({
+            token: 'token', sessionId: 'session-1', flushOnReady: false,
+            getSocket: () => socket, requestReconnect: () => undefined,
+        });
+        const stopWaiting = new AbortController();
+        let settled = false;
+        try {
+            const pending = outbox.enqueueTranscriptMessage(
+                createTranscriptMutation({ localId: 'stored-answer', sidechainId: null, text: 'stored answer' }),
+                { admission: { signal: new AbortController().signal, requireDelivery: true, localCustodySuffices: stopWaiting.signal } },
+            ).then(result => { settled = true; return result; });
+            await vi.waitFor(() => expect(persistenceMocks.save).toHaveBeenCalled());
+            stopWaiting.abort();
+            await drainAsyncWork();
+            expect(settled).toBe(false);
+
+            saving.resolve();
+            await expect(pending).resolves.toMatchObject({ persisted: true, delivered: false, localId: 'stored-answer' });
+            socket.connected = true;
+            await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+            await outbox.flush('flush');
+            expect(sent).toEqual(['stored-answer']);
+            expect(persistenceMocks.save.mock.calls.at(-1)?.[1]).toEqual([]);
+        } finally {
+            saving.resolve();
+            await outbox.close();
+        }
+    });
+
     it('cancels a replaced handle while its transcript ACK is in flight without cancelling shared delivery', async () => {
         persistenceMocks.save.mockResolvedValue(undefined);
         const started = createDeferred();

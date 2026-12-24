@@ -46,6 +46,14 @@ export type ExecutionRunLiveIntervention = Readonly<{
   reject: (e: Error) => void;
 }>;
 
+/** An input turn with the host's own facts about its answer, which never leave this process. */
+export type ExecutionRunHostInputTurn = ExecutionRunInputTurnV1 & Readonly<{
+  committedResultLocalId?: string;
+  committedPartialResultLocalId?: string;
+  /** The answer is stored here, but Home had not acknowledged it when the Run was ended. */
+  resultAwaitsHome?: true;
+}>;
+
 export type ExecutionRunBackendController = {
   kind: 'backend';
   /** The admitted Workflow's existing private requester, held by this occurrence only. */
@@ -76,7 +84,7 @@ export type ExecutionRunBackendController = {
   /** A child borrowing this retained conversation holds this controller's turn until settlement. */
   delegatedTurn?: Readonly<{ admission: Promise<string | null>; settled: Promise<void> }>;
   /** Native evidence for the current and most recently settled input turn, never a history ledger. */
-  currentInputTurn?: ExecutionRunInputTurnV1 & Readonly<{ committedResultLocalId?: string; committedPartialResultLocalId?: string }>;
+  currentInputTurn?: ExecutionRunHostInputTurn;
   /** The live standalone Run's store. Its turn binding owns response dispatch. */
   standalonePermissionRequestStore?: ExecutionRunPermissionRequestStore;
   /** Host-private exact input binding, retained through initial provisioning before a turn exists. */
@@ -94,7 +102,7 @@ export type ExecutionRunBackendController = {
   workflowScope?: ExecutionRunManagerStartParams['workflowScope'];
   /** The first provider-emitted resume identity won over any provisional runtime address. */
   providerResumeIdentityObserved?: boolean;
-  lastInputTurn?: ExecutionRunInputTurnV1 & Readonly<{ committedResultLocalId?: string; committedPartialResultLocalId?: string }>;
+  lastInputTurn?: ExecutionRunHostInputTurn;
   /** Stable exact-result observation occurrence for this controller lifetime. */
   inputTurnOccurrenceId?: string;
   /**
@@ -153,6 +161,8 @@ export type ExecutionRunBackendController = {
   initialInputPending?: boolean;
   /** Provider output waits for the existing Pending owner's exact user anchor. */
   pendingInputAcceptance?: Promise<DurableProviderInputAcceptanceV1>;
+  /** Aborted when Stop or the daemon's end waits only until a finished answer is stored here. */
+  homeDeliveryWait?: AbortController;
   terminalMarkerWritePromise?: Promise<void>;
   settlementPromise?: Promise<void>;
   terminalPromise: Promise<void>;

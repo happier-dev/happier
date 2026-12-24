@@ -4,6 +4,7 @@ import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
 import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { endExecutionRunHomeDeliveryWait } from './executionRunTranscriptPublisher';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 
@@ -33,8 +34,10 @@ async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt
 /**
  * Lets a finished turn publish its answer before its Run ends. The answer waits for Home to confirm
  * the turn's message; without that confirmation there is no answer to join, and Home may never reply.
+ * Being stored on this computer is enough here: the outbox sends the answer to Home later.
  */
 export async function joinFinishedTurnPublication(controller: ExecutionRunBackendController): Promise<void> {
+  endExecutionRunHomeDeliveryWait(controller);
   // The race reads whether the confirmation is already there; it does not wait for it.
   if (await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
   await readExecutionRunControllerHostBarrier(controller);
@@ -56,6 +59,7 @@ export async function stopExecutionRun(args: Readonly<{
   const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
     ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
     : undefined;
+  if (ctrl?.kind === 'backend') endExecutionRunHomeDeliveryWait(ctrl);
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed';
   if (waitingForHost) {

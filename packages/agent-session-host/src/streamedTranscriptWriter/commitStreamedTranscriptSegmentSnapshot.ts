@@ -1,7 +1,7 @@
 import type { ACPProvider } from '../sessionMessageTypes.js';
 import type { StreamedTranscriptWriterRuntime, StreamedTranscriptWriterSession } from './types.js';
 import type { StreamedTranscriptSegmentRuntime, StreamedTranscriptSegmentState } from './segmentRuntime.js';
-import type { CommittedTranscriptAdmission } from '../transcriptPort.js';
+import { isCommittedTranscriptAdmissionSatisfied, type CommittedTranscriptAdmission } from '../transcriptPort.js';
 import { HOLDER_REPLAY_METADATA_KEY } from './holderReplayCoverage.js';
 import {
   buildStreamedTranscriptSegmentDeltaBody,
@@ -105,7 +105,7 @@ export function commitStreamedTranscriptSegmentSnapshot(params: {
           },
         })
         .then((result) => {
-          if (result.persisted && (!params.admission?.requireDelivery || result.delivered)) {
+          if (isCommittedTranscriptAdmissionSatisfied(params.admission, result)) {
             markDurablyPersisted(result.delivered, result.committedSequence);
             for (const replay of segment.pendingHolderReplayCommits?.splice(0, replayCommitCount) ?? []) {
               replay.onCommitted();

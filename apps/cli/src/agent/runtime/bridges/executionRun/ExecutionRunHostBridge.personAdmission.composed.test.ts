@@ -333,3 +333,50 @@ it('keeps what the Agent wrote for a confirmed message when the person stops the
         await vi.waitFor(() => expect(JSON.stringify(transcript)).toContain('Half of the answer.'));
     } });
 });
+
+it.each([
+    { end: 'Stop', run: 'kept' }, { end: 'daemon end', run: 'kept' }, { end: 'Stop', run: 'one-shot' },
+] as const)('ends a $run Run once its finished answer is stored here, and Home still gets it once ($end)', { timeout: 75_000 }, async ({ end, run }) => {
+    const transcript: unknown[] = [];
+    const homeAnswers = Promise.withResolvers<void>();
+    let homeIsSilent = false;
+    const answer = run === 'kept' ? 'Answer Home has not acknowledged.'
+        : JSON.stringify({ summary: 'Answer Home has not acknowledged.', deliverables: [] });
+    const answerRows = () => transcript.filter(row => JSON.stringify(row).includes('Answer Home has not acknowledged.')
+        && !JSON.stringify(row).includes('tool-result'));
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, observeLiveTranscript: () => {},
+        beforeTranscriptAck: async () => { if (homeIsSilent) await homeAnswers.promise; },
+        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            ioMode: 'streaming', ...(run === 'kept' ? { retentionPolicy: 'resumable', runClass: 'long_lived' }
+                : { retentionPolicy: 'ephemeral', runClass: 'bounded' }) });
+        try {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+            if (run === 'kept') await vi.waitFor(async () => expect(await fixture.session.readDurableProviderInputAcceptanceV1(
+                resolveExecutionRunInitialInputLocalId(runId), runId)).toBe('accepted'));
+            homeIsSilent = true;
+            native.complete(answer);
+            await vi.waitFor(() => expect(answerRows()).not.toEqual([]), { timeout: 15_000 });
+
+            const ended = end === 'Stop' ? bridge.stop(runId) : bridge.dispose();
+            const outcome = await Promise.race([ended.then(() => 'ended'),
+                new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
+            expect(outcome).toBe('ended');
+            expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            expect(bridge.getPublic(runId)?.error).toBeUndefined();
+
+            homeAnswers.resolve();
+            if (run === 'kept') {
+                // The end of the turn is stored behind the answer. It tells a waiting sender that the reply is not linked.
+                await vi.waitFor(() => expect(transcript).toContainEqual(expect.objectContaining({
+                    localId: expect.stringMatching(/:task_complete$/) })), { timeout: 15_000 });
+                expect(JSON.stringify(transcript.find(row => /:task_complete"/.test(JSON.stringify(row)))))
+                    .toContain('happierExecutionRunReplyRefusalsV1');
+            }
+            expect(new Set(answerRows().map(row => (row as { localId?: string }).localId)).size).toBe(1);
+        } finally { homeAnswers.resolve(); }
+    } });
+});

@@ -63,7 +63,8 @@ export type ExecutionRunInputTurnsProjectionV1 = Readonly<{
     last?: ExecutionRunInputTurnV1;
 }>;
 
-export function projectExecutionRunInputTurn({ committedResultLocalId: _localId, committedPartialResultLocalId: _partialLocalId, ...turn }:
+export function projectExecutionRunInputTurn({ committedResultLocalId: _localId, committedPartialResultLocalId: _partialLocalId,
+    resultAwaitsHome: _awaitsHome, ...turn }:
     NonNullable<ExecutionRunBackendController['currentInputTurn']>): ExecutionRunInputTurnV1 {
     return turn;
 }

@@ -64,6 +64,11 @@ export type CommittedTranscriptAdmission = Readonly<{
   deadlineAtMs?: number;
   /** Ordered live terminal observations must reach Home before later input acceptance. */
   requireDelivery?: boolean;
+  /**
+   * Aborts when the owner stops waiting for Home: a required delivery then ends once the row is in the
+   * local outbox, which still sends it. Unlike `signal`, it never prevents the row from being stored.
+   */
+  localCustodySuffices?: AbortSignal;
   /** Initial native replay can reuse an identical source identity the journal already owns. */
   reconcileNativeReplay?: true;
 }>;
@@ -93,6 +98,15 @@ export function assertCommittedTranscriptAdmission(
     return;
   }
   throw new CommittedTranscriptAdmissionExpiredError();
+}
+
+/** Whether a commit result is all this admission waits for. */
+export function isCommittedTranscriptAdmissionSatisfied(
+  admission: CommittedTranscriptAdmission | undefined,
+  result: Readonly<{ persisted: boolean; delivered: boolean }>,
+): boolean {
+  return result.persisted
+    && (result.delivered || !admission?.requireDelivery || admission.localCustodySuffices?.aborted === true);
 }
 
 export type CommittedTranscriptDeliveryOptions = Readonly<{

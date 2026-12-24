@@ -1676,6 +1676,12 @@ is discarded. Previously observed provider output remains eligible for journal
 recovery. Retained child-completion cards use the same local custody boundary
 and release the child while their delivery to Home continues. Stop joins a
 finalization already acquiring custody and observes its settled result.
+Stop and the daemon's end wait for a finished turn's answer only until it is in
+that journal: the admission's `localCustodySuffices` signal ends the wait for
+Home, and the journal sends the row later, also after a daemon crash, under the
+same local id. Home cannot link a reply to an answer it does not have yet, so the
+turn's terminal row then carries an `unavailable` reply refusal for each waiting
+sender.
 This correction requires a fresh runner for loaded-runtime replay.
 
 Voice Run stop and Session disposal release acquired native runtimes before

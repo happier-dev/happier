@@ -33,6 +33,8 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     sidechainId: string;
     body: ACPMessageData;
     options: CommittedTranscriptMessageOptions;
+    /** The row is stored here, but Home had not acknowledged it when the Run was ended. */
+    awaitsHome?: boolean;
     /** Only the canonical host completion publisher can supply this process-local fact. */
     source?: 'host_structured_completion';
     isCurrent(): boolean;
@@ -45,14 +47,20 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
     if (body.type === 'message' || body.type === 'tool-call') {
         if (body.type === 'message' && args.source !== 'host_structured_completion'
             && !isExecutionRunCommittedAssistantResult(body, options)) return;
-        const { committedResultLocalId: _previousResult, ...facts } = turn;
+        const { committedResultLocalId: _previousResult, resultAwaitsHome: _previousWait, ...facts } = turn;
         const updated = { ...facts, ...(body.type === 'message' && body.message.trim().length > 0
-            ? { committedResultLocalId: options.localId, committedPartialResultLocalId: options.localId } : {}) };
+            ? { committedResultLocalId: options.localId, committedPartialResultLocalId: options.localId,
+                ...(args.awaitsHome ? { resultAwaitsHome: true as const } : {}) } : {}) };
         if (controller.currentInputTurn?.turnId === turnId) controller.currentInputTurn = updated;
         else if (controller.lastInputTurn?.turnId === turnId) controller.lastInputTurn = updated;
         return;
     }
     if (body.type !== 'task_complete' && body.type !== 'turn_failed' && body.type !== 'turn_cancelled') return;
+    if (body.type === 'task_complete' && turn.resultAwaitsHome) {
+        // Home links a reply only to an answer it already has. The terminal row, stored behind the answer,
+        // tells each waiting sender that no reply will be linked.
+        return Object.fromEntries(turn.inputIds.map(localId => [localId, { v: 1, ok: false, error: 'unavailable' }]));
+    }
     const outcome: SessionMessageReplyOutcomeV1 = body.type === 'turn_failed' ? { kind: 'failed' }
         : { kind: body.type === 'turn_cancelled' ? 'cancelled' : 'terminal_no_result' };
     const localId = body.type === 'task_complete' ? turn.committedResultLocalId
