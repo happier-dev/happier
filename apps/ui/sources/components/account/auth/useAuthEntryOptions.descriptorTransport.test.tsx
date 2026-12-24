@@ -298,7 +298,7 @@ it.each(['saved-descriptor', 'identity-publication'] as const)('keeps one slow a
     });
     const policyCalls = boundary.fetch.mock.calls.filter(([url]) => String(url).endsWith('/v2/retention-policy'));
     expect(policyCalls.map(([url]) => String(url))).toEqual([`${origin}/v2/retention-policy`]);
-    expect(policyCalls[0]?.[1]?.credentials).toBe('omit');
+    expect(policyCalls[0]?.[1]?.credentials ?? 'same-origin').toBe('same-origin');
     await hook.unmount();
 });
 
@@ -324,7 +324,7 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
         `${origin}/v1/features`, `${origin}/v1/auth/entry`, `${origin}/v1/auth`, `${origin}/v2/retention-policy`,
     ]));
     const [, policyRequest] = boundary.fetch.mock.calls.find(([url]) => String(url) === `${origin}/v2/retention-policy`) ?? [];
-    expect(policyRequest?.credentials).toBe('omit');
+    expect(policyRequest?.credentials ?? 'same-origin').toBe('same-origin');
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).startsWith(home.canonicalServerUrl))).toBe(false);
     await hook.unmount();
 });

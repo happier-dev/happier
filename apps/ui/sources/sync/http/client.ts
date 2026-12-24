@@ -1398,7 +1398,9 @@ export function createServerFetchForPublicDiscovery(
         })
         : serverFetch);
 
-    return (path, init) => request(path, { ...init, credentials: 'omit' }, {
+    // Anonymous means without a sign-in. The browser's client certificate still has to reach the Home's own
+    // gateway, so the credentials mode stays runtimeFetch's same-origin default.
+    return (path, init) => request(path, init, {
         includeAuth: false, retry: 'none', expectedActiveServer: { serverId, generation },
     });
 }

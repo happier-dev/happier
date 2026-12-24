@@ -225,7 +225,7 @@ describe('useAuthEntryOptions', () => {
         for (const [requestUrl, requestInit] of policyCalls) {
             expect(new URL(String(requestUrl)).origin).toBe(endpoint);
             expect(new Headers(requestInit?.headers).get('authorization')).toBeNull();
-            expect(requestInit?.credentials).toBe('omit');
+            expect(requestInit?.credentials ?? 'same-origin').toBe('same-origin');
         }
         expect(hook.getCurrent().retentionDisclosure).toMatchObject({
             kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),

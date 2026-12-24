@@ -401,7 +401,7 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
                 for (const [input, init] of [...featureCalls(), ...policyCalls()]) {
                     expect(new URL(String(input)).origin).toBe(home);
                     expect(new Headers(init?.headers).get('authorization')).toBeNull();
-                    expect(init?.credentials).toBe('omit');
+                    expect(init?.credentials ?? 'same-origin').toBe('same-origin');
                 }
             } finally {
                 await hook.unmount();
