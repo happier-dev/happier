@@ -304,8 +304,9 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
             ignoreBeforeRemoveRef.current = true;
             closeToMcpServersSettings();
         } catch (error) {
+            // `cancelled`: the person left while the question was still open, which answers it like a decline.
             if (error instanceof McpServerCatalogOperationError && (isActionApprovalDeclinedErrorCode(error.code)
-                || error.code === 'action_account_scope_changed')) return;
+                || error.code === 'cancelled' || error.code === 'action_account_scope_changed')) return;
             if (isCatalogConflict(error)) {
                 detectCatalogConflict();
                 return;

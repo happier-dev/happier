@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import * as React from 'react';
-import { act } from 'react-test-renderer';
+import { act, type ReactTestInstance } from 'react-test-renderer';
 import {
   afterEach,
   beforeEach,
@@ -351,6 +351,12 @@ function CollectionDraftTitleObservation() {
     testID: 'mcp.server.editor.published-title',
     title,
   });
+}
+
+/** The page's own heading: its name, with whatever action the header sets behind it. */
+function readsHeading(header: ReactTestInstance, name: string): boolean {
+  return header.findAll((node) => typeof node.type === 'string' && node.props.accessibilityRole === 'header'
+    && [node.props.children].flat().join('') === name).length > 0;
 }
 
 async function renderEditorScreen(
@@ -1281,8 +1287,7 @@ describe('McpServerEditorScreen', () => {
           // The listing's name heads the shared listing header.
           screen
             .findAllByTestId('mcp.add.detail.header')
-            .some((header) => header.findAll((node) => typeof node.type === 'string'
-              && node.props.accessibilityRole === 'header' && node.props.children === selected.title).length > 0),
+            .some((header) => readsHeading(header, selected.title)),
         ).toBe(true),
       );
       await vi.waitFor(() =>
@@ -1558,7 +1563,7 @@ describe('McpServerEditorScreen', () => {
   });
 
   it.each([false, true])(
-    'keeps a cold phone Catalog at the list with zero selected-body reads (seed=%s)',
+    'on a cold phone reads only the body of a listing the person came for (seed=%s)',
     async (seeded) => {
       const registry = createMcpAddRegistryFixture();
       const screen = await renderEditorScreen({
@@ -1592,10 +1597,11 @@ describe('McpServerEditorScreen', () => {
           ).length,
         ).toBeGreaterThan(0),
       );
+      if (seeded) await vi.waitFor(() => expect(screen.findAllByTestId('mcp.add.detail.header').length).toBeGreaterThan(0));
+      else expect(screen.findAllByTestId('mcp.add.detail.header')).toHaveLength(0);
       expect(
         registryRequests.filter((path) => path.includes('/versions/')),
-      ).toEqual([]);
-      expect(screen.findAllByTestId('mcp.add.detail.header')).toHaveLength(0);
+      ).toEqual(seeded ? ['/v0.1/servers/org.example%2Fserver-1/versions/1.2.0'] : []);
       expect(rowMutationRequests).toHaveLength(0);
     },
   );
@@ -1632,8 +1638,7 @@ describe('McpServerEditorScreen', () => {
       expect(
         screen
           .findAllByTestId('mcp.add.detail.header')
-          .some((header) => header.findAll((node) => typeof node.type === 'string'
-            && node.props.accessibilityRole === 'header' && node.props.children === selected.server.title).length > 0),
+          .some((header) => readsHeading(header, selected.server.title)),
       ).toBe(true),
     );
     expect(
@@ -3317,10 +3322,14 @@ describe('McpServerEditorScreen', () => {
     const screen = await renderEditorScreen();
     const { McpServerDetailPage } =
       await import('./detail/McpServerDetailPage');
+    const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+    const confirmation = holdNativeConfirmation();
     rowMutationOutcome = 'conflict';
     await act(async () => {
       screen.pressByTestId('mcp.server.editor.remove');
     });
+    await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+    await act(async () => { confirmation.settle(true); });
     await vi.waitFor(() =>
       expect(
         screen.findByType(McpServerDetailPage).props.configurationConflict,
@@ -3473,14 +3482,21 @@ describe('McpServerEditorScreen', () => {
     });
   });
 
-  it('uses the Action Ask policy without a caller dialog or an unapproved catalog delete', async () => {
+  it.each(['declines', 'leaves the page'] as const)('asks in place under the Ask policy and deletes nothing when the person %s', async (answer) => {
     const screen = await renderEditorScreen({ mcpDeletePolicy: 'ask' });
+    const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+    const confirmation = holdNativeConfirmation();
     await act(async () => {
       screen.pressByTestId('mcp.server.editor.remove');
     });
-    await vi.waitFor(() => expect(approvalArtifacts!.list()).toHaveLength(1));
+    await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+    if (answer === 'declines') await act(async () => { confirmation.settle(false); });
+    else await screen.unmount();
+    await flushHookEffects();
     expect(rowMutationRequests).toHaveLength(0);
-    expect(modalConfirmSpy).not.toHaveBeenCalled();
+    // The person's own control asks in place; it leaves no Inbox item behind, and no answer is not an error.
+    expect(approvalArtifacts!.list()).toHaveLength(0);
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(routerReplaceSpy).not.toHaveBeenCalled();
   });
 
@@ -3601,8 +3617,10 @@ describe('McpServerEditorScreen', () => {
         ],
         bindings: [],
       };
-      modalConfirmSpy.mockResolvedValueOnce(false);
       const screen = await renderEditorScreen();
+      const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+      const { Modal } = await import('@/modal');
+      const confirmation = holdNativeConfirmation();
       await typeConfig(
         screen,
         'mcp.server.editor.command',
@@ -3613,8 +3631,10 @@ describe('McpServerEditorScreen', () => {
         await flushHookEffects({ cycles: 1, turns: 1 });
       });
 
-      await vi.waitFor(() => expect(modalConfirmSpy).toHaveBeenCalledTimes(1));
-      const presentation = modalConfirmSpy.mock.calls[0]?.slice(0, 2).join(' ');
+      await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+      const presentation = JSON.stringify(vi.mocked(Modal.show).mock.calls
+        .map(([config]) => config.chrome).filter((chrome) => chrome?.testID === 'actions.confirmation-review.modal'));
+      await act(async () => { confirmation.settle(false); });
       expect(presentation).toContain('GitHub tools');
       expect(presentation).not.toContain('github_renamed_unsaved');
       expect(rowMutationRequests).toHaveLength(0);
