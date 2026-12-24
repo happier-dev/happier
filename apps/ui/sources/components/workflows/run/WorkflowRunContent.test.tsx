@@ -4044,8 +4044,13 @@ describe('WorkflowRunContent', () => {
    * nothing has started — not the collection's "runs appear here" copy.
    */
   it('settles Map when the private definition cannot be read', async () => {
-    const screen = await renderContent({ view: 'flow', definition: null, mapUnavailable: true, invocationsLoaded: false });
+    const screen = await renderContent({ view: 'flow', definition: null, mapUnavailable: 'locked', invocationsLoaded: false });
     expect(screen.findByTestId('workflow-run-flow-unavailable')).toBeTruthy();
+    expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
+    // Without a definition for another reason, the header says that reason and nothing claims private content.
+    await screen.updateContent({ view: 'flow', definition: null, mapUnavailable: 'absent', invocationsLoaded: false });
+    expect(screen.findByTestId('workflow-run-flow-unavailable')).toBeNull();
+    expect(screen.findByTestId('workflow-run-header')).not.toBeNull();
     expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
   });
 
@@ -4070,7 +4075,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-header') === header).toBe(true);
   });
 
-  it.each([false, true])('shows the occurrence instead of a Map placeholder for a queued Run (read settled=%s)', async mapUnavailable => {
+  it.each([undefined, 'absent'] as const)('shows the occurrence instead of a Map placeholder for a queued Run (map=%s)', async mapUnavailable => {
     viewport.window = { width: 390, height: 844 };
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'queued', workflowCustodyState: 'pending' }),

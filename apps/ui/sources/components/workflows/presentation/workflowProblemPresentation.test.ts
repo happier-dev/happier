@@ -114,6 +114,17 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
     });
 
+    // Every reason for which a Home ends a Run that never got its cloud computer.
+    it.each([
+        'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', 'acquisition_disabled',
+        'preset_not_found', 'preset_archived', 'hosted_launch_requires_plain_preset', 'automation_rearm_required',
+        'automation_resource_consent_required', 'credential_unavailable', 'terms_acceptance_required', 'no_trusted_machine_online',
+        'insufficient_credits', 'spend_limit_reached', 'plan_lapsed', 'lease_unavailable', 'provider_unavailable',
+        'broker_operation_unavailable',
+    ])('says why a Run waiting for a cloud computer failed with %s', (errorCode) => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
+    });
+
     it('explains retained occurrence failures without using their diagnostic codes as prose', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',

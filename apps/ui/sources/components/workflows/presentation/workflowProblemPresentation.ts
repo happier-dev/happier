@@ -486,6 +486,9 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     if (code === 'connected_service_run_materialization_blocked') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.connectedAccountPreparationBlocked',
     });
+    if (code === 'automation_resource_consent_required') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.automationResourceConsentRequired',
+    });
     if (code === 'session_reply_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.sessionReplyTimedOut',
     });

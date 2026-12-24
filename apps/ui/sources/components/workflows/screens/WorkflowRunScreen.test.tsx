@@ -927,7 +927,8 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
             const rows = await Promise.all((page.runs as unknown[]).map(async run => {
                 const summary = fixtureRecord(run);
                 if (summary.workflowCustodyState === 'pending') return null;
-                const detail = await detailActions.getRun.getMockImplementation()?.(summary.id, signal);
+                // The list answers for a Run whose own content cannot be read.
+                const detail = await Promise.resolve(detailActions.getRun.getMockImplementation()?.(summary.id, signal)).catch(() => null);
                 return detail ? acceptedStorage({ ...fixtureRecord(detail), run }) : null;
             }));
             // Access is a fact of the caller, not of the content: a Run without content yet answers with it too.
@@ -938,9 +939,10 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
             })));
             return { runs: page.runs, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                 ...(page.heldProgressByRunId === undefined ? {} : { heldProgressByRunId: page.heldProgressByRunId }),
-                // The Home leaves the slot out only before a Machine could seal content; any other missing snapshot is an empty slot.
+                // The Home leaves the slot out when nothing was sealed for the Run; any other missing snapshot is an empty slot.
                 acceptedEnvelopesByRunId: Object.fromEntries((page.runs as unknown[]).map(fixtureRecord).flatMap(run =>
-                    run.workflowCustodyState === 'pending' && (run.state === 'queued' || run.state === 'claimed') ? []
+                    run.workflowCustodyState === 'pending' && (run.state === 'queued' || run.state === 'claimed')
+                        || (page.runIdsWithoutContent as readonly unknown[] | undefined)?.includes(run.id) ? []
                         : [[run.id, rows.find(row => row?.run.id === run.id)?.acceptedEnvelope ?? null]])),
                 keyCensusByRunId: Object.fromEntries((page.runs as unknown[]).map(run => [fixtureRecord(run).id,
                     rows.find(row => row?.run.id === fixtureRecord(run).id)?.keyCensus
@@ -2468,27 +2470,32 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findHostByTestId('workflow-run-flow-unavailable')).toBeNull();
     });
 
-    // Home keeps no content for a time that never started, so its exact read has nothing to open.
+    // Home names no private content for a Run that ended before anything was sealed, so its exact read has nothing to open.
     it.each([
-        ['skipped', null, false], ['missed', 'machine-a', false],
+        ['skipped', null, 'overlap_coalesced', false], ['missed', 'machine-a', 'machine_offline', false],
+        // Its cloud computer could not be made, or a person stopped it while it waited.
+        ['failed', null, 'provider_unavailable', false], ['failed', 'machine-a', 'workspace_unavailable', false],
+        ['cancelled', null, null, false],
         // A Run its computer started and then skipped does have content this device may be unable to open.
-        ['skipped', 'machine-a', true],
-    ] as const)('reports private content only for a %s Run that started (computer %s: %s)', async (state, machineId, reported) => {
-        const run = createWorkflowRunSummaryFixture({ state, machineId, workflowCustodyState: 'settled',
-            errorCode: state === 'skipped' ? 'overlap_coalesced' : 'machine_offline',
+        ['skipped', 'machine-a', 'overlap_coalesced', true],
+    ] as const)('reports private content only for a %s Run that has some (computer %s, %s: %s)', async (state, machineId, errorCode, reported) => {
+        const run = createWorkflowRunSummaryFixture({ state, machineId, workflowCustodyState: 'settled', errorCode,
             ...(state === 'skipped' ? { skippedReason: 'overlap_coalesced' as const } : {}),
             origin: { kind: 'automation', automationId: '66666666-6666-4666-8666-666666666666' } });
         const screen = await renderRunScreen({
             run,
             getRunFailure: new WorkflowActionError({ message: 'Content unavailable', rawCode: 'content_unavailable' }),
             wrap: (element) => {
-                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
+                if (!reported) detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {}, runIdsWithoutContent: [run.id] });
+                getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
+                    reported ? { kind: 'unavailable', reason: 'content_unavailable' } : null)]);
                 return element;
             },
         });
         await vi.waitFor(() => expect(detailActions.getRun).toHaveBeenCalled());
         await act(async () => {});
 
+        if (state === 'failed') expect(screen.findHostByTestId('workflow-run-failure-reason')).not.toBeNull();
         if (state === 'skipped') expect(screen.findHostByTestId('workflow-run-quiet-skipped-summary')).not.toBeNull();
         expect(readContentProps()?.errorLabel != null).toBe(reported);
         expect(screen.findHostByTestId('workflow-run-flow-unavailable') !== null).toBe(reported);
@@ -2502,6 +2509,7 @@ describe('WorkflowRunScreen', () => {
             run,
             getRunFailure: new WorkflowActionError({ message: 'Content unavailable', rawCode: 'content_unavailable' }),
             wrap: (element) => {
+                detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {}, runIdsWithoutContent: [run.id] });
                 getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
                 return element;
             },

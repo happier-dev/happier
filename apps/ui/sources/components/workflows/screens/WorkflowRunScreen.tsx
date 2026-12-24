@@ -77,7 +77,6 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { Modal } from '@/modal';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import { isWorkflowRunNeverStarted } from '../run/workflowRunDetailPresentation';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
@@ -817,7 +816,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 }
-                const readStoredSummary = () => getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)]?.summary;
+                const readStoredRow = () => getStorage().getState().workflowRunsById[workflowRunStoreKey(runId, lifetime.scope)];
+                const readStoredSummary = () => readStoredRow()?.summary;
                 const isAdmissionHold = (run: WorkflowRunSummaryV1 | null | undefined) => run?.state === 'waiting_for_review'
                     && run.heldStep?.invocationId === workflowAdmissionReviewIdV1(runId);
                 let refreshedSummary = readStoredSummary();
@@ -834,7 +834,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 let admissionHeld = isAdmissionHold(refreshedSummary);
-                // The summary already says everything about a time that never started.
+                // Its row already says everything about a Run that ended before anything was sealed for it.
                 let nothingToOpen = false;
                 const exactRead = needsExactDetail && !admissionHeld
                     ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
@@ -845,12 +845,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 const detail = exactRead === null ? null : await exactRead.catch(async (error: unknown) => {
                     const code = error instanceof WorkflowActionError ? error.code : null;
                     if (code !== 'custody_pending' && code !== 'content_unavailable') throw error;
-                    if (code === 'custody_pending' || !refreshedSummary) {
-                        await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
-                        refreshedSummary = readStoredSummary();
-                    }
+                    await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
+                    refreshedSummary = readStoredSummary();
                     admissionHeld = code === 'custody_pending' && isAdmissionHold(refreshedSummary);
-                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && isWorkflowRunNeverStarted(refreshedSummary);
+                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && readStoredRow()?.metadata === null;
                     if (!admissionHeld && !nothingToOpen) throw error;
                     return null;
                 });
@@ -2594,7 +2592,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 title={runTitle.title}
                 titlePending={runTitle.kind === 'pending'}
                 definition={visibleDefinition}
-                mapUnavailable={visibleDefinition === null && !loadingRunContent}
+                mapUnavailable={visibleDefinition !== null || loadingRunContent ? undefined
+                    : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
                 frozenChildren={visibleAcceptedContext?.frozenChildren}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}

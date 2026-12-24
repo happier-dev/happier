@@ -146,7 +146,7 @@ import {
     type WorkflowRunFailurePresentation,
     type WorkflowRecoveryContinuation,
 } from './workflowRunDetailPresentation';
-import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, isWorkflowRunNeverStarted, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
+import { describeWorkflowRunFailedStep, formatQuietSkippedRunRowSubtitle, formatWorkflowRunFailureCauseLine, resolveWorkflowRecoveryChoices, workflowRunOutcomeIsAttention } from './workflowRunDetailPresentation';
 
 /**
  * One managed Run's detail body, shared by the exact Run route, the Automation
@@ -177,7 +177,8 @@ export type WorkflowRunOperationKind =
     | 'delete';
 
 export type WorkflowRunContentProps = Readonly<{
-    mapUnavailable?: boolean;
+    /** No map can be shown: its content is sealed from this device, or there is none to show. */
+    mapUnavailable?: 'locked' | 'absent';
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
     occurrenceDetails?: React.ReactNode;
     /** The pull request start the occurrence's opened evidence names, for the origin fact. */
@@ -2229,8 +2230,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // load or fail to open while the Machine has yet to accept its content.
     const waitingForRunContent = runQueued
         && props.run.workflowCustodyState === 'pending' && props.definition === null;
-    // Nor does a time that never started have a map: its header says why.
-    const headerOnly = waitingForRunContent || (props.definition === null && isWorkflowRunNeverStarted(props.run));
+    // Nor does a Run that ended before it started, or could not be read: its header says why.
+    const headerOnly = waitingForRunContent || (props.mapUnavailable === 'absent'
+        && (props.view === 'flow' || activityInvocations.length === 0));
     const awaitingMap = props.view === 'flow' && !props.invocationsLoaded && activityInvocations.length === 0;
     const mapReady = flowProjection !== null && props.invocationsLoaded;
     const invocationRowInset = phone ? styles.documentInsetPhone : styles.documentInset;

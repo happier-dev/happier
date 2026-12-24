@@ -150,7 +150,7 @@ async function initializeRun(triggerId?: string) {
         } });
     };
     serve();
-    return { home: { id }, detail: { result: resultText }, serve };
+    return { home: { id }, summary, detail: { result: resultText }, serve };
 }
 
 describe('opened habit History result', () => {
@@ -591,8 +591,24 @@ describe('opened habit History result', () => {
         expect(screen.getTextContent()).not.toContain('common.loading');
     });
 
+    it('keeps why a Run ended when it had no computer and so nothing to open', async () => {
+        const { home, summary, serve } = await initializeRun();
+        const failed = { ...summary, revision: summary.revision + 1, state: 'failed' as const, machineId: null, errorCode: 'provider_unavailable' };
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(failed, null)]);
+        serve({ summary: failed, refuse: true });
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            {...{ includeResult: true }} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('session.startFailure.cause.provider_unavailable');
+        });
+        expect(screen.getTextContent()).not.toContain('workflows.contentUnavailable');
+        expect(screen.findHostByTestId('workflow-run-result:habit-run:retry')).toBeNull();
+    });
+
     it.each([true, false])('refuses an unavailable exact result and keeps the summary and retry reachable (press event: %s)', async (withPressEvent) => {
-        const { home, serve } = await initializeRun();
+        const { home, summary, serve } = await initializeRun();
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...summary, revision: summary.revision + 1 },
+            { kind: 'unavailable', reason: 'content_unavailable' })]);
         serve({ refuse: true });
         const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
             {...{ includeResult: true }} />);

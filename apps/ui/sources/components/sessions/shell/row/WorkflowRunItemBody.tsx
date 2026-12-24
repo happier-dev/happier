@@ -9,7 +9,7 @@ import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/a
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
-import { resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowRunRowMark } from '@/components/workflows/presentation/WorkflowRunRowMark';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
@@ -112,7 +112,7 @@ function useOpenedWorkflowRunResult(input: Readonly<{
 }>) {
     const identity = `${input.scopeKey ?? ''}\u0000${input.runId}`;
     const [attempt, setAttempt] = React.useState(0);
-    const [read, setRead] = React.useState<Readonly<{ identity: string; status: 'pending' | 'loaded' | 'failed' }> | null>(null);
+    const [read, setRead] = React.useState<Readonly<{ identity: string; status: 'pending' | 'loaded' | 'failed'; problem?: string }> | null>(null);
     const revision = input.row?.summary?.revision;
     React.useEffect(() => {
         if (!input.enabled) return;
@@ -126,8 +126,13 @@ function useOpenedWorkflowRunResult(input: Readonly<{
             if (cancelled || !lifetime.isCurrent()) return;
             publishOpenedWorkflowRunDetail(detail, lifetime.scope);
             setRead({ identity, status: 'loaded' });
-        }).catch(() => {
-            if (!cancelled && lifetime.isCurrent()) setRead({ identity, status: 'failed' });
+        }).catch((error: unknown) => {
+            if (cancelled || !lifetime.isCurrent()) return;
+            const problem = resolveWorkflowProblemPresentation(error, 'run');
+            // Home names no private content for a Run that ended before anything was sealed: it has no result, and its row says why.
+            const unsealed = problem.code === 'content_unavailable'
+                && readExactWorkflowRun(getStorage().getState(), workflowRunStoreKey(input.runId, lifetime.scope))?.metadata === null;
+            setRead(unsealed ? { identity, status: 'loaded' } : { identity, status: 'failed', problem: problem.message });
         });
         return () => { cancelled = true; controller.abort(); retirement.dispose(); };
     }, [attempt, identity, input.accountLifetime, input.enabled, input.runId, input.scopeKey, revision]);
@@ -138,7 +143,7 @@ function useOpenedWorkflowRunResult(input: Readonly<{
     // getRun's strict schema admits result and finalOutputInvocationId as one pair.
     const text = value === undefined ? null
         : normalizeResultPreview(typeof value === 'string' ? value : JSON.stringify(value)).display.replace(/\s+/gu, ' ').trim();
-    return { status, text, retry };
+    return { status, text, problem: status === 'failed' ? read?.problem ?? null : null, retry };
 }
 
 /** The Run arm of SessionItem: the same flat row anatomy, with an exact, demand-bound reader. */
@@ -232,7 +237,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');
     // A Run without a final output keeps its own status line; "No final output selected" is the editor's phrase.
     const resultLine = !resultEnabled ? null : result.text
-        ?? (result.status === 'failed' ? t('workflows.contentUnavailable')
+        ?? (result.status === 'failed' ? result.problem
             : result.status === 'pending' ? t('common.loading') : null);
     const depth = props.reportsDepth ?? 0;
     // At the list's one-line density a Run reads as a Session row does (calm ruling 2026-11-01): its name, then

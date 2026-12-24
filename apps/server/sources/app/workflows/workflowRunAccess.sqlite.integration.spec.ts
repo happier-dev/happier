@@ -451,6 +451,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             { id: crypto.randomUUID(), state: 'failed', errorCode: 'invalid_input' },
             // Its cloud computer could not be made, so the Run never had one.
             { id: crypto.randomUUID(), state: 'failed', errorCode: 'provider_unavailable', machineId: null },
+            // A person stopped it while its cloud computer was being made.
+            { id: crypto.randomUUID(), state: 'cancelled', machineId: null },
         ] as const;
         await db.automationRun.update({ where: { id: f.runId }, data: { state: 'failed', startedAt: now, finishedAt: now } });
         const placement = (run: Readonly<{ machineId?: null }>) => run.machineId === null ? {}

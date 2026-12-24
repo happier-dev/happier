@@ -2235,7 +2235,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         const pendingBeforeSeal = candidate.workflowCustodyState === "pending"
                             && (candidate.state === "queued" || candidate.state === "claimed");
                         const settledBeforeContent = candidate.originKind === "automation" && candidate.startedAt === null
-                            && candidate.workflowCustodyState === "settled" && (candidate.state === "skipped" || candidate.state === "failed");
+                            && candidate.workflowCustodyState === "settled";
                         const noPrivateContent = (pendingBeforeSeal || settledBeforeContent)
                             && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
                         const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,

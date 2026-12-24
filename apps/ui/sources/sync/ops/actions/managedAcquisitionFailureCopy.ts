@@ -13,7 +13,19 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'permission_denied': return t('session.startFailure.cause.permission_denied');
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
         case 'credential_unavailable': return t('session.startFailure.cause.credential_unavailable');
+        // The Home's way to the provider account did not answer.
+        case 'broker_operation_unavailable':
         case 'provider_unavailable': return t('session.startFailure.cause.provider_unavailable');
+        case 'acquisition_disabled': return t('session.startFailure.cause.acquisition_disabled');
+        case 'preset_not_found':
+        case 'preset_archived': return t('session.startFailure.cause.preset_unavailable');
+        case 'account_mode_mismatch': return t('session.startFailure.cause.account_mode_mismatch');
+        case 'no_trusted_machine_online': return t('session.startFailure.cause.no_trusted_machine_online');
+        case 'terms_acceptance_required': return t('session.startFailure.cause.terms_acceptance_required');
+        case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
+        case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
+        case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');
+        case 'lease_unavailable': return t('session.startFailure.cause.lease_unavailable');
         case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');
