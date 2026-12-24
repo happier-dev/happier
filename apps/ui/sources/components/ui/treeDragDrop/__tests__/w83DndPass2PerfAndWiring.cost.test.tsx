@@ -193,7 +193,7 @@ describe("W83 Pass 2 DnD perf contracts & SideChat launcher completeness", () =>
             open: (target) => presentation.openExisting(target, undefined, {
                 isCurrent: () => true,
                 resolve: async () => null,
-                claim: async () => "claimed",
+                claim: async () => ({ status: "applied" }),
             }),
             close: presentation.close,
         });

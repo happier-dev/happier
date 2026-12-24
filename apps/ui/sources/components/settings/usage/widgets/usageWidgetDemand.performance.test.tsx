@@ -109,9 +109,8 @@ it.each([
     const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><Probe /></InjectedAuthProvider>);
     try {
       await expect.poll(async () => { await flushHookEffects({ cycles: 2 }); return latest?.slice ? latest.pending : undefined; }, { timeout: 120_000 }).toBe(false);
-      const expectedTranscriptReads = widgetId === 'usage_period_summary'
-        || session === null && (widgetId === 'usage_session_value' || widgetId === 'usage_recap')
-        ? 0 : session === null ? sessionCount : 1;
+      // Only the detailed report of one chosen Session reads its messages; every other card uses the stored facts.
+      const expectedTranscriptReads = session === null ? 0 : 1;
       if (widgetId === 'usage_recap' && session === null) {
         // The compact numbers publish before the scheduled exact evidence read
         // on RED. Wait for the owner's full acquisition, not the first paint.

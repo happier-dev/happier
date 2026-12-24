@@ -392,7 +392,8 @@ it('reads Following once when Discover presents and opens its canonical registry
   });
 });
 
-it('opens the exact custom Index listing from Following when Cloud has the same slug and version', async () => {
+// The Home's own Community index is a listed source without anybody adding it.
+it('opens the listing of the Home\'s own Index from Following when Cloud has the same slug and version', async () => {
   const homeUrl = 'https://following-index.test';
   const catalogUrl = `${homeUrl}${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
   const summary = {
@@ -431,17 +432,6 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   });
   onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); nav.reset(); detailsPane.available = true; });
   await fixture.hydrateAccountSettings();
-  const { useRegistrySourceMutations } = await import('@/registries/useRegistrySourceMutations');
-  const addSource = await renderHook(() => useRegistrySourceMutations());
-  await waitForHomeGovernance(() => expect(addSource.getCurrent().ready).toBe(true));
-  await act(async () => {
-    const added = await addSource.getCurrent().create({ url: `${catalogUrl}/`, kinds: [summary.kind] });
-    expect(added.existing).toBe(false);
-    expect(fixture.read().record).toMatchObject({
-      value: { sources: [{ id: added.source.id, format: 'happier-catalog', url: catalogUrl }] },
-    });
-  });
-  await addSource.unmount();
   nav.reset();
   nav.setParams({ view: 'discover' });
   detailsPane.available = false;

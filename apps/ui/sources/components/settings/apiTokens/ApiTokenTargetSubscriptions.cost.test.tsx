@@ -26,6 +26,12 @@ afterEach(async () => {
     await disposeApiTokenSettingsControllerHarnesses();
 });
 
+/** A Session publication reaches both the open records and this Home's list, which token pages name targets from. */
+function publishSessions(storage: typeof import('@/sync/domains/state/storageStore').storage, sessions: ReturnType<typeof createSessionFixture>[]) {
+    storage.getState().applySessions(sessions);
+    storage.getState().applyServerScopedSessionListRows(storage.getState().profileScope!.serverId, sessions, { source: 'rowOnly', mode: 'append' });
+}
+
 describe('API token target subscription cost contracts', () => {
     it('keeps ApiTokenDetailScreen quiet on unrelated Session updates and granted Session streaming ticks', async () => {
         const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({
@@ -70,7 +76,7 @@ describe('API token target subscription cost contracts', () => {
         });
         await React.act(async () => {
             storage.getState().applyMachines([grantedMachine]);
-            storage.getState().applySessions([grantedSession, otherSession]);
+            publishSessions(storage, [grantedSession, otherSession]);
         });
 
         let commits = 0;
@@ -87,7 +93,7 @@ describe('API token target subscription cost contracts', () => {
 
         const beforeUnrelated = commits;
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...otherSession,
                 seq: otherSession.seq + 1,
                 updatedAt: otherSession.updatedAt + 500,
@@ -99,7 +105,7 @@ describe('API token target subscription cost contracts', () => {
 
         const beforeStreaming = commits;
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...grantedSession,
                 seq: grantedSession.seq + 1,
                 thinking: true,
@@ -109,7 +115,7 @@ describe('API token target subscription cost contracts', () => {
         expect(commits - beforeStreaming).toBe(0);
 
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...grantedSession,
                 seq: grantedSession.seq + 2,
                 metadataVersion: grantedSession.metadataVersion + 1,
@@ -136,7 +142,7 @@ describe('API token target subscription cost contracts', () => {
         });
         await React.act(async () => {
             storage.getState().applyMachines([machine]);
-            storage.getState().applySessions([session]);
+            publishSessions(storage, [session]);
         });
 
         let commits = 0;
@@ -149,7 +155,7 @@ describe('API token target subscription cost contracts', () => {
 
         const before = commits;
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...session,
                 seq: session.seq + 1,
                 metadataVersion: session.metadataVersion + 1,
@@ -182,7 +188,7 @@ describe('API token target subscription cost contracts', () => {
         });
         await React.act(async () => {
             storage.getState().applyMachines([machine]);
-            storage.getState().applySessions([session]);
+            publishSessions(storage, [session]);
         });
 
         let commits = 0;
@@ -200,7 +206,7 @@ describe('API token target subscription cost contracts', () => {
 
         const beforeStreaming = commits;
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...session,
                 seq: session.seq + 1,
                 thinking: true,
@@ -210,7 +216,7 @@ describe('API token target subscription cost contracts', () => {
         expect(commits - beforeStreaming).toBe(0);
 
         await React.act(async () => {
-            storage.getState().applySessions([{
+            publishSessions(storage, [{
                 ...session,
                 seq: session.seq + 2,
                 metadataVersion: session.metadataVersion + 1,
