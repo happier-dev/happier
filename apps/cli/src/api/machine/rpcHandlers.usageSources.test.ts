@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -58,7 +58,8 @@ describe('native source Machine RPC with real capture custody', () => {
         isCurrent: () => !lifetime.signal.aborted };
       const authority = { serverId: 'home', accountId: 'owner', machineId: 'machine' };
       const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
-      const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+      const capturePath = join(directory, 'capture.sealed');
+      const store = createNativeUsageCaptureStore({ path: capturePath, authority, storage });
       let supported = false;
       let current = true;
       let retireWhenConsented: string | undefined;
@@ -122,7 +123,19 @@ describe('native source Machine RPC with real capture custody', () => {
         if (!handler) throw new Error(`Missing source RPC: ${method}`);
         return await handler(input, ctx);
       };
-      const discoveredResponse = await call('usage.sources.discover', target);
+      // A refused local state load is neither an empty inventory nor permission to overwrite custody.
+      const opaqueFixture = 'unreadable disposable custody';
+      await writeFile(capturePath, opaqueFixture, { mode: 0o600 });
+      const browse = createUsageSourceActionPort({ serverId: target.serverId, assertCurrent() {},
+        rpc: request => call(request.actionId, request.input) });
+      const discover = () => browse({ actionId: 'usage.sources.discover', input: target }, { surface: 'cli' });
+      expect(await discover()).toMatchObject({ ok: false });
+      expect(await readFile(capturePath, 'utf8')).toBe(opaqueFixture);
+      expect(published).toEqual([]);
+
+      // Once the file is repaired, the same running Machine reads it: the first refusal is not remembered.
+      await rm(capturePath);
+      const discoveredResponse = await discover();
       expect(discoveredResponse).toMatchObject({ sources: expect.any(Array) });
       expect(parseUsageSourceActionResult('usage.sources.discover', target, discoveredResponse)).not.toBeNull();
       const discovered = UsageSourcesListV1Schema.parse(discoveredResponse).sources[0]!;

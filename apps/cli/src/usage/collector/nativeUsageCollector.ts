@@ -841,7 +841,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         initialization ??= (async () => {
             sources = (await input.store.load()).sources;
             await Promise.all(sources.filter(source => source.consented).map(source => activate(source.sourceId)));
-        })();
+        })().catch(cause => {
+            // An unreadable saved state can be repaired while the Machine runs: the next request loads it again.
+            initialization = undefined;
+            throw cause;
+        });
         await waitForSourceRead(initialization, sourceReadSignal(signal));
     }
     async function setConsent(sourceId: string, enabled: boolean, signal?: AbortSignal) {
