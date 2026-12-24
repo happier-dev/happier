@@ -29,6 +29,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -266,6 +267,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 if (outcome.kind === 'settled' && outcome.outcome.cancelled) {
                     return;
                 }
+                const pluginId = parseQualifiedPluginActionId(props.actionId)?.pluginId;
                 const code = outcome.kind === 'settled' ? outcome.outcome.code : outcome.reason;
                 const message = code ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: code,
                     executionTarget: props.form.presentation.executionTarget,
@@ -274,7 +276,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 const presentation = presentActionExecutionFailure({
                     ...(outcome.kind === 'settled' ? outcome.outcome : { ok: false }),
                     errorCode: code ?? 'action_failed',
-                }, message);
+                }, message, pluginId ? { pluginId } : undefined);
                 setError({ ...presentation, technicalDetails: [...presentation.technicalDetails,
                     ...(outcome.kind === 'settled' && outcome.outcome.phase ? [{ key: 'phase',
                         label: t('approvals.failureTechnicalLabels.causePhase'), value: outcome.outcome.phase }] : []),

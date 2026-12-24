@@ -216,7 +216,7 @@ export function PluginPageHeaderActions(props: Readonly<{
                                     ? { readCurrentUiContext: currentUiContextReader.readCurrentUiContext }
                                     : {}),
                             }).then(outcome => {
-                                if (!outcome.ok) alertPluginActionFailure(outcome);
+                                if (!outcome.ok) alertPluginActionFailure(outcome, undefined, props.page.pluginId);
                             }), { tag: 'PluginPageHeaderActions.dispatch' });
                         }}
                     />

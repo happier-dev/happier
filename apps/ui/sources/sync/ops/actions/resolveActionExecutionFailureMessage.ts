@@ -30,7 +30,7 @@ import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
-import { t, tLoose } from '@/text';
+import { DEFAULT_LANGUAGE, getPreferredLanguage, getTranslationValue, t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
@@ -156,6 +156,8 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
     targetUnavailableMessage?: string;
     detailsAudience?: 'recipient';
+    /** The plugin whose surface or Action failed: its own texts say its own error codes. */
+    pluginId?: string;
     /** Where a typed Session-start refusal puts its code: `details` when the caller shows it behind Technical details. */
     spawnCodePlacement?: SessionSpawnFailureCodePlacement;
     machine?: MachineUnsupportedOperationContext;
@@ -219,6 +221,29 @@ export function describeActionAccountSettingsRefusal(failure: Parameters<typeof 
     return refusal && { ...refusal, messageKey: accountSettingsRefusalMessageKeys[refusal.kind] };
 }
 
+/**
+ * A plugin says its own error codes in its own language files, one text per code: `plugins.<plugin>.failure.<code>`.
+ * The author's sentence is English and can hold more (an address, a name, a number), so it stays for an English
+ * reader and becomes a detail beside the text for everyone else.
+ */
+function readPluginFailureText(code: unknown, authored: string | null, options?: FailurePresentationOptions): string | null {
+    if (!options?.pluginId || typeof code !== 'string') return null;
+    if (authored && getPreferredLanguage() === DEFAULT_LANGUAGE) return null;
+    const text = getTranslationValue(pluginFailureTextKey(options.pluginId, code));
+    return typeof text === 'string' ? text : null;
+}
+
+function pluginFailureTextKey(pluginId: string, code: string): string {
+    return `plugins.${pluginId.replace(/^happier\./, '')}.failure.${code}`;
+}
+
+/** The author's sentence behind a plugin text that replaced it, unless it is that same text in English. */
+function readReplacedAuthorSentence(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions): string | null {
+    const authored = failure.message?.trim();
+    if (!authored || !readPluginFailureText(failure.errorCode, authored, options)) return null;
+    return authored === getTranslationValue(pluginFailureTextKey(options!.pluginId!, failure.errorCode), DEFAULT_LANGUAGE) ? null : authored;
+}
+
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
@@ -259,7 +284,8 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const remediation = pluginError ? readPluginActionFailureAuthorPayload(value.data).remediation
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
-    const reason = (message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null) || readFailureFallbackMessage(record, options);
+    const authored = message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null;
+    const reason = readPluginFailureText(code, authored, options) ?? authored ?? readFailureFallbackMessage(record, options);
     return reason && remediation?.kind === 'retry' ? `${reason} ${t('errors.tryAgain')}` : reason;
 }
 
@@ -663,7 +689,9 @@ export function resolveActionExecutionFailureMessage(
 export function presentActionExecutionFailure(failure: PluginUiActionFailureV1, fallbackMessage = t('common.requestFailed'), options?: FailurePresentationOptions): PluginUiActionFailurePresentationV1 {
     // New document and link recipient disclosures use the Action envelope's reference fields.
     const details = options?.detailsAudience === 'recipient' ? {} : readSafeFailureDetails(failure.details);
+    const authorSentence = readReplacedAuthorSentence(failure, options);
     const technicalDetails = [
+        ...(authorSentence ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: authorSentence }] : []),
         { key: 'code', label: t('workflows.run.technical.failureCode'), value: failure.errorCode },
         ...(failure.requestId ? [{ key: 'requestId', label: t('browserDiagnostics.host.devtools.fields.requestId'), value: failure.requestId }] : []),
         ...(failure.effectAttempted === undefined ? [] : [{ key: 'effectAttempted', label: t('approvals.failureTechnicalLabels.effectAttempted'), value: String(failure.effectAttempted) }]),

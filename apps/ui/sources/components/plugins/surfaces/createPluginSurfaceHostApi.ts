@@ -494,7 +494,7 @@ export function createPluginSurfaceHostApi(
                     .then(({ presentWorkflowStepFailure }) => presentWorkflowStepFailure(parsed.data));
             }
             return import('../../../sync/ops/actions/resolveActionExecutionFailureMessage')
-                .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
+                .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data, undefined, { pluginId: surfaceContext.pluginId }));
         }
 
         const handler = handlers[request.method];

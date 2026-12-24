@@ -195,6 +195,31 @@ describe('openPluginContributedAction', () => {
         });
     });
 
+    it('says a plugin’s own refusal in the person’s language', async () => {
+        const descriptor = { ...action(), identity: { pluginId: 'happier.database', localId: 'share' }, inputHints: null, kind: 'direct' as const };
+        const code = 'database_team_login_not_disabled';
+        const controller = {
+            list: () => [],
+            listSlashCommands: () => [],
+            open: vi.fn().mockResolvedValue({ kind: 'direct', action: descriptor,
+                outcome: { ok: false, code, reason: code, message: 'The Team login on host.example still works.' } }),
+            isReferenceAvailable: () => false,
+            isSessionReferenceAvailable: () => false,
+            invokeReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+            openSessionReference: async () => ({ kind: 'stale' as const, reason: 'action_retired' as const }),
+        } satisfies PluginContributedActionController;
+        const { Modal } = await import('@/modal');
+        const { getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            await openPluginContributedAction({ controller, action: descriptor });
+            expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(getTranslationValue(`plugins.database.failure.${code}`, 'de'));
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
+    });
+
     it.each([
         ['stale', { kind: 'stale' as const, reason: 'action_retired' as const }, 'pluginRuntime.actionStale'],
         ['unavailable', { kind: 'unavailable' as const, reason: 'host_unavailable' as const }, 'pluginRuntime.actionUnavailable'],

@@ -1097,7 +1097,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (failure) {
             const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
             return { refused: presentActionExecutionFailure(failure,
-                t('artifacts.browser.proposal.actionFailed')).reason };
+                t('artifacts.browser.proposal.actionFailed'), { pluginId: surfaceContext.pluginId }).reason };
         }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
         deliver({ action: published.action, input: published.input, result }, sessionId);

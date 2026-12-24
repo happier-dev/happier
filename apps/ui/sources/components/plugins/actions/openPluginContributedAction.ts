@@ -18,10 +18,12 @@ import type {
 export function alertPluginActionFailure(
     failure: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>,
     fallback = resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: failure.reason }).body,
+    pluginId?: string,
 ): void {
     const details = typeof failure.details === 'object' && failure.details !== null
         ? failure.details as Readonly<Record<string, unknown>> : null;
-    const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, fallback);
+    const presentation = presentActionExecutionFailure({ ...failure, errorCode: failure.code }, fallback,
+        pluginId ? { pluginId } : undefined);
     alertActionFailure({
         reason: presentation.reason,
         code: failure.code,
@@ -36,14 +38,14 @@ export function alertPluginActionFailure(
 
 function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | 'thrown', reasonCode?: string,
     failure?: Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>,
-    executionTarget?: PluginContributedActionDescriptor['executionTarget']): void {
+    executionTarget?: PluginContributedActionDescriptor['executionTarget'], pluginId?: string): void {
     const message = reasonCode ? resolveReasonCopy({ kind: 'pluginRuntime', reasonCode, executionTarget }).body
         : kind === 'failed' ? t('pluginRuntime.actionFailed')
         : kind === 'stale' ? t('pluginRuntime.actionStale')
             : kind === 'unavailable' ? t('pluginRuntime.actionUnavailable')
                 : t('pluginRuntime.actionOpenFailed');
     if (failure) {
-        alertPluginActionFailure(failure, message);
+        alertPluginActionFailure(failure, message, pluginId);
         return;
     }
     Modal.alert(t('common.error'), message);
@@ -52,6 +54,7 @@ function presentPluginActionFailure(kind: 'failed' | 'stale' | 'unavailable' | '
 async function presentPluginContributedActionOpen(
     open: () => Promise<PluginContributedActionOpenOutcome>,
     signal: AbortSignal | undefined,
+    pluginId: string,
     showUnavailableFeedback = true,
     anchor?: PopoverAnchor,
 ): Promise<PluginContributedActionOpenOutcome> {
@@ -64,7 +67,7 @@ async function presentPluginContributedActionOpen(
         if (opened.kind === 'direct') {
             if (showUnavailableFeedback && !opened.outcome.ok && !signal?.aborted) {
                 presentPluginActionFailure('failed', opened.outcome.layer ? opened.outcome.code : undefined, opened.outcome,
-                    opened.action.executionTarget);
+                    opened.action.executionTarget, pluginId);
             }
             return opened;
         }
@@ -80,7 +83,7 @@ async function presentPluginContributedActionOpen(
         )) {
             const failure = opened.kind === 'unavailable' && opened.failure
                 ? opened.failure : projectPluginActionFailure({ code: opened.reason });
-            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : opened.reason, failure);
+            presentPluginActionFailure(opened.kind, failure.layer ? failure.code : opened.reason, failure, undefined, pluginId);
         }
         return opened;
     } catch {
@@ -107,6 +110,7 @@ export async function openPluginContributedAction(params: Readonly<{
     return await presentPluginContributedActionOpen(
         () => params.controller.open(params.action, params.anchor, params.dismiss),
         params.signal,
+        params.action.identity.pluginId,
         true,
         params.anchor,
     );
@@ -130,6 +134,7 @@ export async function openPluginContributedActionSessionReference(params: Readon
     return await presentPluginContributedActionOpen(
         () => params.controller.openSessionReference(params.action, params.input, params.anchor),
         params.signal,
+        params.action.pluginId,
         params.showUnavailableFeedback !== false,
         params.anchor,
     );
@@ -153,7 +158,8 @@ export async function openPluginContributedActionReference(params: Readonly<{
         const outcome = await params.controller.invokeReference(params.action, params.input);
         if (params.signal?.aborted) return;
         if (outcome.kind === 'settled' && !outcome.outcome.ok) {
-            presentPluginActionFailure('failed', outcome.outcome.layer ? outcome.outcome.code : undefined, outcome.outcome);
+            presentPluginActionFailure('failed', outcome.outcome.layer ? outcome.outcome.code : undefined, outcome.outcome,
+                undefined, params.action.pluginId);
         }
     } catch {
         if (!params.signal?.aborted) {

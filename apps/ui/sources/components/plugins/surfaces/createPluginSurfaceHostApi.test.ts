@@ -280,6 +280,33 @@ describe('createPluginSurfaceHostApi', () => {
         expect(await reason()).toBe(t('common.requestFailed'));
     });
 
+    it('says a plugin’s own failure in the person’s language and keeps the author’s sentence as detail', async () => {
+        const { getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        const authored = 'The database request to host.example was canceled.';
+        const present = async (pluginId: string, message?: string) => {
+            const hostApi = createPluginSurfaceHostApi({ surfaceContext: { ...surfaceContext, pluginId }, handlers: {} });
+            return await hostApi.handleRequest({
+                ...request('presentActionFailure'),
+                payload: { ok: false, errorCode: 'database_team_login_not_disabled', ...(message ? { message } : {}) },
+            } as never) as { reason: string; technicalDetails: readonly { value: string }[] };
+        };
+        const key = 'plugins.database.failure.database_team_login_not_disabled';
+        // The author's own sentence is the more exact one for a person who reads it.
+        expect((await present('happier.database', authored)).reason).toBe(authored);
+        expect((await present('happier.database')).reason).toBe(getTranslationValue(key, 'en'));
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const german = await present('happier.database', authored);
+            expect(german.reason).toBe(getTranslationValue(key, 'de'));
+            expect(german.technicalDetails.map(({ value }) => value)).toContain(authored);
+            // Another plugin's texts never speak for this one.
+            expect((await present('acme.preview', authored)).reason).toBe(authored);
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
+    });
+
     it('keeps structural renderer admission separate from transient method availability', async () => {
         let available = false;
         let current = true;
