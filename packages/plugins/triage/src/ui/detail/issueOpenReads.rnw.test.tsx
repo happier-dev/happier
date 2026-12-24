@@ -297,7 +297,9 @@ describe('one opened GitHub issue read owner', () => {
       expect(fixReads).toBe(1);
       expect(paths).toEqual([`/repos/${route}`, `/repos/${route}/assignees`, `/repos/${route}/labels`,
         `/repos/${route}/issues/7`, `/repos/${route}/issues/7/parent`,
-        `/repos/${route}/issues/7/sub_issues`, `/repos/${route}/issues/7/dependencies/blocked_by`].sort());
+        `/repos/${route}/issues/7/sub_issues`, `/repos/${route}/issues/7/dependencies/blocked_by`,
+        // Who the viewer is, asked once beside the entry.
+        '/user'].sort());
     } finally { await act(async () => { await shell?.dispose(); }); await github.dispose(); }
   });
 
@@ -373,7 +375,8 @@ describe('one opened GitHub issue read owner', () => {
     });
     // This harness's descriptor declares no directory, so the shared open read asks for no people or labels.
     const expectedPaths = [`/repos/${route}`, `/repos/${route}/issues/7`,
-      `/repos/${route}/issues/7/parent`, `/repos/${route}/issues/7/sub_issues`, `/repos/${route}/issues/7/dependencies/blocked_by`].sort();
+      `/repos/${route}/issues/7/parent`, `/repos/${route}/issues/7/sub_issues`, `/repos/${route}/issues/7/dependencies/blocked_by`,
+      '/user'].sort();
     const paths = () => transports.flatMap(http => http.requests.map(request => new URL(request.url).pathname)).sort();
     try {
       await vi.waitFor(() => expect(paths().length).toBeGreaterThanOrEqual(expectedPaths.length));
