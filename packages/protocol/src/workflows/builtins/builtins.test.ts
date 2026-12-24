@@ -44,6 +44,13 @@ describe('built-in workflow catalog', () => {
     expect(choice.then[0]).toMatchObject({ input: { steps: { kind: 'input', name: 'steps' } } });
     expect(choice.otherwise[0]).not.toHaveProperty('input.steps');
   });
+  it('asks for reviewers by choosing among the engines review.start offers', () => {
+    const asking = catalog.getBuiltinWorkflowCatalogV1().flatMap(entry =>
+      entry.definition.inputs.filter(definition => definition.name === 'reviewers').map(definition => [entry.id, definition.optionsSourceId]));
+    const source = getActionSpec('review.start').inputHints?.fields.find(field => field.path === 'reviewers')?.optionsSourceId;
+    expect(source).toBeTruthy();
+    expect(asking).toEqual([['builtin:review-and-converge', source], ['builtin:repository-review', source]]);
+  });
   // F5 (owner 2026-11-12): each built-in carries its own presentation mark; several share a purpose.
   it('gives every built-in its own mark', () => {
     const icons = catalog.getBuiltinWorkflowCatalogV1().map((entry) => entry.icon);

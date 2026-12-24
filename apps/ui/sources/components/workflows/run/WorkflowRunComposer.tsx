@@ -28,6 +28,7 @@ import {
   actionInputOptionValueKey,
   isSameActionInputOptionValue,
   readActionInputOptionValue,
+  type ActionInputOption,
   type ActionInputOptionValue,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { AgentInput } from '@/components/sessions/agentInput';
@@ -108,6 +109,7 @@ import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import { WorkflowStartingLine } from './WorkflowStartingLine';
+import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import {
   createWorkflowStartPlacementChips,
@@ -1391,6 +1393,22 @@ function ParticipantLabel(
   );
 }
 
+/** The one choice a Session the start fills in rests on, before the Sessions a person may name instead. */
+const ORIGIN_SESSION_VALUE = null;
+
+function WithReviewerOptions(
+  props: Readonly<{
+    value: unknown;
+    options: readonly ActionInputOption[];
+    serverId: string | null;
+    children: (options: readonly ActionInputOption[]) => React.ReactElement;
+  }>,
+): React.ReactElement {
+  return props.children(
+    useReviewerInputOptions(props.value, props.options, props.serverId),
+  );
+}
+
 /** Only mounted while Inputs is open; option reads stay local to this leaf. */
 export function WorkflowRunInputs(
   props: Readonly<{
@@ -1478,7 +1496,8 @@ export function WorkflowRunInputs(
             const controlShowsDefault = isWorkflowChoiceInput(definition) || definition.valueType === 'boolean';
             const state =
               props.values[definition.name] === undefined &&
-              props.rawTextValues[definition.name] === undefined
+              props.rawTextValues[definition.name] === undefined &&
+              !field.filledByOriginSession
                 ? definition.default === undefined
                   ? t('workflows.start.optional')
                   : controlShowsDefault
@@ -1486,15 +1505,15 @@ export function WorkflowRunInputs(
                     : t('workflows.start.defaultValue', { value: formatWorkflowInputValue(definition.default) })
                 : definition.description;
             if (isWorkflowChoiceInput(definition)) {
-              const options = resolveOptions(hint);
+              const listed = resolveOptions(hint);
+              const available = field.filledByOriginSession
+                ? [{ value: ORIGIN_SESSION_VALUE, label: t('workflows.page.inspector.originSession') }, ...listed]
+                : listed;
+              const fieldValue = field.value === undefined && field.filledByOriginSession
+                ? ORIGIN_SESSION_VALUE : field.value;
               const optionState = optionsState(hint);
-              const selected = Array.isArray(field.value)
-                ? field.value.flatMap((value) => {
-                    const option = readActionInputOptionValue(value);
-                    return option === undefined ? [] : [option];
-                  })
-                : readActionInputOptionValue(field.value);
-              return (
+              const selected = readWorkflowSelection(fieldValue);
+              const choice = (options: readonly ActionInputOption[]) => (
                 <FieldItem
                   key={definition.name}
                   label={title}
@@ -1509,7 +1528,7 @@ export function WorkflowRunInputs(
                       <HappierInputField<ActionInputOptionValue>
                         frame="none"
                         field={hint}
-                        value={field.value}
+                        value={fieldValue}
                         {...(valueLabel === undefined ? {} : { valueLabel })}
                         selection={selected}
                         options={options}
@@ -1525,13 +1544,22 @@ export function WorkflowRunInputs(
                         onChange={(value) =>
                           props.onChangeValue(
                             definition.name,
-                            readWorkflowSelection(value),
+                            value === ORIGIN_SESSION_VALUE && field.filledByOriginSession
+                              ? undefined
+                              : readWorkflowSelection(value),
                           )
                         }
                       />
                     )}
                   </WithParticipantLabel>
                 </FieldItem>
+              );
+              return isReviewerChoiceInput(definition) ? (
+                <WithReviewerOptions key={definition.name} value={field.value} options={available} serverId={props.serverId}>
+                  {choice}
+                </WithReviewerOptions>
+              ) : (
+                choice(available)
               );
             }
             // A yes/no input is one more field in this stack: its label, the choice beneath it and its

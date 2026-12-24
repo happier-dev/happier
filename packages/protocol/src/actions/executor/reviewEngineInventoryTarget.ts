@@ -20,11 +20,13 @@ function readAdmittedMachineId(context: ActionExecutorContext): string | undefin
 
 /**
  * A review Action's draft names its engine target the way it names its placement: a detached draft
- * lists engines on the context's Machine, any other draft on its Session.
+ * lists engines on the context's Machine, any other draft on its Session. A form without a Session that has no
+ * Machine either still lacks its Machine: nothing in it could name a Session.
  */
 export function reviewActionEngineInventoryInput(input: Readonly<Record<string, unknown>>,
   context: ActionExecutorContext): Readonly<Record<string, unknown>> {
-  if (resolveReviewExecutionPlacementForInput(input, { machineId: readAdmittedMachineId(context) }) === 'machine') {
+  if (resolveReviewExecutionPlacementForInput(input, { machineId: readAdmittedMachineId(context) }) === 'machine'
+    || (input.sessionId === null && !readNonEmptyString(context.defaultSessionId))) {
     return { ...input, sessionId: null };
   }
   const { sessionId, ...rest } = input;

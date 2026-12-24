@@ -497,6 +497,18 @@ describe('declared inputs and the Run-now sheet', () => {
     expect(fields[1]).toMatchObject({ blocking: true, errorCode: 'invalid_input' });
   });
 
+  it('leaves a Session the start itself fills in unset without asking for it', () => {
+    const session = { name: 'reviewSession', valueType: 'json' as const, required: true,
+      inputType: { hostType: 'session' as const }, defaultFrom: 'origin_session' as const };
+    const project = (values: Parameters<typeof projectWorkflowRunInputFields>[0]['values']) =>
+      projectWorkflowRunInputFields({ inputs: [session], values, deferOriginSessionDefault: true })[0];
+    expect(project({})).toEqual({ definition: session, value: undefined, blocking: false, errorCode: null, filledByOriginSession: true });
+    const chosen = { serverId: 'home-1', sessionId: 'session-1' };
+    expect(project({ reviewSession: chosen })).toEqual({ definition: session, value: chosen, blocking: false, errorCode: null, filledByOriginSession: true });
+    expect(projectWorkflowRunInputFields({ inputs: [session], values: {} })[0])
+      .toEqual({ definition: session, value: undefined, blocking: true, errorCode: 'missing_required_input' });
+  });
+
   it('sends only values that exist, including pre-filled defaults', () => {
     const fields = projectWorkflowRunInputFields({ inputs, values: { topic: 'auth' } });
     expect(buildWorkflowRunStartInputs(fields)).toEqual({ topic: 'auth', depth: 2 });

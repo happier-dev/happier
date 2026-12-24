@@ -1169,6 +1169,15 @@ describe('createActionExecutor (review.start)', () => {
       .toMatchObject({ ok: false, errorCode: 'session_not_selected' });
     expect(executionRunAction).not.toHaveBeenCalled();
   });
+  it('asks a form that has neither a Session nor a Machine for the Machine', async () => {
+    const reviewEnginesList = vi.fn();
+    const executor = createActionExecutor({ reviewEnginesList } as unknown as ActionExecutorDeps);
+    const resolve = (draftInput: Readonly<Record<string, unknown>>) => executor.execute('action.options.resolve',
+      { optionsSourceId: 'review.engines.available', draftInput }, { surface: 'ui' });
+    expect(await resolve({ sessionId: null })).toMatchObject({ ok: false, errorCode: 'machine_not_selected' });
+    expect(await resolve({})).toMatchObject({ ok: false, errorCode: 'session_not_selected' });
+    expect(reviewEnginesList).not.toHaveBeenCalled();
+  });
   it('offers capable narrators without hiding findings-only reviewer choices', async () => {
     const executor = createActionExecutor({ reviewEnginesList: async () => narrationInventory } as ActionExecutorDeps);
     const narrator = await executor.execute('action.options.resolve', {

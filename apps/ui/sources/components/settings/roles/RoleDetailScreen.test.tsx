@@ -361,9 +361,22 @@ describe('Settings › Roles detail', () => {
 
         const reopened = await renderRole(id);
         await vi.waitFor(() => expect(reopened.getTextContent()).toContain(formatTriggerSetSummary([saved.trigger])));
+        expect(reopened.getTextContent()).toContain(prompt);
         await reopened.pressByTestIdAsync(openAutomation);
         await reopened.pressByTestIdAsync('new-session-trigger-draft:0');
         expect(reopened.tree.findByTestId('new-session-trigger-popover-prompt')?.props.value).toBe(prompt);
+    });
+
+    it('sets up an Automation on the computer the Role chooses its Agents from', async () => {
+        const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
+        const machine = createMachineFixture({ activeAt: Date.now(), access: createPlainMachineRowFixture({
+            id: 'machine-1', accountId: home.scope.accountId }).access });
+        await publishMachineInventoryForTest(home.scope, [machine]);
+        const screen = await renderRole(roleId);
+        await screen.pressByTestIdAsync('settings.roles.detail.automations.open');
+        await screen.pressByTestIdAsync('new-session-automation-workflow');
+        await vi.waitFor(() => expect(screen.tree.findAllByType(TriggerPopover)).toHaveLength(1));
+        expect(screen.tree.findByType(TriggerPopover).props.machineId).toBe(machine.id);
     });
 
     it('persists delegation in the role Artifact or the reader override', async () => {

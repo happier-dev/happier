@@ -7,15 +7,12 @@ import type { WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/wo
 
 import { resolveRoleEngineTargetKey, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
+import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { useSessionAuthoringEnginePicker } from '@/components/sessions/authoring/controls/useSessionAuthoringEnginePicker';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
-import { useActiveServerAccountScope, useAuthoringMemoryField } from '@/sync/domains/state/storage';
-import { useActiveMachineFacts } from '@/sync/store/hooks';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { resolvePreferredMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
-import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
@@ -137,19 +134,10 @@ function RoleEnginePopover(props: Readonly<{
     onRequestClose: () => void;
 }>) {
     const { ready, scope, snapshot } = useRoleEngineCatalog(props.capabilityServerId || undefined);
-    const machines = useActiveMachineFacts();
-    const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const selectedMachineId = React.useMemo(() => props.machineId !== undefined ? props.machineId : resolvePreferredMachineId({
-        machines, scope, recentMachinePaths, onlineOnly: true,
-    }), [props.machineId, machines, scope, recentMachinePaths, reachabilityRevision]);
-    const cwd = React.useMemo(() => props.directory !== undefined ? props.directory : resolveDefaultDirectoryForMachine({
-        machineId: selectedMachineId, machines,
-        recentPaths: recentMachinePaths.filter(entry => entry.machineId === selectedMachineId).map(entry => entry.path),
-    }) || null, [props.directory, selectedMachineId, machines, recentMachinePaths]);
+    const { machineId: selectedMachineId, directory: cwd } = usePreferredAuthoringPlacement({ scope, machineId: props.machineId, directory: props.directory });
     // The same facts and the same engine picker the composer uses: Agents with
     // their readiness on this Machine, models, effort, connected services.
-    const facts = useSessionAuthoringControlFacts({ machineId: selectedMachineId ?? null,
+    const facts = useSessionAuthoringControlFacts({ machineId: selectedMachineId,
         serverId: props.capabilityServerId || null, directory: cwd, profilesDemanded: false });
     const { onChange, value } = props;
     const onChangeFields = React.useCallback((fields: Partial<WorkflowSessionAuthoringSelection>) => {
@@ -198,17 +186,8 @@ function LegacyRoleEnginePopover(props: Readonly<{
     onRequestClose: () => void;
 }>) {
     const { entries, ready, scope, snapshot } = useRoleEngineCatalog(props.capabilityServerId || undefined);
-    const machines = useActiveMachineFacts();
-    const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
-    const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
-    const selectedMachineId = React.useMemo(() => props.machineId !== undefined ? props.machineId : resolvePreferredMachineId({
-        machines, scope, recentMachinePaths, onlineOnly: true,
-    }), [props.machineId, machines, scope, recentMachinePaths, reachabilityRevision]);
+    const { machineId: selectedMachineId, directory: cwd } = usePreferredAuthoringPlacement({ scope, machineId: props.machineId, directory: props.directory });
     const settings = useAgentUiSettings({ agentIds: entries.map(entry => entry.agentId), machineId: selectedMachineId, accountScope: scope, domain: 'runtime' });
-    const cwd = React.useMemo(() => props.directory !== undefined ? props.directory : resolveDefaultDirectoryForMachine({
-        machineId: selectedMachineId, machines,
-        recentPaths: recentMachinePaths.filter(entry => entry.machineId === selectedMachineId).map(entry => entry.path),
-    }) || null, [props.directory, selectedMachineId, machines, recentMachinePaths]);
     const { capabilityServerId } = props;
     const { engine, onChange } = props;
     const engineTargetKey = engine ? resolveRoleEngineTargetKey(engine.agentTargetKey) : null;

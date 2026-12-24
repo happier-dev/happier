@@ -55,11 +55,12 @@ describe('trigger row naming', () => {
         expect(readTriggerThen(target)).toMatchObject({ kind: 'sendPrompt', prompt: example.definition.blocks[0]?.kind === 'step'
             ? example.definition.blocks[0].document.text : undefined });
     });
-    it('uses authored prompt names and a generic title for unnamed prompts without deriving a title from the body', () => {
+    it('uses authored prompt names, names an unnamed prompt by its words, and an empty one by its kind', () => {
         expect(describeTriggerTarget(inline([{ kind: 'step', id: 'prompt', name: '  Release review  ',
             document: { text: 'Review all release changes and produce a detailed report.' } }]), () => null)).toBe('Release review');
         expect(describeTriggerTarget(inline(['Review all release changes and produce a detailed report.']), () => null))
-            .toBe('workflows.triggers.then.sendPrompt');
+            .toBe('Review all release changes and produce a detailed report.');
+        expect(describeTriggerTarget(inline([' ']), () => null)).toBe('workflows.triggers.then.sendPrompt');
     });
     it.each([
         ['session_key_required', 'workflows.triggers.row.sessionKeyRequired'],

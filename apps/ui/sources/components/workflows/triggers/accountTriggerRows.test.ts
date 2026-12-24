@@ -183,6 +183,19 @@ describe('projectAccountTriggerRows', () => {
     });
 });
 
+describe('an attached automation holding its own steps', () => {
+    const attachedPage = WorkflowAttachedTriggerPageV1Schema.parse({ attached: [{ automationId: 'own-steps', triggerId: 't1',
+        workflowDefinitionId: null, relation: 'direct', enabled: true, revision: 1, setUpBy: { accountId: 'viewer', displayName: null },
+        summary: { kind: 'sessionLifecycle', events: ['parentTurnCompleted'] } }], nextCursor: null, skippedNotSharedCount: 0 });
+    it('waits for its steps to be read, and is never called gone because the page only lists it', () => {
+        const project = (setsPending: boolean) => projectAccountTriggerRows({ sets: [], attachedPage, accountId: 'viewer',
+            resolveWorkflowTitle: () => null, setsPending })[0];
+        expect(project(true)).toMatchObject({ subtitlePending: true });
+        expect(project(false)).toMatchObject({ subtitle: 'workflows.triggers.then.runWorkflow' });
+        expect(project(false)?.subtitlePending).toBeUndefined();
+    });
+});
+
 describe('projectAlsoRunsHereRows', () => {
     const habit = '00000000-0000-4000-8000-0000000000a1';
     const nightly = '00000000-0000-4000-8000-0000000000a2';

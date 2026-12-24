@@ -13,7 +13,7 @@ export const REPOSITORY_REVIEW_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: [
     { name: 'cwd', valueType: 'string', required: true },
-    { name: 'reviewers', valueType: 'json', required: true },
+    { name: 'reviewers', valueType: 'json', required: true, optionsSourceId: 'review.engines.available' },
     { name: 'steps', valueType: 'json', required: false },
     { name: 'instructions', valueType: 'string', required: true },
   ],

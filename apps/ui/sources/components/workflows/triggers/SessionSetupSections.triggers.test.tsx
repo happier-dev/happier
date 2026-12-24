@@ -423,7 +423,7 @@ it('shows an off Session-lifetime inline schedule in Automations and turns on th
   await vi.waitFor(() => expect(control()?.props.value).toBe(true));
 });
 
-it('names an inline Session-lifetime reminder by what it runs in Automations, and keeps an unreadable attachment unavailable', async () => {
+it('names an inline Session-lifetime reminder by what it runs in Automations and Work, and never calls an unread one gone', async () => {
   const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
   const [step] = definition.blocks;
   if (step?.kind !== 'step') throw new Error('fixture definition must start with a step');
@@ -441,7 +441,25 @@ it('names an inline Session-lifetime reminder by what it runs in Automations, an
   const screen = await renderScreen(<SessionAutomationsTestPane />);
   await vi.waitFor(() => expect(screen.findByTestId(`subject-triggers:${write.set.automationId}:${write.triggerId}-switch`)).not.toBeNull());
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('Cut 65 spec reminder'));
-  expect(screen.getTextContent().split('workflows.triggers.row.workflowUnavailable')).toHaveLength(2);
+  expect(screen.getTextContent()).not.toContain('workflows.triggers.row.workflowUnavailable');
+});
+
+it('names an inline automation in Work by the prompt it sends', async () => {
+  const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+  const [step] = definition.blocks;
+  if (step?.kind !== 'step') throw new Error('fixture definition must start with a step');
+  const { name: _name, ...unnamed } = step;
+  const write = await addWorkflowTrigger({ target: { kind: 'inline', definition: { ...definition,
+    blocks: [{ ...unnamed, document: { ...step.document, text: 'Reread your last change' } }],
+    defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } } },
+  lifetimeSession: { sessionId: 'session-1' }, trigger: { kind: 'schedule', enabled: true,
+    schedule: { kind: 'cron', scheduleExpr: '0 9 * * 0', everyMs: null, timezone: 'UTC' } } });
+  const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
+    <AppPaneProvider><ItemList><SessionWorkComingUp sessionId="session-1" serverId={home.serverId} /></ItemList></AppPaneProvider>
+  </InjectedAuthProvider>);
+  await vi.waitFor(() => expect(screen.findByTestId(`session-work-coming-up:${write.set.automationId}`)).not.toBeNull());
+  expect(screen.getTextContent()).toContain('Reread your last change');
+  expect(screen.getTextContent()).not.toContain('workflows.triggers.row.workflowUnavailable');
 });
 
 const automationDraftArgs = { lifetimeSession: { sessionId: 'session-1' }, target: { kind: 'inline', definition: {
@@ -582,7 +600,8 @@ describe('the Session Info page Automations section', () => {
       if (url.pathname !== '/v3/automations/query') return [];
       return [JSON.parse(String(init?.body))];
     });
-    expect(reads).toEqual([expect.objectContaining({ subject: expect.objectContaining({ kind: 'session', sessionId: 'session-1' }) })]);
+    // Work also reads the Session's own automations once, to name the one that holds its own steps.
+    expect(reads.filter(read => 'subject' in read)).toEqual([expect.objectContaining({ subject: expect.objectContaining({ kind: 'session', sessionId: 'session-1' }) })]);
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
   });

@@ -489,6 +489,8 @@ export type WorkflowRunInputFieldState = Readonly<{
   /** Blocking means Run stays unavailable until it is repaired. */
   blocking: boolean;
   errorCode: 'missing_required_input' | 'invalid_input' | null;
+  /** The start fills this Session in when it happens; a chosen one still wins. */
+  filledByOriginSession?: true;
 }>;
 
 /**
@@ -508,7 +510,9 @@ export function projectWorkflowRunInputFields(params: Readonly<{
   const values = resolveWorkflowContextInputDefaultsV1({ inputs: [...params.inputs] },
     Object.fromEntries(Object.entries(params.values).filter((entry): entry is [string, JsonValue] => entry[1] !== undefined)),
     params.originSession);
-  return params.inputs.map((definition) => {
+  return params.inputs.map((definition): WorkflowRunInputFieldState => {
+    const filledByOriginSession = params.deferOriginSessionDefault === true && definition.defaultFrom === 'origin_session';
+    const filled = filledByOriginSession ? { filledByOriginSession } as const : {};
     const rawText = params.rawTextValues?.[definition.name];
     const draft = rawText === undefined ? null : parseWorkflowInputTextDraft(definition, rawText);
     if (draft?.invalid) return { definition, value: undefined, blocking: true, errorCode: 'invalid_input' };
@@ -518,8 +522,9 @@ export function projectWorkflowRunInputFields(params: Readonly<{
       return {
         definition,
         value,
-        blocking: definition.required && !(params.deferOriginSessionDefault && definition.defaultFrom === 'origin_session'),
-        errorCode: definition.required ? 'missing_required_input' : null,
+        blocking: definition.required && !filledByOriginSession,
+        errorCode: definition.required && !filledByOriginSession ? 'missing_required_input' : null,
+        ...filled,
       };
     }
     const matchesValueType = definition.valueType === 'json'
@@ -533,6 +538,7 @@ export function projectWorkflowRunInputFields(params: Readonly<{
       value,
       blocking: !matches,
       errorCode: matches ? null : 'invalid_input',
+      ...filled,
     };
   });
 }

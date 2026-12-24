@@ -40,7 +40,10 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
   const first = definition.blocks[0];
   const only = definition.blocks.length === 1 ? first : undefined;
   if (definition.inputs.length === 0) {
-    if (only?.kind === 'step' && only.inputMode !== 'none') return only.name?.trim() || labels.sendPrompt;
+    // A person reading their own rows knows an unnamed prompt by its words; stored and Run titles never carry them.
+    if (only?.kind === 'step' && only.inputMode !== 'none') {
+      return only.name?.trim() || (presentation ? workflowStepPromptLabel(only) : null) || labels.sendPrompt;
+    }
     if (only?.kind === 'action') {
       const message = only.input.message;
       if (only.actionId === 'notifications.notify_me' && message?.kind === 'literal' && typeof message.value === 'string') return labels.notifyMe;

@@ -1199,7 +1199,8 @@ export function planHappierSelectOptions<Value, Option extends HappierSelectOpti
       && !isSelected
       && maximumSelections === 0;
     const disabled = input.disabled === true
-      || option.disabled === true
+      // An unavailable option cannot be added; one already chosen can still be taken off.
+      || option.disabled === true && !(input.multiple && isSelected)
       || selectionFloorReached === true
       || selectionCeilingPreventsAddition === true;
     const baseKey = input.keyForOption?.(option, index) ?? defaultHappierSelectOptionKey(option, index);

@@ -6,6 +6,8 @@ import type { IconName } from '@/components/ui/icons/Icon';
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { t } from '@/text';
+
 import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
 import { resolveTriggerEventGroup } from './triggerEventGroups';
@@ -63,6 +65,8 @@ export function projectAccountTriggerRows(params: Readonly<{
     resolveWorkflowTitle: (ref: string) => string | null;
     isWorkflowTitlePending?: (ref: string) => boolean;
     resolveMachineTitle?: (id: string) => string | null;
+    /** The sets that say what an attached row's own steps are, are still being read. */
+    setsPending?: boolean;
 }>): readonly AccountTriggerRow[] {
     if (params.attachedPage) {
         const setsById = new Map(params.sets.map(set => [set.automationId, {
@@ -76,14 +80,19 @@ export function projectAccountTriggerRows(params: Readonly<{
             const legacy = set ? describeLegacyTriggerSet(trigger ? { ...set, triggers: [trigger] } : set, params.resolveMachineTitle) : null;
             const target = set ? set.health === 'available' ? set.target : undefined
                 : attachment.workflowDefinitionId ? { kind: 'workflow' as const, ref: attachment.workflowDefinitionId } : undefined;
+            // The page only lists an automation that holds its own steps: unread steps never make it a deleted workflow.
+            const ownStepsUnread = !set && !target;
             return {
                 automationId: attachment.automationId,
                 triggerId: attachment.triggerId,
                 // The row says Off in its own state place (`off`), so the sentence never repeats it ("Off · Off").
                 title: formatTriggerSetSummary([attachment.summary], OFF_SAID_BY_ROW),
                 glyph: resolveTriggerEventGroup(attachment.summary).glyph,
-                subtitle: legacy ? `${legacy.title}\n${legacy.qualifier}` : describeTriggerTarget(target, params.resolveWorkflowTitle),
-                ...(!legacy && target?.kind === 'workflow' && params.isWorkflowTitlePending?.(target.ref) ? { subtitlePending: true as const } : {}),
+                subtitle: legacy ? `${legacy.title}\n${legacy.qualifier}`
+                    : ownStepsUnread ? t('workflows.triggers.then.runWorkflow')
+                    : describeTriggerTarget(target, params.resolveWorkflowTitle),
+                ...(!legacy && (ownStepsUnread ? params.setsPending
+                    : target?.kind === 'workflow' && params.isWorkflowTitlePending?.(target.ref)) ? { subtitlePending: true as const } : {}),
                 off: !attachment.enabled,
                 ...(set && isWorkflowTriggerSourceGone(set) ? { sourceGone: true as const } : {}),
                 ...(legacy ? { legacy } : {}),

@@ -77,7 +77,7 @@ export function SavedAutomationDraft({ draft, serverId }: Readonly<{ draft: Draf
             : sessionId ? readSessionDisplayTitle({ sessionId, serverId: serverId ?? source?.serverId }) ?? t('workflows.triggers.then.session')
                 : set.project?.directory;
     const body = then?.kind === 'sendPrompt' ? then.prompt : then?.kind === 'notifyMe' ? then.message
-        : set.target?.kind === 'workflow' ? set.target.ref : describeTriggerTarget(set.target, () => null);
+        : describeTriggerTarget(set.target, () => null);
     const openTrigger = binding && source?.navigate ? (view?: 'history') => {
         if (!binding.isCurrent()) return;
         source.navigate?.(resolveHref(resolveTriggerEditorHref({ automationId: set.automationId, triggerId: trigger.id,

@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HappierInputField, type HappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
 import type { WorkflowActionLeafV1, WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -293,6 +294,62 @@ describe('Workflow inputs through real Action option resolution', () => {
         expect(rpc.action).toHaveBeenCalledWith({ optionsSourceId: 'notifications.channels.available' });
         // Discovery must not choose a channel or make a required/no-default Run runnable.
         expect(composer.findByTestId('workflow-run-inputs-run')!.props.disabled).toBe(true);
+    });
+
+    it('chooses reviewers by engine and keeps saved ones the engines cannot name', async () => {
+        const { projectWorkflowRunInputFields } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const { ReviewReviewerSelectionV1Schema } = await import('@happier-dev/protocol/reviews/reviewStart');
+        const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:review-and-converge')!.definition;
+        const { ReviewEngineListItemSchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
+        // The engine list crosses Machine HTTP, exactly as review.start reads it.
+        const engines = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://inputs.example', serverIdentityId: 'srv_inputs',
+            accountId: 'account-a', machineId: 'input-relay', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+            execute: () => ({ items: [['codex', 'Codex'], ['claude', 'Claude']].map(([engineId, label]) => ReviewEngineListItemSchema.parse({
+                engineId, value: engineId, label, enabled: true, available: true, readiness: 'ready', reviewScopes: ['worktree', 'paths'],
+                capabilities: { structuredNarration: true } })) }) });
+        const { serverId } = await connectHome(undefined, (target, init) => engines.handle(target, init));
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshMachines();
+        const preset = ReviewReviewerSelectionV1Schema.parse({ kind: 'agent', includeSessionTranscript: true,
+            choice: { kind: 'preset', presetId: 'preset-1', presetName: 'Careful reviewer' },
+            placement: { executionTarget: { serverId, machineId: 'input-relay' }, directory: { kind: 'path', path: '/repo' } } });
+        const tuned = ReviewReviewerSelectionV1Schema.parse({ kind: 'engine', engineId: 'codex', modelId: 'fast', includeSessionTranscript: true });
+        const changed = vi.fn();
+        function Form({ initial }: { initial: Readonly<Record<string, JsonValue | undefined>> }) {
+            const [values, setValues] = React.useState(initial);
+            const fields = projectWorkflowRunInputFields({ inputs: definition.inputs, values, deferOriginSessionDefault: true });
+            return <WorkflowRunInputs fields={fields} values={values} rawTextValues={{}} onChangeText={() => undefined}
+                onChangeValue={(name, value) => { changed(name, value); setValues(current => ({ ...current, [name]: value })); }}
+                pending={false} machineId="input-relay" serverId={serverId} prefix="habit"
+                optionsConsumer={{ kind: 'workflow', workflow: 'builtin:review-and-converge' }} />;
+        }
+        const reviewerField = (screen: RenderedScreen) =>
+            choiceTriggers(screen).find(node => /reviewers/i.test(String(node.props.accessibilityLabel)));
+        const rows = (screen: RenderedScreen) => screen.findAllByType('Pressable')
+            .filter(node => (node.props.accessibilityRole ?? node.props.role) === 'checkbox');
+        const pick = async (screen: RenderedScreen, label: string) =>
+            pressTestInstanceAsync(rows(screen).find(node => node.props.accessibilityLabel === label));
+
+        const fresh = await renderScreen(<Form initial={{}} />);
+        await waitForHomeGovernance(() => expect(reviewerField(fresh)?.props.disabled).toBe(false));
+        // The Session is filled in by the start, so the form says so and never asks for one.
+        expect(fresh.getTextContent()).toContain('workflows.page.inspector.originSession');
+        await pressTestInstanceAsync(reviewerField(fresh));
+        expect(rows(fresh).map(node => node.props.accessibilityLabel)).toEqual(['Codex', 'Claude']);
+        await pick(fresh, 'Claude');
+        expect(changed).toHaveBeenLastCalledWith('reviewers', [{ kind: 'engine', engineId: 'claude' }]);
+        await fresh.unmount();
+
+        const saved = await renderScreen(<Form initial={{ reviewers: [preset, tuned] }} />);
+        await waitForHomeGovernance(() => expect(reviewerField(saved)?.props.disabled).toBe(false));
+        await pressTestInstanceAsync(reviewerField(saved));
+        expect(rows(saved).map(node => [node.props.accessibilityLabel, node.props.accessibilityState?.checked]))
+            .toEqual([['Codex', true], ['Claude', false], ['Careful reviewer', true]]);
+        await pick(saved, 'Claude');
+        expect(changed).toHaveBeenLastCalledWith('reviewers', [preset, tuned, { kind: 'engine', engineId: 'claude' }]);
+        await pick(saved, 'Codex');
+        expect(changed).toHaveBeenLastCalledWith('reviewers', [preset, { kind: 'engine', engineId: 'claude' }]);
     });
 
     it('shows a refused source instead of empty ready choices and offers retry', async () => {

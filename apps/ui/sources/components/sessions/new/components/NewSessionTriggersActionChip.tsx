@@ -196,11 +196,9 @@ function NewSessionTriggerList(props: InitialTriggersProps & Readonly<{
                 </ItemGroup> : null}
                 {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.card.sessionScope.session.title')}>
                     {props.initialTriggers.map((entry, index) => {
-                        const then = readTriggerThen(entry.target, undefined, entry.inputs);
                         const rowId = `new-session-trigger-draft:${index}`;
                         return <TriggerRow key={rowId} testID={rowId}
-                            title={then.kind === 'sendPrompt' && then.prompt.trim()
-                                ? then.prompt : describeTriggerTarget(entry.target, resolveWorkflowTitle)}
+                            title={describeTriggerTarget(entry.target, resolveWorkflowTitle)}
                             qualifier={formatTriggerSummary(entry.trigger)} enabled={entry.trigger.enabled}
                             {...(readTriggerWhen(entry.trigger) ? { onPress: () => props.setEditing(index) } : {})}
                             onToggle={(enabled) => props.onInitialTriggersChange((current) => current.map((value, itemIndex) =>

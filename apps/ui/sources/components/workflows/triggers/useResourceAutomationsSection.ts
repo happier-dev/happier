@@ -117,7 +117,7 @@ export type ResourceAutomationsSectionRead = SelectedAutomationsSectionRead & Re
 }>;
 
 /** The selected read owns membership; every section consumes the same admitted rows and editor. */
-type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly WorkflowTriggerSetV1[] }>;
+type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly WorkflowTriggerSetV1[]; pending: boolean }>;
 
 /**
  * A selected page carries list-safe attachments only; `sets` names what each row runs. A Session's rows read
@@ -126,10 +126,10 @@ type SessionEditorContext = Readonly<{ sessionId: string; sets: readonly Workflo
 function useSelectedAutomationRows(sets: readonly WorkflowTriggerSetV1[], attachedPage: ReturnType<typeof useWorkflowTriggerSets>['attachedPage'],
     accountId: string | undefined,
     { resolveWorkflowTitle, isWorkflowTitlePending }: Pick<ReturnType<typeof useTriggerThenOptions>,
-        'resolveWorkflowTitle' | 'isWorkflowTitlePending'>) {
+        'resolveWorkflowTitle' | 'isWorkflowTitlePending'>, setsPending = false) {
     return React.useMemo(() => attachedPage ? projectAccountTriggerRows({
-        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending,
-    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending]);
+        sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending,
+    }) : EMPTY_ROWS, [sets, attachedPage, accountId, resolveWorkflowTitle, isWorkflowTitlePending, setsPending]);
 }
 
 function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTriggerSets>,
@@ -137,7 +137,7 @@ function useSelectedAutomationsProjection(read: ReturnType<typeof useWorkflowTri
     const sets = session ? session.sets : read.sets;
     const editor = useAccountWorkflowEditor({ read: session ? { ...read, sets } : read, accountLifetime,
         ...(session ? { lifetimeSessionId: session.sessionId } : {}) });
-    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime?.scope.accountId, editor);
+    const projected = useSelectedAutomationRows(sets, read.attachedPage, accountLifetime?.scope.accountId, editor, session?.pending);
     const rows = React.useMemo(() => projected.filter(row => row.attachment?.relation === 'direct'), [projected]);
     const also = React.useMemo(() => projectAlsoRunsHereRows(projected.filter(row => row.attachment?.relation === 'context')), [projected]);
     const skippedNotSharedCount = read.attachedPage?.skippedNotSharedCount ?? 0;
@@ -209,12 +209,20 @@ function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
     return { subject, serverId, legacySubject, binding, accountLifetime, demanded, read };
 }
 
-/** A preview reads the selected attachment page. Only previews that name Workflows need their titles. */
+/**
+ * A preview reads the selected attachment page. Only previews that name what runs need Workflow titles and, for an
+ * automation holding its own steps, the Session's sets that its Automations page reads too.
+ */
 export function useResourceAutomationPreview(subject: AutomationSubjectV1, readTitles = true) {
     const { read, accountLifetime, demanded } = useResourceAutomationSelection({ subject });
     const titles = useTriggerThenOptions({ libraryEnabled: false, accountLifetime,
         ...(demanded && readTitles ? { sets: read.sets, attachedPage: read.attachedPage } : {}) });
-    const selectedRows = useSelectedAutomationRows(read.sets, read.attachedPage, accountLifetime?.scope.accountId, titles);
+    const namesOwnSteps = readTitles && subject.kind === 'session'
+        && read.attachedPage?.attached.some(row => row.workflowDefinitionId === null) === true;
+    const sessionRead = useWorkflowTriggerSets(namesOwnSteps ? { lifetimeSession: { sessionId: subject.sessionId } } : null,
+        accountLifetime, { demanded });
+    const selectedRows = useSelectedAutomationRows(namesOwnSteps ? sessionRead.sets : read.sets, read.attachedPage,
+        accountLifetime?.scope.accountId, titles, namesOwnSteps && sessionRead.status === 'loading');
     return { selectedRows, status: read.status };
 }
 
@@ -292,7 +300,7 @@ export function useResourceAutomationsSectionDeferred(
     const selected = useSelectedAutomationsProjection(pullRequestScope ? { ...read, attachedPage: scoped.page,
         status: read.status === 'ready' ? scoped.status : read.status, failure: read.failure ?? scoped.failure,
         retry: scopedRetry } : read, accountLifetime,
-        subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets } : undefined);
+        subject?.kind === 'session' ? { sessionId: subject.sessionId, sets: sessionContext.sets, pending: sessionContext.read.status === 'loading' } : undefined);
     const { editor } = selected;
     const legacyMachineId = legacySubject?.machineId;
     const project = React.useMemo(() => props.executionContext ?? (legacyMachineId ? { machineId: legacyMachineId, directory: '~' } : undefined),

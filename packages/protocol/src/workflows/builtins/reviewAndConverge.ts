@@ -184,7 +184,7 @@ export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: {},
   inputs: [
     { name: 'reviewSession', presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.reviewSession', fallback: 'Session to review' } }, valueType: 'json', required: true, inputType: { hostType: 'session' }, defaultFrom: 'origin_session' },
-    { name: 'reviewers', valueType: 'json', required: true },
+    { name: 'reviewers', valueType: 'json', required: true, optionsSourceId: 'review.engines.available' },
     { name: 'steps', valueType: 'json', required: false },
     { name: 'then', presentation: {
       title: { key: 'workflows.builtins.reviewAndConverge.inputs.then', fallback: 'After the review' },

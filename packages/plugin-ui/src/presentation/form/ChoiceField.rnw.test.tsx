@@ -100,6 +100,21 @@ describe('choice field', () => {
     expect(fact.querySelector('[data-testid="branch.fact.state"]')).toBeNull();
   });
 
+  it('takes a chosen value off after it became unavailable, and never adds an unavailable one', async () => {
+    const changes: unknown[] = [];
+    const view = mountThroughReactNativeWeb(<HappierChoiceField label="Reviewers" multiple
+      options={[{ value: 'codex', label: 'Codex' }, { value: 'pi', label: 'Pi', disabled: true }, { value: 'kilo', label: 'Kilo', disabled: true }]}
+      value={['codex', 'pi']} onChange={(value) => changes.push(value)} theme={theme} testID="reviewers" />);
+    onTestFinished(() => view.unmount());
+    await act(async () => view.container.querySelector<HTMLElement>('[data-testid="reviewers.trigger"]')!.click());
+    const row = (label: string) => [...view.container.querySelectorAll<HTMLElement>('[role="checkbox"]')]
+      .find(node => node.textContent?.includes(label))!;
+    await act(async () => row('Kilo').click());
+    expect(changes).toEqual([]);
+    await act(async () => row('Pi').click());
+    expect(changes).toEqual([['codex']]);
+  });
+
   it('ends its choices with one footer action that closes the choices and never selects a value', async () => {
     let created = 0;
     const changes: unknown[] = [];
