@@ -82,6 +82,28 @@ describe('a plugin Action that changes the Account it runs as', () => {
   });
 });
 
+describe('a plugin that signs in at a hosting service', () => {
+  async function runAtHost(dangerLevel: 'safe' | 'writesRemote', approvalContext: ActionExecutorContext) {
+    let effects = 0;
+    const runtime = createExternalActionRuntime('global', 'acme.sharing', undefined, undefined, undefined, undefined, undefined,
+      dangerLevel, undefined, { surfaces: ['agent', 'plugin'], onInput: () => { effects += 1; } });
+    const hosting = { pluginId: 'acme.sharing' } as NonNullable<typeof runtime.contributes.scmHostingProviders>[number];
+    const attempt = await executeContributedAction({ runtimeRegistry: { ...runtime, contributes: { ...runtime.contributes, scmHostingProviders: [hosting] } },
+      actionId: 'acme.sharing/inspect', input: {}, context: { surface: 'agent' }, approvalContext });
+    if (!attempt.matched) throw new Error('Expected the contributed Action');
+    return { effects, result: attempt.result };
+  }
+
+  it('sends no comment or merge of another person with the owner\u2019s account', async () => {
+    expect(await runAtHost('writesRemote', turnOf('guest'))).toMatchObject({ effects: 0, result: { ok: false, errorCode: 'permission_denied',
+      actionHandlerInvocation: 'notStarted', error: expect.stringContaining('your own hosting account') } });
+    for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' })]) {
+      expect(JSON.stringify((await runAtHost('writesRemote', context)).result)).not.toContain('hosting account');
+    }
+    expect(await runAtHost('safe', turnOf('guest'))).toMatchObject({ effects: 1, result: { ok: true } });
+  });
+});
+
 describe('which of our own plugin Actions say so', () => {
   const changes = (manifest: PluginManifest, id: string, input: unknown = {}) => {
     const action = manifest.contributes?.actions?.find(entry => entry.id === id);

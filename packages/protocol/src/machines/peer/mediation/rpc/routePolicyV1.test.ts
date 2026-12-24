@@ -12,7 +12,7 @@ import {
 } from '../../../../rpc/index.js';
 import { PeerFlowKindV1Schema } from '../flowKind.js';
 import { resolveMachineRpcGovernance } from './governanceV1.js';
-import { getActionSpec, isReadOnlyMachineRpcMethod } from '../../../../actions/actionSpecs.js';
+import { getActionSpec, isReadOnlyMachineRpcMethod, listActionSpecRpcRegistrations } from '../../../../actions/actionSpecs.js';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '../../../../actions/operations/v1.js';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '../../../../connect/connectedServicePoolSelection.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../connect/connectedAccountDaemonRpcV1.js';
@@ -1091,6 +1091,21 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolveSocketRpcSessionAuthorization(`session-1:${method}`)).toEqual({
       method, authority: 'sessionOwner', routeToSessionOwnerDaemon: true,
     });
+  });
+
+  it('lets every signed SCM Action spend its own Machine method and no other', async () => {
+    const protocol = await importRpcPolicy();
+    if ('importError' in protocol) throw protocol.importError;
+    const actions = listActionSpecRpcRegistrations().filter(({ id }) => id.startsWith('scm.'));
+    const binding = (actionId: string) => ({ actionId, target: { kind: 'machine', machineId: 'machine' } }) as Parameters<
+      typeof protocol.resolveMachineRpcExternalActionEffectV1>[1];
+    expect(actions.length).toBeGreaterThan(0);
+    expect(actions.filter(({ id, bindings }) =>
+      protocol.resolveMachineRpcExternalActionEffectV1(bindings.rpcMethod, binding(id)) !== id).map(({ id }) => id)).toEqual([]);
+    expect(protocol.resolveMachineRpcExternalActionEffectV1(RPC_METHODS.SCM_REMOTE_PUSH, binding('scm.commit.create'))).toBeNull();
+    expect(protocol.resolveMachineRpcExternalActionEffectV1(RPC_METHODS.SCM_COMMIT_CREATE, binding('scm.status.snapshot'))).toBeNull();
+    // An unsigned call still names no Action.
+    expect(protocol.resolveMachineRpcExternalActionEffectV1(RPC_METHODS.SCM_COMMIT_CREATE)).toBeNull();
   });
 
   it('binds SCM comparison operations to their existing Action authority without opening direct or Runner routes', async () => {

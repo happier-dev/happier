@@ -222,6 +222,23 @@ describe('Actions that change what belongs to the executing Account', () => {
     }
   });
 
+  it('keeps the owner\u2019s hosting account out of another person\u2019s work, and leaves local Git to it', async () => {
+    const hosting: readonly ActionId[] = ['scm.remote.fetch', 'scm.remote.pull', 'scm.remote.push', 'scm.remote.publish',
+      'scm.pullRequest.list', 'scm.pullRequest.get', 'scm.pullRequest.openOrReuse', 'scm.pullRequest.checkout',
+      'scm.pullRequest.prepareWorktree', 'scm.pullRequest.runStacked', 'scm.repository.clone', 'scm.hostingRepository.publish'];
+    for (const actionId of hosting) {
+      const { executor, reached } = recordingExecutor();
+      expect(await executor.execute(actionId, { cwd: '/work' }, turnOf('guest')), actionId).toMatchObject({ ok: false, errorCode: 'permission_denied',
+        error: expect.stringContaining('your own hosting account') });
+      expect(reached, actionId).toEqual([]);
+      expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('owner'))), actionId).not.toContain('hosting account');
+      expect(JSON.stringify(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('guest', { runtimeAccountId: 'guest' }))), actionId).not.toContain('hosting account');
+    }
+    for (const actionId of ['scm.status.snapshot', 'scm.diff.file', 'scm.commit.create', 'scm.branch.create', 'scm.branch.checkout', 'scm.stash.create'] as const) {
+      expect(isRefusal(await recordingExecutor().executor.execute(actionId, { cwd: '/work' }, turnOf('guest'))), actionId).toBe(false);
+    }
+  });
+
   it('files no explicit Ask for another person\'s work either', async () => {
     const input = { actionId: 'teams.create', actionArgs: { v: 1, name: 'Team', requestKey: 'key' }, summary: 'Create a Team', createdBy: { surface: 'agent' } };
     const { executor, reached } = recordingExecutor();

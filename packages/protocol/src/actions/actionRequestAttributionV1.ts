@@ -110,6 +110,14 @@ export function readAccountChangeRefusalV1(context: RequesterContext | undefined
   } : null;
 }
 
+/** The same person's own hosting account isn't here yet, and the executing Account's never signs in for them. */
+export function readHostingAccountRefusalV1(context: RequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPersonV1(context) ? {
+    ok: false as const, errorCode: 'permission_denied',
+    error: 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Work in the local repository, such as commits and branches, needs no account. Ask the Session owner to send this request, or do it in a Session you started yourself, where your own hosting account is used.',
+  } : null;
+}
+
 /** Whether the executing Account's own Workflow, not the person who ran it, chose the Saved Secrets this step sends. */
 export function hasOwnWorkflowStepSecretsV1(context: Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'
   | 'externalActionExecutionAuthorization' | 'runtimeAccountId'> | undefined, actionId: string): boolean {

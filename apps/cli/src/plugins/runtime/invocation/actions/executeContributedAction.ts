@@ -15,7 +15,7 @@ import type { HostActionOperationRuntime } from '@/daemon/actionOperations/creat
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1, readHostingAccountRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -638,8 +638,12 @@ export async function executeContributedAction(params: Readonly<{
   const chosenByAccount = hasAdmittedReview && reviewedOperation !== null && isDeploymentActionIdV1(reviewedOperation.parent.actionId)
     || contributedActionSettingsId !== null && action.definition.changesAccount !== true
       && hasOwnWorkflowStepSecretsV1(params.approvalContext, contributedActionSettingsId);
-  const accountChangeRefusal = !chosenByAccount && pluginActionDeclarationChangesAccountForInput(action.definition, params.input)
-    ? readAccountChangeRefusalV1(params.approvalContext) : null;
+  // Comments, reviews and merges go out with the hosting account this Action's plugin signs in with.
+  const actsAtHostingService = action.definition.dangerLevel !== 'safe' && action.definition.dangerLevel !== 'writesLocal'
+    && (contributes.scmHostingProviders ?? []).some(provider => provider.pluginId === pluginId);
+  const accountChangeRefusal = chosenByAccount ? null
+    : actsAtHostingService ? readHostingAccountRefusalV1(params.approvalContext)
+    : pluginActionDeclarationChangesAccountForInput(action.definition, params.input) ? readAccountChangeRefusalV1(params.approvalContext) : null;
   if (accountChangeRefusal) {
     return { matched: true, result: actionHandlerNotStartedFailure(accountChangeRefusal.errorCode, accountChangeRefusal.error) };
   }

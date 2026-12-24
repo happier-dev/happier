@@ -22,7 +22,7 @@ import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/pr
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../../../usage/usageSourcesActionIdsV1.js';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/services/actionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isIntentRunStartActionIdV1, isReviewInitialRunActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
-import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../../../../actions/actionIds.js';
+import { isScmActionIdV1, MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../../../../actions/actionIds.js';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '../../../../daemon/agentSignInMethods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../../../../rpc/methods.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../../../../connect/configurationActionIdsV1.js';
@@ -1494,6 +1494,9 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   }
   const declared = resolveMachineRpcRoutePolicy(method).actionSpecId;
   if (declared) return declared;
+  // A signed source control Action spends only its own method. The method's route,
+  // role and read facts stay with its policy row, and an unsigned call names no Action.
+  if (binding?.actionId === method && isScmActionIdV1(method)) return method;
   const exactTransferTarget = binding?.target && (binding.target.kind === 'machine'
     ? binding.target.machineId === binding.machineId
     : binding.actionId === 'skills.found.read' || binding.actionId === 'skills.found.adopt');

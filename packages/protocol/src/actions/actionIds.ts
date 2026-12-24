@@ -1532,6 +1532,18 @@ export function actionFamilyReturnsFileContentV1(id: string): boolean {
   return FILE_CONTENT_ACTION_IDS.has(id);
 }
 
+const SCM_ACTION_IDS: ReadonlySet<string> = new Set([
+  ...ACTION_ID_FAMILIES_V1.scm_git,
+  ...ACTION_ID_FAMILIES_V1.scm_pull_request,
+  ...ACTION_ID_FAMILIES_V1.scm_repository,
+  ...ACTION_ID_FAMILIES_V1.scm_diff_summary,
+]);
+
+/** Source control Actions; each one's Machine method carries the Action's own id. */
+export function isScmActionIdV1(id: string): boolean {
+  return SCM_ACTION_IDS.has(id);
+}
+
 export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values(ACTION_ID_FAMILIES_V1).flat());
 
 /** Only these Machine roots prepare their existing deployment Environment access. */

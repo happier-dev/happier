@@ -1,5 +1,6 @@
 import { readActiveMachineId, readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { spawn } from 'node:child_process';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -8,6 +9,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createHostScmCommandRunner } from '@/scm/runtime';
@@ -56,7 +58,10 @@ it('refuses an admitted shared-Machine Use SCM request before launching as the d
         }),
     });
     registerScmHandlers(manager, repository.rootPath, { machineId,
-        accessPolicy: { kind: 'restrictedRoots', roots: [repository.rootPath] }, registry: createScmBackendRegistry([backend]) });
+        accessPolicy: { kind: 'restrictedRoots', roots: [repository.rootPath] }, registry: createScmBackendRegistry([backend]),
+        // The installed Machine always names the requester to its SCM receiver.
+        resolveRequester: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => home,
+            resolveHostIdentity: async () => ({ machineId, installationId, custodianAccountId: 'owner-account' }) }).resolveRpcRequester });
     const target = { kind: 'machine' as const, machineId, project: { machineId, directory: repository.rootPath } };
     const actionInput = { cwd: repository.rootPath };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'member-scm-read', target, input: actionInput });
@@ -65,11 +70,12 @@ it('refuses an admitted shared-Machine Use SCM request before launching as the d
         accountEncryptionMode: 'plain', serverIdentityId: home, actionId: 'scm.status.snapshot', requestId: envelope.requestId,
         machineId, installationId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } });
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner-account' })).toString('base64url')}.signature`, encryption: null };
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner-account', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
     const directInvocations: string[] = [];
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
         sessionId: '', mode: 'plain', ctx: null, serverId: home, serverIdentityId: home,
-        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: new Uint8Array(32),
+        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
         machineActionDirectTargetTransport: { machineId, invoke: (method, input, options) => {
             directInvocations.push(method);
@@ -111,7 +117,7 @@ it('refuses an admitted shared-Machine Use SCM request before launching as the d
         const launches = vi.mocked(spawn).mock.calls.map(([command, , options]) => ({ command,
             uid: options?.uid ?? process.getuid?.(), gid: options?.gid ?? process.getgid?.() }));
         expect(launches).toEqual([]);
-        expect(response).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+        expect(response).toMatchObject({ ok: true, result: { success: false, actionErrorCode: 'agent_isolation_unavailable' } });
 
         // Publish the real bundled Git runtime as an installed daemon does.
         // Live blame can otherwise bypass the Machine transport entirely.

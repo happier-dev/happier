@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -36,19 +37,24 @@ describe('installed Session signed lifecycle scope', () => {
     }, 300_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open' | 'discussion.second_opinion.start' | 'review.start' | 'review.new_round' | 'review.prepare_round' | 'review.settle_round' | 'usage.recap.compose' | 'usage.recap.export' | 'usage.recap.deliver' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.apply' | 'usage.coach.undo' | 'artifact.get' | 'action.operations.cancel', installed = true, sessionTarget = false, projectDirectory?: string) {
+    async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open' | 'discussion.second_opinion.start' | 'review.start' | 'review.new_round' | 'review.prepare_round' | 'review.settle_round' | 'usage.recap.compose' | 'usage.recap.export' | 'usage.recap.deliver' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.apply' | 'usage.coach.undo' | 'artifact.get' | 'action.operations.cancel' | 'scm.commit.create', installed = true, sessionTarget = false, projectDirectory?: string, guest = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
-            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'fixture', platform: 'linux',
+                happyCliVersion: '0.3.0', homeDir: '/fixture', happyHomeDir: '/fixture' })), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey } });
-        const createSession = (accountId = account.id) => db.session.create({ data: { accountId,
+        // A guest's own Session on the owner's Machine is signed for the guest.
+        const requester = guest ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
+        if (guest) await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: requester.id,
+            accessLevel: 'admin', createdByAccountId: account.id } });
+        const createSession = (accountId = requester.id) => db.session.create({ data: { accountId,
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const root = await createSession();
         const child = await createSession();
         const grandchild = await createSession();
         const otherRoot = await createSession();
-        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: root.id, data: 'source' } });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: root.id, data: 'source' } });
         const attach = async (sourceSessionId: string, destinationSessionId: string) => db.sessionFollowEdge.create({ data: {
             sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: sourceSessionId }),
             sourceSessionId, managerSourceSessionId: sourceSessionId, destinationSessionId, relation: 'manager',
@@ -78,8 +84,8 @@ describe('installed Session signed lifecycle scope', () => {
         // The production issuer and strict signed consumer use a disposable real
         // database. Only live publisher discovery is a process boundary fixture.
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await auth.mintExternalActionExecutionAuthorization({
-            serverIdentityId: await getOrCreateServerIdentityId(), accountId: account.id,
-            authentication: { kind: 'account', tokenEpoch: account.tokenEpoch }, actionId,
+            serverIdentityId: await getOrCreateServerIdentityId(), accountId: requester.id,
+            authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
             machineId: machine.id, target, requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             ...(installed ? { sessionActionOrigin: { v: 1 as const,
@@ -113,6 +119,7 @@ describe('installed Session signed lifecycle scope', () => {
             }, { method, requestId, params, resolveCurrentSessionMachine });
         };
         return { account, machine, root, child, grandchild, otherRoot, createSession, attach, verify, observe, verifyRequest, verifyStopRpc, authorization, keys,
+            requesterAccountId: requester.id, resolveCurrentSessionMachine,
             retirePublisher: () => { publisherCurrent = false; } };
     }
 
@@ -357,6 +364,24 @@ describe('installed Session signed lifecycle scope', () => {
             const unrelated = await fixture(unrelatedRoot, false, false, '/repo');
             expect(await unrelated.verifyRequest('GET', `/v1/machines/${unrelated.machine.id}`, undefined, undefined, childAction)).toBeNull();
         }
+    });
+
+    it.each(['owner', 'guest'] as const)('admits the %s\'s own Agent commit at the Machine and not a push under it', async requester => {
+        const f = await fixture('scm.commit.create', true, false, '/repo', requester === 'guest');
+        const target = f.authorization.binding.target;
+        const requestId = crypto.randomUUID();
+        const params = createTargetedActionRpcRequestV1({ cwd: '/repo', message: 'Fix', scope: { kind: 'all-pending' } }, target);
+        const verify = (rpcMethod: string) => {
+            const method = `${f.machine.id}:${rpcMethod}`;
+            return verifyExternalActionMachineRpcExecution({ v: 1, authorization: f.authorization, effectActionId: 'scm.commit.create',
+                target, installationId: f.machine.installationId!,
+                machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: f.authorization.token,
+                    effectActionId: 'scm.commit.create', target, installationId: f.machine.installationId!, method, requestId, params,
+                    privateKey: f.keys.secretKey }) }, { method, requestId, params, resolveCurrentSessionMachine: f.resolveCurrentSessionMachine });
+        };
+        expect(await verify(RPC_METHODS.SCM_COMMIT_CREATE)).toMatchObject({ effectActionId: 'scm.commit.create',
+            principal: { accountId: f.requesterAccountId } });
+        expect(await verify(RPC_METHODS.SCM_REMOTE_PUSH)).toBeNull();
     });
 
     it.each([

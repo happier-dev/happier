@@ -14,6 +14,11 @@ const SCM_HOSTING_OPERATION_ROOT_ACTION_IDS_V1 = {
   describeCloneTargets: ['scm.repository.clone'],
 } as const satisfies Readonly<Record<ScmHostingOperationV1, readonly string[]>>;
 
+/** The Actions above that work at a hosting provider as part of what they do, such as a stacked pull request. */
+export function isScmHostingOperationRootActionV1(actionId: string): boolean {
+  return Object.values(SCM_HOSTING_OPERATION_ROOT_ACTION_IDS_V1).some(ids => (ids as readonly string[]).includes(actionId));
+}
+
 /** Stored manifest authority is parsed once by its owner; this only reads its declared mapping. */
 export function isScmHostingOperationActionForRootV1(
   rootActionId: string,
