@@ -44,9 +44,8 @@ export function tellRequesterMachineUseOnce(
  * Before the first use of another person's Machine, say what that person can see (owner ruling 12-10, wording
  * 3.11–3.13). A Full use hands over the Account key and offers Restricted; a start the Home made scoped
  * (`startsScoped`, PQ-PATH2 U5) carries no sign-in, so it says what the Sessions expose and only asks to Start.
- * The Account KV told-once row is the memory, so an answer on any device counts. Continue records it, which also
- * keeps the later told-once notice from repeating the same news; Restrict leaves it unrecorded, so widening back to
- * Full still asks first. An unreadable row asks rather than skipping.
+ * The Account KV told-once row is the memory, so an answer on any device counts. Continue and Restrict both record
+ * it, so the same news isn't told again; Cancel leaves it unrecorded. An unreadable row asks rather than skipping.
  */
 export async function askBeforeFirstMachineUse(account: NoticeAccount, params: Readonly<{
     serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean;
@@ -75,7 +74,7 @@ export async function askBeforeFirstMachineUse(account: NoticeAccount, params: R
             { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
         ],
     );
-    if (answer === 'continue') await recordRequesterMachineNotice(transport.compareAndSet).catch(() => false);
+    if (answer !== 'dismissed') await recordRequesterMachineNotice(transport.compareAndSet).catch(() => false);
     return answer;
 }
 

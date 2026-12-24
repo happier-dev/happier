@@ -945,7 +945,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                 ...(startsScoped() ? { sessionStart: 'scoped' } : {}) },
             ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
         } }) });
-        // Continue records the told-once row, so the core executor's own pass doesn't ask again.
+        // The answer records the told-once row, so the core executor's own pass doesn't ask again.
         answerAccountKvRows(serverId);
         harness.answer(serverId, 'PUT /v1/machines/alice-machine/access', { select: () => {
             accessClass = 'restricted';
@@ -960,9 +960,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         } });
         const { t } = await import('@/text');
         // Every first start is told once: a start without the sign-in gets its own notice; Full still offers Restricted.
-        // Accepted glitch: Restrict leaves the row unrecorded (widening back asks again), so the now-scoped start's
-        // own pass tells the scoped notice once more before it goes ahead.
-        choiceAnswer.text = [t('machines.sharing.accessClass.firstUseRestrict'), t('machines.sharing.accessClass.scopedStartContinue')];
+        // One question, one answer: the now-scoped start goes ahead without telling the same person again.
+        choiceAnswer.text = scenario === 'answers-restrict'
+            ? t('machines.sharing.accessClass.firstUseRestrict') : t('machines.sharing.accessClass.scopedStartContinue');
         const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
@@ -970,7 +970,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
         expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
-            ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' }), scopedTitle] : [scopedTitle]);
+            ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : [scopedTitle]);
         // An encrypted guest's Full start is scoped already, so there is nothing to restrict.
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
             .toBe(scenario === 'answers-restrict');
