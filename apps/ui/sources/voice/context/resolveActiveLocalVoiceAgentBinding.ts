@@ -3,6 +3,7 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { resolveVoiceOperationalSessionId } from '@/voice/binding/resolveVoiceOperationalSessionId';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
+import type { VoiceHostTextNow } from '@/voice/session/types';
 import { getVoiceConversationRuntimeSnapshot } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
 import { deriveLocalVoiceSessionSnapshot } from '@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot';
 
@@ -11,7 +12,7 @@ export type ActiveLocalVoiceAgentBinding = Readonly<{
   operationalSessionId: string;
   announcementSessionId: string;
   sendAutomaticUiContextUpdate: (update: string) => void;
-  sendTextUpdate: (update: string, context?: string, admit?: () => boolean, continuesPersonTurn?: boolean) => Promise<void>;
+  sendTextUpdate: (update: string | VoiceHostTextNow, context?: string, admit?: () => boolean) => Promise<void>;
   announceAssistantText: (text: string, admit?: () => boolean) => void;
 }>;
 
@@ -41,7 +42,7 @@ export function resolveActiveLocalVoiceAgentBinding(): ActiveLocalVoiceAgentBind
     operationalSessionId: controlSessionId,
     announcementSessionId,
     sendAutomaticUiContextUpdate: (update) => localVoiceRuntimeController.appendAgentAutomaticUiContextUpdate(controlSessionId, update),
-    sendTextUpdate: (update, context, admit, continuesPersonTurn) => localVoiceRuntimeController.sendAgentTextUpdate(controlSessionId, update, context, admit, continuesPersonTurn),
+    sendTextUpdate: (update, context, admit) => localVoiceRuntimeController.sendAgentTextUpdate(controlSessionId, update, context, admit),
     announceAssistantText: (text, admit) => localVoiceRuntimeController.announceAgentAssistantText(announcementSessionId, text, admit),
   };
 }

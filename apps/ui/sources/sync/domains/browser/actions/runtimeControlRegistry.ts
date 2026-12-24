@@ -30,6 +30,7 @@ export type BrowserRuntimeControlAdapterRegistration = Readonly<{
 }>;
 
 const registrationsBySessionId = new Map<string, BrowserRuntimeControlRegistration[]>();
+const viewListeners = new Set<() => void>();
 // Workspace presentation is registered here with the other Browser runtime owners. It does not
 // register a view or create control state; Account qualification prevents same-id Home collisions.
 const workspaceOpeners = new Map<string, BrowserRuntimeWorkspaceOpeningAdapter[]>();
@@ -106,6 +107,17 @@ function normalizeBrowserSessionId(browserSessionId: string): string {
     return browserSessionId.trim();
 }
 
+/** Hears when a mounted Browser shows another page, or comes or goes; what it shows is read from its adapter. */
+export function subscribeRegisteredBrowserViews(listener: () => void): () => void {
+    viewListeners.add(listener);
+    return () => { viewListeners.delete(listener); };
+}
+
+/** The mounted Browser says that its views changed. */
+export function publishRegisteredBrowserViews(): void {
+    for (const listener of [...viewListeners]) listener();
+}
+
 export function registerBrowserRuntimeControlAdapter(
     input: BrowserRuntimeControlAdapterRegistration,
 ): () => void {
@@ -124,6 +136,7 @@ export function registerBrowserRuntimeControlAdapter(
         managedAutomationMachineId: input.managedAutomationMachineId,
     });
     registrationsBySessionId.set(browserSessionId, registrations);
+    publishRegisteredBrowserViews();
 
     return () => {
         const current = registrationsBySessionId.get(browserSessionId);
@@ -131,6 +144,7 @@ export function registerBrowserRuntimeControlAdapter(
         const remaining = current.filter(registration => registration.token !== token);
         if (remaining.length) registrationsBySessionId.set(browserSessionId, remaining);
         else registrationsBySessionId.delete(browserSessionId);
+        publishRegisteredBrowserViews();
     };
 }
 

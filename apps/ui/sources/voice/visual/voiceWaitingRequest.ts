@@ -12,12 +12,12 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope }>;
 
-/** Reports the approval an Action asked for, and returns what takes it back. */
-export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope) => () => void;
+/** Reports the approval an Action asked for. */
+export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope) => void;
 
 export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; result: ActionExecuteResult;
-    /** The person said yes, so Voice goes on with what they asked for. */
-    continues: boolean }>;
+    /** The person said yes and has not stopped the work since, so Voice goes on with what they asked for. */
+    continues(): boolean }>;
 
 type VoiceRequest = Readonly<{
     actionId: ActionId;
@@ -38,7 +38,7 @@ export type VoiceWaitingRequests = Readonly<{
     read(): readonly VoiceWaitingRequest[];
     subscribe(listener: () => void): () => void;
     isWaiting(artifactId: unknown): boolean;
-    /** Takes back one request, or all of them. One that was already approved goes on. */
+    /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. */
     withdraw(artifactId?: string): void;
     /** Runs an Action that may ask the person first. */
     follow(request: VoiceRequest): Promise<ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>>;
@@ -59,6 +59,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
 }>): VoiceWaitingRequests {
     const listeners = new Set<() => void>();
     const waiting = new Map<string, () => void>();
+    let stops = 0;
     let cards: readonly (VoiceWaitingRequest & Readonly<{ key: string }>)[] = [];
     const draw = (next: typeof cards) => {
         cards = next;
@@ -72,6 +73,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
         },
         isWaiting: artifactId => typeof artifactId === 'string' && waiting.has(artifactId),
         withdraw(artifactId) {
+            if (artifactId === undefined) stops++;
             for (const [id, withdraw] of [...waiting]) if (artifactId === undefined || id === artifactId) withdraw();
         },
         follow({ actionId, input, signal, stopSignal, subject, cardKey, run }) {
@@ -79,6 +81,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             const endCall = () => call.abort();
             if (signal?.aborted) endCall();
             else signal?.addEventListener('abort', endCall, { once: true });
+            const stopsBefore = stops;
             let answered = false;
             let withdrawn = false;
             /** Ends the request here: off the card, and nothing left that would take it back. */
@@ -104,10 +107,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         fireAndForget(cancel(), { tag: 'Voice.approval.withdraw' });
                     };
                     // Nobody waits for it any more: this tool call still hears how it ends.
-                    if (isGone()) {
-                        withdraw();
-                        return withdraw;
-                    }
+                    if (isGone()) return withdraw();
                     signal?.removeEventListener('abort', endCall);
                     if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) waiting.get(card.artifactId)?.();
                     waiting.set(artifactId, withdraw);
@@ -124,12 +124,11 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         draw([...cards, { artifactId, actionId, scope, key: cardKey }]);
                         host.present();
                     }
-                    return withdraw;
                 };
                 const settle = (result: ActionExecuteResult) => {
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
-                    host.tell({ actionId, input, result, continues: result.ok && !withdrawn });
+                    host.tell({ actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore });
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted }).finally(() => {
                     signal?.removeEventListener('abort', endCall);

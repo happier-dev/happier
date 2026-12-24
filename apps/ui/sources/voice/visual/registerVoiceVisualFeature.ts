@@ -162,15 +162,14 @@ function readSharedBrowserObservation(
         signal: shareSignal,
         isCurrent,
         async readImage(signal) {
-            const [{ readRegisteredBrowserRuntimeControlAdapter }, { createManagedChromiumBrowserAnnotationCaptureProvider }, { storage }] =
+            const [{ readSharedBrowserView }, { createManagedChromiumBrowserAnnotationCaptureProvider }, { storage }] =
                 await Promise.all([
-                    import('@/sync/domains/browser/actions/runtimeControlRegistry'),
+                    import('./sharedBrowserView'),
                     import('@/sync/domains/browser/context/managedChromiumAnnotationProvider'),
                     import('@/sync/domains/state/storage'),
                 ]);
             const { browserSessionId, viewId } = selection.target;
-            const readView = () => readRegisteredBrowserRuntimeControlAdapter(browserSessionId, viewId, accountScope)
-                ?.readState()?.viewsById[viewId];
+            const readView = () => readSharedBrowserView(selection);
             const view = readView();
             if (signal.aborted || !isCurrent() || !view) return null;
             // The page this shared tab shows now, and still shows when the picture is ready.
@@ -297,7 +296,7 @@ export async function registerVoiceVisualFeature(
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema,
     }, { actionInputValidationFailure }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage },
-        { formatVoiceRequestReport }] = await Promise.all([
+        { formatVoiceRequestReport }, { readSharedBrowserView }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
@@ -307,6 +306,7 @@ export async function registerVoiceVisualFeature(
         import('./resolveVoiceRunWatchMessage'),
         import('./resolveComputerRegionWatchMessage'),
         import('@/voice/context/voiceRequestReport'),
+        import('./sharedBrowserView'),
     ]);
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
     const report = (message: string | null, isWanted: () => boolean) =>
@@ -353,11 +353,17 @@ export async function registerVoiceVisualFeature(
             }),
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
         present: () => { setVoiceGlanceOpen(true); },
+        withdraw: artifactId => { waitingRequests.withdraw(artifactId); },
     });
     const waitingRequests = createVoiceWaitingRequests({
         signal: attempt.signal,
         present: () => { setVoiceGlanceOpen(true); },
-        tell(end) { voiceHooks.onWatchReport(formatVoiceRequestReport(end), () => !attempt.signal.aborted, end); },
+        tell(end) {
+            voiceHooks.onWatchReport(() => {
+                const continues = end.continues();
+                return { text: formatVoiceRequestReport(end, continues), continuesPersonTurn: continues };
+            }, () => !attempt.signal.aborted);
+        },
     });
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>
@@ -380,13 +386,12 @@ export async function registerVoiceVisualFeature(
             if (binding.kind !== 'click') {
                 return waitingRequests.follow({
                     actionId: binding.id, input: operands, signal, stopSignal, subject: selection.signal,
-                    run: ({ signal: running, ask }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running }, onAsked =>
+                    run: ({ signal: running, ask, isWanted }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running, isWanted }, onAsked =>
                         bindBrowserActions(selection, async (id, request, context) => settleAskedAction({
                             result: await execute(id, request, context), actionId: id, requestId: actionRequestId, scope: selection.accountScope,
                             ask(artifactId, scope) {
-                                const withdraw = ask(artifactId, scope);
-                                onAsked(artifactId, withdraw);
-                                return withdraw;
+                                ask(artifactId, scope);
+                                onAsked(artifactId);
                             },
                         }))(actionId, operands, actionRequestId, running)),
                 });
@@ -405,8 +410,9 @@ export async function registerVoiceVisualFeature(
                         const listed = DaemonBrowserViewListResponseV1Schema.safeParse(result.result);
                         if (!listed.success) return { ok: false, errorCode: 'invalid_rpc_response', error: 'invalid_rpc_response' };
                         const { browserSessionId, viewId } = selection.target;
+                        const shown = readSharedBrowserView(selection);
                         const views = listed.data.views.some(view => view.browserSessionId === browserSessionId && view.viewId === viewId)
-                            ? [{ viewId, title: selection.source?.title ?? null, url: selection.source?.url ?? null }]
+                            ? [{ viewId, title: shown?.title ?? null, url: shown?.currentUrl ?? null }]
                             : [];
                         return { ...result, result: { views } };
                     });
@@ -605,7 +611,7 @@ export async function registerVoiceVisualFeature(
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, no marked picture and no recording to send. When asked for one, say so and that it can be shared from the Voice card. Never send a message about a picture or recording without it.';
-                const asks = browser.access === 'see' ? ' Happier asks the person before each step you take on the page, so make the call and let them answer.' : '';
+                const asks = browser.access === 'see' ? ' Happier asks the person before each step you take on the page, unless they allowed that Action, so make the call and let them answer.' : '';
                 return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload. Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.${asks} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';

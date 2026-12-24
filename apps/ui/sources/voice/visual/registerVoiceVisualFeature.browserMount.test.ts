@@ -108,11 +108,25 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         const dispatch = vi.fn<Parameters<typeof use.feature.bindMountedBrowserTools>[1]>()
             .mockResolvedValueOnce({ ok: true, result: { protocolVersion: 1, views } })
             .mockResolvedValue(machineRefusal);
+        // The tab has gone on to another page since it was shared.
+        const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const state = applyBrowserControlEvent(createBrowserControlState(), {
+            kind: 'viewOpened', eventId: 'opened', browserSessionId: 'browser', viewId: 'draft', navigationGeneration: 4, occurredAt: 1,
+            target: { kind: 'externalUrl', targetId: 'draft', url: 'https://example.test/now' }, currentUrl: 'https://example.test/now', platform: 'web',
+            adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+                adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+            }),
+        });
+        const unmount = registerBrowserRuntimeControlAdapter({ browserSessionId: 'browser', managedAutomationMachineId: 'remote',
+            control: { readState: () => state, applyDispatchResult: () => {},
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } } });
         const read = see.feature.bindMountedBrowserTools(see.selection, dispatch);
         const control = use.feature.bindMountedBrowserTools(use.selection, dispatch);
         try {
             await expect(read('browser.view.list', {}, 'list')).resolves.toMatchObject({
-                ok: true, result: { views: [expect.objectContaining({ viewId: 'draft' })] },
+                ok: true, result: { views: [{ viewId: 'draft', url: 'https://example.test/now', title: null }] },
             });
             await expect(control('browser.view.focus', { viewId: 'other' }, 'inject')).resolves.toMatchObject({ errorCode: 'invalid_parameters' });
             await expect(control('browser.view.focus', {}, 'focus')).resolves.toBe(machineRefusal);
@@ -130,6 +144,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                     { kind: 'machine', machineId: 'remote' }],
             ]);
         } finally {
+            unmount();
             see.attempt.abort();
             use.attempt.abort();
         }

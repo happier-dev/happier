@@ -15361,7 +15361,7 @@ settingsSession: {
       live_watch: "实时观察",
       wholeDisplayNote: "共享后，Happier 可以看到该显示屏上的所有内容，包括通知。请在电脑控制中选择显示屏。",
       frontWindowNote: "请在电脑控制中选择窗口。",
-      seeNote: "在浏览器标签页中，Happier 会在点击或输入前先询问。窗口或显示器则只查看。",
+      seeNote: "在浏览器标签页中，除非你已允许该操作，否则 Happier 会在点击或输入前先询问。窗口或显示器则只查看。",
       useNote: "Happier 也可以点击和输入。你可以随时收回控制权。",
       autoNote: "尽可能读取页面，必要时截图",
       liveWatchNote: "暂不支持持续视觉观察。你仍然可以共享截图。",

@@ -15872,7 +15872,7 @@ settingsSession: {
       live_watch: "Observação em direto",
       wholeDisplayNote: "Ao partilhar o ecrã, tudo o que nele aparece, incluindo notificações, fica visível. Escolha o ecrã em Controlo do computador.",
       frontWindowNote: "Escolha a janela em Controlo do computador.",
-      seeNote: "Numa aba do navegador, o Happier pede autorização antes de clicar ou escrever. Uma janela ou tela ele apenas vê.",
+      seeNote: "Numa aba do navegador, o Happier pede autorização antes de clicar ou escrever, a menos que tenha permitido essa ação. Uma janela ou tela ele apenas vê.",
       useNote: "O Happier também pode clicar e escrever. Pode retomar o controlo a qualquer momento.",
       autoNote: "Lê a página quando possível e captura uma imagem quando necessário",
       liveWatchNote: "A observação contínua não está disponível. Ainda pode partilhar uma imagem.",

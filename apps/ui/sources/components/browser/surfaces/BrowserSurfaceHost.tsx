@@ -30,7 +30,7 @@ import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities }
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
 import type { BrowserControlCommandDispatchResult, BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
-import { registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { publishRegisteredBrowserViews, registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import type { BrowserAddressFacts } from '@/sync/domains/browser/actions/address';
@@ -801,6 +801,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         return () => unregister.forEach(dispose => dispose());
     }, [runtimeControlAdapter, props.browserSessionId, focusedView?.browserSessionId, runtimeAutomationAdapter, liveBrowserDiagnostics?.runtimeAdapter,
         unavailableReason, browserMachineId, policy.automationEnabled]);
+    React.useEffect(publishRegisteredBrowserViews, [surfaceState.browserState]);
 
     React.useEffect(() => {
         const machineId = props.pluginBrowserActionContext?.machineId?.trim();

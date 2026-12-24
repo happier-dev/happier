@@ -15,12 +15,12 @@ import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact'
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { readRegisteredBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import type { VoiceBrowserStep } from '@/voice/visual/voiceBrowserWork';
 import type { VoiceWaitingRequest } from '@/voice/visual/voiceWaitingRequest';
 
@@ -104,12 +104,11 @@ export function VoiceBrowserStepApproval({ approval }: Readonly<{ approval: NonN
 }
 
 function BrowserStep({ approval, open }: Readonly<{ approval: NonNullable<VoiceBrowserStep['approval']>; open: OpenRequest }>) {
-    const { accountScope, target } = approval.selection;
+    const { accountScope } = approval.selection;
     const testID = 'voice-browser-work-approval';
     const { decision, bar } = useDecision(open, accountScope.serverId, testID);
-    // The tab may have moved on since it was shared; the page named here is the one the step would act on.
-    const url = readRegisteredBrowserRuntimeControlAdapter(target.browserSessionId, target.viewId, accountScope)
-        ?.readState()?.viewsById[target.viewId]?.currentUrl;
+    // The page named here is the one the step would act on.
+    const url = useSharedBrowserView(approval.selection)?.currentUrl;
     return <View testID={testID} style={styles.step}>
         {url ? <Text variant="meta" style={styles.page} selectable>{formatBrowserDisplayUrl(url)}</Text> : null}
         <ApprovalInlineFields decision={decision} serverId={accountScope.serverId} collapsed />

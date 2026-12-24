@@ -62,7 +62,7 @@ export async function sendVoiceTextTurn(params: {
   userText: string;
   context?: string;
   turnOrigin?: import('@/voice/tools/executeSpokenAction').SpokenActionTurnOrigin;
-  /** The host's words go on with what the person last asked for, under the authority of that turn. */
+  /** The host's words go on with what the person last asked for and may look at what they shared then. */
   continuesPersonTurn?: boolean;
   playbackController: VoicePlaybackControllerLike;
   voiceAgentSessions: VoiceAgentSessionsLike;

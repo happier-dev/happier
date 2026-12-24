@@ -58,7 +58,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
 
     function selectVoiceVisualTarget(
         input: VoiceVisualBrowserPickerInput,
-        view: Readonly<{ target: VoiceVisualSelection['target']; row: NonNullable<VoiceVisualSelection['source']> }>,
+        target: VoiceVisualSelection['target'],
         access: VoiceVisualSelection['access'],
         platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform'],
     ): boolean {
@@ -66,7 +66,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         const controller = new AbortController();
         const binding: VoiceVisualSelection = {
             attemptId: host.attemptId, accountScope: input.accountLifetime.scope,
-            target: { ...view.target }, source: view.row, machineId: input.machineId, access, signal: controller.signal,
+            target: { ...target }, machineId: input.machineId, access, signal: controller.signal,
         };
         let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
         setSelected({
@@ -217,7 +217,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                                 || current.viewId !== target.viewId || current.navigationGeneration !== target.navigationGeneration) return false;
 
                             shared = true;
-                            return selectVoiceVisualTarget(input, view, access, current.platform);
+                            return selectVoiceVisualTarget(input, target, access, current.platform);
                         },
                     };
                 },

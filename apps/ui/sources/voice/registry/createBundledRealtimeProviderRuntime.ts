@@ -19,6 +19,7 @@ import {
   type BundledVoiceRuntimeContribution,
   type VoiceAdapterController,
   type VoiceHostAuthoredContextScope,
+  type VoiceHostTextNow,
   type VoiceSessionSnapshot,
 } from '@/voice/session/types';
 import type { VoiceConnectionCloseReason } from '@/voice/runtime/connection/VoiceRealtimeConnection';
@@ -241,12 +242,16 @@ export function createBundledRealtimeProviderRuntime(
     recordedTranscriptDrops.add(key);
     recordVoiceRuntimeFailure(providerId, 'transcript_dropped', kind, reason, undefined, undefined, failureCause);
   };
-  let visualConnection: Readonly<{
+  type VisualConnection = Readonly<{
     attemptId: string | null;
     connection: VoiceRealtimeConnection;
     feature: Promise<VoiceVisualFeatureRegistration | null> | null;
     signal: AbortSignal;
-  }> | null = null;
+  }> & {
+    /** The feature once it is there, so that Stop reaches it at once. */
+    ready?: VoiceVisualFeatureRegistration | null;
+  };
+  let visualConnection: VisualConnection | null = null;
   let stopPublishingSharedContext: (() => void) | undefined;
   let spokenObservation: AbortController | null = null;
   let bargeInCoordinator: ReturnType<typeof createRealtimeBargeInCoordinator> | null = null;
@@ -1586,9 +1591,10 @@ export function createBundledRealtimeProviderRuntime(
         stopPublishingSharedContext?.();
         spokenObservation?.abort();
         const attemptId = getVoiceSessionAttemptId();
-        const binding = { attemptId, connection, signal, feature: getRegisteredVoiceVisualFeature(attemptId) };
+        const binding: VisualConnection = { attemptId, connection, signal, feature: getRegisteredVoiceVisualFeature(attemptId) };
         visualConnection = binding;
         void binding.feature?.then(feature => {
+          binding.ready = feature;
           if (!feature?.available || signal.aborted || visualConnection !== binding) return;
           let lastContext: string | null = null;
           const publish = () => {
@@ -1723,7 +1729,7 @@ export function createBundledRealtimeProviderRuntime(
     if (control === 'stop_sharing') spokenObservation?.abort();
     const binding = visualConnection;
     if (!binding?.feature || binding.signal.aborted) return;
-    const feature = await binding.feature;
+    const feature = binding.ready ?? await binding.feature;
     if (!feature?.available || visualConnection !== binding || binding.signal.aborted) return;
     await feature.controlSharedWork(control);
   }
@@ -1732,10 +1738,12 @@ export function createBundledRealtimeProviderRuntime(
     playback?: Parameters<typeof interruptActiveResponse>[0],
     outputAlreadyInterrupted = false,
   ): Promise<void> => {
+    // First, because ending the reply is the quiet moment a finished request waits for to be told.
+    const stoppingSharedWork = controlSharedWork('stop');
     runtime!.stopActiveResponse();
     publishAnswering();
     await Promise.all([
-      controlSharedWork('stop'),
+      stoppingSharedWork,
       outputAlreadyInterrupted ? undefined : interruptActiveResponse(playback),
     ]);
   };
@@ -2070,14 +2078,14 @@ export function createBundledRealtimeProviderRuntime(
 
   // Host text that asks for a reply never talks over the person or Voice: it waits for a quiet
   // moment, goes out one at a time, and ends with its call.
-  let waitingHostText: { attemptId: number; text: string; events: readonly VoiceRealtimeJsonValue[]; admit?: () => boolean; resumesPersonTurn?: boolean }[] = [];
-  const sendHostText = (text: string, events: readonly VoiceRealtimeJsonValue[], admit?: () => boolean, resumesPersonTurn?: boolean): void => {
+  let waitingHostText: { attemptId: number; text: string | VoiceHostTextNow; context?: string; admit?: () => boolean }[] = [];
+  const sendHostText = (text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void => {
     const attemptId = runtime!.getOwnedAttemptId();
-    if (attemptId === null || events.length === 0) return;
+    if (attemptId === null) return;
     // A part that keeps changing still has one thing to say.
     const same = waitingHostText.find(waiting => waiting.attemptId === attemptId && waiting.text === text);
     if (same) same.admit = admit;
-    else waitingHostText.push({ attemptId, text, events, admit, resumesPersonTurn });
+    else waitingHostText.push({ attemptId, text, context, admit });
     sendWaitingHostText();
   };
   function sendWaitingHostText(): void {
@@ -2087,9 +2095,14 @@ export function createBundledRealtimeProviderRuntime(
     // A muted PCM microphone sends nothing, not even the silence that ends a sound.
     const inputClosed = attemptId !== null && resourceAttempts.get(attemptId)?.microphoneMode === 'host_pcm' && mic.isMuted();
     if (spokenObservation || !runtime!.isTurnQuiet(inputClosed) || projectAdapterSnapshot(host.machine.getSnapshot()).mode === 'speaking') return;
-    let next = waitingHostText.shift();
-    while (next?.admit?.() === false) next = waitingHostText.shift();
-    if (next) sendContextEvents(next.events, true, next.resumesPersonTurn);
+    for (let next = waitingHostText.shift(); next; next = waitingHostText.shift()) {
+      if (next.admit?.() === false) continue;
+      const { text, continuesPersonTurn } = typeof next.text === 'string' ? { text: next.text, continuesPersonTurn: false } : next.text();
+      const events = [...(next.context === undefined ? [] : config.encodeContextUpdate(next.context)), ...config.encodeTextTurn(text)];
+      if (events.length === 0) continue;
+      sendContextEvents(events, true, continuesPersonTurn);
+      return;
+    }
   }
   const unsubscribeWaitingHostText = host.machine.subscribe(sendWaitingHostText);
 
@@ -2217,7 +2230,7 @@ export function createBundledRealtimeProviderRuntime(
     },
     sendContextText({ text }) {
       if (runtime!.getActiveControlSessionId()) {
-        sendHostText(text, config.encodeTextTurn(text));
+        sendHostText(text);
       }
     },
     resolveVisualTurn(controlSessionId) {
@@ -2409,12 +2422,7 @@ export function createBundledRealtimeProviderRuntime(
         hostAuthoredContext,
         canReceiveAutomaticSessionUpdates: runtime!.hasActivePersonInput,
         sendContextualUpdate: (update) => { sendContextEvents(config.encodeContextUpdate(update), false); },
-        sendTextMessage: (text, context, admit, continuesPersonTurn) => {
-          sendHostText(text, [
-            ...(context === undefined ? [] : config.encodeContextUpdate(context)),
-            ...config.encodeTextTurn(text),
-          ], admit, continuesPersonTurn);
-        },
+        sendTextMessage: sendHostText,
       };
     },
   });

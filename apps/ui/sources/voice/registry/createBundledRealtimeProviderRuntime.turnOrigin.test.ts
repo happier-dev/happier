@@ -41,7 +41,7 @@ vi.mock('react-native', async () =>
 vi.mock('expo-audio', async () =>
   (await import('@/dev/testkit/mocks/expoAudio')).expoAudioModuleMock());
 
-type Opening = 'microphone' | 'after_initial_context' | 'late_microphone' | 'typed' | 'host_text' | 'context' | 'greeting' | 'overlapping_greeting_microphone' | 'missing' | 'older_response' | 'late_previous_microphone' | 'overlapping_host_microphone' | 'continuation' | 'readback' | 'readback_unavailable' | 'readback_overlapping_microphone';
+type Opening = 'resumed_after_tap' | 'microphone' | 'after_initial_context' | 'late_microphone' | 'typed' | 'host_text' | 'context' | 'greeting' | 'overlapping_greeting_microphone' | 'missing' | 'older_response' | 'late_previous_microphone' | 'overlapping_host_microphone' | 'continuation' | 'readback' | 'readback_unavailable' | 'readback_overlapping_microphone';
 
 const actionApprovalSettings = ActionsSettingsV1Schema.parse({ v: 1,
   actions: { 'settings.set': { approvalRequiredSurfaces: ['voice'] } } });
@@ -60,7 +60,7 @@ describe('realtime response origin and canonical approval', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it.each<Opening>([
-    'microphone', 'after_initial_context', 'late_microphone', 'typed', 'host_text', 'context', 'greeting', 'overlapping_greeting_microphone', 'missing', 'older_response', 'late_previous_microphone', 'overlapping_host_microphone', 'continuation', 'readback', 'readback_unavailable', 'readback_overlapping_microphone',
+    'resumed_after_tap', 'microphone', 'after_initial_context', 'late_microphone', 'typed', 'host_text', 'context', 'greeting', 'overlapping_greeting_microphone', 'missing', 'older_response', 'late_previous_microphone', 'overlapping_host_microphone', 'continuation', 'readback', 'readback_unavailable', 'readback_overlapping_microphone',
   ])('keeps approval bound to the input opening the response (%s)', async opening => {
     const approvals = createArtifactStoreBoundary({ ownerAccountId: () => 'xai-composed-account', encryptionMode: 'plain' });
     const review = createDeferred<void>();
@@ -131,7 +131,7 @@ describe('realtime response origin and canonical approval', () => {
       } else if (opening === 'typed') {
         await composed.runtime.adapter.prepareTextTurn!({ controlSessionId: composed.controlSessionId, conversationSessionId: environment.historySessionId, text: 'Change the minimum speech duration' })({ localId: 'person-typed', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
         response('person-response');
-      } else if (opening === 'host_text') {
+      } else if (opening === 'host_text' || opening === 'resumed_after_tap') {
         commitMicrophone('previous-person-audio');
         response('previous-person-response');
         finishMicrophone('previous-person-audio');
@@ -139,8 +139,10 @@ describe('realtime response origin and canonical approval', () => {
           () => readCanonicalVoiceTranscriptSnapshot(environment.historySessionId), rows => rows.some(row => row.role === 'user'));
         // Host text waits for this reply to end.
         emit({ type: 'response.done', response: { id: 'previous-person-response', status: 'completed' } });
+        // What the page or the Session wrote is in these words. A tap for one step is no yes to the next one.
+        const words = 'Session update: change the minimum speech duration';
         composed.runtime.adapter.resolveContextChannel!(storage.getState().settings)!.sendTextMessage(
-          'Session update: change the minimum speech duration');
+          opening === 'resumed_after_tap' ? () => ({ text: words, continuesPersonTurn: true }) : words);
         await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => socket.sent,
           sent => sent.some(value => value.includes('Session update:')));
         response('synthetic-response');

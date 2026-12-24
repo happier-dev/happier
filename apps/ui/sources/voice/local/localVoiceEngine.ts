@@ -101,6 +101,7 @@ import {
 
 import { createNativeVoicePermissionInput, type NativeVoicePermissionInput } from './nativeVoicePermissionInput';
 import { isAbortError } from '@/sync/http/abortError';
+import type { VoiceHostTextNow } from '@/voice/session/types';
 
 let activeNativePermissionInput: NativeVoicePermissionInput | null = null;
 let inFlight: Promise<void> | null = null;
@@ -1497,10 +1498,7 @@ export async function sendLocalVoiceAgentTextTurn(
   return prepareLocalVoiceAgentTextTurn(sessionId, text)(durableDispatch, onAccepted);
 }
 
-export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string, context?: string, admit?: () => boolean, continuesPersonTurn = false): Promise<void> {
-  const text = update.trim();
-  if (!text) return;
-
+export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: string | VoiceHostTextNow, context?: string, admit?: () => boolean): Promise<void> {
   const settings = storage.getState().settings as any;
   const resolvedSessionId = resolveLocalConversationControlSessionId(settings, sessionId);
   const currentUiContext = readCaptureCurrentUiContext(resolvedSessionId);
@@ -1510,11 +1508,14 @@ export async function sendLocalVoiceAgentTextUpdate(sessionId: string, update: s
     if (admission) await waitForQuietMoment(admission);
     if (!admit()) return;
   }
+  const { text, continuesPersonTurn } = typeof update === 'string' ? { text: update, continuesPersonTurn: false } : update();
+  const userText = text.trim();
+  if (!userText) return;
   await runVoiceTurnWithSendFailureHandling(resolvedSessionId, (signal) =>
     sendVoiceTextTurnImpl({
       sessionId: resolvedSessionId,
       settings,
-      userText: text,
+      userText,
       ...(context ? { context } : {}),
       playbackController,
       voiceAgentSessions: {

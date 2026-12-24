@@ -38,12 +38,13 @@ const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/def
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VoiceBrowserWorkCard } = await import('@/components/voice/presence/VoiceBrowserWorkCard');
+const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
-const { registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+const { publishRegisteredBrowserViews, registerBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
 
 const DRAFT = `
   <form action="https://mail.example.test/send">
@@ -156,15 +157,17 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     expect(picker?.disclose({ key: 'draft', access: 'use' })?.share()).toBe(true);
     expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).not.toBeNull();
     // The mounted Browser holds the tab, which has moved on since it was shared.
-    const view = { ...row, adapterKind: 'streamedBrowserSurface', currentUrl: 'https://mail.example.test/compose' };
+    let view = { ...row, target: { kind: 'externalUrl' }, adapterKind: 'streamedBrowserSurface', currentUrl: 'https://mail.example.test/compose' };
     const unmountBrowser = registerBrowserRuntimeControlAdapter({ browserSessionId: page.browserSessionId, managedAutomationMachineId: machineId,
         control: { accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             readState: () => ({ viewsById: { [page.viewId]: view } }) } as unknown as BrowserRuntimeControlAdapter }); // The card only reads the view.
 
     const heard: { text: string; continues: boolean }[] = []; // What the call's model hears after its tool call was answered.
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
-        sendContextualUpdate() {}, sendTextMessage(text: string, _context?: string, admit?: () => boolean, continues?: boolean) {
-            if (!admit || admit()) heard.push({ text, continues: continues === true });
+        sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
+            if (admit?.() === false) return;
+            const { text, continuesPersonTurn } = typeof message === 'function' ? message() : { text: message, continuesPersonTurn: false };
+            heard.push({ text, continues: continuesPersonTurn });
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
@@ -182,9 +185,9 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         await admitVoiceVisualTurn(ledger, turn, scope);
     };
     await personSpeaks();
-    const call = async (actionId: string, input: unknown): Promise<Record<string, any>> => { // Untyped tool-result JSON.
+    const call = async (actionId: string, input: unknown, turnOrigin: 'person' | 'synthetic' = 'person'): Promise<Record<string, any>> => { // Untyped tool-result JSON.
         const raw = await handlers.action_execute!({ actionId, input },
-            { serverId, personTurnSeq: turn, turnOrigin: 'person', effectId: `effect-${++effect}` });
+            { serverId, personTurnSeq: turn, turnOrigin, effectId: `effect-${++effect}` });
         const settled = JSON.parse(raw);
         return { ...settled.result, ...settled };
     };
@@ -206,6 +209,11 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         answer: (artifactId: string, decision: 'approve' | 'reject' = 'approve') => call('approval.request.decide', { artifactId, decision }),
         readOut: () => ledger.markObservedRequestsReadOut(),
         personSpeaks,
+        /** The tab goes to another page, as its mounted Browser shows it. */
+        shows(change: Readonly<{ title: string; currentUrl: string }>) {
+            view = { ...view, ...change };
+            publishRegisteredBrowserViews();
+        },
         endVoice() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
             unregister();
@@ -466,6 +474,38 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             await card.unmount();
         }
         expect(sent).toEqual(['nora@example.test']);
+    });
+
+    it('goes on with the shared form after a tap, and leaves every yes to the person', async () => {
+        allowSpokenApproval(true);
+        const asked = await draft.askToSend();
+        draft.readOut();
+        // The person says something else. An earlier request then ends with a tap, and Voice goes on with what they said last.
+        await draft.personSpeaks();
+        expect(await draft.call('approval.request.decide', { artifactId: asked.artifactId, decision: 'approve' }, 'synthetic'))
+            .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(draft.sent).toEqual([]);
+        expect(await draft.call('browser.automation.setValue', { payload: { locator: '#to', value: 'nora@example.test' } }, 'synthetic'))
+            .toMatchObject({ ok: true });
+        expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('nora@example.test');
+        void draft.call('browser.automation.press', { payload: { key: 'Enter' } }, 'synthetic');
+        await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId: 'browser.automation.press', status: 'asked' }));
+        expect(draft.sent).toEqual([]);
+    });
+
+    it('names the page the shared tab shows now', async () => {
+        const card = await renderScreen(<VoiceVisualControls canUseBrowserTools processor="Voice" onStop={() => {}} />);
+        try {
+            const page = () => card.findByTestId('voice-browser-shared-page')?.props.children;
+            await vi.waitFor(() => expect(page()).toBe('Mail'));
+            await act(async () => { draft.shows({ title: 'My bank', currentUrl: 'https://bank.example.test/accounts' }); });
+            expect(page()).toBe('My bank');
+            // A page without a title is named by its address.
+            await act(async () => { draft.shows({ title: '', currentUrl: 'https://www.bank.example.test/transfer' }); });
+            expect(page()).toBe('bank.example.test/transfer');
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('waits while paused, stops on Cancel, and reviews again what the person changed after taking over', async () => {

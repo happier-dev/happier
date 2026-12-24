@@ -1562,15 +1562,73 @@ describe('local voice engine agent behavior', () => {
         const started = startTurnRpc.mock.calls.length;
         const reply = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'What is new?');
         await waitForLocalVoiceBoundaryEvent(`rpc:${SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ}`);
-        const report = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'The request has ended.', undefined, () => true, true);
+        let ending = 'The request goes on.';
+        const report = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID,
+            () => ({ text: ending, continuesPersonTurn: true }), undefined, () => true);
         const unwanted = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'Never said.', undefined, () => false);
         await new Promise(resolve => setTimeout(resolve, 20));
         expect(startTurnRpc.mock.calls.length).toBe(started + 1);
         expect(cancelTurnRpc).not.toHaveBeenCalled();
+        // What happens while the words wait is in the words that go out.
+        ending = 'The request has ended.';
         finishReply();
         await Promise.all([reply, report, unwanted]);
         expect(startTurnRpc.mock.calls.length).toBe(started + 2);
         expect(JSON.stringify(startTurnRpc.mock.calls.at(-1))).toContain('The request has ended.');
+    });
+
+    it.each([{ stops: false }, { stops: true }])('goes on after an approved request only while the person has not stopped the work: $stops', async ({ stops }) => {
+        const [{ createLocalConversationVoiceAdapter }, { registerVoiceAdapters, resetVoiceAdapterRegistryForTests },
+            { getRegisteredVoiceVisualFeature, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot }] = await Promise.all([
+            import('@/voice/adapters/localConversation/localConversationAdapter'), import('@/voice/session/voiceAdapterRegistry'),
+            import('@/voice/session/voiceSessionStore'),
+        ]);
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice, providerId: 'local_conversation',
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', tts: { ...local.tts, autoSpeakReplies: false },
+            } } } } } });
+        const adapter = createLocalConversationVoiceAdapter();
+        registerVoiceAdapters([adapter]);
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            status: 'connected', mode: 'listening', canStop: true });
+        try {
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the installed visual feature');
+            let finishReply = () => {};
+            const running = new Promise<void>(resolve => { finishReply = resolve; });
+            readTurnRpc.mockImplementation(async ({ payload }: SessionRequest) => {
+                const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(payload);
+                await running;
+                return { streamId, events: [{ t: 'done', assistantText: 'All right.', actions: [] }], nextCursor: 1, done: true };
+            });
+            const reply = localVoiceEngine.sendLocalVoiceAgentTextUpdate(VOICE_AGENT_GLOBAL_SESSION_ID, 'What is new?').catch(() => {});
+            await waitForLocalVoiceBoundaryEvent(`rpc:${SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ}`);
+            const started = startTurnRpc.mock.calls.length;
+            const approved = createDeferred<void>();
+            await feature.waitingRequests.follow({ actionId: 'browser.automation.setValue', input: {}, subject: new AbortController().signal,
+                async run({ ask }) {
+                    ask('request', { serverId: localVoiceHomeId, accountId: 'person' });
+                    await approved.promise;
+                    return { ok: true, result: { status: 'succeeded' } };
+                } });
+            approved.resolve();
+            await new Promise(resolve => setTimeout(resolve, 20));
+            expect(startTurnRpc.mock.calls.length).toBe(started);
+            const stopping = stops ? adapter.interrupt({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID }) : undefined;
+            finishReply();
+            await Promise.all([reply, stopping]);
+            await vi.waitFor(() => expect(startTurnRpc.mock.calls.length).toBe(started + 1));
+            const told = JSON.stringify(startTurnRpc.mock.calls.at(-1));
+            expect(told).toContain('has ended');
+            expect(told.includes('go on with what they asked for')).toBe(!stops);
+        } finally {
+            resetVoiceSessionStoreForTests();
+            resetVoiceAdapterRegistryForTests();
+        }
     });
 
     it('interrupts an in-flight local agent text update and surfaces the follow-up assistant reply', async () => {

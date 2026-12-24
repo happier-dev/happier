@@ -2706,7 +2706,7 @@ describe('BrowserSurfaceHost', () => {
     });
 
     it('retains ready navigation when a later event arrives between commit effects', async () => {
-        const { readRegisteredBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { readRegisteredBrowserRuntimeControlAdapter, subscribeRegisteredBrowserViews } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
         const initialBrowserState = openBrowserTarget(createBrowserViewState(), {
             kind: 'streamedBrowser', targetId: 'navigation-stream', streamId: 'navigation-stream',
         }, { browserSessionId: 'session_1', viewId: 'agent-view', platform: 'web', currentUrl: 'https://first.test/' });
@@ -2742,12 +2742,17 @@ describe('BrowserSurfaceHost', () => {
         const screen = await renderScreen(renderHost(800));
         control = readRegisteredBrowserRuntimeControlAdapter('session_1', 'agent-view');
         expect(control).toBeDefined();
+        // Whoever names this page elsewhere, such as Voice's card, hears that it changed.
+        let told: string | null | undefined;
+        const unsubscribe = subscribeRegisteredBrowserViews(() => { told = control?.readState()?.viewsById['agent-view']?.currentUrl; });
         await act(async () => {
             void control?.applyDaemonEvents?.([{ ...navigation, eventId: 'loading-56', occurredAt: 56,
                 navigationGeneration: 56, loadingState: 'loading' }]);
             await screen.update(renderHost(801));
         });
+        unsubscribe();
         expect(readyDelivered && controllerDelivered).toBe(true);
+        expect(told).toBe(navigation.currentUrl);
         expect(control?.readState()?.viewsById['agent-view']).toMatchObject({
             navigationGeneration: 57, loadingState: 'ready', currentUrl: navigation.currentUrl,
         });

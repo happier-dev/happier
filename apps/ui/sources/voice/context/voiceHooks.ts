@@ -26,7 +26,7 @@ import { readSessionIncludedInVoiceFromState, resolveVoiceSessionUpdatePolicy, t
 import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import type { CurrentUiContextSnapshotV1 } from '@happier-dev/protocol/plugins/ui';
-import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope } from '@/voice/session/types';
+import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope, VoiceHostTextNow } from '@/voice/session/types';
 import { resolveVoiceInitialContext } from '@/voice/context/buildVoiceInitialContext';
 import { areSessionAddressesEqual, normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildVoiceBrief, type VoiceBriefSource } from './buildVoiceBrief';
@@ -407,14 +407,15 @@ export const voiceHooks = {
 
   /**
    * Says what a watch in this call found, or how a request that waited for the person's tap ended; false when Voice
-   * can't, so the screen announces it instead. A request is told to the model, which asked for it and may go on.
+   * can't, so the screen announces it instead. A request is told to the model, which asked for it and may go on; its
+   * words are written when they go out.
    */
-  onWatchReport(message: string, isWanted: () => boolean, request?: Readonly<{ continues: boolean }>): boolean {
+  onWatchReport(message: string | VoiceHostTextNow, isWanted: () => boolean): boolean {
     const snapshot = getVoiceSessionSnapshot();
     if (snapshot.status !== 'connected' || !snapshot.sessionId) return false;
     const sink = getVoiceContextSinkForSession(snapshot.sessionId);
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return false;
-    if (request) sink.sendTextMessage(snapshot.sessionId, message, undefined, isWanted, request.continues);
+    if (typeof message === 'function') sink.sendTextMessage(snapshot.sessionId, message, undefined, isWanted);
     else if (sink.announceAssistantText) sink.announceAssistantText(snapshot.sessionId, message, isWanted);
     else sink.sendTextMessage(snapshot.sessionId, formatWatchReport(message), undefined, isWanted);
     return true;

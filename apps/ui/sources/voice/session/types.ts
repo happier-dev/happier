@@ -51,16 +51,21 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
   agentRuntime?: Readonly<{ pluginId: string; localId: string }>;
 }>;
 
+/**
+ * Host words written when they really go out, so they say what is true then. With `continuesPersonTurn` the reply goes on with
+ * what the person last asked for and may look at what they shared then, but it is never the person's own yes.
+ */
+export type VoiceHostTextNow = () => Readonly<{ text: string; continuesPersonTurn: boolean }>;
+
 export type VoiceAdapterContextChannel = Readonly<{
   /** Which host-authored context this provider's execution kind authorizes. */
   hostAuthoredContext: VoiceHostAuthoredContextScope;
   sendContextualUpdate(update: string, contextClass: HostAuthoredContextClass): void;
   /**
    * Context reaches the provider without becoming the person's visible request. The words can wait for a quiet
-   * moment: `admit` runs when they really go out, and false drops them. With `continuesPersonTurn` the reply goes on with what the
-   * person last asked for, under the authority of that turn; without it, the reply is the host's own.
+   * moment: `admit` runs when they really go out, and false drops them.
    */
-  sendTextMessage(text: string, context?: string, admit?: () => boolean, continuesPersonTurn?: boolean): void;
+  sendTextMessage(text: string | VoiceHostTextNow, context?: string, admit?: () => boolean): void;
   announceAssistantText?(text: string, admit?: () => boolean): void;
   canReceiveAutomaticSessionUpdates?(): boolean;
 }>;

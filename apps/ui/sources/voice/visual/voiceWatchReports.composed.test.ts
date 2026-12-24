@@ -590,6 +590,40 @@ describe('host text during a call', () => {
         });
     });
 
+    it.each([{ stops: false }, { stops: true }])('tells how an approved request ended, and goes on only while the person has not stopped the work: $stops', async ({ stops }) => {
+        const [{ voiceSessionManager }, { getRegisteredVoiceVisualFeature }] = await Promise.all([
+            import('@/voice/session/voiceSession'), import('@/voice/session/voiceSessionStore'),
+        ]);
+        await withCall(async call => {
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) throw new Error('Expected the mounted visual attempt');
+            const scope = { serverId: environment.accountConnection.home.id, accountId: 'person' };
+            let approve = () => {};
+            const approved = new Promise<void>(resolve => { approve = resolve; });
+            call.beginReply('answer');
+            call.playReply('answer');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            await feature.waitingRequests.follow({ actionId: 'browser.automation.setValue', input: {}, subject: new AbortController().signal,
+                async run({ ask }) {
+                    ask('request', scope);
+                    await approved;
+                    return { ok: true, result: { status: 'succeeded' } };
+                } });
+            approve();
+            await settled();
+            // All words are made. Only their sound still keeps the report waiting.
+            call.endReply('answer');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+
+            if (stops) await voiceSessionManager.interrupt(getVoiceSessionSnapshot().sessionId!);
+            else for (const source of call.speaker.sources) source.onended?.();
+            await vi.waitFor(() => expect(call.spokenTexts()).toHaveLength(1));
+            expect(call.spokenTexts()[0]).toContain('"status":"succeeded"');
+            expect(call.spokenTexts()[0]!.includes('go on with what they asked for')).toBe(!stops);
+        });
+    });
+
     it('sends a report that arrives while Voice is speaking once, after the speech', async () => {
         await withCall(async call => {
             const sink = getVoiceContextSinkForSession(VOICE_AGENT_GLOBAL_SESSION_ID);

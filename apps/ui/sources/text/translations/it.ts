@@ -15987,7 +15987,7 @@ settingsSession: {
       live_watch: "Osservazione in diretta",
       wholeDisplayNote: "Quando condividi lo schermo, tutto ciò che contiene, comprese le notifiche, diventa visibile. Scegli lo schermo in Controllo computer.",
       frontWindowNote: "Scegli la finestra in Controllo computer.",
-      seeNote: "In una scheda del browser, Happier chiede il permesso prima di fare clic o digitare. Una finestra o uno schermo li guarda soltanto.",
+      seeNote: "In una scheda del browser, Happier chiede il permesso prima di fare clic o digitare, a meno che tu non abbia consentito quell'azione. Una finestra o uno schermo li guarda soltanto.",
       useNote: "Happier può anche fare clic e digitare. Riprendi il controllo in qualsiasi momento.",
       autoNote: "Legge la pagina quando può e acquisisce un’immagine quando serve",
       liveWatchNote: "L’osservazione continua non è disponibile. Puoi comunque condividere un’immagine.",

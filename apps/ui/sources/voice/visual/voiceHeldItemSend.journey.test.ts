@@ -239,8 +239,10 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
     const unregister = registerActiveVoiceDecisionLedger(ledger);
     const told: { text: string; continues: boolean }[] = []; // What the call's model hears later, after its tool call was answered.
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
-        sendContextualUpdate() {}, sendTextMessage(text: string, _context?: string, admit?: () => boolean, continues?: boolean) {
-            if (!admit || admit()) told.push({ text, continues: continues === true });
+        sendContextualUpdate() {}, sendTextMessage(message: string | (() => Readonly<{ text: string; continuesPersonTurn: boolean }>), _context?: string, admit?: () => boolean) {
+            if (admit?.() === false) return;
+            const { text, continuesPersonTurn } = typeof message === 'function' ? message() : { text: message, continuesPersonTurn: false };
+            told.push({ text, continues: continuesPersonTurn });
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const waiting = () => feature.waitingRequests.read().map(({ artifactId }) => artifactId); // The cards beside the call.
     const spoken: string[] = []; // What the host says aloud, outside the model's reply.

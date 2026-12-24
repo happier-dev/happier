@@ -49,7 +49,6 @@ export type VoiceVisualSelection = Readonly<{
     machineId: string;
     access: VoiceVisualAccess;
     target: BrowserTarget;
-    source?: BrowserRow;
     signal: AbortSignal;
 }>;
 

@@ -355,7 +355,7 @@ function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthe
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
   // A reply that goes on after a step has also heard what the person asked since, so it acts for that request.
   const newest = attempt.currentTurnInput;
-  if (continuation && input.origin === 'person' && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
+  if (continuation && (input.origin === 'person' || input.personTurnSeq !== undefined) && newest && (newest.audioItemId !== undefined || newest.origin === 'person')
     && newest.personTurnSeq !== input.personTurnSeq) input = newest;
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
@@ -1028,7 +1028,8 @@ export function createVoiceConversationController(
               ? attempt.currentTurnInput
               : attempt.responseInputs.get(event.responseId);
             const turnOrigin = attributedInput?.origin ?? unattributedOrigin;
-            const personTurnSeq = turnOrigin === 'person' ? attributedInput?.personTurnSeq : undefined;
+            // A reply that goes on after a tap may look at what the person shared in that turn, without speaking for them.
+            const personTurnSeq = attributedInput?.personTurnSeq;
             if (attributedInput) attributedInput.hasToolCalls = true;
             attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
@@ -1471,15 +1472,14 @@ export function createVoiceConversationController(
       // A continuation keeps its opening response's origin and turn sequence
       // unless the person has asked for something newer since,
       // and never grants a new person turn proof.
-      // A resumed turn had already ended, so what it may touch is admitted again.
+      // A resumed turn had already ended, so what it may look at is admitted again. The
+      // host opened that reply, so nothing in it counts as the person's own yes.
       const resumed = input.resumesPersonTurn ? attempt.decisionLedger.currentPersonTurnSeq() || undefined : undefined;
-      if (resumed) input = { turnOrigin: 'person', continuation: true, personTurnSeq: resumed };
-      const personTurnSeq = input.turnOrigin !== 'person'
-        ? undefined
-        : input.continuation === true
-          ? (input.personTurnSeq ?? attempt.currentTurnInput?.personTurnSeq)
-          : attempt.decisionLedger.beginPersonTurn();
-      if (personTurnSeq !== undefined && (resumed || !input.continuation)) {
+      const fromPerson = input.turnOrigin === 'person';
+      const personTurnSeq = resumed ?? (input.continuation
+        ? input.personTurnSeq ?? (fromPerson ? attempt.currentTurnInput?.personTurnSeq : undefined)
+        : fromPerson ? attempt.decisionLedger.beginPersonTurn() : undefined);
+      if (personTurnSeq !== undefined && !input.continuation) {
         await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
         if (!owns(attempt) || attempt.connection !== connection || connection.state() !== 'open') {
           return { status: 'unavailable', code: 'voice_connection_not_open' };

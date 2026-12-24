@@ -10,7 +10,7 @@ import { redactVoiceActionExecutionResultForProvider, redactVoiceToolResultValue
 import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
 
 /** How a request that waited for the person's tap ended, with the same result and words its tool call would have carried. */
-export function formatVoiceRequestReport({ actionId, input, result, continues }: VoiceRequestEnd): string {
+export function formatVoiceRequestReport({ actionId, input, result }: VoiceRequestEnd, continues: boolean): string {
     const prefs = readVoicePrivacySettings(storage.getState().settings);
     const projected = redactVoiceActionExecutionResultForProvider(actionId,
         JSON.parse(serializeVoiceActionExecuteResult(actionId, result, { canonicalResult: true })), prefs);

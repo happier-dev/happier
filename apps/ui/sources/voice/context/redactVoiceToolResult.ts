@@ -1,4 +1,5 @@
 import {
+  ACTION_ID_FAMILIES_V1,
   ACTION_INVOKE_ACTION_ID_V1,
   ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
   ACTION_SPEC_GET_ACTION_ID_V1,
@@ -11,7 +12,10 @@ import {
   CURRENT_UI_CONTEXT_READ_ACTION_ID,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
+  WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1,
+  isIntentRunStartActionIdV1,
+  isWorkflowRunActionIdV1,
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
@@ -357,6 +361,48 @@ export function formatVoiceWithheldContentNotice(prefs: VoiceToolResultRedaction
   return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it: ${formatVoicePrivacyRefusal()}\n\n`;
 }
 
+const RUN_ACTIONS: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.execution_run_control);
+/** Where an answer about a Run carries what its agent wrote. */
+const RUN_WORDS: ReadonlySet<string> = new Set(['latestToolResult', 'structuredMeta', 'reviewFindings', 'questionOffers', 'updatedToolResult']);
+/** Where a step of a Workflow Run carries what it was given and what came out of it. */
+const WORKFLOW_STEP_WORDS: ReadonlySet<string> = new Set([
+  'input', 'output', 'result', 'replyOutcome', 'interaction', 'validationIssues', 'frameInputs', 'displayLabel',
+]);
+
+type IsRunWord = (key: string, record: Readonly<Record<string, unknown>>) => boolean;
+
+// A turn's result is its answer. A Run's error keeps its code.
+const isRunWord: IsRunWord = (key, record) => RUN_WORDS.has(key) || (key === 'result' && record.turnId !== undefined)
+  || (key === 'message' && record.code !== undefined);
+
+// The definition uses the same names for what its author wrote, so only the Run's own result, summary and event values count.
+const isWorkflowRunWord: IsRunWord = (key, record) => key === 'skippedSummary' || (key === 'result' && record.run !== undefined)
+  || (key === 'value' && record.event !== undefined && record.path !== undefined);
+
+const isWorkflowStepWord: IsRunWord = (key, record) => WORKFLOW_STEP_WORDS.has(key) || (key === 'message' && record.code !== undefined)
+  || (record.kind === 'decision' && (key === 'value' || key === 'reason'));
+
+/** Leaves out what an agent wrote, wherever the answer holds its Run, and keeps how far the Run is. */
+function dropRunWords(value: unknown, isOuterWord: IsRunWord): unknown {
+  if (Array.isArray(value)) {
+    const kept = value.map(entry => dropRunWords(entry, isOuterWord));
+    return kept.some((entry, index) => entry !== value[index]) ? kept : value;
+  }
+  const record = readResultRecord(value);
+  const isWord = record.kind === 'happier.workflow-progress.v1' ? isWorkflowStepWord : isOuterWord;
+  let dropped = false;
+  const kept = Object.entries(record).flatMap(([key, entry]) => {
+    if (entry != null && isWord(key, record)) {
+      dropped = true;
+      return [];
+    }
+    const rest = dropRunWords(entry, isWord);
+    dropped ||= rest !== entry;
+    return [[key, rest] as const];
+  });
+  return dropped ? Object.fromEntries(kept) : value;
+}
+
 /** Session text in results that also carry something Voice may have: the words go, and the result says so. */
 function withholdSessionText(actionId: string, value: unknown): unknown {
   const result = readResultRecord(value);
@@ -366,6 +412,12 @@ function withholdSessionText(actionId: string, value: unknown): unknown {
       const { summary: _summary, ...place } = readResultRecord(hit);
       return place.type === 'artifact' ? hit : { ...place, withheld: formatVoicePrivacyRefusal() };
     }) };
+  }
+  const isWord = RUN_ACTIONS.has(actionId) || isIntentRunStartActionIdV1(actionId) ? isRunWord
+    : isWorkflowRunActionIdV1(actionId) || actionId === WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 ? isWorkflowRunWord : null;
+  if (isWord) {
+    const kept = dropRunWords(value, isWord);
+    return kept === value ? value : { ...readResultRecord(kept), withheld: formatVoicePrivacyRefusal() };
   }
   const { text, partialText, ...outcome } = readResultRecord(result.outcome);
   return text === undefined && partialText === undefined ? value

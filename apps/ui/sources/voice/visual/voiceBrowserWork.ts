@@ -89,6 +89,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     readApprovalGuidance(): VoiceApprovalGuidance;
     /** Bring the card in front of the person. */
     present(): void;
+    /** Takes back the request of a step that waits for the person's own approval. */
+    withdraw(artifactId: string): void;
 }>) {
     const listeners = new Set<() => void>();
     let state: VoiceBrowserWorkState | null = null;
@@ -97,8 +99,6 @@ export function createVoiceBrowserWork(host: Readonly<{
     let submit: Submit | null = null;
     let gateWaiting = false;
     let stopped = false;
-    /** Takes back the request of each step that still waits for the person's own approval. */
-    const asked = new Set<() => void>();
     let gate: Readonly<{ opened: Promise<boolean>; open(proceed: boolean): void }> | null = null;
 
     const publish = (next: VoiceBrowserWorkState | null) => {
@@ -111,10 +111,9 @@ export function createVoiceBrowserWork(host: Readonly<{
         gate = null;
     };
     const withdrawAsked = (): boolean => {
-        const waiting = [...asked];
-        asked.clear();
-        for (const withdraw of waiting) withdraw();
-        return waiting.length > 0;
+        const asked = state?.steps.flatMap(step => step.approval ?? []) ?? [];
+        for (const { artifactId } of asked) host.withdraw(artifactId);
+        return asked.length > 0;
     };
     const holdNextStep = () => {
         if (gate) return;
@@ -310,7 +309,9 @@ export function createVoiceBrowserWork(host: Readonly<{
         work,
         async step(input: Readonly<{
             id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
-        }>, run: (onAsked: (artifactId: string, withdraw: () => void) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+            /** False once the step was taken back, so its end is no failure to show. */
+            isWanted(): boolean;
+        }>, run: (onAsked: (artifactId: string) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
             if (!await mayProceed(input.signal)) return cancelled;
             enter(input.selection, input.call);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
@@ -321,16 +322,11 @@ export function createVoiceBrowserWork(host: Readonly<{
                 if (state?.steps.includes(replaced)) patch({ steps: state.steps.map(entry => entry === replaced ? next : entry), ...change });
             };
             patch({ steps: [...state!.steps, running] });
-            let withdrawn = false;
-            let takeBack = () => {};
-            const result = await run((artifactId, withdraw) => {
-                takeBack = () => { withdrawn = true; withdraw(); };
-                asked.add(takeBack);
+            const result = await run(artifactId => {
                 update({ ...running, status: 'asked', approval: { artifactId, selection: input.selection } });
                 host.present();
             }).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
-            asked.delete(takeBack);
-            update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && !withdrawn ? { messages: describeFailure(result) } : {});
+            update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && input.isWanted() ? { messages: describeFailure(result) } : {});
             return result;
         },
         async reviewSubmit(input: Readonly<{ selection: VoiceVisualSelection; signal?: AbortSignal }> & Submit): Promise<VoiceBrowserActionResult> {

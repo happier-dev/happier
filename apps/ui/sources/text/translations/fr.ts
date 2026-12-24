@@ -15634,7 +15634,7 @@ settingsSession: {
       live_watch: "Observation en direct",
       wholeDisplayNote: "Tout ce qui s’affiche sur cet écran, y compris les notifications, devient visible lors du partage. Choisissez l’écran dans Contrôle de l’ordinateur.",
       frontWindowNote: "Choisissez la fenêtre dans Contrôle de l’ordinateur.",
-      seeNote: "Dans un onglet du navigateur, Happier demande votre accord avant de cliquer ou de saisir du texte. Il ne fait que regarder une fenêtre ou un écran.",
+      seeNote: "Dans un onglet du navigateur, Happier demande votre accord avant de cliquer ou de saisir du texte, sauf si tu as autorisé cette action. Il ne fait que regarder une fenêtre ou un écran.",
       useNote: "Happier peut aussi cliquer et saisir du texte. Reprenez la main à tout moment.",
       autoNote: "Lit la page lorsque c’est possible et prend une capture si nécessaire",
       liveWatchNote: "L’observation continue est indisponible. Vous pouvez toujours partager une image.",

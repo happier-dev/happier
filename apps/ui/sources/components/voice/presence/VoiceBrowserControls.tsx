@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { listRegisteredManagedBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { formatBrowserDisplayUrl, selectBrowserViewDisplayHost } from '@/sync/domains/browser/shell';
 import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -27,6 +28,7 @@ import {
 } from '@/voice/session/voiceSessionStore';
 import { readVoiceVisualPreferences } from '@/voice/visual/readVoiceVisualPreferences';
 import type { VoiceVisualAccess, VoiceVisualFeatureRegistration, VoiceVisualSelection } from '@/voice/visual/registerVoiceVisualFeature';
+import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import { resolveVoiceRunWatchMessage } from '@/voice/visual/resolveVoiceRunWatchMessage';
 import { resolveComputerRegionWatchMessage } from '@/voice/visual/resolveComputerRegionWatchMessage';
 
@@ -40,6 +42,8 @@ const styles = StyleSheet.create(theme => ({
     column: { gap: theme.space.s8 },
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     shared: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
+    page: { flexDirection: 'row', gap: theme.space.s4 },
+    pageName: { flexShrink: 1 },
 }));
 
 type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string; onStop(): void }>;
@@ -247,13 +251,22 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             {selection && <RoundButton size="small" display="secondary"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />}
         </View>
-        {selection && <Text variant="meta">
-            {[selection.source?.title || selection.source?.url || t('computerUse.presentation.sourceBrowser'),
-                browserAccessLabel(selection.access)].join(' · ')}
-        </Text>}
+        {selection && <SharedPage selection={selection} />}
         {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
         {selection && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
             feature={feature} selection={selection} />}
+    </View>;
+}
+
+/** The page the shared tab shows now. A long name gives way, so what Voice may do there stays readable. */
+function SharedPage({ selection }: Readonly<{ selection: VoiceVisualSelection }>) {
+    const view = useSharedBrowserView(selection);
+    const name = view?.title?.trim()
+        || view && formatBrowserDisplayUrl(view.currentUrl, { displayHost: selectBrowserViewDisplayHost(view) })
+        || t('computerUse.presentation.sourceBrowser');
+    return <View style={styles.page}>
+        <Text variant="meta" numberOfLines={1} style={styles.pageName} testID="voice-browser-shared-page">{name}</Text>
+        <Text variant="meta">{`· ${browserAccessLabel(selection.access)}`}</Text>
     </View>;
 }
 

@@ -826,6 +826,68 @@ describe('redactVoiceToolResultForProvider', () => {
     }
   });
 
+  const runState = { runId: 'run-1', intent: 'delegate', status: 'failed', startedAtMs: 1 };
+  const runWithWords = { ...runState, error: { code: 'invalid_output', message: 'AGENT WORDS' },
+    inputTurns: { occurrenceId: 'o1', last: { turnId: 't1', inputIds: ['i1'], state: 'completed', result: { kind: 'text', value: 'AGENT WORDS' } } } };
+  const runWithoutWords = { ...runState, error: { code: 'invalid_output' },
+    inputTurns: { occurrenceId: 'o1', last: { turnId: 't1', inputIds: ['i1'], state: 'completed' } } };
+  const answered = { run: runWithWords, latestToolResult: { deliverablesDigest: [{ details: 'AGENT WORDS' }] },
+    structuredMeta: { kind: 'delegate.v1', payload: 'AGENT WORDS' }, reviewFindings: { title: 'AGENT WORDS' },
+    questionOffers: [{ requestId: 'q1', questions: [{ question: 'AGENT WORDS' }] }] };
+  it.each([
+    { actionId: 'execution.run.get', sent: answered, kept: { run: runWithoutWords } },
+    { actionId: 'execution.run.list', sent: { runs: [runWithWords, runState] }, kept: { runs: [runWithoutWords, runState] } },
+    { actionId: 'execution.run.wait', sent: { ok: true, status: 'failed', result: answered }, kept: { ok: true, status: 'failed', result: { run: runWithoutWords } } },
+    { actionId: 'execution.run.start', sent: { runId: 'run-1', wait: { ok: true, status: 'failed', result: answered } },
+      kept: { runId: 'run-1', wait: { ok: true, status: 'failed', result: { run: runWithoutWords } } } },
+    { actionId: 'execution.run.action', sent: { ok: true, updatedToolResult: 'AGENT WORDS' }, kept: { ok: true } },
+    { actionId: 'subagents.delegate.start', sent: { intent: 'delegate', results: [{ runId: 'run-1', wait: { ok: true, result: answered } }] },
+      kept: { intent: 'delegate', results: [{ runId: 'run-1', wait: { ok: true, result: { run: runWithoutWords } } }] } },
+  ])('withholds what an agent wrote in a Run while recent messages are not shared, and keeps how far it is: $actionId', ({ actionId, sent, kept }) => {
+    const redact = (shareRecentMessages: boolean) => redactVoiceActionExecutionResultForProvider(actionId, { ok: true, result: sent },
+      { ...SHARE_ALL, shareRecentMessages });
+    expect(redact(true)).toEqual({ ok: true, result: sent });
+    expect(redact(false)).toEqual({ ok: true, result: { ...kept, withheld: expect.stringContaining('Privacy & data') } });
+    // Nothing was left out, so nothing is said about it.
+    expect(redactVoiceActionExecutionResultForProvider('execution.run.list', { ok: true, result: { runs: [runState] } },
+      { ...SHARE_ALL, shareRecentMessages: false })).toEqual({ ok: true, result: { runs: [runState] } });
+  });
+
+  const flowRun = { id: 'flow-1', state: 'skipped', skippedReason: 'no_work', revision: 3 };
+  const flowRunWithWords = { ...flowRun, skippedSummary: 'AGENT WORDS' };
+  // What the person or the author of the Workflow wrote stays, also where it has the same names.
+  const authored = { blocks: [{ id: 'write', kind: 'step', input: [{ kind: 'literal', value: 'AUTHOR' }], result: { type: 'text' } }] };
+  const stepIndex = { id: 'step-1', runId: 'flow-1', lifecycle: 'completed', attempt: '0' };
+  const stepState = { kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0', timing: { startedAt: '2026-12-24T00:00:00.000Z' } };
+  const step = { index: stepIndex, progress: { ...stepState, reason: { code: 'action_failed' },
+    frame: { ownerBlockId: 'each', source: { kind: 'item', index: '1' } }, container: { kind: 'loop', closing: { code: 'done', outcome: { kind: 'decision' } } },
+    execution: { kind: 'action', actionId: 'session.message.send', actionRequestId: 'request-1' } } };
+  const stepWithWords = { index: stepIndex, progress: { ...step.progress, reason: { code: 'action_failed', message: 'AGENT WORDS' },
+    input: 'AGENT WORDS', result: { answer: 'AGENT WORDS' }, replyOutcome: { kind: 'answer', result: 'AGENT WORDS' }, interaction: { question: 'AGENT WORDS' },
+    validationIssues: [{ message: 'AGENT WORDS' }], recovery: { conversation: 'fresh_agent' },
+    frame: { ownerBlockId: 'each', source: { kind: 'item', index: '1', displayLabel: 'AGENT WORDS' } },
+    container: { kind: 'loop', frameInputs: { topic: 'AGENT WORDS' }, closing: { code: 'done', outcome: { kind: 'decision', value: 'AGENT WORDS', reason: 'AGENT WORDS' } } },
+    execution: { ...step.progress.execution, input: { message: 'AGENT WORDS' }, output: { text: 'AGENT WORDS' } } } };
+  const stepWithoutWords = { ...step, progress: { ...step.progress, recovery: { conversation: 'fresh_agent' } } };
+  it.each([
+    { actionId: 'workflow.run.get',
+      sent: { run: flowRunWithWords, definition: authored, result: 'AGENT WORDS', finalOutputInvocationId: 'step-1',
+        triggerEventValues: [{ event: { id: 'run.ended' }, path: ['output'], value: 'AGENT WORDS' }] },
+      kept: { run: flowRun, definition: authored, finalOutputInvocationId: 'step-1', triggerEventValues: [{ event: { id: 'run.ended' }, path: ['output'] }] } },
+    { actionId: 'workflow.run.wait', sent: { observation: 'terminal', run: flowRunWithWords, result: { answer: 'AGENT WORDS' } }, kept: { observation: 'terminal', run: flowRun } },
+    { actionId: 'workflow.run.list', sent: { runs: [flowRunWithWords], activeWaits: [stepWithWords] }, kept: { runs: [flowRun], activeWaits: [stepWithoutWords] } },
+    { actionId: 'workflow.activity.list', sent: { retained: { runs: [flowRunWithWords] } }, kept: { retained: { runs: [flowRun] } } },
+    { actionId: 'workflow.run.invocations.get', sent: { invocation: stepWithWords }, kept: { invocation: stepWithoutWords } },
+    { actionId: 'workflow.run.invocations.list', sent: { invocations: [stepIndex], invocationDetails: [stepWithWords] }, kept: { invocations: [stepIndex], invocationDetails: [stepWithoutWords] } },
+    { actionId: 'workflow.run.invocations.publish_draft', sent: { invocation: stepWithWords }, kept: { invocation: stepWithoutWords } },
+  ])('withholds what an agent wrote in a Workflow Run while recent messages are not shared, and keeps how far it is: $actionId', ({ actionId, sent, kept }) => {
+    const redact = (result: unknown, shareRecentMessages: boolean) => redactVoiceActionExecutionResultForProvider(actionId, { ok: true, result },
+      { ...SHARE_ALL, shareRecentMessages });
+    expect(redact(sent, true)).toEqual({ ok: true, result: sent });
+    expect(redact(sent, false)).toEqual({ ok: true, result: { ...kept, withheld: expect.stringContaining('Privacy & data') } });
+    expect(redact(kept, false)).toEqual({ ok: true, result: kept });
+  });
+
   it('withholds the Session text a Memory search or window quotes while recent messages are not shared', () => {
     const at = { sessionId: 's1', seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2 };
     const found = { v: 1, ok: true, hits: [{ ...at, summary: 'PRIVATE SESSION TEXT', score: 1 },

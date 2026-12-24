@@ -436,8 +436,8 @@ export function createVoiceToolHandlers(
   }
 
   async function readTurnVisualTools(ctx: VoiceToolInvocationContext | undefined) {
-    const seq = ctx?.personTurnSeq;
-    if (!seq || ctx?.turnOrigin !== 'person' || ctx.signal?.aborted) return null;
+    if (!ctx?.personTurnSeq || ctx.signal?.aborted) return null;
+    const seq = ctx.personTurnSeq;
     const ledger = resolveDecisionLedger();
     if (seq !== ledger.currentPersonTurnSeq()) return null;
     const held = await readAdmittedVisualTurn(ledger, seq);

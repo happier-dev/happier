@@ -251,9 +251,14 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     { name: 'person direct write ON', turnOrigin: 'person', canApproveRequests: true, lookup: false, expected: 'executed' },
     { name: 'person lookup then write ON', turnOrigin: 'person', canApproveRequests: true, lookup: true, expected: 'executed' },
     { name: 'unsolicited follow-up turn ON', turnOrigin: 'synthetic', canApproveRequests: true, lookup: true, expected: 'approval' },
+    { name: 'reply that goes on after a tap ON', turnOrigin: 'synthetic', continuesPersonTurn: true, canApproveRequests: true, lookup: true, expected: 'approval' },
     { name: 'person lookup then write OFF', turnOrigin: 'person', canApproveRequests: false, lookup: true, expected: 'approval' },
-  ] as const)('preserves approval authority for the whole turn: $name', async ({ turnOrigin, canApproveRequests, lookup, expected }) => {
+  ] as const)('preserves approval authority for the whole turn: $name', async ({ turnOrigin, canApproveRequests, lookup, expected, ...turn }) => {
     await prepareSession();
+    if ('continuesPersonTurn' in turn) {
+      queueFinal();
+      await run('fill in the form', { turnOrigin: 'person' });
+    }
     const storage = await getStorage();
     storage.__setState({ settings: { ...storage.getState().settings,
       voice: { ...storage.getState().settings.voice, canApproveRequests } } });
@@ -275,7 +280,7 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     queueFinal();
     const controller = new AbortController();
     const pending = run('set minimum speech to 1100', { signal: controller.signal,
-      turnOrigin,
+      turnOrigin, ...turn,
       playHostText: async () => ({ status: 'completed' as const }) });
     try {
       const result = await Promise.race([approval, pending.then(() => 'executed' as const)]);
