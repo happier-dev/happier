@@ -203,7 +203,7 @@ export function resolveAttentionNotificationSound(
   return { kind: 'custom', id, fallbackSoundId, volume };
 }
 
-export function resolveAttentionPushSoundId(decision: AttentionDeliveryDecision): string | undefined {
+export function resolveAttentionPushSoundId(decision: Pick<AttentionDeliveryDecision, 'delivery' | 'sound'>): string | undefined {
   if (decision.delivery === 'silent' || decision.sound.kind === 'none') return PUSH_NOTIFICATION_SOUND_IDS.none;
   return decision.sound.kind === 'custom' ? decision.sound.fallbackSoundId : decision.sound.id;
 }
