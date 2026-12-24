@@ -382,6 +382,21 @@ function resolveAxisTicks(ticks: StackedSeriesChartProps['axisTicks'], buckets: 
   return points.map(({ index }) => ({ label: buckets[index]!.label, bucket: index }));
 }
 
+/** A caption label's drawn width: a proportional Latin glyph takes about 0.55 em, a CJK one its whole em. */
+function axisLabelWidth(label: string, fontSize: number): number {
+  return [...label].reduce((width, glyph) => width + (glyph >= '\u2e80' ? 1 : 0.55), 0) * fontSize;
+}
+
+/** Labels that would touch lose the inner one: the axis keeps its last tick, then its first, then what fits between. */
+function dropTouchingTicks(ticks: readonly AxisTick[], spanOf: (tick: AxisTick) => readonly [start: number, end: number]): readonly AxisTick[] {
+  const kept: Readonly<{ tick: AxisTick; span: readonly [number, number] }>[] = [];
+  for (const tick of [...ticks.slice(-1), ...ticks.slice(0, -1)]) {
+    const span = spanOf(tick);
+    if (kept.every(other => span[1] < other.span[0] || span[0] > other.span[1])) kept.push({ tick, span });
+  }
+  return ticks.filter(tick => kept.some(entry => entry.tick === tick));
+}
+
 /** Reach past a tick's own column or point on each side so a centred label never wraps or clips. */
 const AXIS_TICK_REACH_PX = 40;
 
@@ -1115,10 +1130,23 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         ...(geometry.rightScale ? { rightScale: { ...geometry.rightScale, yAt: value => plotTop + geometry.yAt(value, 'right') } } : {}) })}
     </View> : null}
   </View>;
-  const axisTicks = useMemo(
-    () => resolveAxisTicks(props.axisTicks, geometry.buckets, geometry.plotOrder, props.showPointLabels === true),
-    [geometry.buckets, geometry.plotOrder, props.axisTicks, props.showPointLabels],
-  );
+  const axisTicks = useMemo(() => {
+    const ticks = resolveAxisTicks(props.axisTicks, geometry.buckets, geometry.plotOrder, props.showPointLabels === true);
+    if (props.showPointLabels || plotWidth <= 0) return ticks;
+    // Where each label is drawn below: centred on its bucket, reading inward at either end of the plot.
+    return dropTouchingTicks(ticks, ({ label, bucket }) => {
+      const labelWidth = axisLabelWidth(label, text.drawn.caption.fontSize);
+      const slotStart = bucket * (barSlotWidth + barGap);
+      const x = props.variant === 'bar' ? slotStart + barSlotWidth / 2 : geometry.xAt(bucket);
+      const wideSlot = props.variant === 'bar' && barSlotWidth >= tickReach * 2;
+      const atStart = !wideSlot && (props.variant === 'bar' ? bucket === 0 : x <= tickReach / 2);
+      const atEnd = !wideSlot && (props.variant === 'bar' ? bucket === geometry.buckets.length - 1 : x >= plotWidth - tickReach / 2);
+      if (atStart) return [0, labelWidth];
+      const plotEnd = props.variant === 'bar' ? slotStart + barSlotWidth : plotWidth;
+      if (atEnd) return [plotEnd - labelWidth, plotEnd];
+      return [x - labelWidth / 2, x + labelWidth / 2];
+    });
+  }, [geometry, barGap, barSlotWidth, plotWidth, props.axisTicks, props.showPointLabels, props.variant, text.drawn.caption.fontSize, tickReach]);
   const axisTickByBucket = useMemo(
     () => new Map(axisTicks.map((tick) => [tick.bucket, tick])),
     [axisTicks],

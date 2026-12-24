@@ -1329,6 +1329,17 @@ describe('few-bucket bar columns', () => {
       expect([label(0).style.left, label(0).style.right]).toEqual(['0px', '0px']);
     } finally { mount.unmount(); }
   });
+  it.each(['bar', 'line'] as const)('drops the inner %s tick where two labels would touch and keeps the ends', (variant) => {
+    const points = Array.from({ length: 7 }, (_, index) => ({ id: `day-${index}`, x: `Oct ${12 + index}`, y: index + 1 }));
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" series={[{ id: 'one', label: 'One', points }]}
+      width={90} viewportHeight={60} variant={variant} size="tile" testID="tight" axisTicks={['Oct 12', 'Oct 15', 'Oct 18']} />);
+    try {
+      expect([0, 3, 6].map((index) => mount.container.querySelector(`[data-testid="tight-axis-${index}"]`)?.textContent ?? '')).toEqual(['Oct 12', '', 'Oct 18']);
+    } finally {
+      mount.unmount();
+    }
+  });
+
   it('places plain string ticks on buckets (first on the first, last on the last), never between bars', () => {
     const input = [{ id: 'days', label: 'Days', points: Array.from({ length: 7 }, (_, day) => ({ id: `d${day}`, x: day, y: day + 1 })) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Daily" series={input}
