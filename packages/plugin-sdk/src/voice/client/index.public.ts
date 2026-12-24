@@ -48,6 +48,7 @@ export type { VoiceTranscriptLadderObservation } from '../client.js';
 export type { VoiceTurnControlAction } from '../client.js';
 export { buildVoiceClientToolAgentPrompt } from '../client.js';
 export { createVoiceTranscriptLadderMapper } from '../client.js';
+export { createOpenAiHostTextPlayback } from './openAiHostTextPlayback.js';
 export { createOpenAiRealtimeWebSocketDriver } from './openAiRealtimeWebSocket.js';
 export type { OpenAiRealtimeWebSocketDriverInput } from './openAiRealtimeWebSocket.js';
 export {

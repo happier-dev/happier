@@ -118,7 +118,7 @@ describe('OpenAI Realtime runtime contribution', () => {
     })).resolves.toMatchObject({ kind: 'declined', code: 'voice_provider_settings_invalid' });
     const pcm = {
       enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: { state: () => 'open' },
-      captureOutputPlayback: () => ({ waitForDrain: async () => 'cancelled' as const }),
+      captureOutputPlayback: () => ({ waitForDrain: async () => 'completed' as const }),
     };
     const media = {
       createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => pcm),
@@ -174,7 +174,7 @@ describe('OpenAI Realtime runtime contribution', () => {
         }
         for (const event of [
           { type: 'session.created', event_id: reason, session: {
-            id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true } : {}),
+            id: 'sess', ...(reason === 'initial' ? { happier_image_tool_results: true, happier_exact_speech: true } : {}),
           } },
           { type: 'response.audio.delta', event_id: `audio-${reason}`, item_id: 'item', delta: 'AQI=' },
           { type: 'response.done', event_id: `done-${reason}`, response: { id: 'reply', status: 'completed', output: [
@@ -190,6 +190,18 @@ describe('OpenAI Realtime runtime contribution', () => {
           ] }));
           expect(decoded).toContainEqual({ type: 'assistant_output_stopped' });
         });
+        const speaking = leaf.playHostText!({ text: 'Shall I send it?', signal });
+        if (reason === 'initial') {
+          const forced = JSON.parse(String((await once(socket, 'message'))[0])).item;
+          expect(forced).toMatchObject({ type: 'force_message', content: [{ type: 'output_text', text: 'Shall I send it?' }] });
+          for (const event of [
+            { type: 'response.created', event_id: 'exact-1', response: { id: 'exact' } },
+            { type: 'response.output_audio.delta', event_id: 'exact-2', response_id: 'exact', item_id: forced.id, delta: 'AQI=' },
+            { type: 'response.output_audio_transcript.done', event_id: 'exact-3', response_id: 'exact', item_id: forced.id, transcript: 'Shall I send it?' },
+            { type: 'response.done', event_id: 'exact-4', response: { id: 'exact', status: 'completed', output: [] } },
+          ]) socket.send(JSON.stringify(event));
+          expect(await speaking).toEqual({ status: 'completed' });
+        } else expect(await speaking).toMatchObject({ status: 'unavailable' });
         const picture = { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([9]) } as const;
         if (reason === 'initial') {
           expect(leaf.readImageTurnDestination?.()).toBeTruthy();

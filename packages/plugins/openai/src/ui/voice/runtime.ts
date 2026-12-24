@@ -10,6 +10,7 @@ import type {
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { createOpenAiHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
@@ -73,6 +74,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   const createReply = () => encodeOpenAiRealtimeClientEvent({ type: 'response.create',
     ...(answeringTypedTurn ? { response: { output_modalities: ['text'] } } : {}) });
   let hostedImageInputAvailable: (() => boolean) | null = null;
+  let hostedHostText: ReturnType<typeof createOpenAiHostTextPlayback> | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
   const hasExpired = (admission: Admission) => admission.kind !== 'custom'
@@ -260,6 +262,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       if (activePcmAttemptId === attemptId) {
         activePcmAttemptId = null;
         hostedImageInputAvailable = null;
+        hostedHostText?.cancel();
+        hostedHostText = null;
       }
       if (admission?.kind === 'hosted') {
         if (admission.identity.providerSessionId) {
@@ -324,6 +328,12 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           onAudioDelta: value => output?.enqueueOutput(value) ?? false,
           captureOutputPlayback: () => output?.captureOutputPlayback?.() ?? null,
         });
+        // Only a Hosted bridge that says so speaks exact words. A reply in text has nothing to play.
+        const hostText = createOpenAiHostTextPlayback({ send: driver.sendControl,
+          ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
+          capture: () => output?.captureOutputPlayback?.() ?? null });
+        hostedHostText?.cancel();
+        hostedHostText = null;
         output = media.createPcmConnection({
           driver: {
             ...driver,
@@ -334,15 +344,18 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                   const frame = record(event);
                   if (admission.kind === 'hosted' && frame?.type === 'session.created') {
                     admittedImageInput = record(frame.session)?.happier_image_tool_results === true;
+                    if (record(frame.session)?.happier_exact_speech === true) hostedHostText = hostText;
                   }
                   const turn = readCompletedTurn(event);
                   if (turn) completedTurns.push(turn);
+                  hostText.observe(event);
                   handlers.onControl(event);
                 },
                 onTransport(event) {
                   if (event.type === 'session_identity' && admission.kind === 'hosted') admission.identity.providerSessionId = event.sessionId;
                   handlers.onTransport(event);
                 },
+                onRemoteClose(reason) { hostText.cancel(); handlers.onRemoteClose(reason); },
               });
               // Each turn keeps its original role. Only text is carried: earlier
               // Actions, their results and images are not replayed.
@@ -354,6 +367,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
               const typed = readTypedUserTurn(event);
               if (typed) completedTurns.push({ role: 'user', text: typed });
             },
+            async close(reason) { hostText.cancel(); await driver.close(reason); },
           },
           input: { sampleRate: 24_000, chunkMs: 100 },
           output: { sampleRate: 24_000 },
@@ -414,6 +428,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     })]),
     ...(mode === 'hosted' ? {
       readImageTurnDestination: () => hostedImageInputAvailable?.() ? 'Happier Voice · Gemini' : null,
+      playHostText: async input => !answeringTypedTurn && hostedHostText ? await hostedHostText.play(input)
+        : { status: 'unavailable', code: 'host_text_playback_unavailable' },
     } : {}),
     encodeTextTurn: (text, images, turn) => {
       if (images?.length && !hostedImageInputAvailable?.()) return [];

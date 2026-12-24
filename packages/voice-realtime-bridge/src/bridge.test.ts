@@ -1085,6 +1085,49 @@ it('creates exactly one response for each user turn and complete tool-result bat
   expect(f.requests[1]?.messages.filter(message => (message as { role: string }).role === 'tool')).toHaveLength(2);
 });
 
+it('says exact words after the tool results without asking the model, and the model knows them in the next turn', async () => {
+  const f = await fixture();
+  f.mode('tools');
+  const client = f.connect();
+  expect((await client.event('session.created')).session).toMatchObject({ happier_exact_speech: true });
+  client.send({ type: 'session.update', session: { tools: ['lookup', 'summarize'].map(name => ({ type: 'function', name })) } });
+  client.send(user);
+  client.send(create);
+  const first = await client.event('response.done');
+  for (const call_id of ['a', 'b']) client.send({
+    type: 'conversation.item.create', item: { type: 'function_call_output', call_id, output: 'ok-' + call_id },
+  });
+  const text = 'Ready to send. Goes to: example.test/request. Name: Anna.  Say yes to go ahead.';
+  client.send({ type: 'conversation.item.create', item: {
+    id: 'exact-1', type: 'force_message', role: 'assistant', interruptible: true, content: [{ type: 'output_text', text }],
+  } });
+  const spoken = await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(spoken.response).toMatchObject({ status: 'completed', output: [{ id: 'exact-1', content: [{ type: 'output_audio', transcript: text }] }] });
+  expect(client.events).toContainEqual(expect.objectContaining({ type: 'response.output_audio.delta', item_id: 'exact-1' }));
+  expect(client.events).toContainEqual(expect.objectContaining({ type: 'response.output_audio_transcript.done', item_id: 'exact-1', transcript: text }));
+  expect(f.requests).toHaveLength(1);
+
+  client.send(user);
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+  expect(f.requests[1]?.messages.slice(-4)).toMatchObject([
+    { role: 'tool', content: 'ok-a' }, { role: 'tool', content: 'ok-b' }, { role: 'assistant', content: text }, { role: 'user' },
+  ]);
+  f.release();
+});
+
+it('lets the model answer when exact words could not be spoken', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { ttsFailure: { transport: 'http', status: 503 } });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'conversation.item.create', item: { id: 'exact-1', type: 'force_message', content: [{ type: 'output_text', text: 'Say yes to go ahead.' }] } });
+  const failed = await client.event('response.done');
+  expect(failed.response).toMatchObject({ status: 'failed' });
+  client.send(create);
+  await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+  f.release();
+});
+
 it('trims oldest complete turns before sending the bounded context', async () => {
   const f = await fixture(10_000, false, { maxContextBytes: 200 });
   const client = f.connect();

@@ -134,6 +134,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let responseRequested = false;
   let sessionTextOutput = false;
   let textOutputRequested = false;
+  /** Words the client puts in Voice's mouth. The next reply says exactly these and asks no model. */
+  let exactSpeech: Readonly<{ id: string; text: string }> | undefined;
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
   let uncommittedAudioBytes = 0;
   let pendingContextBytes = 0;
@@ -175,6 +177,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   }
 
   function cancel(responseId?: string, includeQueued = false) {
+    if (!responseId || responseId === active?.id) exactSpeech = undefined;
     const id = active?.id ?? playingResponseId;
     const turnId = active?.id ?? pendingTools?.responseId;
     if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) {
@@ -205,7 +208,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       pendingTools = undefined;
       responseReady = true;
     }
-    if (!responseReady) return;
+    if (!responseReady && !exactSpeech) return;
     responseRequested = true;
     if (active) return;
 
@@ -283,18 +286,20 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     responseRequested = false;
     pendingContextBytes = 0;
     for (const media of turnMedia.values()) media.queued = false;
-    const textOnly = textOutputRequested;
+    const exact = exactSpeech;
+    exactSpeech = undefined;
+    const textOnly = textOutputRequested && !exact;
     textOutputRequested = sessionTextOutput;
 
     const id = randomUUID();
-    const item_id = randomUUID();
+    const item_id = exact?.id ?? randomUUID();
     const abort = new AbortController();
     const { signal } = abort;
     const outputTokens = Math.min(limits.maxLlmOutputTokens, remainingTokens - inputTokens);
     let turnUsage: LlmUsage = { input: 0, output: 0, cached: 0 };
-    let streaming = true;
+    let streaming = !exact;
     const turn = {
-      id, abort, awaitingUsage: true,
+      id, abort, awaitingUsage: !exact,
       reserveInterruptedUsage() {
         if (!streaming) return false;
         // Providers may omit the final usage frame when an active stream is aborted.
@@ -362,8 +367,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
+      if (exact) chunker.push(exact.text).forEach(queueSpeech);
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
-      for (let answered = false, attempt = 1; ; attempt += 1) {
+      for (let answered = false, attempt = 1; !exact; attempt += 1) {
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
           if (signal.aborted) break;
           if ('text' in event && event.text.trim() || 'calls' in event && event.calls.length) answered = true;
@@ -436,7 +442,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if (audioFailure) throw audioFailure;
         if (signal.aborted || active !== turn) return;
       }
-      if (!textOnly) message.content = segments.map(segment => segment.text).join('');
+      if (!textOnly) message.content = exact?.text ?? segments.map(segment => segment.text).join('');
       messageBytesCache.delete(message);
       const content = textOnly
         ? (message.content ? { type: 'output_text', text: message.content } : null)
@@ -465,6 +471,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         streaming = false;
         if (error instanceof Error) console.warn('[voice-bridge] reply failed:', error.message, error.cause ?? '');
         abort.abort();
+        // The client lets the model answer instead.
+        if (exact) responseReady = true;
         send('response.done', { response: { id, status: 'failed', output: [], status_details: { error: { code: 'voice_upstream_failed' } } } });
       }
     } finally {
@@ -689,6 +697,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             if (!admitContextMessage(message)) return;
             history.push(message);
             if (item.role === 'user') responseReady = true;
+          } else if (item.type === 'force_message' && providers.tts && !dictation) {
+            const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';
+            const id = string(item.id);
+            if (!id || !text) throw new Error();
+            exactSpeech = { id, text };
+            void respond();
           } else throw new Error();
           break;
         }
@@ -723,7 +737,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     }
   });
 
-  send('session.created', { session: gemini?.imageInput ? { ...session, happier_image_tool_results: true } : session });
+  send('session.created', { session: { ...session, ...(gemini?.imageInput ? { happier_image_tool_results: true } : {}),
+    ...(providers.tts && !dictation ? { happier_exact_speech: true } : {}) } });
   const initialRefusal = providerBudgetRefusal(usage, budget);
   if (initialRefusal) stop(initialRefusal);
   return dispose;

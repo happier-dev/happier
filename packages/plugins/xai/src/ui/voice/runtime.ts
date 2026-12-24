@@ -7,11 +7,11 @@ import type {
 import type {
   VoiceRealtimeJsonValue,
 } from '@happier-dev/plugin-sdk/voice/client';
+import { createOpenAiHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 
 import { XAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
 import { XaiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { createXaiWebSocketDriver } from './connection.js';
-import { createHostTextPlayback } from './hostTextPlayback.js';
 import type { XaiWebSocketDriverInput } from './connection.js';
 import {
   createXaiRealtimeProtocolAdapter,
@@ -57,7 +57,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
   let activeMedia: Readonly<{
     attemptId: number;
     media: VoicePcmConnection;
-    hostText: ReturnType<typeof createHostTextPlayback>;
+    hostText: ReturnType<typeof createOpenAiHostTextPlayback>;
   }> | null = null;
 
   const interruptOutput = () => {
@@ -242,7 +242,7 @@ export function createXaiRealtimeProviderRuntime(options: Readonly<{
         onAudioDelta: (value) => attemptMedia?.enqueueOutput(value) ?? false,
         captureOutputPlayback: () => attemptMedia?.captureOutputPlayback?.() ?? null,
       });
-      const hostText = createHostTextPlayback({ send: driver.sendControl,
+      const hostText = createOpenAiHostTextPlayback({ send: driver.sendControl,
         ...(onSyntheticResponseRequested ? { onSyntheticResponseRequested } : {}),
         capture: () => attemptMedia?.captureOutputPlayback?.() ?? null });
       signal.addEventListener('abort', hostText.cancel, { once: true });

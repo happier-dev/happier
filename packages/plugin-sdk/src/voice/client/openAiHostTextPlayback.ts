@@ -1,5 +1,6 @@
-import type { VoiceHostTextPlayback, VoiceRealtimeJsonValue, VoiceOutputPlayback } from '@happier-dev/plugin-sdk/voice/client';
-import { normalizeOpenAiRealtimeEventType } from '@happier-dev/plugin-sdk/voice/client';
+/** @moduleRealm client */
+import type { VoiceHostTextPlayback, VoiceOutputPlayback, VoiceRealtimeJsonValue } from '../client.js';
+import { normalizeOpenAiRealtimeEventType } from './openAiRealtimeWire.js';
 
 type PlaybackResult = Awaited<ReturnType<VoiceHostTextPlayback>>;
 const unavailable = (): PlaybackResult => ({ status: 'unavailable', code: 'host_text_playback_unavailable' });
@@ -7,8 +8,8 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** One forced utterance on the existing connection, never model-authored speech. */
-export function createHostTextPlayback(input: Readonly<{
+/** One forced utterance on the existing connection, never model-authored speech. For services that take `force_message`. */
+export function createOpenAiHostTextPlayback(input: Readonly<{
   send(event: VoiceRealtimeJsonValue): Promise<void>;
   capture(): VoiceOutputPlayback | null;
   onSyntheticResponseRequested?: () => void;
@@ -76,6 +77,7 @@ export function createHostTextPlayback(input: Readonly<{
       current.heardText = typeof event.transcript === 'string' ? event.transcript : null;
     }
     if (type !== 'response.done' || current.draining) return;
+    if (record(event.response)?.status === 'cancelled') { cancel(); return; }
     if (record(event.response)?.status !== 'completed' || !current.hasAudio || current.heardText !== current.text) {
       current.finish(unavailable()); return;
     }
