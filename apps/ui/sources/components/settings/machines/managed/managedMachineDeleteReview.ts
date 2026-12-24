@@ -15,6 +15,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Modal } from '@/modal';
 import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
+import { managedMachineSandboxController } from './hostMachineSandboxes';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
 
@@ -22,7 +23,8 @@ export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadS
 export function describeManagedMachineDeleteEffect(
     serverId: string, machine: ManagedMachineReadSnapshotV1, retention: RetentionCapabilitiesV1 | undefined,
 ): string {
-    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller) return t('managedMachines.dependencies.help');
+    // A Session's folder is copied into its sandbox, not into the volume a provider keeps, so it goes with it.
+    if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help');
     return t('managedMachines.dependencies.helpKeepsWorkspace', { computer:
         getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
 }

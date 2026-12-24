@@ -6,6 +6,7 @@ import { storage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { t } = await import('@/text');
 const { Modal } = await import('@/modal');
 const { confirmManagedMachineDeleteReview } = await import('./managedMachineDeleteReview');
 
@@ -29,6 +30,11 @@ async function question(facts: Readonly<{ deleteKeepsWorkspace?: boolean }>, mac
 }
 
 describe('the question before a computer is deleted', () => {
+    it('says that the disk goes with a sandbox a computer runs for a session, whose files are inside it', async () => {
+        const sandbox = { ...made, enrolledMachineId: 'guest', acquisitionMode: 'resource-bound' as const };
+        expect(await question({ deleteKeepsWorkspace: true }, sandbox)).toContain(t('managedMachines.dependencies.help'));
+    });
+
     it('says on which computer the workspace files stay, only when the provider keeps them and the computer was made', async () => {
         expect(await question({ deleteKeepsWorkspace: true }, made)).toContain('Studio');
         expect(await question({}, made)).not.toContain('Studio');
