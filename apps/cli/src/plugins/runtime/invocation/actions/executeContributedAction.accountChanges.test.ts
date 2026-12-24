@@ -127,11 +127,13 @@ describe('a plugin that signs in at a hosting service', () => {
 });
 
 describe('which of our own plugin Actions say so', () => {
-  const changes = (manifest: PluginManifest, id: string, input: unknown = {}) => {
+  const declarationOf = (manifest: PluginManifest, id: string) => {
     const action = manifest.contributes?.actions?.find(entry => entry.id === id);
     if (!action) throw new Error(`Expected Action ${id}`);
-    return pluginActionDeclarationChangesAccountForInput(PluginActionContributionV2Schema.parse(action), input);
+    return PluginActionContributionV2Schema.parse(action);
   };
+  const changes = (manifest: PluginManifest, id: string, input: unknown = {}) =>
+    pluginActionDeclarationChangesAccountForInput(declarationOf(manifest, id), input);
 
   it.each([
     'conversation/start-v1', 'connection/pairing-create-v1', 'connection/pairing-finalize-v1', 'connection/pairing-cancel-v1',
@@ -141,7 +143,7 @@ describe('which of our own plugin Actions say so', () => {
 
   it.each([[social, 'post-publish'], [social, 'post-reply'], [neon, 'projects-delete'], [supabase, 'projects-delete']] as const)(
     'refuses it for a guest in the owner\u2019s Session, not in their own: %#', async (manifest, id) => {
-      const declared = manifest.contributes?.actions?.find(entry => entry.id === id)?.changesAccount;
+      const declared = declarationOf(manifest, id).changesAccount;
       expect(await run(declared, turnOf('guest'))).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied',
         error: expect.stringContaining('Ask the Session owner to send this request.') } });
       for (const context of [turnOf('guest', { runtimeAccountId: 'guest' }), turnOf('owner'), turnOf(null)]) {

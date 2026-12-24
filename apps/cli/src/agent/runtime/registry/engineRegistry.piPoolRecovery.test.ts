@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import type { AgentSessionRuntimeContext, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
 
 import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
@@ -85,12 +85,11 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
   const request = { cwd, configuration, sessionId,
     launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] } };
   const initialRequest = { ...request, kind: 'create' as const };
-  type OpenRequest = Parameters<typeof sessions.open>[0];
   const processes: ReturnType<typeof hostBoundaries>[] = [];
 
   // Pi's RPC process and credential store are the boundaries. The native runtime
   // prepares the login from its actual qualified model purpose on every open.
-  async function open(openRequest: OpenRequest) {
+  async function open(openRequest: AgentSessionOpenRequest) {
     const process = hostBoundaries(signal, { sessionId: providerSessionId,
       sessionFile: join(cwd, 'native.jsonl'), messageCount: 1, model: { id: 'gpt-4.1-nano', provider: 'openai' } });
     const accounts = {
