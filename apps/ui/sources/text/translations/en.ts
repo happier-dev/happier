@@ -13475,7 +13475,6 @@ const enTools = {
     handledBy: ({ name }: { name: string }) => `${name} is handling this`,
     handlerOffline: ({ name }: { name: string }) => `${name} is offline · waiting for you`,
     handlerStopped: ({ name }: { name: string }) => `${name} is stopped · waiting for you`,
-    hintNextTurn: 'Your answer starts its next turn',
     hintNextStep: 'It picks up your answer at its next step',
     progress: ({ answered, total }: { answered: number, total: number }) => `${answered} of ${total} answered`,
     answered: 'Answered',

@@ -491,7 +491,7 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
 
 function formatFooterHint(hint: AskUserQuestionFooterHint): string {
     if (hint.kind === 'progress') return t('tools.askUserQuestion.progress', { answered: hint.answered, total: hint.total });
-    return hint.kind === 'next_step' ? t('tools.askUserQuestion.hintNextStep') : t('tools.askUserQuestion.hintNextTurn');
+    return t('tools.askUserQuestion.hintNextStep');
 }
 
 /** The one line above the questions: who is handling it, or the assumption a non-blocking ask acts on. */
@@ -1334,7 +1334,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
         return freeform.value.length > 0 || Boolean(selections.get(qIndex)?.size);
     }).length;
-    const footerHint = resolveAskUserQuestionFooterHint({ mode: questionV1?.mode, total: questions.length, answered: answeredCount });
+    const footerHint = resolveAskUserQuestionFooterHint({ total: questions.length, answered: answeredCount });
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
     // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
     const submitFromKeyboard = () => {

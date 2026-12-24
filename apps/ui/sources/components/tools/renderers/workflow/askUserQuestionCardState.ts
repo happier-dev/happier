@@ -112,13 +112,11 @@ export function isComposerTrayQuestion(request: Readonly<{ tool: string; kind?: 
 
 export type AskUserQuestionFooterHint =
   | Readonly<{ kind: 'progress'; answered: number; total: number }>
-  | Readonly<{ kind: 'starts_next_turn' }>
   | Readonly<{ kind: 'next_step' }>;
 
 /** Progress while a multi-question form is incomplete, then the consequence of answering. */
 export function resolveAskUserQuestionFooterHint(
   input: Readonly<{
-    mode: SessionQuestionContextV1['mode'] | undefined;
     total: number;
     answered: number;
   }>,
@@ -126,10 +124,7 @@ export function resolveAskUserQuestionFooterHint(
   if (input.total > 1 && input.answered < input.total) {
     return { kind: 'progress', answered: input.answered, total: input.total };
   }
-  // Only a waiting Happier ask ends the turn it was raised in; an Agent's own question keeps its turn open.
-  return input.mode === 'wait'
-    ? { kind: 'starts_next_turn' }
-    : { kind: 'next_step' };
+  return { kind: 'next_step' };
 }
 
 /**

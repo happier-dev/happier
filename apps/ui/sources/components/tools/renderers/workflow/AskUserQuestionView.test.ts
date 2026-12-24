@@ -2060,6 +2060,14 @@ describe('AskUserQuestionView', () => {
         expect(findPressableByLabel(screen, 'tools.askUserQuestion.submit')!.props.disabled).toBe(true);
     });
 
+    it('says an Agent\'s own question goes on with the answer, although its request is stored as a waiting one', async () => {
+        // The daemon stores the Agent's own question tool with the same `wait` defaults; its turn is still open.
+        const { source: _happierAsk, ...native } = pendingQuestion({});
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: native } } };
+        const screen = await renderView(makeTool());
+        expect(screen.getTextContent()).toContain('tools.askUserQuestion.hintNextStep');
+    });
+
     it('shows a recommendation that names no choice as one quiet line above the questions', async () => {
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pendingQuestion({ recommendation: 'B, unless the release slips' }) } } };
         const screen = await renderView(makeTool());

@@ -110,29 +110,15 @@ describe('resolveAskUserQuestionRecommendation', () => {
 describe('resolveAskUserQuestionFooterHint', () => {
   it('counts progress while a multi-question request is incomplete', () => {
     expect(
-      resolveAskUserQuestionFooterHint({ mode: 'wait', total: 2, answered: 1 }),
+      resolveAskUserQuestionFooterHint({ total: 2, answered: 1 }),
     ).toEqual({ kind: 'progress', answered: 1, total: 2 });
   });
 
+  // An Agent's own question holds its turn open and a waiting Happier ask starts the next one. The answer is
+  // the next thing either works with, so the card does not promise a turn it cannot tell apart.
   it('states the consequence of answering once every question has an answer', () => {
-    expect(
-      resolveAskUserQuestionFooterHint({ mode: 'wait', total: 2, answered: 2 }),
-    ).toEqual({ kind: 'starts_next_turn' });
-    expect(
-      resolveAskUserQuestionFooterHint({
-        mode: 'continue',
-        total: 1,
-        answered: 0,
-      }),
-    ).toEqual({ kind: 'next_step' });
-    // A native question carries no mode: the provider's own tool holds the turn open and goes on with the answer.
-    expect(
-      resolveAskUserQuestionFooterHint({
-        mode: undefined,
-        total: 1,
-        answered: 0,
-      }),
-    ).toEqual({ kind: 'next_step' });
+    expect(resolveAskUserQuestionFooterHint({ total: 2, answered: 2 })).toEqual({ kind: 'next_step' });
+    expect(resolveAskUserQuestionFooterHint({ total: 1, answered: 0 })).toEqual({ kind: 'next_step' });
   });
 });
 

@@ -12793,7 +12793,6 @@ localTailscale: {
       handledBy: ({ name }: { name: string }) => `${name} が対応中`,
       handlerOffline: ({ name }: { name: string }) => `${name} はオフライン · あなたの回答待ち`,
       handlerStopped: ({ name }: { name: string }) => `${name} は停止中 · あなたの回答待ち`,
-      hintNextTurn: '回答すると次のターンが始まります',
       hintNextStep: '次のステップで回答が反映されます',
       progress: ({ answered, total }: { answered: number, total: number }) => `${total} 件中 ${answered} 件回答済み`,
       answered: '回答済み',

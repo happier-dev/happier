@@ -12210,7 +12210,6 @@ export const zhHans: TranslationStructure = {
       handledBy: ({ name }: { name: string }) => `${name} 正在处理`,
       handlerOffline: ({ name }: { name: string }) => `${name} 已离线 · 等待你回答`,
       handlerStopped: ({ name }: { name: string }) => `${name} 已停止 · 等待你回答`,
-      hintNextTurn: '你的回答会开始它的下一轮',
       hintNextStep: '它会在下一步采用你的回答',
       progress: ({ answered, total }: { answered: number, total: number }) => `已回答 ${answered}/${total}`,
       answered: '已回答',

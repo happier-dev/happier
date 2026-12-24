@@ -12404,7 +12404,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       handledBy: ({ name }: { name: string }) => `${name} занимается этим`,
       handlerOffline: ({ name }: { name: string }) => `${name} не в сети · ждёт вас`,
       handlerStopped: ({ name }: { name: string }) => `${name} остановлен · ждёт вас`,
-      hintNextTurn: 'Ваш ответ начнёт его следующий ход',
       hintNextStep: 'Ответ будет учтён на следующем шаге',
       progress: ({ answered, total }: { answered: number, total: number }) => `Отвечено ${answered} из ${total}`,
       answered: 'Отвечено',
