@@ -376,13 +376,16 @@ it('composes daemon-admitted selected MCP for an attached protected Run and reti
     try {
       const item = provider.opens.at(-1)?.skills?.items.find(candidate => candidate.skillId === skillId);
       if (!item) throw new Error('Requester Skill was not delivered to native Run');
-      expect(skillUsageWrites).toEqual([]);
-      provider.emit({ kind: 'skill-usage', skills: [{ name: item.name, path: `${item.directory}/SKILL.md` }] });
-      await vi.waitFor(() => expect(skillUsageWrites).toEqual([{ actor: guestAuthorization, input: {
+      const usedByRequester = { actor: guestAuthorization, input: {
         expectedRevision: 1, content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1,
           lastUsedAt: { [skillId]: expect.any(Number) },
         } } },
-      } }]));
+      } };
+      // The three successful Skill reads above count as the requester's use; opening this Run adds none.
+      expect(skillUsageWrites).toEqual([usedByRequester, usedByRequester, usedByRequester]);
+      skillUsageWrites.length = 0;
+      provider.emit({ kind: 'skill-usage', skills: [{ name: item.name, path: `${item.directory}/SKILL.md` }] });
+      await vi.waitFor(() => expect(skillUsageWrites).toEqual([usedByRequester]));
     } finally {
       await native.dispose();
     }
