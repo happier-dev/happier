@@ -206,7 +206,7 @@ it('reports Account plugin census failure in Session-create JSON before dispatch
   const server = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
-    if (request.method === 'GET' && request.url === machinePath) {
+    if (request.method === 'GET' && request.url?.split('?')[0] === machinePath) {
       response.writeHead(200).end(JSON.stringify([{
         id: '4af70cb8-88bb-4f41-86d7-94455e4f7e29', active: true, kind: 'persistent',
         revokedAt: null, replacedByMachineId: null,
@@ -246,7 +246,7 @@ it('reports Account plugin census failure in Session-create JSON before dispatch
         } });
         expect(() => JSON.parse(output.logs.join('\n'))).not.toThrow();
         expect(process.exitCode).toBe(1);
-        expect(requests.filter(request => request !== `GET ${machinePath}`)).toEqual([`POST ${censusPath}`]);
+        expect(requests.filter(request => !request.startsWith(`GET ${machinePath}`))).toEqual([`POST ${censusPath}`]);
       } finally { output.restore(); }
     });
   } finally {
@@ -265,11 +265,18 @@ it.each([
   const server = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
-    if (request.method === 'GET' && request.url === '/v1/machines') {
-      response.end(JSON.stringify(machineIds.map(id => ({ id, active: false, kind: 'persistent',
-        revokedAt: null, replacedByMachineId: null,
-        access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
-          role: 'manage', resourceMode: 'plain', accessState: 'ready' }) }))));
+    const path = request.url?.split('?')[0];
+    const rows = machineIds.map(id => ({ id, active: false, kind: 'persistent',
+      revokedAt: null, replacedByMachineId: null,
+      access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' }) }));
+    if (request.method === 'GET' && path === '/v1/machines') {
+      response.end(JSON.stringify(rows));
+      return;
+    }
+    const named = rows.find(row => path === `/v1/machines/${row.id}`);
+    if (request.method === 'GET' && named) {
+      response.end(JSON.stringify({ machine: named }));
       return;
     }
     if (request.method === 'GET' && request.url === '/v1/account/encryption') {
@@ -298,7 +305,8 @@ it.each([
         expect(output.json()).toMatchObject({ v: 1, ok: false, kind: 'session_create',
           error: { code: 'machine_offline', details: explicit ? { machineId: 'offline-machine' } : { machineIds } } });
         expect(process.exitCode).toBe(1);
-        expect(requests.filter(request => request.startsWith('POST '))).toEqual([]);
+        // Nothing was started; the Home's rules may be read first.
+        expect(requests.filter(request => request.startsWith('POST ') && request !== 'POST /v1/home/governance/get')).toEqual([]);
       } finally { output.restore(); }
     });
   } finally {
