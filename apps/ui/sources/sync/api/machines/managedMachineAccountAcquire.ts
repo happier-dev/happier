@@ -308,7 +308,7 @@ async function admitUiHomeCreation(params: Parameters<typeof executeUiManagedAcc
     const originalActionEnvelope = context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: params.requestId, input });
     const { machine } = await admitUiManagedAccountHome(params, input, computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
     // A Home that did not take it over made no computer either: this device would have to, with a key it does not hold.
-    if (!machine.homeCreation) throw new ManagedMachineControllerError('managed_response_invalid');
+    if (!machine.homeCreation && !(input.reuse && machine.enrolledMachineId)) throw new ManagedMachineControllerError('managed_response_invalid');
     return { managedId: machine.id };
 }
 

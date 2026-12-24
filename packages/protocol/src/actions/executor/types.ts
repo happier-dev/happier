@@ -1807,7 +1807,7 @@ export type ActionMachineRuntimeDemandV1 = Readonly<{
   target: Extract<ExternalActionTargetV1, { kind: 'machine' | 'session' }>
     | (Readonly<{ kind: 'managed-machine' }> & import('../../machines/managed/managedMachineV1.js').ManagedMachineRefV1);
   serverId?: string;
-  /** Accepted Session input owns its activation; other finite work activates before its original effect. */
+  /** The Home wakes the target once it has taken this in, so the caller neither prepares nor asks for a wake; other finite work activates before its original effect. */
   activation?: 'accepted-input';
 }>;
 

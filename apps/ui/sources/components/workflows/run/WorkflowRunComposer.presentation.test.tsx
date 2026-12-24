@@ -81,3 +81,15 @@ it('keeps the admission status readable while Start is pending and cannot be sub
     await screen.pressByTestIdAsync('workflow-run-inputs-run');
     expect(onRun).not.toHaveBeenCalled();
 });
+
+it('says the saved cloud computer in the machine and folder chips, not the own computer beside it', async () => {
+    const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}}
+        onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
+        startPlacement={{ machineName: 'MacBook', machineHomeDir: '/Users/me', testID: 'where', testIDPrefix: 'where',
+            target: { machineId: 'laptop', directory: '/Users/me/app',
+                sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'cloud' } } }} />);
+    const shown = (testID: string) => String(screen.findByTestId(testID)?.props.accessibilityLabel);
+    expect(shown('where')).not.toContain('MacBook');
+    expect(shown('where')).toContain(t('managedMachines.picker.newMachine'));
+    expect(shown('where-folder')).toContain(t('newSession.folder.noFolder'));
+});

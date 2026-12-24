@@ -42,6 +42,22 @@ it('classifies explicit runtime work at its original Action declaration and keep
   expect(getActionSpec('daemon.filesystem.readFile').machineRuntimeDemandForInput?.({}, context)).toEqual(machine);
 });
 
+it('wakes the computer a Workflow starts on, whatever its source, and none for a preset that picks one later', () => {
+  const machine = { target: { kind: 'machine', machineId: 'guest' }, serverId: 'home', activation: 'accepted-input' };
+  const starts = (input: unknown, startContext: ActionExecutorContext) =>
+    getActionSpec('workflow.run.start').machineRuntimeDemandForInput?.(input, startContext) ?? null;
+  for (const source of [{ kind: 'inline' }, { kind: 'saved', definitionId: 'definition' }]) {
+    expect(starts({ runId: 'run', source }, context)).toEqual(machine);
+  }
+  const project = { machineId: 'controller', directory: '/project' };
+  const onProject = (sessionPlacement?: unknown) => ({ serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'controller',
+    project: { ...project, ...(sessionPlacement ? { sessionPlacement } : {}) } } }) as ActionExecutorContext;
+  expect(starts({ runId: 'run', source: { kind: 'inline' } }, onProject()))
+    .toMatchObject({ target: { kind: 'machine', machineId: 'controller' } });
+  expect(starts({ runId: 'run', source: { kind: 'inline' } }, onProject({ kind: 'preset', homeId: 'home', presetId: 'preset' }))).toBeNull();
+  expect(starts({ runId: 'run', source: { kind: 'inline' } }, { serverId: 'home' })).toBeNull();
+});
+
 it('does not turn Session navigation, terminal observation or passive file discovery into runtime demand', () => {
   expect(getActionSpec('session.message.send').machineRuntimeDemandForInput?.({ sessionId: { selector: 'workers' } }, context)).toBeNull();
   expect(getActionSpec('session.open').machineRuntimeDemandForInput?.({ sessionId: 'selected' }, context) ?? null).toBeNull();

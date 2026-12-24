@@ -580,6 +580,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         wakeOnAcceptedMessage: mini.ZodMiniOptional<mini.ZodMiniBoolean<boolean>>;
         presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
         agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
+        reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
   z.strictObject({ selection: ManagedOneOffSelectionV1Schema, creationScopeRetention: z.optional(ManagedCreationScopeRetentionChoiceV1Schema), enrollmentIdentity: ManagedMachineEnrollmentIdentityV1Schema, agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
@@ -588,7 +589,9 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     retention: z.optional(RetentionV1Schema), wakeOnAcceptedMessage: mini.optional(mini.boolean()),
     /** Same-DEK private admission delta (including enrollment identity); Home stores only this tagged carrier. */
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
-    agentStart: z.optional(ManagedAcquireAgentStartV1Schema) }),
+    agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
+    /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
+    reuse: z.optional(z.literal(true)) }),
 ]));
 /** Selection kind owns the branch; optional policy and sealed deltas do not identify it. */
 export function isManagedPresetAcquireInputV1<T extends ManagedAcquireInputV1>(input: T): input is Extract<T, { selection: { kind: 'preset' } }> {

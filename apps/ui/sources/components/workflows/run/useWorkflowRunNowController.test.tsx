@@ -367,6 +367,58 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock.mock.calls[0]?.[0].target).not.toHaveProperty('project.workspaceRefId');
   });
 
+  it('starts a Run by hand on the asleep computer of its preset, whichever own computer is named beside it', async () => {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const homeId = 'srv_workflow_a';
+    const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Image hour', choices: {} };
+    const preset = createPlainManagedMachinePresetFixture({ id: 'image-hour', homeId, revision: 3, name: 'Image hour', launch,
+      owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 },
+      simultaneousLimit: { maximum: 1 } });
+    const asleep = ManagedMachineV1Schema.parse({ id: 'asleep', homeId, custodianAccountId: 'account-a', enrolledMachineId: 'machine-1',
+      preset: { id: preset.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, allocation: 'bound', creationState: 'active',
+      desired: 'stop', desiredWhen: 'now', intentRevision: 4, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+      observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 } });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const presses: unknown[] = [];
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (input) => {
+      presses.push(input);
+      return { body: { machine: asleep, presetContent: { content: preset.content, recipients: [] }, replayed: true } };
+    } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: (input) => 'creationRequestId' in (input as object)
+      ? { status: 404, body: { code: 'managed_not_found' } }
+      : { body: { machine: asleep, presetContent: { content: preset.content, recipientEnvelope: null } } } });
+    executeMock.mockResolvedValue(admitted('created'));
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    let result: unknown;
+    await act(async () => {
+      result = await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
+        project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(result, JSON.stringify(hook.getCurrent().refusal)).toEqual(admitted('created'));
+    expect(executeMock.mock.calls.map(([call]) => call.target)).toEqual([
+      { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } }]);
+    // The Home picks the computer: this press never says which one, nor whether one has to be made.
+    expect(presses).toMatchObject([{ requestId: RUN_ID, input: { selection: { id: preset.id, revision: 3 }, reuse: true } }]);
+
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
+    await act(async () => {
+      result = await hook.getCurrent().runNow({ source, refusal: 'inline',
+        project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(result).toBeNull();
+    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(hook.getCurrent().refusal?.message).not.toBe('workflows.problem.generic');
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'plan_lapsed' } });
+    await act(async () => {
+      result = await hook.getCurrent().runNow({ source, refusal: 'inline',
+        project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(hook.getCurrent().refusal?.message).toBe('session.startFailure.cause.plan_lapsed');
+    await hook.unmount();
+  });
+
   it('starts a pool-targeted Run on the Machine the pool placement owner resolves, once', async () => {
     const poolId = '00000000-0000-4000-8000-0000000000aa';
     await enableMachinePools();

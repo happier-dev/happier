@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
@@ -2050,7 +2051,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('stop');
     });
 
-    it('starts a sleeping computer the Home runs for a new Session of a person it is shared with, and ends the wait when it cannot start', async () => {
+    it.each(['Session of a person it is shared with', 'Workflow of its owner', 'Workflow on its archived computer paid by credits'] as const)('starts a sleeping computer the Home runs for a new %s, and ends the wait when it cannot start', async started => {
         const test = await setup();
         const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud computer',
             launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } }, recipients: [] });
@@ -2060,9 +2061,14 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const guestUser = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.account.id, machineId: test.guest.id,
             principal: { kind: 'account', accountId: guestUser.id }, level: 'view' }));
+        const archived = started === 'Workflow on its archived computer paid by credits';
+        if (archived) await db.managedMachine.update({ where: { id: test.row.id }, data: { bootstrapCredentialRef: Prisma.DbNull,
+            admittedInput: { ...test.row.admittedInput as Prisma.JsonObject, hostedLifecycle: { state: 'archived', stoppedAt: 1, archivedAt: 2,
+                archiveAt: null, deleteAt: Date.now() + 86_400_000, recoveryRef: 'snapshot' } } } });
         const wakes: unknown[] = [];
         const unsubscribe = subscribeHostedPresetWake(wake => { wakes.push(wake); });
         const waits: boolean[] = [];
+        let result: unknown;
         const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
             waits.push(await request.callerLifetime!.isCurrent());
             // The provider refused: the Home's worker takes the Start back.
@@ -2071,9 +2077,14 @@ describe('finite managed wake original Action authority (real storage)', () => {
             return { ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC method not available' };
         } });
         try {
-            await dispatch({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
-                principal: { accountId: guestUser.id, authority: 'present_user',
-                    authentication: { kind: 'account', tokenEpoch: guestUser.tokenEpoch } },
+            const person = started === 'Session of a person it is shared with' ? guestUser : test.account;
+            const principal = { accountId: person.id, authority: 'present_user' as const,
+                authentication: { kind: 'account' as const, tokenEpoch: person.tokenEpoch } };
+            if (person === test.account) result = await dispatch({ actionId: 'workflow.run.start', principal,
+                envelope: { v: 1, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id,
+                    project: { machineId: test.guest.id, directory: '~' } },
+                input: { runId: test.requestId, source: { kind: 'inline', definition: { blocks: ['Tidy the README'] } } } } });
+            else result = await dispatch({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, principal,
                 envelope: { v: 1, requestId: test.requestId, target: { kind: 'machine', machineId: test.guest.id }, input: {
                     creationKey: test.requestId, executionTarget: { serverId: homeId, machineId: test.guest.id },
                     directory: { kind: 'path', path: '/work' }, organizationPlacement: { sectionId: null, tagIds: [] },
@@ -2082,7 +2093,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 } },
             });
         } finally { unsubscribe(); }
-        expect(waits).toEqual([true, false]);
+        if (archived) {
+            // Only a scheduled Run holds the credits that bring it back: nothing is started and the person hears it is out of reach.
+            expect(wakes).toEqual([]);
+            expect(result).toMatchObject({ kind: 'placement_error', code: 'target_unavailable' });
+            return;
+        }
+        expect(waits, JSON.stringify(result)).toEqual([true, false]);
         expect(wakes).toContainEqual({ kind: 'machine', machineId: test.guest.id });
     });
 

@@ -439,7 +439,7 @@ function resolveWorkflowProblemCopy(
     if (code !== null) return describeWorkflowOperationProblem(code);
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
-        ? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
+        ? presentSessionStartupFailureCause(error.rawCode) ?? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
     return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}) };
 }
 

@@ -120,7 +120,9 @@ export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, e
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
     const { homeCreation: _settled, ...admitted } = readManagedAdmissionState(row.admittedInput);
     const settled = await tx.managedMachine.update({ where: { id: row.id }, data: {
-        admittedInput: { ...admitted, homeCreation: errorCode ? { errorCode } : {} },
+        // One made for a Run is the Preset's from now on, like those the Home makes for its own Runs.
+        admittedInput: { ...admitted, ...(errorCode ? { homeCreation: { errorCode } }
+            : admitted.computeInput && 'reuse' in admitted.computeInput ? {} : { homeCreation: {} }) },
     } });
     await invalidateManagedMachineInTx(tx, settled);
 }

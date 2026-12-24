@@ -111,10 +111,12 @@ type ManagedMachineCreationDraft = ManagedMachineCreationIntent & Readonly<{
 export function buildManagedMachineAcquireInput(
     draft: ManagedMachineCreationDraft,
     agentStart?: ManagedAcquireAgentStartV1,
+    reuse?: true,
 ): ManagedAcquireInputV1 | null {
     const common = {
         ...(draft.archiveEffect && draft.archiveEffect !== 'keep' ? { creationScopeRetention: { effect: draft.archiveEffect } } : {}),
         ...(agentStart ? { agentStart } : {}),
+        ...(reuse ? { reuse } : {}),
     };
     const candidate = isDeferredManagedMachineAuthorPresetDraft(draft)
         ? { ...common, selection: draft.selection, controller: draft.presetOrigin.controller,
@@ -229,6 +231,8 @@ type ManagedMachineCreationRun = Readonly<{
     agentStart?: ManagedAcquireAgentStartV1;
     /** Kept with that Start: its sealed request, for asking again. */
     sentRequest?: UiActionSentRequest;
+    /** For a Run: the Preset's own free computer before a new one. */
+    reuse?: true;
     acquireOnly?: true;
     reviewEnrolledDelete?: true;
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -406,7 +410,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted
             ? buildManagedInstallationRetryInput(alreadyAdmitted)
-            : buildManagedMachineAcquireInput(input.draft, input.agentStart);
+            : buildManagedMachineAcquireInput(input.draft, input.agentStart, input.reuse);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
             | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({

@@ -218,8 +218,12 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     ...(actionId === 'workflow.run.start' || repositoryScopedDefinition ? {
       originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] as const },
       machineRuntimeDemandForInput: (input: unknown, context: ActionExecutorContext) =>
-        workflowActionAddressesRepositoryV1(actionId, input) && context.externalActionTarget?.kind === 'machine'
-          ? { target: context.externalActionTarget, ...(context.serverId ? { serverId: context.serverId } : {}) }
+        context.externalActionTarget?.kind === 'machine' && (workflowActionAddressesRepositoryV1(actionId, input)
+          // A Run starts on the computer it names; a preset picks its own after this.
+          || actionId === 'workflow.run.start' && context.externalActionTarget.project?.sessionPlacement?.kind !== 'preset')
+          ? { target: context.externalActionTarget, ...(context.serverId ? { serverId: context.serverId } : {}),
+            // One review: the person agrees to the Run, never also to waking its computer.
+            ...(actionId === 'workflow.run.start' ? { activation: 'accepted-input' as const } : {}) }
           : null,
     } : {}),
     approvalPolicy: {

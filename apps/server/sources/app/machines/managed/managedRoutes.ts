@@ -54,6 +54,7 @@ import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurr
 import { ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
+import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
 import { hasFullControllerInTx } from '@/app/automations/automationArmingGrant';
 import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '@/app/api/routes/auth/completeTerminalAuthRequest';
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
@@ -284,6 +285,8 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
             const { statusCode, ...body } = terminalAuthCompletionFailure(error.outcome);
             return reply.code(statusCode).send(body);
         }
+        // Who pays refused: the App says the plan or the credits, not a broken Home.
+        if (error instanceof SandboxCreditError) return reply.code(409).send({ code: error.code });
         if (!(error instanceof ManagedMachineError || error instanceof ManagedControllerDeclarationError)) throw error;
         const status = error.code === "permission_denied" ? 403 : error.code === "managed_not_found" ? 404 : 409;
         if (!(error instanceof ManagedMachineError) || !error.authorizationRefusal) return reply.code(status).send({ code: error.code });

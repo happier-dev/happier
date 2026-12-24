@@ -31,6 +31,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
 import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { resolveWorkflowRunPresetMachine } from './resolveWorkflowRunPresetMachine';
 
 /**
  * Transient command state for one **Run now** press.
@@ -134,12 +135,13 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-/** A pool "Runs on" picks its Machine once per Run id; a retry re-sends the retained request. */
+/** A pool or a saved cloud computer picks its Machine once per Run id; a retry re-sends the retained request. */
 async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
     lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>> {
     const project = request.project;
     if (project === undefined) return { ...request, project };
-    if (!('pool' in project)) return { ...request, project: resolveWorkflowProjectTargetMachineV1(project) };
+    if (!('pool' in project)) return { ...request,
+        project: await resolveWorkflowRunPresetMachine(resolveWorkflowProjectTargetMachineV1(project), request.runId, lifetime) };
     const resolved = await resolveMachinePool(lifetime.scope.serverId,
         { poolId: project.pool.poolId, requestKey: request.runId, purpose: 'session' },
         { expectedAccountId: lifetime.scope.accountId });

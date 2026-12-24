@@ -5,7 +5,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
+import { canHomeStartManagedMachine, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { assertHostedPoolFundingAdmitted } from '@/app/sandboxes/sandboxLedger';
@@ -36,6 +36,7 @@ import {
 import { requireMachinePoolPresetPlaceInTx } from '../pools/machinePoolPresetMembers';
 import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
+import { findReusableHostedPresetMachineCandidateInTx } from './hostedPresetController';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
@@ -254,6 +255,7 @@ Promise<ManagedAcquireAdmissionResult> {
             const guestCli = attaching || request.acquisitionMode === 'resource-bound' ? undefined : readServerGuestCliIdentity();
             if (isPresetAcquire(request.input)) {
                 const escrowCopy = await openHostedEscrowCopy(tx);
+                const reuse = !params.hostedPreset && params.input.input.selection.kind === 'preset' && 'reuse' in params.input.input;
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
                 if (snapshot) await requireCapturedMachinePresetAccessInTx(tx, { accountId: params.requesterAccountId,
                     custodianAccountId: params.custodianAccountId, preset: snapshot.preset, delegated: snapshot.delegated });
@@ -266,7 +268,7 @@ Promise<ManagedAcquireAdmissionResult> {
                         : { accountId: params.requesterAccountId, authentication: params.authentication }),
                     ...request.input.selection, boundController: review.controller,
                     ...(params.hostedPreset && !escrowCopy && !privateAllocationId ? { hosted: true } : {}),
-                    ...(request.reuseIdle ? { checkCapacity: false } : {}) });
+                    ...(request.reuseIdle || reuse ? { checkCapacity: false } : {}) });
                 if (selected.kind === "conflict") throw new ManagedMachineError("request_conflict");
                 if (selected.kind === "refused") throw new ManagedMachineError(selected.code);
                 if (selected.delegated && params.managedAcquireDelegation !== true && !admittedSessionPreset) throw new ManagedMachineError('permission_denied');
@@ -308,6 +310,19 @@ Promise<ManagedAcquireAdmissionResult> {
                 const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...params.homeCreation } : undefined;
+                if (reuse) {
+                    // Only the Home's own computers are shared this way.
+                    if (!homeCreation) throw new ManagedMachineError('invalid_request');
+                    const free = await findReusableHostedPresetMachineCandidateInTx(tx, { homeId: review.homeId,
+                        requesterAccountId: params.requesterAccountId, presetId: preset.id, runId: request.requestId });
+                    const row = free && await tx.managedMachine.findUniqueOrThrow({ where: { id: free.managedId } });
+                    // One paid by credits comes back only with a hold a scheduled Run takes; nobody could wake it here.
+                    if (row && canHomeStartManagedMachine(row)) {
+                        return { machine: projectManagedMachineOpaque(row), presetContent: readManagedOpaquePresetContent(row), replayed: true };
+                    }
+                    if (!await hasMachinePresetAcquireCapacityInTx(tx, { homeId: review.homeId, id: preset.id,
+                        maximum: selected.preset.simultaneousLimit?.maximum ?? null })) throw new ManagedMachineError('preset_limit_reached');
+                }
                 const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
                 if (!privateAllocationId) {
@@ -339,7 +354,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 // The hosted sweep consumes the retention admitted on the Machine.
                 // What a person chose for this computer comes before the Preset's own quiet stop.
                 const retention = params.hostedPreset || homeCreation
-                    ? resolveHomeMadeMachineRetentionV1(configuredRetention, params.hostedPreset || !configuredRetention ? selected.preset.stopWhenQuiet : undefined)
+                    ? resolveHomeMadeMachineRetentionV1(configuredRetention, params.hostedPreset || reuse || !configuredRetention ? selected.preset.stopWhenQuiet : undefined)
                     : configuredRetention;
                 const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)

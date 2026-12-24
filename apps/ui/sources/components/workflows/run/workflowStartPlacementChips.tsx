@@ -4,12 +4,8 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import {
-  isWorkflowProjectTarget,
-  type WorkflowAuthoringTarget,
-} from '@/sync/domains/workflows/workflowProjectTarget';
+import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
-import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import {
   getWorkflowStartFolderChipPlacement,
   getWorkflowStartWhereChipPlacement,
@@ -30,6 +26,8 @@ export function createWorkflowStartPlacementChips(
     target: WorkflowAuthoringTarget | null | undefined;
     machineName: string | null;
     machineHomeDir?: string | null;
+    /** What the chips say: a saved cloud computer names itself, not the own computer beside it. */
+    placeLabels: Readonly<{ machine: string | null; folder: string | null }>;
     machines?: readonly Machine[];
     accountLifetime?: ServerAccountScopeLifetime | null;
     onChange?: (target: WorkflowAuthoringTarget) => void;
@@ -62,15 +60,7 @@ export function createWorkflowStartPlacementChips(
   const folderLabel =
     target === null
       ? t('newSession.folder.chooseMachineFirst')
-      : isWorkflowProjectTarget(target)
-        ? formatPathRelativeToHome(
-            target.directory,
-            params.machineHomeDir ?? undefined,
-            {
-              homeLabel: t('workspacePresentation.homeFolder'),
-            },
-          )
-        : t('newSession.folder.noFolder');
+      : params.placeLabels.folder ?? t('newSession.folder.noFolder');
   const machine: AgentInputExtraActionChip = {
     ...createExecutionRunStartContentChip({
       key: WORKFLOW_START_WHERE_CHIP_KEY,
@@ -79,7 +69,7 @@ export function createWorkflowStartPlacementChips(
       icon: 'desktop',
       title: t('newSession.wizardSection.machine'),
       label:
-        params.machineName ??
+        params.placeLabels.machine ??
         params.fallbackLabel ??
         t('workflows.page.where.choose'),
       testID: params.testID,

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -559,8 +560,8 @@ it.each([
 }, 90_000);
 
 /** A person presses for a computer in their App. Only the provider and the SSH programs are stand-ins. */
-async function openPress() {
-    const journey = await openServerJourney('hetzner');
+async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>) {
+    const journey = opened ?? await openServerJourney('hetzner');
     const { account, presetId } = journey.preset;
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId }, select: { revision: true } });
     const signIn = async (accountId: string) => await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -575,19 +576,20 @@ async function openPress() {
         return answer!;
     };
     const agentStart = { directory: { kind: 'path', path: '/root/work' }, initialInput: { text: 'Tidy the README' } };
-    const press = async (options: Readonly<{ requestId?: string; start?: boolean; token?: string }> = {}) => {
+    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string }> = {}) => {
         const requestId = options.requestId ?? randomUUID();
-        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...(options.reuse ? { reuse: options.reuse } : {}) };
         const continuationPresent = options.start !== false;
         const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart } : {}) } };
         return { requestId, ...await post(options.token ?? person, '/v1/machines/managed/controller/admit', { input, requestId, continuationPresent,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope }) };
     };
     /** The computer's own daemon, with the sign-in the Home gave it. */
-    const joined = async () => {
-        await vi.waitFor(async () => { expect((await journey.computers())[0]?.enrolledMachineId, JSON.stringify([journey.ssh.steps,
+    const joined = async (managedId?: string) => {
+        const read = async () => (await journey.computers()).find(row => !managedId || row.id === managedId);
+        await vi.waitFor(async () => { expect((await read())?.enrolledMachineId, JSON.stringify([journey.ssh.steps,
             journey.onError.mock.calls.map(([error]) => `${error?.code} ${error}`)])).toBeTruthy(); }, { timeout: 20_000 });
-        const [computer] = await journey.computers();
+        const computer = await read();
         const guest = () => [...journey.ssh.guests.values()].find(item => item.registration()?.machineId === computer!.enrolledMachineId);
         await vi.waitFor(() => { expect(guest()?.service).toBe(true); }, { timeout: 20_000 });
         const { machineId, token: own } = guest()!.registration()!;
@@ -652,6 +654,67 @@ it('refuses another person, a full Preset and a press on it before anything is m
         expect(web.creates()).toBe(1);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
+
+it('gives a Run started by hand the preset\'s own free computer, and shares the one it makes with later Runs', async () => {
+    const after = await openServerAfterItsRun();
+    const { web, ssh, preset, worker, machineId, report, finish, placed, computers, row } = after;
+    const { press, signIn, joined } = await openPress(after);
+    const byHand = (options: { token?: string } = {}) => press({ start: false, reuse: true, ...options });
+    try {
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+        await report('idle');
+        const { id: managedId, intentRevision } = await row();
+        const free = { status: 200, body: { machine: { id: managedId, enrolledMachineId: machineId } } };
+        expect(await byHand()).toMatchObject(free);
+        await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision: intentRevision } } });
+        await vi.waitFor(() => { expect([...web.servers.values()][0]?.power).toBe('off'); }, { timeout: 10_000 });
+        await worker.settled();
+        const asleep = await byHand();
+        expect(asleep).toMatchObject(free);
+        // Its own person starts it and the Run on it; the Home keeps nothing of this request.
+        expect(asleep.body.machine).toMatchObject({ homePower: true, observation: { power: 'stopped' } });
+        expect(asleep.body.machine).not.toHaveProperty('homeCreation');
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        expect((await byHand({ token: await signIn(stranger.id) })).status).toBeGreaterThanOrEqual(400);
+        // A person who asks for a new computer never gets this one.
+        expect(await press()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+
+        const running = await preset.admitRun();
+        worker.wake();
+        expect(await placed(running.id)).toBe(machineId);
+        expect(await byHand()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+        expect(await computers()).toHaveLength(1);
+
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: null } });
+        const made = await byHand();
+        expect(made).toMatchObject({ status: 200, body: { machine: { homeCreation: { pending: true } } } });
+        const guest = await joined(made.body.machine.id);
+        expect((await guest.ask({ requestId: made.requestId })).status).toBe(200);
+        await worker.settled();
+        await db.machine.update({ where: { id: guest.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+        const scheduled = await preset.admitRun();
+        worker.wake();
+        expect(await placed(scheduled.id)).toBe(guest.machineId);
+        expect(web.creates()).toBe(2);
+        await finish(running.id);
+        await worker.stop();
+
+        // Paid by credits: its own archived computer can't be woken by hand, and an ended plan says so.
+        vi.stubEnv('HAPPIER_CLOUD_SANDBOX_POOL_ENABLED', 'true');
+        const { launch } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.presetId } });
+        const paid = JSON.parse(JSON.stringify(launch));
+        delete paid.content.v.hostedProviderSecretRef;
+        paid.content.v.funding = { kind: 'happierCredits', meter: 'awakeSeconds' };
+        await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { launch: paid, simultaneousMaximum: 2 } });
+        await db.managedMachine.updateMany({ where: { presetId: preset.presetId }, data: { desired: 'stop', desiredWhen: 'now', bootstrapCredentialRef: Prisma.DbNull } });
+        expect(await byHand()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+        await db.account.update({ where: { id: preset.account.id }, data: { plan: 'pro', planSource: 'polar', planEndsAt: new Date(Date.now() - 60_000), planRenews: false } });
+        expect(await byHand()).toMatchObject({ status: 409, body: { code: 'plan_lapsed' } });
+        expect(await computers()).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); await worker.stop(); await ssh.close(); }
+}, 120_000);
 
 it('goes on with the same computer when the Home restarts in between, and a computer alone needs no Start', async () => {
     const { web, ssh, startWorker, press, joined, computers, shown } = await openPress();

@@ -282,7 +282,7 @@ export type WorkflowRunComposerProps = Readonly<{
   /** Placement comes from the host, including New's phone floating composer. */
   surfaceGroup?: React.ComponentProps<typeof AgentInput>['surfaceGroup'];
   /** The existing Where and folder controls for an editable Workflow start. */
-  startPlacement?: Parameters<typeof createWorkflowStartPlacementChips>[0];
+  startPlacement?: Omit<Parameters<typeof createWorkflowStartPlacementChips>[0], 'placeLabels'>;
   onStartPlacementRecovered?: () => void;
   extraActionChips?: readonly AgentInputExtraActionChip[];
   /** The composer's own status row: a machine being created for this task (D23) shows its progress here. */
@@ -395,11 +395,16 @@ export function WorkflowRunComposer(
   const scopedPlacementMachines = useMachineListForServer(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? '',
     hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
+  const startPlace = useWorkflowPlace({ target: startPlacement?.target,
+    machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
+  const placeMachineLabel = startPlace.machineName;
+  const placeFolderLabel = startPlace.code?.label ?? null;
   const startPlacementChips = React.useMemo(() => {
     if (!startPlacement) return [];
     const chips = createWorkflowStartPlacementChips({
       ...startPlacement,
       machineName: startPlacement.machineName ?? scopedMachineName,
+      placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel },
       machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
       ...(canChooseOwnMachine ? {
         ownedMachinesOnly: true,
@@ -411,7 +416,7 @@ export function WorkflowRunComposer(
       } : {}),
     });
     return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
-  }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, scopedMachineName, scopedPlacementMachines]);
+  }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
   const whereSummary = useWorkflowPlace({ target: reviewedProject,
     machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir }).summary
     ?? t('workflows.page.inspector.whereMissing');
