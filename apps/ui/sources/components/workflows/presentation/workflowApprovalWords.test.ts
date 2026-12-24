@@ -8,15 +8,15 @@ import { formatInheritedWorkflowApproval } from './workflowApprovalWords';
 
 const careful = { id: 'custom:careful', name: 'Careful' };
 const profiles = [careful, { id: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, name: 'External / Restricted' }];
-const runNow = { sourceKind: 'interactive' } as const;
-const github = { sourceKind: 'plugin_event' } as const;
+const runNow = {};
+const asksFirst = { trigger: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
 const words = (key: string, params?: Record<string, string>) => t(`workflows.triggers.guided.profile.applies.${key}` as never, params as never);
 const format = (input: Parameters<typeof readWorkflowApprovalReading>[0], machineDefaultName: string | null = null) =>
     formatInheritedWorkflowApproval({ reading: readWorkflowApprovalReading(input), profiles, machineDefaultName });
 
 describe('what a step without its own approval profile says', () => {
-    it('says both answers when a start from outside asks and the others follow your settings', () => {
-        expect(format({ starts: [runNow, github] })).toEqual({ label: words('dependsOnStart'),
+    it('says both answers when a trigger asks first and the others follow your settings', () => {
+        expect(format({ starts: [runNow, asksFirst] })).toEqual({ label: words('dependsOnStart'),
             note: words('whenOutside', { outside: words('asksFirstInline'), otherwise: words('yourSettings') }) });
     });
 
@@ -24,14 +24,19 @@ describe('what a step without its own approval profile says', () => {
         expect(format({ starts: [runNow] })).toEqual({ label: words('yourSettings') });
         expect(format({ starts: [runNow] }, 'Hands off')).toEqual({
             label: t('workflows.triggers.guided.profile.machineDefaultChip', { profile: 'Hands off' }) });
-        expect(format({ starts: [runNow, github] }, 'Hands off')?.note)
+        expect(format({ starts: [runNow, asksFirst] }, 'Hands off')?.note)
             .toBe(words('whenOutside', { outside: words('asksFirstInline'), otherwise: 'Hands off' }));
     });
 
     it('names where a chosen profile comes from', () => {
-        expect(format({ workflow: careful.id, starts: [runNow, github] })).toEqual({ label: words('fromWorkflow', { profile: 'Careful' }) });
+        expect(format({ workflow: careful.id, starts: [runNow, { trigger: null }] })).toEqual({ label: words('fromWorkflow', { profile: 'Careful' }) });
         // Account settings chosen on the workflow are a real choice, never "nothing chosen".
-        expect(format({ workflow: null, starts: [runNow, github] }, 'Hands off')).toEqual({ label: words('yourSettings') });
+        expect(format({ workflow: null, starts: [runNow] }, 'Hands off')).toEqual({ label: words('yourSettings') });
+    });
+
+    it('says that a trigger asks first although the workflow chose a profile', () => {
+        expect(format({ workflow: careful.id, starts: [runNow, asksFirst] })).toEqual({ label: words('dependsOnStart'),
+            note: words('whenOutside', { outside: words('asksFirstInline'), otherwise: 'Careful' }) });
     });
 
     it('names External / Restricted when it was chosen, though no stored profile carries that name', () => {
@@ -41,11 +46,11 @@ describe('what a step without its own approval profile says', () => {
     });
 
     it('says only that it depends when the starts have more than two answers', () => {
-        expect(format({ starts: [runNow, github, { ...github, trigger: careful.id }] })).toEqual({ label: words('dependsOnStart') });
+        expect(format({ starts: [runNow, asksFirst, { trigger: careful.id }] })).toEqual({ label: words('dependsOnStart') });
     });
 
     it('follows an existing Session a step writes into when no start gives it a profile', () => {
-        expect(format({ writesIntoExistingSession: true, starts: [runNow, { ...github, trigger: careful.id }] })).toEqual({ label: words('followsSession') });
+        expect(format({ writesIntoExistingSession: true, starts: [runNow, { trigger: careful.id }] })).toEqual({ label: words('followsSession') });
     });
 
     it('says nothing when a trigger or a profile name could not be read', () => {
