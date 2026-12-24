@@ -58,6 +58,9 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
             return cached.result;
         }
     }
+    // One read per message: the scan records what the next arrival compares against.
+    const messages = new Array<Message | undefined>(len);
+    const relevant = new Uint8Array(len);
     let acceptedBatches: Set<string> | null = null;
     let cardByInputId: Map<string, string> | null = null;
     let workerUpdatesWithBatch: Array<Readonly<{ messageId: string; batchId: string }>> | null = null;
@@ -67,6 +70,8 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     for (let index = 0; index < input.messageIdsOldestFirst.length; index += 1) {
         const messageId = input.messageIdsOldestFirst[index]!;
         const message = input.messagesById[messageId];
+        messages[index] = message;
+        if (isHostWakeRelevantMessage(message)) relevant[index] = 1;
         if (!message) {
             if (currentRun) {
                 (originalRuns ??= []).push(currentRun);
@@ -123,13 +128,6 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     }
 
     if (!acceptedBatches && !originalRuns) {
-        const messages = new Array<Message | undefined>(len);
-        const relevant = new Uint8Array(len);
-        for (let i = 0; i < len; i += 1) {
-            const msg = input.messagesById[input.messageIdsOldestFirst[i]!];
-            messages[i] = msg;
-            if (msg?.kind === 'agent-event') relevant[i] = 1;
-        }
         hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
             messages,
             relevant,
@@ -175,13 +173,6 @@ export function resolveTranscriptHostWakeCountByMessageId(input: Readonly<{
     }
 
     const finalResult = counts ?? EMPTY_TRANSCRIPT_HOST_WAKE_COUNT_BY_MESSAGE_ID;
-    const messages = new Array<Message | undefined>(len);
-    const relevant = new Uint8Array(len);
-    for (let i = 0; i < len; i += 1) {
-        const msg = input.messagesById[input.messageIdsOldestFirst[i]!];
-        messages[i] = msg;
-        if (isHostWakeRelevantMessage(msg)) relevant[i] = 1;
-    }
     hostWakeCacheByIds.set(input.messageIdsOldestFirst, {
         messages,
         relevant,

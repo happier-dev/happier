@@ -54,6 +54,10 @@ export function createMachinePresetActionClient(params: Readonly<{ request: Serv
                         : typeof obj?.error === 'string' && obj.error.trim()
                             ? obj.error.trim()
                             : undefined;
+                    // A Home without this route answers a bare not-found: that is an older Home, not a Preset's refusal.
+                    if (response.status === 404 && serverCode && /^not[ _]found$/i.test(serverCode)) {
+                        throw new MachinePresetActionError(response.status);
+                    }
                     throw new MachinePresetActionError(response.status, serverCode);
                 }
                 throw output.error;
