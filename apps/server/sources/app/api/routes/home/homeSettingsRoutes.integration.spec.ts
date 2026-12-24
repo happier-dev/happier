@@ -412,6 +412,39 @@ describe("Home settings routes", () => {
         }
     });
 
+    it("says what a good certificate still lacks: an account, or the key of an encrypted one", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        try {
+            const owner = await createAccount("owner");
+            expect(await setHomeSettings({
+                actorAccountId: owner.accountId,
+                write: { expectedRevision: 0, values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true } },
+            })).toMatchObject({ status: "applied" });
+            const subject = "operator@example.test";
+            const app = createTestApp("certificate_gateway");
+            const diagnose = async () => (await app.inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: { authorization: `Bearer ${owner.token}`, "x-happier-client-cert-email": subject },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            })).json();
+            // A fresh Home: new accounts are off and nobody has connected a certificate yet.
+            expect(await diagnose()).toEqual({
+                status: "recognized", identity: { displayName: subject }, eligibility: "not_connected",
+            });
+            await db.accountIdentity.create({ data: {
+                accountId: owner.accountId, provider: "mtls", providerUserId: subject, providerLogin: subject,
+            } });
+            await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: "e2ee" } });
+            expect(await diagnose()).toEqual({
+                status: "recognized", identity: { displayName: subject }, eligibility: "restore_required",
+            });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it.each([
         ["keyless", "would_provision"],
         ["keyed", "invitation_required"],

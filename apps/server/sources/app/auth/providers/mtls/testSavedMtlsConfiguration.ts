@@ -58,9 +58,10 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
         const displayIdentity = { displayName: displayName?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null };
         if (linked) {
             const currentness = deriveAccountEncryptionCurrentnessFromRow(linked.account);
-            if (!acceptsMtlsIdentityBinding(env, linked, identity, settings) || linked.account.status !== "active" || currentness.status !== "ready"
-                || currentness.currentness.encryptionMode !== "plain") return unavailable("not_eligible");
-            return { status: "recognized", identity: displayIdentity, eligibility: "existing" };
+            if (!acceptsMtlsIdentityBinding(env, linked, identity, settings) || linked.account.status !== "active") return unavailable("not_eligible");
+            // As at sign-in, a certificate finds an encrypted Account but only its own key opens it.
+            const encrypted = currentness.status !== "ready" || currentness.currentness.encryptionMode === "e2ee";
+            return { status: "recognized", identity: displayIdentity, eligibility: encrypted ? "restore_required" : "existing" };
         }
 
         if (await resolveNewMtlsMappingAdmissionInTx(tx, readMtlsMappingAdmission(env, settings)) === "inherited") {
@@ -84,7 +85,6 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
             }) !== null),
         ));
         if (canProvision(false)) return { status: "recognized", identity: displayIdentity, eligibility: "would_provision" };
-        if (canProvision(true)) return { status: "recognized", identity: displayIdentity, eligibility: "invitation_required" };
-        return unavailable("not_eligible");
+        return { status: "recognized", identity: displayIdentity, eligibility: canProvision(true) ? "invitation_required" : "not_connected" };
     });
 }

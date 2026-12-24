@@ -229,7 +229,7 @@ export const HomeMtlsTestResultV1Schema = lazyZodSchema(() => z.discriminatedUni
   z.strictObject({
     status: z.literal('recognized'),
     identity: z.strictObject({ displayName: z.nullable(z.string()) }),
-    eligibility: z.enum(['existing', 'would_provision', 'invitation_required']),
+    eligibility: z.enum(['existing', 'restore_required', 'would_provision', 'invitation_required', 'not_connected']),
   }),
   z.strictObject({
     status: z.literal('unavailable'),

@@ -1048,6 +1048,15 @@ describe('Certificate on Sign-in platforms', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.forbiddenBody'));
         expect(screen.findByTestId(`${ROW}.test`)?.props.disabled).toBe(false);
 
+        for (const [eligibility, words] of [
+            ['not_connected', 'homeGovernance.certificate.testNotConnectedTitle'],
+            ['restore_required', 'homeGovernance.certificate.testEncryptedAccount'],
+        ]) {
+            harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'recognized', identity: { displayName: 'Ana' }, eligibility } });
+            await screen.pressByTestIdAsync(`${ROW}.test`);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(words));
+        }
+
         harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'not_eligible' } });
         await screen.pressByTestIdAsync(`${ROW}.test`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNotEligibleTitle'));

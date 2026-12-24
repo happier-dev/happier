@@ -278,6 +278,13 @@ export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: st
                     body: name ? t('homeGovernance.certificate.testExistingAccount', { name }) : t('homeGovernance.certificate.testExistingAccountUnnamed'),
                     section: null,
                 };
+            case 'restore_required':
+                return {
+                    tone: 'success',
+                    title: t('homeGovernance.certificate.testRecognisedTitle', { home }),
+                    body: t('homeGovernance.certificate.testEncryptedAccount'),
+                    section: null,
+                };
             case 'would_provision':
                 return {
                     tone: 'success',
@@ -290,6 +297,13 @@ export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: st
                     tone: 'warning',
                     title: t('homeGovernance.certificate.testInvitationTitle'),
                     body: t('homeGovernance.certificate.testInvitationBody'),
+                    section: 'newAccounts',
+                };
+            case 'not_connected':
+                return {
+                    tone: 'warning',
+                    title: t('homeGovernance.certificate.testNotConnectedTitle'),
+                    body: t('homeGovernance.certificate.testNotConnectedBody'),
                     section: 'newAccounts',
                 };
         }
