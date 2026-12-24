@@ -108,6 +108,7 @@ import {
 } from './DesignSpecimenCards.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
 import { DesignCreateFolderSheet } from './DesignCreateFolderSheet.js';
+import { useReadOnReturn } from './useReadOnReturn.js';
 import {
   createAndOpenDesignWork,
   designExecute,
@@ -157,14 +158,15 @@ function HomeCover(props: Readonly<{ row: HomeRow; covers: DesignCovers }>) {
   );
 }
 
-/** Every Work, or every design system, the person can open: one listing when Home opens, read again on Try again. */
+/** Every Work, or every design system, the person can open: listed when Home opens or is returned to, and on Try again. */
 function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
   const load = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, returned = false) => {
       setCatalog((current) => ({
         ...current,
-        pending: true,
+        // What the page already showed stays while the list is read again on return.
+        pending: returned ? current.pending : true,
         error: undefined,
       }));
       try {
@@ -198,6 +200,7 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
     void load(request.signal);
     return () => request.abort();
   }, [load]);
+  useReadOnReturn((signal) => void load(signal, true));
   return { catalog, load };
 }
 

@@ -87,6 +87,7 @@ import {
   type DesignCreateWorkOptions,
 } from './designNativeActions.js';
 import { DesignCreateWorkSheet } from './DesignCreateWorkSheet.js';
+import { useReadOnReturn } from './useReadOnReturn.js';
 import { ProjectDesignComponents } from './ProjectDesignComponents.js';
 import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 import { ProjectSharedFoldersSection } from './ProjectSharedFoldersSection.js';
@@ -738,6 +739,7 @@ export function ProjectDesignPage({
       systemRead.current?.abort();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- one read per fact when the tab opens
+  useReadOnReturn(() => void loadWorks());
 
   const updateProjectBreakpoints = async (next: readonly number[] | null, undo = false) => {
     if (!source || savingBreakpoints) return;

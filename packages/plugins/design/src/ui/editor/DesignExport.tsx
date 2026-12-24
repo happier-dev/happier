@@ -102,7 +102,7 @@ export const DESIGN_EXPORT_CSS = `
 .dce-xlist li svg{flex:none;margin-top:3px;color:var(--dce-text3)}
 .dce-xlist b{color:var(--dce-text);font-weight:var(--dce-semi)}
 .dce-xchecks{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin-top:auto;padding-top:10px;border-top:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text3)}
-.dce-xchecks .h{color:var(--dce-text2);font-weight:var(--dce-semi)}
+.dce-xchecks .h{padding:0;color:var(--dce-text2);font-weight:var(--dce-semi)}
 .dce-xchecks .ok{display:inline-flex;gap:4px;align-items:center}
 .dce-xchecks .warn{color:var(--dce-text)}
 .dce-xchecks .warn::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--happier-plugin-color-orange,#E0890B);vertical-align:middle}

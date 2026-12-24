@@ -3,7 +3,7 @@
  * Design's native pages through the real plugin-ui host boundary: every read and write is a host Action, and every
  * Studio opening is one `openSurface` to the hosted `design-studio` page with its route and, from a Project, its facts.
  */
-import { act } from 'react';
+import { act, useState } from 'react';
 import type { ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -188,6 +188,18 @@ async function mount(
       });
     },
   };
+}
+
+/** A page the App keeps mounted while another tab is shown. */
+function keptTab(render: typeof renderHome) {
+  let show = (_active: boolean) => {};
+  function Tab(props: Readonly<{ context: Parameters<typeof renderHome>[0] }>) {
+    const [active, setActive] = useState(true);
+    show = setActive;
+    return render({ ...props.context, activity: { active } });
+  }
+  const surface: typeof renderHome = (context) => <Tab context={context} />;
+  return { surface, present: (active: boolean) => show(active) };
 }
 
 const studio = (subPath: string, input?: JsonValue): Opened => ({
@@ -777,6 +789,21 @@ describe('Design Home (native)', () => {
     await act(async () => { list(); await listed; });
     await vi.waitFor(() => expect(view.text()).toContain('Pricing'));
     expect(view.text()).not.toContain(offline.sentence);
+  });
+
+  it('lists a design made in another tab when the person comes back to this one', async () => {
+    const tab = keptTab(renderHome);
+    let titles = ['Pricing'];
+    const view = await mount(tab.surface, (id, input) => id !== 'artifact.list' ? catalog(id, input)
+      : input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? list(titles.map(title => header(title.toLowerCase(), DESIGN_WORK_ARTIFACT_KIND_V1, title))) : list([]));
+    expect(view.text()).toContain('Pricing');
+    act(() => tab.present(false));
+    titles = ['Launch', 'Pricing'];
+    await view.settle();
+    expect(view.text()).not.toContain('Launch');
+    act(() => tab.present(true));
+    await view.settle();
+    expect(view.text()).toContain('Launch');
   });
 
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {
@@ -1814,14 +1841,28 @@ describe('Project Design tab (native)', () => {
     expect(view.calls.filter((call) => call.id === 'artifact.list')).toEqual(accountReads);
   });
 
+  it('lists a design made in another tab when the person comes back to the Project', async () => {
+    const tab = keptTab(renderProject);
+    let titles = ['Hero'];
+    const view = await mount(tab.surface, respond({
+      'artifact.list': () => list(titles.map(title => header(title.toLowerCase(), DESIGN_WORK_ARTIFACT_KIND_V1, title))),
+    }), { target });
+    expect(view.text()).toContain('Hero');
+    act(() => tab.present(false));
+    titles = ['Launch', 'Hero'];
+    act(() => tab.present(true));
+    await view.settle();
+    expect(view.text()).toContain('Launch');
+  });
+
   it('keeps Account Works usable when the selected checkout is offline', async () => {
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
-        throw new PluginError({ code: 'source_unavailable', message: 'Open this Project on the Machine with this checkout.' });
+        throw new PluginError({ code: 'source_unavailable', message: 'This design’s repository can’t be reached. Its computer may be off, or the folder has moved.' });
       },
     }), { target });
 
-    expect(view.text()).toContain('Open this Project on the Machine with this checkout.');
+    expect(view.text()).toContain('This design’s repository can’t be reached. Its computer may be off, or the folder has moved.');
     await view.pressStarting('Hero');
     expect(view.opened).toEqual([studio('work/hero', LAUNCH)]);
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.listRepo)).toHaveLength(1);
