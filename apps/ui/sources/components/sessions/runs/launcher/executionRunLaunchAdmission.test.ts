@@ -1,4 +1,4 @@
-import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { reviewReviewersForEngineIdsV1, reviewReviewerIdsForStartV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -275,6 +275,23 @@ async function launchFixture(credentials?: AuthCredentials) {
     return { home, bindingHook, input, session, machine };
 }
 
+/** The person's Machine runs the whole Review start and answers with its receipt. */
+async function createReviewStartBoundary(params: Readonly<{ home: Awaited<ReturnType<typeof launchFixture>>['home'];
+    machineId: string; sessionId: string | null; runId: string }>) {
+    const relayedStarts: unknown[] = [];
+    const { handle } = await createExternalActionAccountHttpBoundary({
+        serverUrl: params.home.serverUrl, serverIdentityId: 'srv_launch_admission', accountId: boundary.accountId,
+        machineId: params.machineId, actionId: 'review.start', tokenEpoch: 0,
+        execute: (raw, { target }) => {
+            const input = ReviewStartInputSchema.parse(raw);
+            relayedStarts.push({ target, input });
+            return { intent: 'review', sessionId: params.sessionId, reviewRound: { reviewId: 'started-review', roundOrdinal: 1 }, results: reviewReviewerIdsForStartV1(input).map(key => ({ key, ok: true,
+                result: ExecutionRunStartResponseSchema.parse({ runId: params.runId, callId: `${params.runId}-call`, sidechainId: `${params.runId}-sidechain` }) })) };
+        },
+    });
+    return { relayedStarts, handle };
+}
+
 /** Configure Home HTTP before the retained Account lifecycle can start catalog reads. */
 async function retainInteractiveLaunchHome(home: Awaited<ReturnType<typeof launchFixture>>['home']) {
     await homeHarness!.selectHomes([home.profileId]);
@@ -487,16 +504,12 @@ describe('real execution Run launch admission', () => {
         let restoreStorage: (() => void) | undefined;
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
         await loadSyncSingletonForTests();
-        const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
-            = await import('@happier-dev/protocol/actions/externalActionApi');
-        const { computeExternalActionRequestEnvelopeDigestV1 }
-            = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
         const { input, home, machine } = await launchFixture(renewWhilePending ? credentials : undefined);
         const launchSettings = settingsParse({ ...settingsDefaults, experiments: true,
             featureToggles: { 'execution.runs': true } });
         const comparisonId = 'a'.repeat(64);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => boundary.accountId, encryptionMode: 'plain' });
-        const httpStarts: unknown[] = [];
+        const { relayedStarts, handle: handleReviewStart } = await createReviewStartBoundary({ home, machineId: machine.id, sessionId: null, runId: 'detached-review-run' });
         const startedWithSuccessor: boolean[] = [];
         let mintStarted = false;
         installLaunchHomeHttpBoundary(async (url, init) => {
@@ -509,29 +522,18 @@ describe('real execution Run launch admission', () => {
                 return body?.refreshCredential === credentials.refreshCredential ? Response.json(successor)
                     : Response.json({ error: 'invalid_refresh_credential' }, { status: 401 });
             }
-            if (path === '/v1/actions/execution.run.start/execution-authorization') {
-                const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (path === '/v1/actions/review.start/execution-authorization') {
                 mintStarted = true;
                 if (renewWhilePending) await releaseMint.promise;
-                return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
-                    accountId: boundary.accountId, custodianAccountId: boundary.accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-                    accountEncryptionMode: 'plain', serverIdentityId: 'srv_launch_admission', machineId: machine.id, installationId: 'test-installation',
-                    actionId: 'execution.run.start', requestId: mint.envelope.requestId, target: mint.envelope.target,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(mint.envelope),
-                } }));
+                return await handleReviewStart(new URL(String(url)), init);
             }
-            if (path === '/v1/actions/execution.run.start') {
-                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                httpStarts.push(request.envelope);
+            if (path === '/v1/actions/review.start') {
                 if (renewWhilePending) {
                     const correctBearer = new Headers(init?.headers).get('authorization') === 'Bearer ' + successor.token;
                     startedWithSuccessor.push(correctBearer);
                     if (!correctBearer) return Response.json({ error: 'invalid_token' }, { status: 401 });
                 }
-                return Response.json({ v: 1, actionId: 'execution.run.start', requestId: request.envelope.requestId,
-                    execution: { ok: true, result: ExecutionRunStartResponseSchema.parse({
-                        runId: 'detached-review-run', callId: 'detached-call', sidechainId: 'detached-sidechain',
-                    }) } });
+                return await handleReviewStart(new URL(String(url)), init);
             }
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
@@ -598,7 +600,7 @@ describe('real execution Run launch admission', () => {
                 });
                 restoreStorage = () => { unsubscribe(); getItem.mockRestore(); };
                 await waitForHomeGovernance(() => expect(mintStarted).toBe(true));
-                expect(httpStarts).toHaveLength(0);
+                expect(relayedStarts).toHaveLength(0);
                 await act(async () => {
                     const renewed = await refreshStoredCredentialsForServer({ serverUrl: home.serverUrl, serverId: home.id, credentials, force: true });
                     expect(renewed?.token === successor.token).toBe(true);
@@ -614,10 +616,10 @@ describe('real execution Run launch admission', () => {
             expect(startedWithSuccessor).toEqual(renewWhilePending ? [true] : []);
             expect(outcome, JSON.stringify({ outcome, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
                 .toMatchObject({ ok: true, reviewRunIds: ['detached-review-run'] });
-            expect(httpStarts).toEqual([
-                expect.objectContaining({ target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
-                    cwd: '/work/rejoined', intent: 'review', intentInput: expect.objectContaining({ comparisonId }),
-                }) }),
+            expect(relayedStarts).toEqual([
+                { target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
+                    target: { kind: 'detached' }, cwd: '/work/rejoined', comparisonId,
+                }) },
             ]);
             expect(boundary.rpc.mock.calls.filter(([request]) => request.method === 'execution.run.start')).toEqual([]);
             expect(boundary.sessionRpc).not.toHaveBeenCalled();
@@ -820,6 +822,7 @@ describe('real execution Run launch admission', () => {
         const httpRequests: { path: string; authorization: string | null }[] = [];
         const comparisonId = 'b'.repeat(64);
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => boundary.accountId, encryptionMode: 'plain' });
+        const { relayedStarts, handle: handleReviewStart } = await createReviewStartBoundary({ home, machineId: machine.id, sessionId: session.id, runId: 'review-run' });
         // D23: neither the recipient nor the custodian has experimental consent stored.
         const providerCatalog = ProviderConnectionsCatalogV1Schema.parse(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1);
         // Actual Home feature, directory and catalog HTTP responses. Exact
@@ -851,10 +854,12 @@ describe('real execution Run launch admission', () => {
             });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 0 });
             if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
-                TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
-                return Response.json({ resources: [teamResource], nextCursor: null, failures: [] });
+                const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
+                const page = { resources: [teamResource], nextCursor: null };
+                return Response.json({ ...page, failures: [], ...(applications ? { applicationPages: applications.map(() => page) } : {}) });
             }
-            const body = path === '/v1/features'
+            if (path.startsWith('/v1/actions/review.start')) return await handleReviewStart(new URL(String(url)), init) ?? Response.json({}, { status: 404 });
+            const body = path === '/v1/features' || path === '/v1/features/authenticated'
                 ? FeaturesResponseSchema.parse(createRootLayoutFeaturesResponse({ features: { teams: FeatureGatesSchema.shape.teams.parse({
                     enabled: true, credentialResources: { enabled: true } }) } }))
                 : path === '/v1/teams/list'
@@ -1064,10 +1069,13 @@ describe('real execution Run launch admission', () => {
                 requests: httpRequests.map(request => request.path), methods: boundary.rpc.mock.calls.map(([request]) => request.method) })).toBe(true); });
             await started.promise;
             expect(runStarted).not.toHaveBeenCalled();
-            expect(boundary.sessionRpc.mock.calls.find(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)?.[0]).toMatchObject({ sessionId: session.id, serverId: home.id,
-                method: SESSION_RPC_METHODS.EXECUTION_RUN_START, payload: { ...credentials, intent: 'review',
-                    intentInput: { comparisonId } } });
-            expect(JSON.stringify(boundary.sessionRpc.mock.calls)).not.toContain(secret.encryptedValue.value);
+            expect(relayedStarts).toEqual([{ target: { kind: 'machine', machineId: machine.id }, input: expect.objectContaining({
+                sessionId: session.id, comparisonId, secretReferenceOverlay: credentials.secretReferenceOverlay,
+                reviewers: [expect.objectContaining({ kind: 'engine', engineId: 'claude', teamCredentialModel: teamModel,
+                    teamCredentialSessionBindingConsent: credentials.teamCredentialSessionBindingConsent })],
+            }) }]);
+            expect(boundary.sessionRpc.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
+            expect(JSON.stringify([relayedStarts, boundary.sessionRpc.mock.calls])).not.toContain(secret.encryptedValue.value);
         }
         expect(httpRequests.filter((request) => request.path.startsWith('/v1/teams/')))
             .toEqual(expect.arrayContaining([
