@@ -77,12 +77,16 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const enabled = input.enabled && !isEmbedWindowContext();
     const serverId = input.serverId?.trim() ?? '';
     const executionMachineId = input.machineId?.trim() || undefined;
-    const catalogMachineId = executionMachineId ?? input.managedPresetCatalogControllerId;
-    const loadDeclarations = input.declarationProjection === undefined && enabled && Boolean(input.agentTargetKey && catalogMachineId);
+    const declarationMachineId = executionMachineId ?? input.managedPresetCatalogControllerId;
+    const loadDeclarations = input.declarationProjection === undefined && enabled && Boolean(input.agentTargetKey && declarationMachineId);
     const [declarationRefreshKey, setDeclarationRefreshKey] = React.useState(0);
-    const declarationState = useDaemonMergedProjectionInputs({ machineId: catalogMachineId, serverId,
+    const declarationState = useDaemonMergedProjectionInputs({ machineId: declarationMachineId, serverId,
         enabled: loadDeclarations, load: input.loadMachineDeclarations, refreshKey: declarationRefreshKey,
         sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS });
+    // A Team Preset may start for someone its managing computer isn't shared with. That computer only previews
+    // declarations, so its refusal leaves the Account's own ones, as for a new computer without a Preset.
+    const previewWithheld = !executionMachineId && declarationState.phase === 'error' && declarationState.failureReason === 'access-denied';
+    const catalogMachineId = previewWithheld ? undefined : declarationMachineId;
     const projection = input.declarationProjection !== undefined ? input.declarationProjection
         : declarationState.phase === 'ready' ? declarationState.inputs?.pluginProjectionV2 ?? null : null;
     const declarationContext = React.useMemo(() => providerDeclarationContext(catalogMachineId, projection), [catalogMachineId, projection]);
@@ -180,7 +184,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
                 projected.resources, row => `${row.teamId}:${row.id}`)
             : EMPTY_RESOURCES;
         retainedCatalog.current = { scope, resources };
-        if ((!condition || condition.reason === 'loading')
+        if ((!condition || condition.reason === 'loading') && !previewWithheld
             && (declarationState.phase === 'error' || declarationState.phase === 'unsupported')) {
             const kind = declarationState.phase === 'unsupported' ? 'unsupported'
                 : declarationState.failureReason === 'access-denied' || declarationState.failureReason === 'authentication-required'
@@ -199,7 +203,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             condition: current ? null : condition,
             reload: reloadHomeCatalog,
         });
-    }, [awaitingDeclarations, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages]);
+    }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages]);
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
