@@ -25763,7 +25763,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         importFailedUnsupportedVersion: 'Ese flujo de trabajo usa una versión que esta app no admite.',
         importFailedInvalidDocument: 'Eso no es un flujo de trabajo de Happier.',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `YAML no válido en la línea ${line}, columna ${column}.`,
-        exportPrivacyNote: 'El archivo exportado contiene prompts y ajustes. Nunca contiene credenciales ni resultados de ejecuciones.',
+        exportPrivacyNote: 'El archivo exportado contiene prompts, ajustes y los valores de las variables de entorno que hayas introducido. Revisa esos valores antes de compartirlo. No incluye resultados de ejecuciones.',
     },
 
     issue: {

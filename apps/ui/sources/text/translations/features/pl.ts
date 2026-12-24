@@ -25852,7 +25852,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         importFailedUnsupportedVersion: 'Ten przepływ pracy używa wersji, której ta aplikacja nie obsługuje.',
         importFailedInvalidDocument: 'To nie jest przepływ pracy Happier.',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `Nieprawidłowy YAML w wierszu ${line}, kolumnie ${column}.`,
-        exportPrivacyNote: 'Wyeksportowany plik zawiera prompty i ustawienia. Nigdy nie zawiera danych logowania ani wyników uruchomień.',
+        exportPrivacyNote: 'Wyeksportowany plik zawiera prompty, ustawienia i wpisane wartości zmiennych środowiskowych. Sprawdź te wartości, zanim udostępnisz plik. Wyniki uruchomień nie są w nim zawarte.',
     },
 
     issue: {

@@ -25841,7 +25841,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         importFailedUnsupportedVersion: 'Aquest flux de treball fa servir una versió que aquesta aplicació no admet.',
         importFailedInvalidDocument: 'Això no és un flux de treball de Happier.',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `YAML no vàlid a la línia ${line}, columna ${column}.`,
-        exportPrivacyNote: 'El fitxer exportat conté prompts i configuració. Mai no conté credencials ni resultats d’execucions.',
+        exportPrivacyNote: 'El fitxer exportat conté prompts, configuració i els valors de les variables d’entorn que hi hagis introduït. Revisa aquests valors abans de compartir-lo. No inclou resultats d’execucions.',
     },
 
     issue: {

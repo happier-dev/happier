@@ -25321,7 +25321,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         importFailedUnsupportedVersion: 'Dieser Workflow verwendet eine Version, die diese App nicht unterstützt.',
         importFailedInvalidDocument: 'Das ist kein Happier-Workflow.',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `Ungültiges YAML in Zeile ${line}, Spalte ${column}.`,
-        exportPrivacyNote: 'Die exportierte Datei enthält Prompts und Einstellungen. Sie enthält niemals Zugangsdaten oder Laufergebnisse.',
+        exportPrivacyNote: 'Die exportierte Datei enthält Prompts, Einstellungen und die Werte von Umgebungsvariablen, die du eingetragen hast. Prüfe diese Werte, bevor du die Datei teilst. Laufergebnisse sind nicht enthalten.',
     },
 
     issue: {

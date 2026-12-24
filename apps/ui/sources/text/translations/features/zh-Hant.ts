@@ -25720,7 +25720,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         importFailedUnsupportedVersion: '該工作流程使用了這個應用程式不支援的版本。',
         importFailedInvalidDocument: '這不是 Happier 工作流程。',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `第 ${line} 行第 ${column} 欄的 YAML 無效。`,
-        exportPrivacyNote: '匯出的檔案包含提示詞與設定，絕不會包含憑證或執行結果。',
+        exportPrivacyNote: '匯出的檔案包含提示詞、設定以及你輸入的環境變數值。分享前請檢查這些值。檔案不包含執行結果。',
     },
 
     issue: {

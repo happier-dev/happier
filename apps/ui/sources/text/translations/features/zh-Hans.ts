@@ -25700,7 +25700,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         importFailedUnsupportedVersion: '该工作流使用了本应用不支持的版本。',
         importFailedInvalidDocument: '这不是 Happier 工作流。',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `第 ${line} 行第 ${column} 列的 YAML 无效。`,
-        exportPrivacyNote: '导出的文件包含提示词和设置，绝不会包含凭据或运行结果。',
+        exportPrivacyNote: '导出的文件包含提示词、设置以及你输入的环境变量值。分享前请检查这些值。文件不包含运行结果。',
     },
 
     issue: {

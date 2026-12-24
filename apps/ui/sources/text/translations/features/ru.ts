@@ -25863,7 +25863,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         importFailedUnsupportedVersion: 'Этот рабочий процесс использует версию, которую приложение не поддерживает.',
         importFailedInvalidDocument: 'Это не рабочий процесс Happier.',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `Ошибка YAML в строке ${line}, столбце ${column}.`,
-        exportPrivacyNote: 'Экспортированный файл содержит промпты и настройки. В нём никогда нет учётных данных и результатов запусков.',
+        exportPrivacyNote: 'Экспортированный файл содержит промпты, настройки и введённые вами значения переменных окружения. Проверьте эти значения, прежде чем делиться файлом. Результаты запусков в него не входят.',
     },
 
     issue: {

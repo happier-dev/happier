@@ -25760,7 +25760,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         importFailedUnsupportedVersion: 'このワークフローは、このアプリが対応していないバージョンを使っています。',
         importFailedInvalidDocument: 'Happier のワークフローではありません。',
         importFailedInvalidYamlAt: ({ line, column }: { line: number; column: number }) => `${line} 行 ${column} 列の YAML が無効です。`,
-        exportPrivacyNote: 'エクスポートされたファイルにはプロンプトと設定が含まれます。認証情報や実行結果が含まれることはありません。',
+        exportPrivacyNote: 'エクスポートされたファイルには、プロンプト、設定、入力した環境変数の値が含まれます。共有する前にこれらの値を確認してください。実行結果は含まれません。',
     },
 
     issue: {
