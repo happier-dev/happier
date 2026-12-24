@@ -133,9 +133,9 @@ export function buildDiscussionRowAccessibilityLabel(input: Readonly<{
     return `${input.title}. ${facts.join(', ')}`;
 }
 
-function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1): string {
+function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1, sessionName: (sessionId: string) => string | null = () => null): string {
     return resolveDiscussionMessageSpeakerLabel(discussion.latestMessage, {
-        session: () => null,
+        session: sessionName,
         workflowRun: () => null,
     });
 }
@@ -149,11 +149,11 @@ export function readDiscussionRowAccountAvatar(
         actor?.accountId === accountId ? { ...actor, serverId: viewerScope.serverId } : null, viewerScope);
 }
 
-/** The Sessions the last message mentions, so the row can name them through the participant name owner. */
-function readLatestMentionedSessionIds(discussion: DiscussionOpenedSummaryV1): string[] {
-    const content = discussion.latestMessage.content;
+/** The Sessions the last message is from or mentions, so the row can name them through the participant name owner. */
+function readLatestNamedSessionIds(discussion: DiscussionOpenedSummaryV1): string[] {
+    const { content, producerV1: producer } = discussion.latestMessage;
     if (!content) return [];
-    const ids = new Set<string>();
+    const ids = new Set<string>(producer?.kind === 'agent' ? [producer.sessionId] : []);
     projectDiscussionMessageReferences(content, { session: (sessionId) => { ids.add(sessionId); return null; } }, 'preview');
     return [...ids];
 }
@@ -173,7 +173,7 @@ function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountI
     const author = discussion.latestMessage.producerV1 === null
         && discussion.latestMessage.authorAccountId === viewerAccountId
         ? rowLabels.you
-        : readLatestSpeakerName(discussion);
+        : readLatestSpeakerName(discussion, sessionName);
     return author ? `${author}: ${text}` : text;
 }
 
@@ -182,7 +182,7 @@ function readConversationLine(discussion: DiscussionOpenedSummaryV1, conversatio
 }
 
 /** Only a visible subtitle that names a Session needs the Session name and privacy subscriptions. */
-function DiscussionSessionMentionPreview(props: Readonly<{
+function DiscussionSessionNamePreview(props: Readonly<{
     discussion: DiscussionOpenedSummaryV1;
     viewerAccountId: string;
     fallback: string;
@@ -197,9 +197,9 @@ function DiscussionSessionMentionPreview(props: Readonly<{
 }
 
 function renderDiscussionPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountId: string, serverId: string, fallback: string): React.ReactNode {
-    // A mentioned agent reads by its name, as the thread names it, never as "Session participant" (R2-5).
-    const sessionIds = readLatestMentionedSessionIds(discussion);
-    if (sessionIds.length > 0) return <DiscussionSessionMentionPreview
+    // An agent that wrote or is mentioned reads by its name, as the thread names it, never as "Session participant" (R2-5).
+    const sessionIds = readLatestNamedSessionIds(discussion);
+    if (sessionIds.length > 0) return <DiscussionSessionNamePreview
         discussion={discussion}
         viewerAccountId={viewerAccountId}
         addresses={sessionIds.map((sessionId) => ({ sessionId, serverId }))}

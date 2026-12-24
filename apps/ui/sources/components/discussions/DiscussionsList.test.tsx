@@ -514,6 +514,17 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         await act(async () => storage.getState().applySettingsLocal({ sessionListStatusWords: false }));
         expect(screen.findHostByTestId(wordId)).toBeNull();
     });
+    it('names the Session that answered last by its title, as the thread does', async () => {
+        const base = summary('answered', { title: 'Refund window' });
+        discussionApi.list.mockImplementation(() => succeededList([{ ...base, latestMessage: { ...base.latestMessage,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'runbook-session' },
+            content: { v: 1, parts: [{ t: 'text', text: 'Refunds run at 02:00.' }] } } } as DiscussionOpenedSummaryV1], null));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        await act(async () => storage.getState().applySessions([createSessionFixture({ id: 'runbook-session', serverId: profile.id,
+            metadata: { ...createSessionFixture().metadata!, name: 'Runbook questions' } })]));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Runbook questions: Refunds run at 02:00.'));
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.discussion.heldParticipant'));
+    });
     it('presents a waiting draft through row status while retaining the conversation subtitle', async () => {
         const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
         const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
