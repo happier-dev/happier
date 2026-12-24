@@ -1038,7 +1038,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         const token = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const homeId = await getOrCreateServerIdentityId();
         const sessionTarget = { kind: 'session' as const, sessionId: session.id };
-        const enqueue = async (localId: string, principalAccountId: string) => {
+        const enqueue = async (localId: string, principalAccountId: string, signedTarget: typeof sessionTarget | { kind: 'machine'; machineId: string } = sessionTarget) => {
             const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
                 data: { clientType: 'machine-scoped', machineId: target.id,
                 [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: target.installationId } }), { handshake: { auth: { token } } });
@@ -1050,10 +1050,11 @@ describe('requester Session input through the custodian Machine socket', () => {
                 requestedAction: { v: 1, kind: 'enqueue' } });
             const principal = await db.account.findUniqueOrThrow({ where: { id: principalAccountId } });
             const requestId = randomUUID();
+            const envelope = { v: 1 as const, requestId, target: signedTarget, input: { sessionId: session.id, message: 'hi' } };
             const authorization = await auth.mintExternalActionExecutionAuthorization({ accountId: principal.id,
                 authentication: { kind: 'account', tokenEpoch: principal.tokenEpoch }, serverIdentityId: homeId,
-                machineId: target.id, actionId: 'session.message.send', requestId, target: sessionTarget,
-                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target: sessionTarget, input: { text: 'hi' } }) });
+                machineId: target.id, actionId: 'session.message.send', requestId, target: signedTarget,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { requestEnvelope: envelope, verifiedPresentAccountCredential: true });
             const externalAction = { v: 1 as const, authorization, target: sessionTarget, effectActionId: 'session.message.send',
                 installationId: target.installationId!, machineSignature: signExternalActionMachineRpcRequestV1({
                     authorizationToken: authorization.token, target: sessionTarget, effectActionId: 'session.message.send',
@@ -1069,13 +1070,18 @@ describe('requester Session input through the custodian Machine socket', () => {
             sessionId_localId: { sessionId: session.id, localId: 'signed-hosted-input' } },
             select: { inputAdmissionReceipt: true } })).toMatchObject({ inputAdmissionReceipt: { issuer: 'authenticatedMachine',
                 admittedTarget: { accountId: requester.id, machineId: target.id, sessionId: session.id } } });
+        // Addressed to somebody else's computer, the signature names no Session: that computer can't claim who sent it.
+        expect(await enqueue('signed-for-the-computer', requester.id, { kind: 'machine', machineId: target.id }))
+            .toEqual({ status: 'accepted', localId: 'signed-for-the-computer' });
+        expect((await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: 'signed-for-the-computer' } },
+            select: { inputAdmissionReceipt: true } })).inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
         // A third Account's Action carried by the custodian still names a person who does not own this Session.
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
         expect(await enqueue('stranger-input', stranger.id).catch(() => ({ status: 'rejected' }))).toMatchObject({ status: 'rejected' });
-        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(2);
     });
 
-    it.each(['Start', 'Send'] as const)('records the Session owner as the present sender for a signed terminal %s', async action => {
+    it.each(['Start', 'Send', 'Send to the computer', 'encrypted Send to the computer'] as const)('records the Session owner as the present sender for a signed %s', async action => {
         const f = await createSignedDiscussionHttpFixture();
         try {
             const terminalToken = await auth.createToken(f.account.id, undefined,
@@ -1099,8 +1105,10 @@ describe('requester Session input through the custodian Machine socket', () => {
                 token: string, input: unknown, automated = false) => {
                 const response = await f.app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${token}`, ...(automated ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) },
-                    payload: { v: 1, machineId: f.machine.id, envelope: { v: 1, requestId: randomUUID(), target, input } } });
-                expect(response.statusCode).toBe(200);
+                    payload: { v: 1, machineId: f.machine.id, envelope: action === 'encrypted Send to the computer' && actionId === 'session.message.send'
+                        ? { v: 2, requestId: randomUUID(), target, payload: { t: 'encrypted', c: 'sealed-send' } }
+                        : { v: 1, requestId: randomUUID(), target, input } } });
+                expect(response.statusCode, response.body).toBe(200);
                 return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
             };
             // Use the ordinary Home route to mint and create each Session. The
@@ -1124,7 +1132,9 @@ describe('requester Session input through the custodian Machine socket', () => {
                 const sessionId = born.session.id;
                 const sessionTarget = { kind: 'session' as const, sessionId };
                 const sendInput = { sessionId, message: 'Send again' };
-                const authorization = action === 'Start' ? start : await mint('session.message.send', sessionTarget, token, sendInput);
+                // The app names the computer; an older computer refuses a public proof it doesn't expect there.
+                const sendTarget = action === 'Send' ? sessionTarget : machineTarget;
+                const authorization = action === 'Start' ? start : await mint('session.message.send', sendTarget, token, sendInput);
                 const enqueue = async (root: typeof authorization, localId: string) => {
                     const text = action === 'Start' ? spawnInput.initialInput.text : sendInput.message;
                     const request = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId,
@@ -1146,7 +1156,7 @@ describe('requester Session input through the custodian Machine socket', () => {
                 if (credential === 'terminal') {
                     expect(readExternalActionBindingAuthority(authorization.binding)).toBe('account_automation');
                     const automated = action === 'Start' ? await mint('session.spawn_new', machineTarget, token, spawnInput, true)
-                        : await mint('session.message.send', sessionTarget, token, sendInput, true);
+                        : await mint('session.message.send', sendTarget, token, sendInput, true);
                     if (action === 'Start') {
                         expect(await enqueue(automated, localId)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
                     } else {
@@ -1155,7 +1165,7 @@ describe('requester Session input through the custodian Machine socket', () => {
                         expect(await readReceipt(automatedLocalId)).not.toHaveProperty('verifiedPresentUser');
                     }
                 }
-                if (action === 'Send') expect(authorization.binding.verifiedPresentSessionInput).toBe(true);
+                if (action !== 'Start') expect(authorization.binding.verifiedPresentSessionInput).toBe(action === 'Send' ? true : undefined);
                 expect(await enqueue(authorization, localId), credential).toEqual({ status: 'accepted', localId });
                 expect(await readReceipt(localId), credential).toMatchObject({
                     verifiedPresentUser: true, actorAccountId: f.account.id, sessionRelationship: 'owner',

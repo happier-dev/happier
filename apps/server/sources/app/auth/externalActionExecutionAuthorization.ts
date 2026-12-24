@@ -1671,6 +1671,8 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     sessionAgentReadinessAdmission?: Extract<Awaited<ReturnType<typeof resolveMachineAdmissionInTx>>, { kind: 'admitted' }>;
     /** The signed Session child input carrier; the Pending owner admits its runtime target. */
     sessionMessageChildInput?: Readonly<{ sessionId: string; targetMachineId: string }>;
+    /** The signer sent this Session input as a present person. */
+    verifiedPresentSessionInput?: true;
     /** A signed present-person Start authorized this exact committed first Pending row. */
     verifiedPresentSessionSpawnFirstInput?: true;
     /** Service inventory admitted for this installed runtime Machine. */
@@ -8076,8 +8078,9 @@ export async function verifyExternalActionMachineRpcExecution(
             ...(receivingMachineAdmission ? { receivingMachineAdmission } : {}), ...(carrierPublicKey ? { carrierPublicKey } : {}) } };
     }
 
-    const binding = await auth.verifyExternalActionExecutionAuthorization(execution.authorization.token);
-    if (!binding) return refuse('authorization_token');
+    const claims = await auth.verifyExternalActionExecutionAuthorizationClaims(execution.authorization.token);
+    if (!claims) return refuse('authorization_token');
+    const { binding } = claims;
     if (binding.serverIdentityId !== await initializeServerIdentityCache()) return refuse('server_identity');
     if (!execution.deploymentChildRouting && !execution.deploymentChildExecution
         && !await hasCurrentExternalActionSessionSource(binding)) return refuse('source_before_principal');
@@ -8727,6 +8730,7 @@ export async function verifyExternalActionMachineRpcExecution(
         ...(sessionRpcTarget ? { sessionRpcTarget } : {}),
         ...(readinessAdmission?.kind === 'admitted' ? { sessionAgentReadinessAdmission: readinessAdmission } : {}),
         ...(prepareInputPurpose ? { sessionMessageChildInput: prepareInputPurpose } : {}),
+        ...(binding.verifiedPresentSessionInput || claims.presentOwnMachineSessionInput ? { verifiedPresentSessionInput: true } : {}),
         ...(spawnInputPurpose ? { verifiedPresentSessionSpawnFirstInput: true } : {}),
         ...(managedGuestActivity ? { managedGuestActivity } : {}) };
 }

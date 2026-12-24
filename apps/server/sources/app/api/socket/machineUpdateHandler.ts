@@ -267,7 +267,7 @@ export function registerSessionPendingEnqueueHandler(
             const result = await enqueuePendingMessageByAuthenticatedMachine({
                 ...(verifiedInvocation
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
-                        || verifiedInvocation.binding.verifiedPresentSessionInput === true)
+                        || verifiedInvocation.verifiedPresentSessionInput === true)
                     ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
                 ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
                 followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },

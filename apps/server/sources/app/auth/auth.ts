@@ -1,4 +1,4 @@
-import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalAccountSessionSpawnCustodyV1, isOriginalExternalActionCustody, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
@@ -1365,9 +1365,14 @@ class AuthModule {
         const sessionPluginChild = contributedActionId && 'authentication' in input ? projectExternalActionSessionPluginChildV1({
             actionId: input.actionId, envelope, sessionActionOrigin: input.sessionActionOrigin }) : undefined;
         if ('verifiedPresentSessionInput' in input) throw refuse('verified_present_session_input_supplied');
-        const verifiedPresentSessionInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
-            && !envelope.pluginInvocation && 'authentication' in input
-            && !input.approvalDecisionAdmission && !input.homeMcp && isOriginalSessionInputExternalActionCustody(input);
+        const presentAccountInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
+            && !envelope.pluginInvocation && 'authentication' in input && !input.approvalDecisionAdmission && !input.homeMcp;
+        const verifiedPresentSessionInput = presentAccountInput && isOriginalSessionInputExternalActionCustody(input);
+        // The app addresses a message to the computer, and sealed input doesn't show Home the Session. Only the person's
+        // own computer may name it: on somebody else's, that computer could claim the message for another Session.
+        const presentOwnMachineSessionInput = presentAccountInput && isOriginalExternalActionCustody(input)
+            && input.actionId === 'session.message.send' && input.target.kind === 'machine'
+            && input.target.machineId === input.machineId && bindingIdentity.custodianAccountId === input.accountId;
         if ('verifiedPresentSessionSpawnCreationTag' in input) throw refuse('verified_present_session_spawn_supplied');
         const verifiedPresentSessionSpawnCreationTag = context.verifiedPresentAccountCredential === true
             && envelope && !envelope.pluginInvocation && !envelope.sessionSpawnAdmission?.managedPresetAcquisition
@@ -1556,7 +1561,7 @@ class AuthModule {
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, requesterSignInId);
+                bindingAdmission.deploymentReadArtifactIds, requesterSignInId, presentOwnMachineSessionInput);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1635,13 +1640,15 @@ class AuthModule {
         binding: ExternalActionExecutionAuthorizationBindingV1,
         deploymentReadArtifactIds?: readonly string[],
         requesterSignInId?: string,
+        presentOwnMachineSessionInput = false,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
             user: binding.accountId,
-            // Only Home uses the admitted content scope. Older clients still parse the same public binding.
+            // Only Home uses the admitted content scope and the sender proof. Older clients still parse the same public binding.
             extras: { externalActionExecutionAuthorizationV1: binding,
                 ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
+                ...(presentOwnMachineSessionInput ? { presentOwnMachineSessionInput: true } : {}),
                 ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
@@ -1773,6 +1780,7 @@ class AuthModule {
         binding: ExternalActionExecutionAuthorizationBindingV1;
         deploymentReadArtifactIds?: readonly string[];
         requesterSignInId?: string;
+        presentOwnMachineSessionInput?: true;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
             throw new Error("Auth module not initialized");
@@ -1793,6 +1801,7 @@ class AuthModule {
             const sid = extras?.sid;
             if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
             return { binding: binding.data, ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
+                ...(extras?.presentOwnMachineSessionInput === true ? { presentOwnMachineSessionInput: true as const } : {}),
                 ...(sid ? { requesterSignInId: sid } : {}) };
         } catch {
             return null;
