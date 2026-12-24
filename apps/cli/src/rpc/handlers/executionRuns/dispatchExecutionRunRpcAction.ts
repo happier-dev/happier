@@ -118,6 +118,8 @@ function readAdmittedVoiceRunActionInvocation(context: ActionExecutorContext | u
 }
 
 function executionRunSetupFailure(error: unknown, providerFallback?: string): ExecutionRunRpcFailure {
+  const refusal = parseActionExecuteFailure(error);
+  if (refusal) return refusal;
   const providerCode = ProviderErrorCodeV1Schema.safeParse(
     error && typeof error === 'object' && 'code' in error ? error.code : undefined,
   );

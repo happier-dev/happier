@@ -6,6 +6,7 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { buildBackendTargetKeyV2, FeaturesResponseSchema, SessionUsageLimitRecoveryV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -582,6 +583,35 @@ describe('Session RPC owner Home Settings custody', () => {
           instructions: 'Delegate with the Agent default.', childSelection: 'agentDefault', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }), callerAuthority: 'present_user' });
       expect(result).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed',
+        details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+    } finally { await registration.dispose(); }
+  });
+  it.each(['before the request', 'while its settings are read'] as const)('answers a Run start as a Session without a ready runner once its process is ending (%s)', async ending => {
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    const sessionId = 'ending-session';
+    const metadata = createTestMetadata({});
+    delete metadata.machineId;
+    const credentials = { token: accountToken('ending-session-owner'), encryption: null } as const;
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
+    const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
+    const registration = registerSessionClientRuntimeHandlers({
+      rpcHandlerManager: rpc, token: credentials.token, serverId: 'session-owner-home', serverUrl: 'http://owner.invalid',
+      readOwnerAccountCredentials: async () => { void registration.disposeExecutionRuns(); return credentials; },
+      metadataPath: metadata.path, metadata, sessionId, getSessionMetadata: () => metadata,
+      enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+      enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+      sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+      getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+      persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+    });
+    try {
+      if (ending === 'before the request') await registration.disposeExecutionRuns();
+      const result = await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+        params: ExecutionRunStartRequestSchema.parse({ intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          instructions: 'Delegate with the Agent default.', childSelection: 'agentDefault', permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }), callerAuthority: 'present_user' });
+      // The same answer the Session gives once it is closed; the Account did not change.
+      expect(result).toMatchObject({ ok: false, ...buildSessionRunnerUnavailableRefusal(),
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     } finally { await registration.dispose(); }
   });

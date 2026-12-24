@@ -1,4 +1,5 @@
-import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -383,7 +384,13 @@ export function registerSessionClientRuntimeHandlers(
         savedSecretReferences?: readonly import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationReferenceV1[];
         signal?: AbortSignal;
     }>) => {
-        const snapshot = await ownerAccountSnapshots(input);
+        const snapshot = await ownerAccountSnapshots(input).catch((error: unknown) => {
+            // The reader refuses because this Session is ending, not because its Account changed.
+            if (disposed && !input?.signal?.aborted) {
+                throw createActionExecuteFailureError({ ok: false, ...buildSessionRunnerUnavailableRefusal() });
+            }
+            throw error;
+        });
         ownerAccountOperationContext = ownerAccountSnapshots.readOperationContext() ?? undefined;
         return snapshot;
     }, { readOperationContext: ownerAccountSnapshots.readOperationContext });
