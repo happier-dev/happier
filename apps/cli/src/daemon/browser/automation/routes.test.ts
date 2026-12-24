@@ -126,9 +126,30 @@ describe('browser automation routes', () => {
       .toMatchObject({ status: 'failed', errorCode: 'human_interrupted' });
     expect(await r.dispatch('browser.automation.click', clickRequest({ requestedBy: 'user' }), accountAutomationContext))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    // A present person's request can still say that an agent acts, and then it is held to the agent's rules.
+    for (const requestedBy of ['agent', 'plugin'] as const) {
+      expect(await r.dispatch('browser.automation.click', clickRequest({ requestedBy }), presentUserContext))
+        .toMatchObject({ status: 'failed', errorCode: 'human_interrupted' });
+    }
     expect(inputRequests).toEqual([]);
-    expect(await r.dispatch('browser.automation.click', request, presentUserContext)).toMatchObject({ status: 'succeeded' });
+    expect(await r.dispatch('browser.automation.click', clickRequest({ requestedBy: 'user' }), presentUserContext)).toMatchObject({ status: 'succeeded' });
     expect(inputRequests).toEqual(['click']);
+    expect(service.getTimeline(request).entries.map(entry => [entry.requesterKind, entry.status])).toEqual([
+      ['agent', 'failed'], ['agent', 'failed'], ['agent', 'failed'], ['user', 'succeeded'],
+    ]);
+  });
+  it('accepts a form read for review as the fresh reading an agent needs after hand-back', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: adapter() });
+    const r = createBrowserAutomationRoutes({ service });
+    const query = (payload: Record<string, unknown>) => r.dispatch('browser.automation.queryElements', {
+      ...snapshotRequest(), automationRequestId: 'query', actionKind: 'queryElements', payload }, presentUserContext);
+    await service.recordHumanInput({ ...clickRequest(), authority: 'present_user' });
+    await service.handBack({ ...clickRequest(), authority: 'present_user' });
+    await query({ locator: '#submit' });
+    expect(await r.dispatch('browser.automation.click', clickRequest(), presentUserContext)).toMatchObject({ errorCode: 'stale_navigation' });
+    await query({ locator: '#submit', form: true });
+    expect(await r.dispatch('browser.automation.click', clickRequest(), presentUserContext)).toMatchObject({ status: 'succeeded' });
+    service.dispose();
   });
   it.each([
     ['browser.automation.click', clickRequest()],

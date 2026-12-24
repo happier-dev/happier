@@ -405,8 +405,17 @@ CLI sandbox-install command retains its existing interactive OS authorization. T
 0.3 development-source contracts.
 
 Browser Action admission derives input requester authority from the trusted host context:
-`present_user` is human input and every other authority is agent input. A caller-supplied
-`requestedBy: 'user'` without that authority is rejected. Authenticated stream viewer input
+`present_user` allows human input and every other authority is agent input. The request can only lower
+this: `requestedBy: 'agent'` or `'plugin'` stays agent input with `present_user` too, so it is refused while
+the person has control or enters a password. A caller-supplied `requestedBy: 'user'` without that
+authority is rejected.
+
+When a person shares a tab with Voice as **See and use**, the App's Action executor decides whether a
+step needs a question. Setting a value, selecting, focusing, hovering and scrolling don't, unless a saved Ask says otherwise.
+The App sends such a step to the Machine as `present_user` with `requestedBy: 'agent'`, like the confirmed
+Send, and the Machine records it as the agent's. Clicks, taps, keys and submitting still ask, and so does
+every step from a Session, Workflow or plugin or in a tab that isn't shared. Reading the form for its
+review counts as the fresh observation that a confirmed Send needs. Authenticated stream viewer input
 continues to enter through the human takeover owner. An uncertain stop stays visibly uncertain;
 human input remains possible, and a fresh settled observation after takeover clears uncertainty
 before handback. Native computer input shares this recovery owner.

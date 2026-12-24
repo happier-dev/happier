@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { RuntimeActionExecute, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { RuntimeActionExecute, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ExternalActionTargetV1} from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
@@ -31,6 +31,27 @@ export async function loadBrowserDaemonApprovalCurrentnessForTests() {
             resolveCurrentSessionAgentSpawnPolicyV1(): Promise<SessionAgentSpawnPolicyV1>;
         }>): NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>;
     }>(source);
+}
+
+/** The Machine's real Browser automation route, input control and activity record over a test's own page adapter. */
+export async function loadBrowserAutomationMachineForTests(adapter: unknown) {
+    const serviceSource = '../../../../../cli/src/daemon/browser/automation/service';
+    const routesSource = '../../../../../cli/src/daemon/browser/automation/routes';
+    type Service = Readonly<{
+        recordHumanInput(view: View & Readonly<{ authority: 'present_user' }>): Promise<unknown>;
+        handBack(view: View & Readonly<{ authority: 'present_user' }>): Promise<Readonly<{ ok: boolean }>>;
+        getInputControl(view: View): Readonly<{ beginConfidentialityHold(): Promise<void>; clearConfidentialityHold(): boolean }>;
+        getTimeline(view: View): Readonly<{ entries: readonly Readonly<{ actionKind: string; requesterKind: string; status: string }>[] }>;
+        dispose(): void;
+    }>;
+    const [{ createBrowserAutomationDaemonService }, { createBrowserAutomationRoutes }] = await Promise.all([
+        vi.importActual<{ createBrowserAutomationDaemonService(input: Readonly<{ adapter: unknown }>): Service }>(serviceSource),
+        vi.importActual<{ createBrowserAutomationRoutes(input: Readonly<{ service: Service }>): Readonly<{
+            dispatch(actionId: string, input: unknown, context?: ActionExecutorContext): Promise<unknown>;
+        }> }>(routesSource),
+    ]);
+    const service = createBrowserAutomationDaemonService({ adapter });
+    return { service, routes: createBrowserAutomationRoutes({ service }) };
 }
 
 /** Load real daemon owners under Vitest without rooting CLI aliases in the UI compiler program. */

@@ -5552,6 +5552,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Selection is not approval. Only after the incumbent approval policy has
     // admitted this effect (including a waiver/bypass) can its computer owner retain consent.
     if (computerSelection?.selectedTarget && !approvalRouting.required) ctx = { ...ctx, bypassApprovals: true };
+    // From here on the share says that this policy admitted the step by it. A step that asks, or that something else admits, goes on without it.
+    if (ctx.shareConsentGranted && (approvalRouting.required || ctx.bypassApprovals || computerSelection
+      || spec.approvalPolicy?.shareConsent !== true)) ctx = { ...ctx, shareConsentGranted: undefined };
     const dispatchFacts: DispatchFacts = { dispatchedPluginSessionInputLocalId: null, executionRunStartDispatched: false };
     // The review projection consumes the classification already resolved here,
     // rather than reclassifying contextual effects from their declaration.

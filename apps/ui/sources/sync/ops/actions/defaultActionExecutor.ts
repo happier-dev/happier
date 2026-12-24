@@ -1113,10 +1113,15 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     const target = args.context.externalActionTarget;
     if (!accountContext || target?.kind !== 'machine' || !target.machineId.trim()) return { ok: false, errorCode: 'runtime_action_disabled', error: 'browser_automation_unavailable' };
+    const { surface, authority, shareConsentGranted, voiceActionTransport, defaultSessionId, actionCaller } = args.context;
+    // The App admitted this step by the tab the person shares with Voice, so it reaches the Machine as the person's own request
+    // and isn't asked again. Its payload still says that the agent acts, which keeps the Machine's input rules and record for it.
+    const admittedByShare = shareConsentGranted === true && surface === 'voice' && voiceActionTransport === 'mounted_client'
+      && !defaultSessionId && (!actionCaller || actionCaller.kind === 'host');
     const result = await executeOriginalAccountMachineAction({ account: accountContext, actionId: args.actionId,
       requestId: args.context.actionRequestId ?? randomUUID(), machineId: target.machineId, machineTarget: target, input: args.input,
-      actionCaller: args.context.actionCaller,
-      authority: args.context.authority, signal: args.context.signal });
+      actionCaller,
+      authority: admittedByShare ? 'present_user' : authority, signal: args.context.signal });
     return result.ok ? result.result : result;
   });
   const readForwardedSpawnResult = (value: unknown) => {

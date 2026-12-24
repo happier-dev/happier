@@ -50,6 +50,7 @@ export async function createReviewedFormPage() {
   const timeline: unknown[] = [];
   return {
     ...view,
+    adapter,
     readGeneration,
     timeline,
     async execute(request: BrowserAutomationActionRequestV1, signal?: AbortSignal) {

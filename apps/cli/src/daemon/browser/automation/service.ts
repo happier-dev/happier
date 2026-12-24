@@ -373,7 +373,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         return result;
       }
       appendTimeline(runtime, outcome.timelineEntry);
-      if (outcome.result.status === 'succeeded' && (request.actionKind === 'snapshot' || request.actionKind === 'semanticSnapshot')
+      // The form read for a review is as fresh a look at the page as a snapshot: Send follows it directly.
+      if (outcome.result.status === 'succeeded' && (request.actionKind === 'snapshot' || request.actionKind === 'semanticSnapshot'
+        || request.actionKind === 'queryElements' && request.payload?.form === true)
         && owners.getControlEpoch(request) === controlEpoch
         && outcome.result.navigationGenerationBefore === outcome.result.navigationGenerationAfter
         && (input.adapter.getNavigationGeneration?.(request) ?? 0) === outcome.result.navigationGenerationAfter) {

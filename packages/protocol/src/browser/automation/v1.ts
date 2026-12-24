@@ -115,13 +115,16 @@ const TimelineDetailsSchema = lazyZodSchema(() => z
 export const BrowserAutomationRequesterKindV1Schema = lazyZodSchema(() => z.enum(['user', 'agent', 'plugin', 'system']));
 export type BrowserAutomationRequesterKindV1 = z.infer<typeof BrowserAutomationRequesterKindV1Schema>;
 
-/** Action payloads cannot grant human input authority; only the host context can. */
+/**
+ * Action payloads cannot grant human input authority; only the host context can. A payload can only lower it: a present
+ * person's request that says an agent acts, like a step of Voice in a shared tab, stays under the agent's input rules.
+ */
 export function resolveBrowserAutomationActionRequester(
   requestedBy: BrowserAutomationRequesterKindV1,
   authority: unknown,
 ): 'user' | 'agent' | null {
-  if (authority === 'present_user') return 'user';
-  return requestedBy === 'user' ? null : 'agent';
+  if (requestedBy !== 'user') return 'agent';
+  return authority === 'present_user' ? 'user' : null;
 }
 
 export const BrowserAutomationRequesterRefV1Schema = lazyZodSchema(() => z.strictObject({

@@ -953,7 +953,7 @@ describe('browser runtime action executor', () => {
         })).toEqual([]);
     });
 
-    it('rejects forged human input at Action admission and stamps present-user input', async () => {
+    it('rejects forged human input at Action admission and lets a request only lower it', async () => {
         const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
         const controlService = createBrowserAutomationControlService({ nowMs: Date.now });
         const applied: string[] = [];
@@ -969,7 +969,11 @@ describe('browser runtime action executor', () => {
         expect(await execute(runtimeArgs({ actionId: 'browser.automation.click', input,
             context: { authority: 'account_automation' } }))).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(applied).toEqual([]);
+        // A present person's request can say that an agent acts, and then it waits for the person who has control.
         expect(await execute(runtimeArgs({ actionId: 'browser.automation.click', input: { ...input, requestedBy: 'agent' },
+            context: { authority: 'present_user' } }))).toMatchObject({ status: 'interrupted', errorCode: 'human_interrupted' });
+        expect(applied).toEqual([]);
+        expect(await execute(runtimeArgs({ actionId: 'browser.automation.click', input: { ...input, automationRequestId: 'person' },
             context: { authority: 'present_user' } }))).toMatchObject({ status: 'succeeded' });
         expect(applied).toEqual(['user']);
     });

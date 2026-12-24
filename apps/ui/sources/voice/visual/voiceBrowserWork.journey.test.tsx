@@ -6,6 +6,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
@@ -13,6 +18,7 @@ import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/br
 import { t } from '@/text';
 import { renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { loadBrowserAutomationMachineForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDeferred } from '@/dev/testkit';
@@ -20,7 +26,7 @@ import { createRealtimeBargeInCoordinator } from '../runtime/realtime/createReal
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { createReviewedFormPage } from '../../../../cli/src/daemon/browser/automation/adapters/reviewedForm.testkit';
 
-const machineEffect = vi.fn<(input: unknown, signal?: AbortSignal) => Promise<unknown>>();
+const machineEffect = vi.fn<(input: unknown, signal?: AbortSignal, context?: ActionExecutorContext) => Promise<unknown>>();
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -46,8 +52,8 @@ const DRAFT = `
   </form>`;
 const initial = { profileScope: storage.getState().profileScope, settings: storage.getState().settings };
 
-/** Voice shares a real form with Allow Use; the Machine's Browser adapter works on that document. */
-async function shareDraft() {
+/** Voice shares a real form with Allow Use; the Machine decides, admits input and works on that document as it does live. */
+async function shareDraft(custodian?: Readonly<{ accountId: string; displayName: string }>) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Mail', serverUrl: 'https://voice-mail.test', serverIdentityId: 'srv_voice_mail', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
@@ -71,14 +77,11 @@ async function shareDraft() {
     const controls: string[] = [];
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const machineId = 'laptop';
-    machineEffect.mockImplementation((input, signal) => page.execute(BrowserAutomationActionRequestV1Schema.parse(input), signal));
-    for (const actionId of ['browser.automation.setValue', 'browser.automation.queryElements', 'browser.automation.click',
-        'browser.automation.semanticSnapshot'] as const) {
-        await answerExternalActionAccountForHome(home, serverId, {
-            actionId, machineId, tokenEpoch: 0, requesterInvocation: 'none',
-            execute: (input, context) => machineEffect(input, context.signal ?? undefined),
-        });
-    }
+    const machine = await loadBrowserAutomationMachineForTests(page.adapter);
+    machineEffect.mockImplementation((input, signal, context) => machine.routes.dispatch(
+        `browser.automation.${BrowserAutomationActionRequestV1Schema.parse(input).actionKind}`, input, { ...context, signal }));
+    /** What the Machine would ask the person before doing it. This Machine has nobody to ask, so its question comes back as a refusal. */
+    const asks: string[] = [];
     // The Machine that runs a step also replays it once the person approved it, through the real Action executor.
     const account = await captureLazyActionAccountContext(serverId);
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
@@ -96,8 +99,23 @@ async function shareDraft() {
             return written;
         },
         isApprovalExecutionOriginCurrent: async () => true,
-        runtimeActionExecute: ({ input, context }) => machineEffect(input, context.signal ?? undefined),
+        runtimeActionExecute: ({ input, context }) => machineEffect(input, context.signal ?? undefined, context),
     }));
+    for (const actionId of ['browser.automation.setValue', 'browser.automation.select', 'browser.automation.press', 'browser.automation.tap',
+        'browser.automation.queryElements', 'browser.automation.click', 'browser.automation.semanticSnapshot', 'browser.view.open'] as const) {
+        const onMachine = async (input: unknown, request: Readonly<{ requestId?: string; signal?: AbortSignal | null; requestHeaders: Headers }>) => {
+            const settled = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_mail', runtimeAccountId: accountId,
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }), actionCaller: { kind: 'host' }, actionRequestId: request.requestId,
+                interactivePresentation: 'unavailable', surface: 'ui', ...(request.signal ? { signal: request.signal } : {}),
+                // Home lowers the App's own sign-in only when the App says that nobody pressed.
+                authority: request.requestHeaders.get(AUTHORITY_CEILING_HEADER_V1) === 'account_automation' ? 'account_automation' : 'present_user' });
+            if (!settled.ok && settled.errorCode === 'action_interactive_review_required') asks.push(actionId);
+            return settled.ok ? settled.result : settled;
+        };
+        const common = { actionId, machineId, tokenEpoch: 0, execute: onMachine,
+            failure: (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null };
+        await answerExternalActionAccountForHome(home, serverId, { ...common, requesterInvocation: 'none', ...(custodian ? { custodian } : {}) });
+    }
     await answerExternalActionAccountForHome(home, serverId, {
         actionId: 'approval.request.decide', machineId, tokenEpoch: 0, requesterInvocation: 'none',
         async execute(input, { requestId }) {
@@ -110,12 +128,14 @@ async function shareDraft() {
     for (const kind of ['takeControl', 'handBack'] as const) {
         await answerExternalActionAccountForHome(home, serverId, {
             actionId: `browser.control.${kind}`, machineId, tokenEpoch: 0, requesterInvocation: 'none',
-            execute(input) {
+            async execute(input) {
                 const { commandId } = input as { commandId: string };
                 if (!site.yields) {
                     return { v: 1, commandId, status: 'failed', error: { code: 'view_not_found', message: 'The tab is gone' } };
                 }
                 controls.push(kind);
+                const holder = { browserSessionId: page.browserSessionId, viewId: page.viewId, authority: 'present_user' } as const;
+                await (kind === 'takeControl' ? machine.service.recordHumanInput(holder) : machine.service.handBack(holder));
                 return { v: 1, commandId, status: 'dispatched', adapterKind: 'externalUrl', events: [] };
             },
         });
@@ -170,7 +190,9 @@ async function shareDraft() {
         return results[0]!;
     };
     return {
-        page, sent, site, controls, feature, serverId, work: feature.browserWork, call, tool, said,
+        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, said,
+        shareAgain: (access: 'see' | 'use') => picker?.disclose({ key: 'draft', access })?.share(),
+        stopSharing: () => { feature.clearVoiceVisualTarget(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!); },
         fill: (locator: string, value: string) => call('browser.automation.setValue', { payload: { locator, value }, timeoutMs: 2_000 }),
         /** Voice names the button; what is reviewed comes from the page. */
         askToSend: () => call('browser.automation.click', { timeoutMs: 2_000,
@@ -183,6 +205,7 @@ async function shareDraft() {
             unregister();
             barrier.dispose();
             unmountBrowser();
+            machine.service.dispose();
             account.dispose();
         },
     };
@@ -439,6 +462,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await filling).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(draft.work.read()).toMatchObject({ phase: 'cancelled', messages: [] });
         expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('');
+        // The App asked with nothing sent; the Machine never saw the step.
+        expect(setValueReachedTheMachine()).toBe(false);
+        expect(draft.asks).toEqual([]);
     });
 
     it('goes on with what the person asks for after they stopped it between two steps', async () => {
@@ -448,6 +474,130 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await draft.personSpeaks();
         expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: true });
         expect(document.querySelector<HTMLInputElement>('#subject')!.value).toBe('Kickoff notes');
+    });
+
+    const value = (id: string) => document.querySelector<HTMLInputElement>(id)!.value;
+    const setValueReachedTheMachine = () => machineEffect.mock.calls.some(([input]) => (input as { actionKind?: string }).actionKind === 'setValue');
+
+    it('fills every field of the shared tab without a question, asks once to send, and is recorded as the agent throughout', async () => {
+        allowSpokenApproval(true);
+        const { asks, machine, page, sent, site, work } = draft;
+        document.querySelector('#subject')!.parentElement!.insertAdjacentHTML('afterend', '<label>Body <input id="body" name="body"></label>');
+        for (const [id, text] of [['#to', 'nora@example.test'], ['#subject', 'Kickoff notes'], ['#body', 'See you there']] as const) {
+            expect(await draft.fill(id, text)).toMatchObject({ ok: true });
+            expect(value(id)).toBe(text);
+        }
+        expect(asks).toEqual([]);
+        expect(home.artifacts(draft.serverId).list()).toEqual([]);
+
+        const asked = await draft.askToSend();
+        expect(work.read()).toMatchObject({ phase: 'review' });
+        expect(sent).toEqual([]);
+        site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        draft.readOut();
+        await draft.personSpeaks();
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(sent).toEqual(['nora@example.test']);
+        expect(asks).toEqual([]);
+        const did = machine.getTimeline(page).entries.map(entry => [entry.actionKind, entry.requesterKind]);
+        expect(did).toEqual([['setValue', 'agent'], ['setValue', 'agent'], ['setValue', 'agent'], ['queryElements', 'agent'], ['click', 'agent']]);
+    });
+
+    it('still asks for a key, a tap and another tab', async () => {
+        for (const [actionId, input] of [
+            ['browser.automation.press', { payload: { key: 'Enter' } }],
+            ['browser.automation.tap', { payload: { locator: '#send' } }],
+            ['browser.view.open', { url: 'https://mail.example.test/other' }],
+        ] as const) {
+            void draft.call(actionId, input);
+            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1), actionId).toMatchObject({ actionId, status: 'asked' }));
+        }
+        expect(home.artifacts(draft.serverId).list()).toHaveLength(3);
+        // A step can't name a tab, so it can't reach one that isn't shared.
+        expect(await draft.call('browser.automation.setValue', { payload: { locator: '#to', value: 'x' }, viewId: 'other' })).toMatchObject({ ok: false });
+        expect(machineEffect).not.toHaveBeenCalled();
+        expect(draft.sent).toEqual([]);
+    });
+
+    it.each(['stopped', 'stopped on the way', 'see only'] as const)('fills nothing once the share is %s', async (share) => {
+        if (share === 'stopped') draft.stopSharing();
+        if (share === 'see only') {
+            expect(draft.shareAgain('see')).toBe(true);
+            await draft.personSpeaks();
+        }
+        const unsubscribe = draft.work.subscribe(() => {
+            if (share !== 'stopped on the way' || draft.work.read()?.steps[0]?.status !== 'running') return;
+            unsubscribe();
+            queueMicrotask(draft.stopSharing);
+        });
+        const filling = draft.fill('#to', 'nora@example.test');
+        expect(await filling).toMatchObject({ ok: false });
+        expect(value('#to')).toBe('');
+        expect(setValueReachedTheMachine()).toBe(false);
+    });
+
+    it('asks for the same step from a Session, a Workflow or a plugin, and for a tab nobody shared', async () => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+        const { asks, page, scope, machineId } = draft;
+        const shared = { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client', shareConsentGranted: true,
+            serverId: scope.serverId, expectedAccountId: scope.accountId, externalActionTarget: { kind: 'machine', machineId }, defaultSessionId: null } as const;
+        const step = (automationRequestId: string) => ({ v: 1, automationRequestId, browserSessionId: page.browserSessionId, viewId: page.viewId,
+            navigationGeneration: page.readGeneration(), requestedBy: 'agent', requesterRef: { kind: 'account', id: scope.accountId },
+            actionKind: 'setValue', payload: { locator: '#to', value: automationRequestId }, timeoutMs: 2_000 });
+        const { shareConsentGranted: _share, ...unshared } = shared;
+        const origins: Readonly<Record<string, ActionExecutorContext>> = {
+            unshared,
+            session: { ...shared, defaultSessionId: 'mail' },
+            agent: { ...shared, surface: 'agent' },
+            workflow: { ...shared, actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+            plugin: { ...shared, actionCaller: { kind: 'plugin', pluginId: 'acme.tools', contributionLocalId: 'fill' } },
+        };
+        const answers: Record<string, unknown> = {};
+        for (const [origin, context] of Object.entries(origins)) {
+            const result = await execute('browser.automation.setValue' satisfies ActionId, step(origin), context);
+            answers[origin] = result.ok ? result.result : result.errorCode;
+        }
+        expect(answers).toEqual({
+            unshared: expect.objectContaining({ kind: 'approval_request_created' }),
+            session: 'action_interactive_review_required',
+            agent: 'action_interactive_review_required',
+            workflow: 'action_interactive_review_required',
+            // A plugin that isn't mounted here is refused before anyone is asked.
+            plugin: 'plugin_mounted_caller_unavailable',
+        });
+        expect(asks).toHaveLength(3);
+        expect(machineEffect).not.toHaveBeenCalled();
+        expect(await execute('browser.automation.setValue', step('voice'), shared)).toMatchObject({ ok: true });
+        expect(value('#to')).toBe('voice');
+    });
+
+    it.each(['has control', 'enters a password'] as const)('neither fills nor sends while the person %s', async (holds) => {
+        allowSpokenApproval(true);
+        const { machine, page, sent, work } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        const asked = await draft.askToSend();
+        if (holds === 'has control') await machine.recordHumanInput({ ...page, authority: 'present_user' });
+        else await machine.getInputControl(page).beginConfidentialityHold();
+
+        draft.readOut();
+        await draft.personSpeaks();
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: false, errorCode: holds === 'has control' ? 'human_interrupted' : 'policy_denied' });
+        expect(sent).toEqual([]);
+        // Nothing was clicked, so the card doesn't leave the outcome open.
+        expect(work.read()).toMatchObject({ phase: 'refused' });
+        expect(await draft.fill('#subject', 'Kickoff notes')).toMatchObject({ ok: false });
+        expect(value('#subject')).toBe('');
+        expect(draft.asks).toEqual([]);
+
+        // Once the person is done, the form is read again for the review and that reading is enough to send it.
+        if (holds === 'has control') await machine.handBack({ ...page, authority: 'present_user' });
+        else expect(machine.getInputControl(page).clearConfidentialityHold()).toBe(true);
+        const again = await draft.askToSend();
+        draft.readOut();
+        await draft.personSpeaks();
+        await draft.answer(again.artifactId);
+        expect(sent).toEqual(['nora@example.test']);
     });
 
     it('forgets the work when the share ends', async () => {
@@ -503,5 +653,28 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.work.read()).toMatchObject({ phase: 'cancelled', steps: [{ status: outcome === 'confirmed' ? 'done' : 'failed' }] });
         expect(draft.work.read()?.messages).toHaveLength(outcome === 'confirmed' ? 0 : 1);
         expect(reply).not.toHaveBeenCalled();
+    });
+});
+
+describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) || existsSync(join(process.cwd(), 'packages/voice-visual')))("Voice filling a shared tab on another person's computer", () => {
+    it('fills without a question and still asks for a key', async () => {
+        await home.reset();
+        draft = await shareDraft({ accountId: 'bob', displayName: 'Bob' });
+        try {
+            expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true });
+            expect(document.querySelector<HTMLInputElement>('#to')!.value).toBe('nora@example.test');
+            expect(draft.asks).toEqual([]);
+            void draft.call('browser.automation.press', { payload: { key: 'Enter' } });
+            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ actionId: 'browser.automation.press', status: 'asked' }));
+            expect(machineEffect).toHaveBeenCalledTimes(1);
+        } finally {
+            draft.endVoice();
+            draft.page.dispose();
+            resetVoiceSessionStoreForTests();
+            storage.setState(initial);
+            machineEffect.mockReset();
+            document.body.innerHTML = '';
+            await home.reset();
+        }
     });
 });

@@ -65,7 +65,7 @@ const cancelled = { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancell
 /** The page was not clicked. Any other failure may have followed a click, so it is never reported as "not sent". */
 const NOT_CLICKED: ReadonlySet<string> = new Set([
     'policy_denied', 'selector_not_found', 'stale_navigation', 'permission_denied', 'access_denied', 'target_unavailable',
-    'invalid_parameters', 'unsupported_action', 'action_disabled', 'view_closed',
+    'invalid_parameters', 'unsupported_action', 'action_disabled', 'view_closed', 'human_interrupted',
 ]);
 /** Voice asked to send with something that sends no form, such as a link. The words are for Voice; the card has no draft to describe. */
 const NOT_A_FORM = { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', details: {

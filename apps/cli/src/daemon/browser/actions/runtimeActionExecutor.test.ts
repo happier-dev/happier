@@ -501,8 +501,9 @@ describe('daemon browser runtime action executor', () => {
         media: { mediaId: 'media_snapshot' },
       },
     });
+    // The request says that an agent acts; the person's authority doesn't turn that into the person's own input.
     expect(path.service.getTimeline(browserAutomationView).entries)
-      .toMatchObject([{ actionKind: 'snapshot', requesterKind: 'user', status: 'succeeded' }]);
+      .toMatchObject([{ actionKind: 'snapshot', requesterKind: 'agent', status: 'succeeded' }]);
     path.service.dispose();
     path.control.dispose();
   });
