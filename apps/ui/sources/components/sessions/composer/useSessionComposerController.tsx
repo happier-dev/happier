@@ -6283,7 +6283,7 @@ export function useSessionComposerController({
         const endedReasonText = inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' || inactiveUi.inactiveStatusTextKey === 'session.machineDeleted'
             ? t(inactiveUi.inactiveStatusTextKey) : null;
         // Where a message only waits or is refused, no line may promise that it starts the Session.
-        const messageStartsSession = nextMessageStartsSession(session, useSetting('sessionInactiveResumePolicy'), canOpenSession)
+        const messageStartsSession = nextMessageStartsSession(session, useSetting('sessionInactiveResumePolicy'), canOpenSession, sessionMachineRecord)
             && endedReasonText === null;
         const guardComposerState = React.useMemo(() => resolveSessionGuardComposerState({
             guard: autoResumeAdmission === 'held_by_person' ? null : readSessionListGuardState(JSON.parse(guardPresentationKey)),

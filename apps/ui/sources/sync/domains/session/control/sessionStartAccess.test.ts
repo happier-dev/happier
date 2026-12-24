@@ -33,4 +33,12 @@ describe('nextMessageStartsSession', () => {
         expect(nextMessageStartsSession({ ...session, archivedAt: 1 }, 'online_only')).toBe(false);
         expect(nextMessageStartsSession({ ...session, access: createSessionAccessFixture('view') }, 'online_only')).toBe(false);
     });
+
+    it('is false while its computer sleeps and messages may not wake it', () => {
+        const starts = (wakeState: 'asleep' | null, state: 'asleep' | null) => nextMessageStartsSession(session, 'online_only', true,
+            { managedInputRuntime: { nativeReady: state === null, wakeState, state } });
+        expect(starts('asleep', 'asleep')).toBe(true);
+        expect(starts(null, 'asleep')).toBe(false);
+        expect(starts(null, null)).toBe(true);
+    });
 });

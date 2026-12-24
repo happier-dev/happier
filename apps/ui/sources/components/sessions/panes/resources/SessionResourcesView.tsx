@@ -157,8 +157,9 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
   const host = React.useMemo(() => readMachinePublishedResources(daemonState)?.host ?? null, [daemonState]);
   const agentId = useSessionSelector(sessionId, serverId, selectSessionAgentId);
   const resumePolicy = useSetting('sessionInactiveResumePolicy');
+  const managedInputRuntime = useServerScopedMachine(serverId, machineId, React.useCallback(machine => machine?.managedInputRuntime, []));
   const messageStartsSession = useSessionSelector(sessionId, serverId, React.useCallback((session: Session | null) =>
-    session !== null && nextMessageStartsSession(session, resumePolicy), [resumePolicy]));
+    session !== null && nextMessageStartsSession(session, resumePolicy, undefined, { managedInputRuntime }), [managedInputRuntime, resumePolicy]));
   const [ownRef, setOwnRef] = React.useState<string | null>(null);
   const controlled = props.onProcessRefChange !== undefined;
   const processRef = controlled ? props.processRef ?? null : ownRef;

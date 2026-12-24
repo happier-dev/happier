@@ -1,6 +1,6 @@
 import type { SessionInactiveResumePolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 
-import type { Session } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import {
     hasSessionAgentInputAccess,
     isSessionAccessOwner,
@@ -24,9 +24,12 @@ export function canStartSession(session: SessionStartAccessFacts): boolean {
 
 /**
  * Whether this person's next message starts the stopped Session, so a screen may say so. It doesn't under the
- * "manual" setting, in an archived Session, or in one a person stopped.
+ * "manual" setting, in an archived Session, in one a person stopped, or while its computer sleeps and messages may not
+ * wake it.
  */
 export function nextMessageStartsSession(session: SessionStartAccessFacts & Parameters<typeof readSessionStopHoldAdmission>[0],
-    policy: SessionInactiveResumePolicy, canStart = canStartSession(session)): boolean {
-    return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session) === 'eligible';
+    policy: SessionInactiveResumePolicy, canStart = canStartSession(session), machine?: Pick<Machine, 'managedInputRuntime'> | null): boolean {
+    const computer = machine?.managedInputRuntime;
+    return policy !== 'manual' && canStart && readSessionStopHoldAdmission(session) === 'eligible'
+        && !(computer?.state === 'asleep' && computer.wakeState === null);
 }
