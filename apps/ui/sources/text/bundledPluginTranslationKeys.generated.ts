@@ -231,6 +231,7 @@ export type BundledPluginTranslationKey =
     | 'machineLima.presentation.description'
     | 'machineLima.presentation.kind'
     | 'machineLima.presentation.lima_2_required'
+    | 'machineLima.presentation.lima_store_path_too_long'
     | 'machineLima.presentation.qemu_driver_unavailable'
     | 'machineLima.presentation.qemu_unavailable'
     | 'machineLima.presentation.ready'
@@ -284,6 +285,10 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.backupFailed.title'
     | 'machineServices.events.backupSucceeded.description'
     | 'machineServices.events.backupSucceeded.title'
+    | 'machineServices.events.connectedAccountCredentialAttention.description'
+    | 'machineServices.events.connectedAccountCredentialAttention.title'
+    | 'machineServices.events.connectedAccountQuotaChanged.description'
+    | 'machineServices.events.connectedAccountQuotaChanged.title'
     | 'machineServices.events.deploymentCancelled.description'
     | 'machineServices.events.deploymentCancelled.setupTitle'
     | 'machineServices.events.deploymentCancelled.title'
@@ -293,10 +298,16 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.deploymentOutcomeUnknown.description'
     | 'machineServices.events.deploymentOutcomeUnknown.setupTitle'
     | 'machineServices.events.deploymentOutcomeUnknown.title'
+    | 'machineServices.events.deploymentReceiptChanged.description'
     | 'machineServices.events.deploymentReceiptChanged.setupTitle'
+    | 'machineServices.events.deploymentReceiptChanged.title'
     | 'machineServices.events.deploymentSucceeded.description'
     | 'machineServices.events.deploymentSucceeded.setupTitle'
     | 'machineServices.events.deploymentSucceeded.title'
+    | 'machineServices.events.folderFileArrived.description'
+    | 'machineServices.events.folderFileArrived.title'
+    | 'machineServices.events.guardStopped.description'
+    | 'machineServices.events.guardStopped.title'
     | 'machineServices.events.healthCheckFailed.description'
     | 'machineServices.events.healthCheckFailed.title'
     | 'machineServices.events.healthCheckRecovered.description'
@@ -313,12 +324,22 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.managedSetupFailed.title'
     | 'machineServices.events.mcpUpdateAvailable.description'
     | 'machineServices.events.mcpUpdateAvailable.title'
+    | 'machineServices.events.projectScriptFailed.description'
+    | 'machineServices.events.projectScriptFailed.title'
+    | 'machineServices.events.projectSetupFailed.description'
+    | 'machineServices.events.projectSetupFailed.title'
+    | 'machineServices.events.projectSetupFinished.description'
+    | 'machineServices.events.projectSetupFinished.title'
     | 'machineServices.events.promotionCompleted.description'
     | 'machineServices.events.promotionCompleted.setupTitle'
     | 'machineServices.events.promotionCompleted.title'
     | 'machineServices.events.rollbackCompleted.description'
     | 'machineServices.events.rollbackCompleted.setupTitle'
     | 'machineServices.events.rollbackCompleted.title'
+    | 'machineServices.events.worktreeCreated.description'
+    | 'machineServices.events.worktreeCreated.title'
+    | 'machineServices.events.worktreeRemoved.description'
+    | 'machineServices.events.worktreeRemoved.title'
     | 'machineServices.healthSetup.add'
     | 'machineServices.healthSetup.alertAfter'
     | 'machineServices.healthSetup.alerts'
@@ -840,11 +861,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.lastChanged'
     | 'plugins.bitbucket.ui.mutations.comment.alreadyInResolution'
     | 'plugins.bitbucket.ui.mutations.comment.reopen'
+    | 'plugins.bitbucket.ui.mutations.comment.reopen.confirm'
     | 'plugins.bitbucket.ui.mutations.comment.reopenConfirmation'
     | 'plugins.bitbucket.ui.mutations.comment.reopenLabel'
     | 'plugins.bitbucket.ui.mutations.comment.reopened'
     | 'plugins.bitbucket.ui.mutations.comment.resolutionUnknown'
     | 'plugins.bitbucket.ui.mutations.comment.resolve'
+    | 'plugins.bitbucket.ui.mutations.comment.resolve.confirm'
     | 'plugins.bitbucket.ui.mutations.comment.resolveConfirmation'
     | 'plugins.bitbucket.ui.mutations.comment.resolveLabel'
     | 'plugins.bitbucket.ui.mutations.comment.resolved'
@@ -853,12 +876,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.mutations.comment.unconfirmed'
     | 'plugins.bitbucket.ui.mutations.decline.applied'
     | 'plugins.bitbucket.ui.mutations.decline.button'
+    | 'plugins.bitbucket.ui.mutations.decline.button.confirm'
     | 'plugins.bitbucket.ui.mutations.decline.description'
+    | 'plugins.bitbucket.ui.mutations.decline.description.confirm'
     | 'plugins.bitbucket.ui.mutations.decline.pending'
     | 'plugins.bitbucket.ui.mutations.declined'
     | 'plugins.bitbucket.ui.mutations.failed'
     | 'plugins.bitbucket.ui.mutations.merge.applied'
     | 'plugins.bitbucket.ui.mutations.merge.button'
+    | 'plugins.bitbucket.ui.mutations.merge.button.confirm'
     | 'plugins.bitbucket.ui.mutations.merge.closeSourceBranch'
     | 'plugins.bitbucket.ui.mutations.merge.headUnavailable'
     | 'plugins.bitbucket.ui.mutations.merge.message'
@@ -2148,6 +2174,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.setByEnvironment'
     | 'plugins.database.access.title'
     | 'plugins.database.access.unavailable'
+    | 'plugins.database.access.viewOnly'
     | 'plugins.database.actions.connections.read-personal-secret'
     | 'plugins.database.actions.connections.save-for-team'
     | 'plugins.database.actions.connections.share-read-only'
@@ -2431,6 +2458,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.export.titleSelected'
     | 'plugins.database.export.titleSelectedOne'
     | 'plugins.database.failure.database_cancelled'
+    | 'plugins.database.failure.database_connection_refused'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_outcome_unknown'
     | 'plugins.database.failure.database_read_role_binding_failed'
@@ -5278,6 +5306,36 @@ export type BundledPluginTranslationKey =
     | 'plugins.machineRailway.text.signInWithRailway'
     | 'plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd'
     | 'plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd'
+    | 'plugins.machineServices.monitor.gatus.observed'
+    | 'plugins.machineServices.monitor.uptime-kuma.observed'
+    | 'plugins.machineServices.text.anySavedHealthCheck'
+    | 'plugins.machineServices.text.changeThisHeartbeatAddressQuestion'
+    | 'plugins.machineServices.text.chooseAHealthCheck'
+    | 'plugins.machineServices.text.chooseAHome'
+    | 'plugins.machineServices.text.chooseHome'
+    | 'plugins.machineServices.text.chooseMachine'
+    | 'plugins.machineServices.text.chooseManagedMachine'
+    | 'plugins.machineServices.text.chooseMcpServer'
+    | 'plugins.machineServices.text.configureSavedHealthChecks'
+    | 'plugins.machineServices.text.destinationUrl'
+    | 'plugins.machineServices.text.headerEntriesContainNameAndSecretRef'
+    | 'plugins.machineServices.text.healthChecks'
+    | 'plugins.machineServices.text.httpMethod'
+    | 'plugins.machineServices.text.openHealthCheckSetup'
+    | 'plugins.machineServices.text.removeThisHealthCheckQuestion'
+    | 'plugins.machineServices.text.requestBody'
+    | 'plugins.machineServices.text.rotationOrRevocationStopsTheOldAddress'
+    | 'plugins.machineServices.text.runDueSavedHealthChecks'
+    | 'plugins.machineServices.text.savedHealthCheck'
+    | 'plugins.machineServices.text.savedSecretHeaders'
+    | 'plugins.machineServices.text.sendTheRequestBodyAndSelectedSaved'
+    | 'plugins.machineServices.text.sendThisHttpRequestQuestion'
+    | 'plugins.machineServices.text.subject'
+    | 'plugins.machineServices.text.systemdJournalReader'
+    | 'plugins.machineServices.text.systemdServiceManager'
+    | 'plugins.machineServices.text.theSelectedCheckWillStopRunning'
+    | 'plugins.machineServices.text.version'
+    | 'plugins.machineServices.text.watchLocalFolderForArrivedFiles'
     | 'plugins.machineSsh.text.opensshFileTransfer'
     | 'plugins.machineSsh.text.remoteHost'
     | 'plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard'
@@ -5334,6 +5392,35 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.settings.group'
     | 'plugins.posthog.settings.sources'
     | 'plugins.posthog.settings.sources.subtitle'
+    | 'plugins.posthog.text.assignPosthogIssue'
+    | 'plugins.posthog.text.assignThisPosthogIssueQuestion'
+    | 'plugins.posthog.text.changesTheAssigneeInPosthogAndMay'
+    | 'plugins.posthog.text.changesThisIssueToResolvedInPosthog'
+    | 'plugins.posthog.text.configurePosthogErrorIssues'
+    | 'plugins.posthog.text.copyTheKeyAndEnterTheMatching'
+    | 'plugins.posthog.text.createAPersonalApiKeyWithThe'
+    | 'plugins.posthog.text.discoverPosthogOrganizations'
+    | 'plugins.posthog.text.listPosthogEnvironments'
+    | 'plugins.posthog.text.listSavedPosthogTrends'
+    | 'plugins.posthog.text.openPersonalApiKeysInTheAccount'
+    | 'plugins.posthog.text.posthogIssueChanged'
+    | 'plugins.posthog.text.posthogOccurrence'
+    | 'plugins.posthog.text.posthogWillDropFutureEventsForThis'
+    | 'plugins.posthog.text.readAPosthogErrorIssue'
+    | 'plugins.posthog.text.readAPosthogIssueOverview'
+    | 'plugins.posthog.text.readASavedPosthogTrend'
+    | 'plugins.posthog.text.readPosthogApiKeyInstructions'
+    | 'plugins.posthog.text.readPosthogIssueActivity'
+    | 'plugins.posthog.text.readSampledPosthogOccurrences'
+    | 'plugins.posthog.text.resolvePosthogIssue'
+    | 'plugins.posthog.text.resolveThisPosthogIssueQuestion'
+    | 'plugins.posthog.text.returnsThisIssueToActiveInPosthog'
+    | 'plugins.posthog.text.revealCapturedPosthogCodeVariables'
+    | 'plugins.posthog.text.suppressPosthogIssue'
+    | 'plugins.posthog.text.suppressThisPosthogIssueQuestion'
+    | 'plugins.posthog.text.unsuppressPosthogIssue'
+    | 'plugins.posthog.text.unsuppressThisPosthogIssueQuestion'
+    | 'plugins.posthog.text.watchPosthogIssues'
     | 'plugins.posthog.ui.activity.older'
     | 'plugins.posthog.ui.activity.showing'
     | 'plugins.posthog.ui.activity.unshown'
@@ -5508,6 +5595,72 @@ export type BundledPluginTranslationKey =
     | 'plugins.scm.forge.github.actions.triage.list-github-scope-units'
     | 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace'
     | 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1'
+    | 'plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr'
+    | 'plugins.scmAzureDevops.text.abandonAnAzureDevopsPullRequest'
+    | 'plugins.scmAzureDevops.text.azureCommandLineClientUsedForAuthenticated'
+    | 'plugins.scmAzureDevops.text.azureDevopsAccount'
+    | 'plugins.scmAzureDevops.text.azureDevopsPullRequestLifecycleChanged'
+    | 'plugins.scmAzureDevops.text.completeAnAzureDevopsPullRequest'
+    | 'plugins.scmAzureDevops.text.copyTheTokenAndEnterTheMatching'
+    | 'plugins.scmAzureDevops.text.deleteSourceBranch'
+    | 'plugins.scmAzureDevops.text.discoverAzureDevopsOrganizations'
+    | 'plugins.scmAzureDevops.text.enterTheUrlInTheSelectedAzure'
+    | 'plugins.scmAzureDevops.text.inTheAzureDevopsDeploymentYouWill'
+    | 'plugins.scmAzureDevops.text.openedOrSourceBranchUpdated'
+    | 'plugins.scmAzureDevops.text.organizationOrCollectionUrl'
+    | 'plugins.scmAzureDevops.text.prepareAzureDevopsReviewWorkspace'
+    | 'plugins.scmAzureDevops.text.publishAnAzureDevopsPullRequestReview'
+    | 'plugins.scmAzureDevops.text.pullRequestChanges'
+    | 'plugins.scmAzureDevops.text.reactivateAnAzureDevopsPullRequest'
+    | 'plugins.scmAzureDevops.text.readAnAzureDevopsCommitPage'
+    | 'plugins.scmAzureDevops.text.readAnAzureDevopsIterationChangePage'
+    | 'plugins.scmAzureDevops.text.readAnAzureDevopsPullRequest'
+    | 'plugins.scmAzureDevops.text.readAzureDevopsTokenInstructions'
+    | 'plugins.scmAzureDevops.text.readTheAzureDevopsIterationsOfA'
+    | 'plugins.scmAzureDevops.text.readTheAzureDevopsPoliciesOfA'
+    | 'plugins.scmAzureDevops.text.readTheAzureDevopsThreadsOfA'
+    | 'plugins.scmAzureDevops.text.reopened'
+    | 'plugins.scmAzureDevops.text.replyToAnAzureDevopsPullRequest'
+    | 'plugins.scmAzureDevops.text.repositoryId'
+    | 'plugins.scmAzureDevops.text.requestReviewOnAnAzureDevopsPull'
+    | 'plugins.scmAzureDevops.text.resolveAnAzureDevopsPullRequestLink'
+    | 'plugins.scmAzureDevops.text.reviewThread'
+    | 'plugins.scmAzureDevops.text.reviewedSourceCommit'
+    | 'plugins.scmAzureDevops.text.selectTheOrganizationExpirationAndCodeAnd'
+    | 'plugins.scmAzureDevops.text.setTheStatusOfAnAzureDevops'
+    | 'plugins.scmAzureDevops.text.setUpAPullRequestUpdatedHook'
+    | 'plugins.scmAzureDevops.text.setUpAzureDevopsPullRequestEvents'
+    | 'plugins.scmAzureDevops.text.setUpPullRequestCreatedAndPull'
+    | 'plugins.scmAzureDevops.text.submitAnAzureDevopsPullRequestReview'
+    | 'plugins.scmAzureDevops.text.useTheReturnedUrlForTheMatching'
+    | 'plugins.scmBitbucket.text.aBitbucketApiTokenWithReadUser'
+    | 'plugins.scmBitbucket.text.aPullRequestOpenedReceivedCommitsMerged'
+    | 'plugins.scmBitbucket.text.bitbucketAccount'
+    | 'plugins.scmBitbucket.text.bitbucketAccountUsedForRepositoryAndPull'
+    | 'plugins.scmBitbucket.text.bitbucketPullRequestLifecycle'
+    | 'plugins.scmBitbucket.text.closeSourceBranch'
+    | 'plugins.scmBitbucket.text.createAnApiTokenWithScopesIn'
+    | 'plugins.scmBitbucket.text.declineABitbucketPullRequest'
+    | 'plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces'
+    | 'plugins.scmBitbucket.text.grantTheRepositoryPullRequestAndIssue'
+    | 'plugins.scmBitbucket.text.mergeABitbucketPullRequest'
+    | 'plugins.scmBitbucket.text.mergeStrategy'
+    | 'plugins.scmBitbucket.text.prepareBitbucketReviewWorkspace'
+    | 'plugins.scmBitbucket.text.publishThisBitbucketReviewComment'
+    | 'plugins.scmBitbucket.text.readABitbucketActivityPage'
+    | 'plugins.scmBitbucket.text.readABitbucketBuildStatusPage'
+    | 'plugins.scmBitbucket.text.readABitbucketCommentPage'
+    | 'plugins.scmBitbucket.text.readABitbucketPullRequestDiff'
+    | 'plugins.scmBitbucket.text.readOneBitbucketCloudPullRequest'
+    | 'plugins.scmBitbucket.text.refreshABitbucketPullRequestOverview'
+    | 'plugins.scmBitbucket.text.reopenABitbucketCommentThread'
+    | 'plugins.scmBitbucket.text.replyToThisBitbucketReviewComment'
+    | 'plugins.scmBitbucket.text.resolveABitbucketCommentThread'
+    | 'plugins.scmBitbucket.text.resolveABitbucketPullRequestLink'
+    | 'plugins.scmBitbucket.text.reviewComment'
+    | 'plugins.scmBitbucket.text.setUpBitbucketRepositoryEventSource'
+    | 'plugins.scmBitbucket.text.submitThisBitbucketPullRequestReview'
+    | 'plugins.scmBitbucket.text.theEmailAddressOfTheAtlassianAccount'
     | 'plugins.scmGithub.text.aFineGrainedPersonalTokenWithCopilot'
     | 'plugins.scmGithub.text.aGithubFineGrainedPersonalAccessToken'
     | 'plugins.scmGithub.text.aLabelWasAddedToAnIssue'
@@ -5858,6 +6011,32 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.settings.group'
     | 'plugins.sentry.settings.sources'
     | 'plugins.sentry.settings.sources.subtitle'
+    | 'plugins.sentry.text.archiveSentryIssue'
+    | 'plugins.sentry.text.archiveThisSentryIssueForeverQuestion'
+    | 'plugins.sentry.text.assignSentryIssue'
+    | 'plugins.sentry.text.assignThisSentryIssueQuestion'
+    | 'plugins.sentry.text.changesTheAssigneeInSentryAndMay'
+    | 'plugins.sentry.text.changesThisIssueToResolvedInSentry'
+    | 'plugins.sentry.text.copyTheTokenAndSelectTheRegion'
+    | 'plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth'
+    | 'plugins.sentry.text.discoverSentryOrganizations'
+    | 'plugins.sentry.text.giveTheTokenOrgReadAndEvent'
+    | 'plugins.sentry.text.inYourSentryOrganizationSettingsCreateAn'
+    | 'plugins.sentry.text.listSentryProjects'
+    | 'plugins.sentry.text.openSentry'
+    | 'plugins.sentry.text.pasteTheTokenAndEnterTheUrl'
+    | 'plugins.sentry.text.readASentryIssue'
+    | 'plugins.sentry.text.readOneSentryIssueProjection'
+    | 'plugins.sentry.text.readOneSentryOccurrence'
+    | 'plugins.sentry.text.readOneSentryTagDistribution'
+    | 'plugins.sentry.text.readRetainedSentryOccurrences'
+    | 'plugins.sentry.text.readSentryAuthenticationInstructions'
+    | 'plugins.sentry.text.resolveSentryIssue'
+    | 'plugins.sentry.text.resolveThisSentryIssueQuestion'
+    | 'plugins.sentry.text.sentryIssueChanged'
+    | 'plugins.sentry.text.sentryOccurrence'
+    | 'plugins.sentry.text.setsThisIssueToArchivedForeverIn'
+    | 'plugins.sentry.text.watchSentryIssues'
     | 'plugins.sentry.ui.activity.event.assigned'
     | 'plugins.sentry.ui.activity.event.first_seen'
     | 'plugins.sentry.ui.activity.event.note'
@@ -6016,6 +6195,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.sentry.ui.write.resolve'
     | 'plugins.sentry.ui.write.resolved'
     | 'plugins.sentry.watch.sourceDescription'
+    | 'plugins.social.account.accessToken'
+    | 'plugins.social.account.appPassword'
+    | 'plugins.social.account.clientId'
+    | 'plugins.social.account.clientSecret'
+    | 'plugins.social.account.handle'
+    | 'plugins.social.account.origin'
+    | 'plugins.social.account.pageId'
+    | 'plugins.social.account.personalApiKey'
+    | 'plugins.social.account.signIn.facebook-pages'
+    | 'plugins.social.account.signIn.instagram'
+    | 'plugins.social.account.signIn.linkedin'
+    | 'plugins.social.account.signIn.threads'
+    | 'plugins.social.account.signIn.x'
     | 'plugins.social.action.addAnalytics'
     | 'plugins.social.action.cancelPost'
     | 'plugins.social.action.draftWithAgent'
@@ -6376,6 +6568,59 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.tab.queue'
     | 'plugins.social.tab.replies'
     | 'plugins.social.tabs'
+    | 'plugins.social.text.accountOverrides'
+    | 'plugins.social.text.appPasswordForACustomService'
+    | 'plugins.social.text.cancelAScheduledSocialPost'
+    | 'plugins.social.text.cancelTheScheduledPostQuestion'
+    | 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore'
+    | 'plugins.social.text.findTheNextAvailableSocialSlot'
+    | 'plugins.social.text.listRepliesToASocialPost'
+    | 'plugins.social.text.listScheduledSocialPosts'
+    | 'plugins.social.text.listSocialProviders'
+    | 'plugins.social.text.networkOverrides'
+    | 'plugins.social.text.originalPost'
+    | 'plugins.social.text.post'
+    | 'plugins.social.text.posts'
+    | 'plugins.social.text.prepareASocialMediaAttachment'
+    | 'plugins.social.text.previewAnAttachedSocialImage'
+    | 'plugins.social.text.previewTrackedLinksInASocialDraft'
+    | 'plugins.social.text.providerAccount'
+    | 'plugins.social.text.publicationRange'
+    | 'plugins.social.text.publicationsWhoseReceiptFallsInThisRange'
+    | 'plugins.social.text.publishAScheduledSocialPost'
+    | 'plugins.social.text.publishASocialPost'
+    | 'plugins.social.text.publishTheScheduledPostQuestion'
+    | 'plugins.social.text.publishThesePostsQuestion'
+    | 'plugins.social.text.publishThisReplyQuestion'
+    | 'plugins.social.text.publishToTheseAccountsQuestion'
+    | 'plugins.social.text.publishedPost'
+    | 'plugins.social.text.readPublishedPostMetrics'
+    | 'plugins.social.text.readRecentRepliesToPublishedPosts'
+    | 'plugins.social.text.readSiteVisitsOfPublishedPosts'
+    | 'plugins.social.text.readSocialAccount'
+    | 'plugins.social.text.readSocialAccountProfiles'
+    | 'plugins.social.text.readSocialPostContentDigest'
+    | 'plugins.social.text.reconcileAScheduledSocialPost'
+    | 'plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion'
+    | 'plugins.social.text.reply'
+    | 'plugins.social.text.replyToASocialPost'
+    | 'plugins.social.text.result'
+    | 'plugins.social.text.reviewAnEvergreenPublication'
+    | 'plugins.social.text.reviewThisEvergreenPublicationQuestion'
+    | 'plugins.social.text.revisedPosts'
+    | 'plugins.social.text.saveAProjectFileAsAnAttachmentQuestion'
+    | 'plugins.social.text.scheduleAFollowUpReply'
+    | 'plugins.social.text.scheduleASocialPost'
+    | 'plugins.social.text.schedulePostsForTheseAccountsQuestion'
+    | 'plugins.social.text.scheduleThesePostsQuestion'
+    | 'plugins.social.text.scheduleThisFollowUpReplyQuestion'
+    | 'plugins.social.text.scheduledPost'
+    | 'plugins.social.text.scheduledTime'
+    | 'plugins.social.text.serviceUrl'
+    | 'plugins.social.text.social'
+    | 'plugins.social.text.updateAScheduledSocialPost'
+    | 'plugins.social.text.updateThisScheduledPostQuestion'
+    | 'plugins.social.text.writeWeeklySocialTakeawaysQuestion'
     | 'plugins.social.thread.length'
     | 'plugins.social.title'
     | 'plugins.social.when.date'
@@ -6510,6 +6755,39 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.request.shareOfRequest'
     | 'plugins.telemetry.request.slowest'
     | 'plugins.telemetry.request.slowestLine'
+    | 'plugins.telemetry.text.aDistinctFindingWasCapturedInThe'
+    | 'plugins.telemetry.text.aNativeExceptionIssueOpenedRegressedOr'
+    | 'plugins.telemetry.text.actorId'
+    | 'plugins.telemetry.text.bucketWidthMs'
+    | 'plugins.telemetry.text.cohortDayOffsets'
+    | 'plugins.telemetry.text.comparisonBucketWidthMs'
+    | 'plugins.telemetry.text.completesLinkedTasksWhenTelemetryIsClean'
+    | 'plugins.telemetry.text.currentFunnelRevision'
+    | 'plugins.telemetry.text.databaseFindingCaptured'
+    | 'plugins.telemetry.text.deleteThisFunnel'
+    | 'plugins.telemetry.text.dimension'
+    | 'plugins.telemetry.text.endEpochMs'
+    | 'plugins.telemetry.text.errors'
+    | 'plugins.telemetry.text.eventName'
+    | 'plugins.telemetry.text.exceptionAlerts'
+    | 'plugins.telemetry.text.filters'
+    | 'plugins.telemetry.text.format'
+    | 'plugins.telemetry.text.funnelId'
+    | 'plugins.telemetry.text.funnelName'
+    | 'plugins.telemetry.text.happierExceptionIssueChanged'
+    | 'plugins.telemetry.text.includeVisitsAndBounces'
+    | 'plugins.telemetry.text.metric'
+    | 'plugins.telemetry.text.openIssues'
+    | 'plugins.telemetry.text.orderedSteps'
+    | 'plugins.telemetry.text.pageOffset'
+    | 'plugins.telemetry.text.pageSize'
+    | 'plugins.telemetry.text.productionFindingObserved'
+    | 'plugins.telemetry.text.replaceAllFunnels'
+    | 'plugins.telemetry.text.requestLatencyP95'
+    | 'plugins.telemetry.text.settleIncidentsAfterThisDeploymentQuestion'
+    | 'plugins.telemetry.text.startEpochMs'
+    | 'plugins.telemetry.text.watchHappierExceptions'
+    | 'plugins.telemetry.text.watchProductionFindings'
     | 'plugins.telemetry.widgets.appVitals'
     | 'plugins.telemetry.widgets.appVitals.description'
     | 'plugins.telemetry.widgets.chooseEnvironment'
@@ -6552,6 +6830,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.approval.configured.new'
     | 'plugins.triage.approval.configured.reference'
     | 'plugins.triage.approval.configured.send'
+    | 'plugins.triage.approval.configured.sendBody'
+    | 'plugins.triage.approval.configured.sendConfirm'
+    | 'plugins.triage.approval.configured.sendTitle'
     | 'plugins.triage.approval.configured.separate'
     | 'plugins.triage.approval.configured.sessionStatus'
     | 'plugins.triage.approval.configured.shared'
@@ -7829,6 +8110,107 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.uncertainEdit'
     | 'plugins.triage.tasks.write.uncertainMove'
     | 'plugins.triage.tasks.write.unconfirmed'
+    | 'plugins.triage.text.aNewTaskIsAddedOnThis'
+    | 'plugins.triage.text.aTaskYouOwnIsReadyTo'
+    | 'plugins.triage.text.account'
+    | 'plugins.triage.text.addChangeRemoveReorderOrRestoreActions'
+    | 'plugins.triage.text.addSelectedOccurrenceToMessage'
+    | 'plugins.triage.text.applyThisConfiguredActionChangeQuestion'
+    | 'plugins.triage.text.applyThisSavedViewChangeQuestion'
+    | 'plugins.triage.text.applyThisSourceChangeQuestion'
+    | 'plugins.triage.text.attachAPullRequestIssueOrError'
+    | 'plugins.triage.text.changeAHappierTasksStatus'
+    | 'plugins.triage.text.changeATasksStatus'
+    | 'plugins.triage.text.changeThisTasksStatusQuestion'
+    | 'plugins.triage.text.changeWorkItemStatus'
+    | 'plugins.triage.text.changes'
+    | 'plugins.triage.text.checkAnUncertainTaskWrite'
+    | 'plugins.triage.text.claimOperation'
+    | 'plugins.triage.text.configureASource'
+    | 'plugins.triage.text.connectedSource'
+    | 'plugins.triage.text.controlTheMountedPrsIssuesView'
+    | 'plugins.triage.text.createAHappierTask'
+    | 'plugins.triage.text.createATask'
+    | 'plugins.triage.text.createThisTaskQuestion'
+    | 'plugins.triage.text.deleteAHappierTask'
+    | 'plugins.triage.text.deleteThisTaskQuestion'
+    | 'plugins.triage.text.discoverHappierTasks'
+    | 'plugins.triage.text.discoverReviews'
+    | 'plugins.triage.text.editAHappierTask'
+    | 'plugins.triage.text.editATask'
+    | 'plugins.triage.text.happierTasks'
+    | 'plugins.triage.text.initialState'
+    | 'plugins.triage.text.initialStatus'
+    | 'plugins.triage.text.investigateANativeFailure'
+    | 'plugins.triage.text.keepPersonalWorkInYourHappierAccount'
+    | 'plugins.triage.text.kind'
+    | 'plugins.triage.text.labelsAreAddedToOrRemovedFrom'
+    | 'plugins.triage.text.linkATaskToASession'
+    | 'plugins.triage.text.linkAnEntryToASession'
+    | 'plugins.triage.text.linkOrUnlinkAFixPullRequest'
+    | 'plugins.triage.text.linkOrUnlinkAHappierTask'
+    | 'plugins.triage.text.linkOrUnlinkATaskOriginError'
+    | 'plugins.triage.text.linkOrUnlinkSelectedReviewFindings'
+    | 'plugins.triage.text.linkThisTaskToTheSessionQuestion'
+    | 'plugins.triage.text.listTaskAutomationSubjects'
+    | 'plugins.triage.text.listTasks'
+    | 'plugins.triage.text.location'
+    | 'plugins.triage.text.originError'
+    | 'plugins.triage.text.pinOrUnpinAnEntry'
+    | 'plugins.triage.text.prepareAPullRequestReview'
+    | 'plugins.triage.text.prepareThisPullRequestReviewQuestion'
+    | 'plugins.triage.text.reReadAnEntryAfterAProvider'
+    | 'plugins.triage.text.readAHappierTask'
+    | 'plugins.triage.text.readAReview'
+    | 'plugins.triage.text.readATaskOriginError'
+    | 'plugins.triage.text.readATaskReviewRelationship'
+    | 'plugins.triage.text.readHappierTaskWork'
+    | 'plugins.triage.text.readHappierTasks'
+    | 'plugins.triage.text.readPullRequestStatus'
+    | 'plugins.triage.text.readReviewAttention'
+    | 'plugins.triage.text.readReviews'
+    | 'plugins.triage.text.readSourceSessionLinks'
+    | 'plugins.triage.text.readTheConfiguredActions'
+    | 'plugins.triage.text.readTheDurableFactsOfOneEntry'
+    | 'plugins.triage.text.readTheFixPullRequests'
+    | 'plugins.triage.text.readThePinnedEntries'
+    | 'plugins.triage.text.readTheSavedViews'
+    | 'plugins.triage.text.readTheSourcesYouConfigured'
+    | 'plugins.triage.text.resolveAGithubIssueOrOtherResource'
+    | 'plugins.triage.text.revealSelectedOccurrenceUserDetails'
+    | 'plugins.triage.text.runAConfiguredEntryAction'
+    | 'plugins.triage.text.saveTheseTaskChangesQuestion'
+    | 'plugins.triage.text.saveUpdateOrDeleteAView'
+    | 'plugins.triage.text.sessionCheckout'
+    | 'plugins.triage.text.sourceAttention'
+    | 'plugins.triage.text.startAPullRequestReview'
+    | 'plugins.triage.text.startASessionOnAnEntry'
+    | 'plugins.triage.text.startASessionOnThisEntryQuestion'
+    | 'plugins.triage.text.startThisPullRequestReviewQuestion'
+    | 'plugins.triage.text.targetState'
+    | 'plugins.triage.text.task'
+    | 'plugins.triage.text.taskBecomesReady'
+    | 'plugins.triage.text.taskCreated'
+    | 'plugins.triage.text.taskHomeAndAccount'
+    | 'plugins.triage.text.taskLabelsChanged'
+    | 'plugins.triage.text.taskOwner'
+    | 'plugins.triage.text.taskVersion'
+    | 'plugins.triage.text.tasks'
+    | 'plugins.triage.text.thisAddsATaskToThisHappier'
+    | 'plugins.triage.text.thisAddsChangesRemovesEnablesDisablesReorders'
+    | 'plugins.triage.text.thisAppliesTheSelectedStatusTransitionIn'
+    | 'plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession'
+    | 'plugins.triage.text.thisCreatesReconfiguresRemovesOrRestoresThe'
+    | 'plugins.triage.text.thisCreatesRenamesUpdatesOrRemovesA'
+    | 'plugins.triage.text.thisPermanentlyDeletesTheHappierTask'
+    | 'plugins.triage.text.thisPreparesTheSelectedWorkspaceAndCaptures'
+    | 'plugins.triage.text.thisRecordsTheTaskAsWorkFor'
+    | 'plugins.triage.text.thisRereadsTheSelectedPullRequestAnd'
+    | 'plugins.triage.text.thisUpdatesTheTaskInThisHappier'
+    | 'plugins.triage.text.thisUpdatesTheTaskStatusInThis'
+    | 'plugins.triage.text.unlinkAnEntryFromASession'
+    | 'plugins.triage.text.useHappierTasks'
+    | 'plugins.triage.text.verifyAnExistingReviewWorkspace'
     | 'plugins.triage.widget.byRepository'
     | 'plugins.triage.widget.empty'
     | 'plugins.triage.widget.empty.description'
@@ -8217,6 +8599,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineLima.presentation.description",
   "machineLima.presentation.kind",
   "machineLima.presentation.lima_2_required",
+  "machineLima.presentation.lima_store_path_too_long",
   "machineLima.presentation.qemu_driver_unavailable",
   "machineLima.presentation.qemu_unavailable",
   "machineLima.presentation.ready",
@@ -8270,6 +8653,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.backupFailed.title",
   "machineServices.events.backupSucceeded.description",
   "machineServices.events.backupSucceeded.title",
+  "machineServices.events.connectedAccountCredentialAttention.description",
+  "machineServices.events.connectedAccountCredentialAttention.title",
+  "machineServices.events.connectedAccountQuotaChanged.description",
+  "machineServices.events.connectedAccountQuotaChanged.title",
   "machineServices.events.deploymentCancelled.description",
   "machineServices.events.deploymentCancelled.setupTitle",
   "machineServices.events.deploymentCancelled.title",
@@ -8279,10 +8666,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.deploymentOutcomeUnknown.description",
   "machineServices.events.deploymentOutcomeUnknown.setupTitle",
   "machineServices.events.deploymentOutcomeUnknown.title",
+  "machineServices.events.deploymentReceiptChanged.description",
   "machineServices.events.deploymentReceiptChanged.setupTitle",
+  "machineServices.events.deploymentReceiptChanged.title",
   "machineServices.events.deploymentSucceeded.description",
   "machineServices.events.deploymentSucceeded.setupTitle",
   "machineServices.events.deploymentSucceeded.title",
+  "machineServices.events.folderFileArrived.description",
+  "machineServices.events.folderFileArrived.title",
+  "machineServices.events.guardStopped.description",
+  "machineServices.events.guardStopped.title",
   "machineServices.events.healthCheckFailed.description",
   "machineServices.events.healthCheckFailed.title",
   "machineServices.events.healthCheckRecovered.description",
@@ -8299,12 +8692,22 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.managedSetupFailed.title",
   "machineServices.events.mcpUpdateAvailable.description",
   "machineServices.events.mcpUpdateAvailable.title",
+  "machineServices.events.projectScriptFailed.description",
+  "machineServices.events.projectScriptFailed.title",
+  "machineServices.events.projectSetupFailed.description",
+  "machineServices.events.projectSetupFailed.title",
+  "machineServices.events.projectSetupFinished.description",
+  "machineServices.events.projectSetupFinished.title",
   "machineServices.events.promotionCompleted.description",
   "machineServices.events.promotionCompleted.setupTitle",
   "machineServices.events.promotionCompleted.title",
   "machineServices.events.rollbackCompleted.description",
   "machineServices.events.rollbackCompleted.setupTitle",
   "machineServices.events.rollbackCompleted.title",
+  "machineServices.events.worktreeCreated.description",
+  "machineServices.events.worktreeCreated.title",
+  "machineServices.events.worktreeRemoved.description",
+  "machineServices.events.worktreeRemoved.title",
   "machineServices.healthSetup.add",
   "machineServices.healthSetup.alertAfter",
   "machineServices.healthSetup.alerts",
@@ -8826,11 +9229,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.lastChanged",
   "plugins.bitbucket.ui.mutations.comment.alreadyInResolution",
   "plugins.bitbucket.ui.mutations.comment.reopen",
+  "plugins.bitbucket.ui.mutations.comment.reopen.confirm",
   "plugins.bitbucket.ui.mutations.comment.reopenConfirmation",
   "plugins.bitbucket.ui.mutations.comment.reopenLabel",
   "plugins.bitbucket.ui.mutations.comment.reopened",
   "plugins.bitbucket.ui.mutations.comment.resolutionUnknown",
   "plugins.bitbucket.ui.mutations.comment.resolve",
+  "plugins.bitbucket.ui.mutations.comment.resolve.confirm",
   "plugins.bitbucket.ui.mutations.comment.resolveConfirmation",
   "plugins.bitbucket.ui.mutations.comment.resolveLabel",
   "plugins.bitbucket.ui.mutations.comment.resolved",
@@ -8839,12 +9244,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.mutations.comment.unconfirmed",
   "plugins.bitbucket.ui.mutations.decline.applied",
   "plugins.bitbucket.ui.mutations.decline.button",
+  "plugins.bitbucket.ui.mutations.decline.button.confirm",
   "plugins.bitbucket.ui.mutations.decline.description",
+  "plugins.bitbucket.ui.mutations.decline.description.confirm",
   "plugins.bitbucket.ui.mutations.decline.pending",
   "plugins.bitbucket.ui.mutations.declined",
   "plugins.bitbucket.ui.mutations.failed",
   "plugins.bitbucket.ui.mutations.merge.applied",
   "plugins.bitbucket.ui.mutations.merge.button",
+  "plugins.bitbucket.ui.mutations.merge.button.confirm",
   "plugins.bitbucket.ui.mutations.merge.closeSourceBranch",
   "plugins.bitbucket.ui.mutations.merge.headUnavailable",
   "plugins.bitbucket.ui.mutations.merge.message",
@@ -10134,6 +10542,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.setByEnvironment",
   "plugins.database.access.title",
   "plugins.database.access.unavailable",
+  "plugins.database.access.viewOnly",
   "plugins.database.actions.connections.read-personal-secret",
   "plugins.database.actions.connections.save-for-team",
   "plugins.database.actions.connections.share-read-only",
@@ -10417,6 +10826,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.export.titleSelected",
   "plugins.database.export.titleSelectedOne",
   "plugins.database.failure.database_cancelled",
+  "plugins.database.failure.database_connection_refused",
   "plugins.database.failure.database_connection_unavailable",
   "plugins.database.failure.database_outcome_unknown",
   "plugins.database.failure.database_read_role_binding_failed",
@@ -13264,6 +13674,36 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machineRailway.text.signInWithRailway",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd",
   "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd",
+  "plugins.machineServices.monitor.gatus.observed",
+  "plugins.machineServices.monitor.uptime-kuma.observed",
+  "plugins.machineServices.text.anySavedHealthCheck",
+  "plugins.machineServices.text.changeThisHeartbeatAddressQuestion",
+  "plugins.machineServices.text.chooseAHealthCheck",
+  "plugins.machineServices.text.chooseAHome",
+  "plugins.machineServices.text.chooseHome",
+  "plugins.machineServices.text.chooseMachine",
+  "plugins.machineServices.text.chooseManagedMachine",
+  "plugins.machineServices.text.chooseMcpServer",
+  "plugins.machineServices.text.configureSavedHealthChecks",
+  "plugins.machineServices.text.destinationUrl",
+  "plugins.machineServices.text.headerEntriesContainNameAndSecretRef",
+  "plugins.machineServices.text.healthChecks",
+  "plugins.machineServices.text.httpMethod",
+  "plugins.machineServices.text.openHealthCheckSetup",
+  "plugins.machineServices.text.removeThisHealthCheckQuestion",
+  "plugins.machineServices.text.requestBody",
+  "plugins.machineServices.text.rotationOrRevocationStopsTheOldAddress",
+  "plugins.machineServices.text.runDueSavedHealthChecks",
+  "plugins.machineServices.text.savedHealthCheck",
+  "plugins.machineServices.text.savedSecretHeaders",
+  "plugins.machineServices.text.sendTheRequestBodyAndSelectedSaved",
+  "plugins.machineServices.text.sendThisHttpRequestQuestion",
+  "plugins.machineServices.text.subject",
+  "plugins.machineServices.text.systemdJournalReader",
+  "plugins.machineServices.text.systemdServiceManager",
+  "plugins.machineServices.text.theSelectedCheckWillStopRunning",
+  "plugins.machineServices.text.version",
+  "plugins.machineServices.text.watchLocalFolderForArrivedFiles",
   "plugins.machineSsh.text.opensshFileTransfer",
   "plugins.machineSsh.text.remoteHost",
   "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard",
@@ -13320,6 +13760,35 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.settings.group",
   "plugins.posthog.settings.sources",
   "plugins.posthog.settings.sources.subtitle",
+  "plugins.posthog.text.assignPosthogIssue",
+  "plugins.posthog.text.assignThisPosthogIssueQuestion",
+  "plugins.posthog.text.changesTheAssigneeInPosthogAndMay",
+  "plugins.posthog.text.changesThisIssueToResolvedInPosthog",
+  "plugins.posthog.text.configurePosthogErrorIssues",
+  "plugins.posthog.text.copyTheKeyAndEnterTheMatching",
+  "plugins.posthog.text.createAPersonalApiKeyWithThe",
+  "plugins.posthog.text.discoverPosthogOrganizations",
+  "plugins.posthog.text.listPosthogEnvironments",
+  "plugins.posthog.text.listSavedPosthogTrends",
+  "plugins.posthog.text.openPersonalApiKeysInTheAccount",
+  "plugins.posthog.text.posthogIssueChanged",
+  "plugins.posthog.text.posthogOccurrence",
+  "plugins.posthog.text.posthogWillDropFutureEventsForThis",
+  "plugins.posthog.text.readAPosthogErrorIssue",
+  "plugins.posthog.text.readAPosthogIssueOverview",
+  "plugins.posthog.text.readASavedPosthogTrend",
+  "plugins.posthog.text.readPosthogApiKeyInstructions",
+  "plugins.posthog.text.readPosthogIssueActivity",
+  "plugins.posthog.text.readSampledPosthogOccurrences",
+  "plugins.posthog.text.resolvePosthogIssue",
+  "plugins.posthog.text.resolveThisPosthogIssueQuestion",
+  "plugins.posthog.text.returnsThisIssueToActiveInPosthog",
+  "plugins.posthog.text.revealCapturedPosthogCodeVariables",
+  "plugins.posthog.text.suppressPosthogIssue",
+  "plugins.posthog.text.suppressThisPosthogIssueQuestion",
+  "plugins.posthog.text.unsuppressPosthogIssue",
+  "plugins.posthog.text.unsuppressThisPosthogIssueQuestion",
+  "plugins.posthog.text.watchPosthogIssues",
   "plugins.posthog.ui.activity.older",
   "plugins.posthog.ui.activity.showing",
   "plugins.posthog.ui.activity.unshown",
@@ -13494,6 +13963,72 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scm.forge.github.actions.triage.list-github-scope-units",
   "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace",
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1",
+  "plugins.scmAzureDevops.text.aPullRequestWasOpenedReopenedOr",
+  "plugins.scmAzureDevops.text.abandonAnAzureDevopsPullRequest",
+  "plugins.scmAzureDevops.text.azureCommandLineClientUsedForAuthenticated",
+  "plugins.scmAzureDevops.text.azureDevopsAccount",
+  "plugins.scmAzureDevops.text.azureDevopsPullRequestLifecycleChanged",
+  "plugins.scmAzureDevops.text.completeAnAzureDevopsPullRequest",
+  "plugins.scmAzureDevops.text.copyTheTokenAndEnterTheMatching",
+  "plugins.scmAzureDevops.text.deleteSourceBranch",
+  "plugins.scmAzureDevops.text.discoverAzureDevopsOrganizations",
+  "plugins.scmAzureDevops.text.enterTheUrlInTheSelectedAzure",
+  "plugins.scmAzureDevops.text.inTheAzureDevopsDeploymentYouWill",
+  "plugins.scmAzureDevops.text.openedOrSourceBranchUpdated",
+  "plugins.scmAzureDevops.text.organizationOrCollectionUrl",
+  "plugins.scmAzureDevops.text.prepareAzureDevopsReviewWorkspace",
+  "plugins.scmAzureDevops.text.publishAnAzureDevopsPullRequestReview",
+  "plugins.scmAzureDevops.text.pullRequestChanges",
+  "plugins.scmAzureDevops.text.reactivateAnAzureDevopsPullRequest",
+  "plugins.scmAzureDevops.text.readAnAzureDevopsCommitPage",
+  "plugins.scmAzureDevops.text.readAnAzureDevopsIterationChangePage",
+  "plugins.scmAzureDevops.text.readAnAzureDevopsPullRequest",
+  "plugins.scmAzureDevops.text.readAzureDevopsTokenInstructions",
+  "plugins.scmAzureDevops.text.readTheAzureDevopsIterationsOfA",
+  "plugins.scmAzureDevops.text.readTheAzureDevopsPoliciesOfA",
+  "plugins.scmAzureDevops.text.readTheAzureDevopsThreadsOfA",
+  "plugins.scmAzureDevops.text.reopened",
+  "plugins.scmAzureDevops.text.replyToAnAzureDevopsPullRequest",
+  "plugins.scmAzureDevops.text.repositoryId",
+  "plugins.scmAzureDevops.text.requestReviewOnAnAzureDevopsPull",
+  "plugins.scmAzureDevops.text.resolveAnAzureDevopsPullRequestLink",
+  "plugins.scmAzureDevops.text.reviewThread",
+  "plugins.scmAzureDevops.text.reviewedSourceCommit",
+  "plugins.scmAzureDevops.text.selectTheOrganizationExpirationAndCodeAnd",
+  "plugins.scmAzureDevops.text.setTheStatusOfAnAzureDevops",
+  "plugins.scmAzureDevops.text.setUpAPullRequestUpdatedHook",
+  "plugins.scmAzureDevops.text.setUpAzureDevopsPullRequestEvents",
+  "plugins.scmAzureDevops.text.setUpPullRequestCreatedAndPull",
+  "plugins.scmAzureDevops.text.submitAnAzureDevopsPullRequestReview",
+  "plugins.scmAzureDevops.text.useTheReturnedUrlForTheMatching",
+  "plugins.scmBitbucket.text.aBitbucketApiTokenWithReadUser",
+  "plugins.scmBitbucket.text.aPullRequestOpenedReceivedCommitsMerged",
+  "plugins.scmBitbucket.text.bitbucketAccount",
+  "plugins.scmBitbucket.text.bitbucketAccountUsedForRepositoryAndPull",
+  "plugins.scmBitbucket.text.bitbucketPullRequestLifecycle",
+  "plugins.scmBitbucket.text.closeSourceBranch",
+  "plugins.scmBitbucket.text.createAnApiTokenWithScopesIn",
+  "plugins.scmBitbucket.text.declineABitbucketPullRequest",
+  "plugins.scmBitbucket.text.discoverBitbucketCloudWorkspaces",
+  "plugins.scmBitbucket.text.grantTheRepositoryPullRequestAndIssue",
+  "plugins.scmBitbucket.text.mergeABitbucketPullRequest",
+  "plugins.scmBitbucket.text.mergeStrategy",
+  "plugins.scmBitbucket.text.prepareBitbucketReviewWorkspace",
+  "plugins.scmBitbucket.text.publishThisBitbucketReviewComment",
+  "plugins.scmBitbucket.text.readABitbucketActivityPage",
+  "plugins.scmBitbucket.text.readABitbucketBuildStatusPage",
+  "plugins.scmBitbucket.text.readABitbucketCommentPage",
+  "plugins.scmBitbucket.text.readABitbucketPullRequestDiff",
+  "plugins.scmBitbucket.text.readOneBitbucketCloudPullRequest",
+  "plugins.scmBitbucket.text.refreshABitbucketPullRequestOverview",
+  "plugins.scmBitbucket.text.reopenABitbucketCommentThread",
+  "plugins.scmBitbucket.text.replyToThisBitbucketReviewComment",
+  "plugins.scmBitbucket.text.resolveABitbucketCommentThread",
+  "plugins.scmBitbucket.text.resolveABitbucketPullRequestLink",
+  "plugins.scmBitbucket.text.reviewComment",
+  "plugins.scmBitbucket.text.setUpBitbucketRepositoryEventSource",
+  "plugins.scmBitbucket.text.submitThisBitbucketPullRequestReview",
+  "plugins.scmBitbucket.text.theEmailAddressOfTheAtlassianAccount",
   "plugins.scmGithub.text.aFineGrainedPersonalTokenWithCopilot",
   "plugins.scmGithub.text.aGithubFineGrainedPersonalAccessToken",
   "plugins.scmGithub.text.aLabelWasAddedToAnIssue",
@@ -13844,6 +14379,32 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.settings.group",
   "plugins.sentry.settings.sources",
   "plugins.sentry.settings.sources.subtitle",
+  "plugins.sentry.text.archiveSentryIssue",
+  "plugins.sentry.text.archiveThisSentryIssueForeverQuestion",
+  "plugins.sentry.text.assignSentryIssue",
+  "plugins.sentry.text.assignThisSentryIssueQuestion",
+  "plugins.sentry.text.changesTheAssigneeInSentryAndMay",
+  "plugins.sentry.text.changesThisIssueToResolvedInSentry",
+  "plugins.sentry.text.copyTheTokenAndSelectTheRegion",
+  "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth",
+  "plugins.sentry.text.discoverSentryOrganizations",
+  "plugins.sentry.text.giveTheTokenOrgReadAndEvent",
+  "plugins.sentry.text.inYourSentryOrganizationSettingsCreateAn",
+  "plugins.sentry.text.listSentryProjects",
+  "plugins.sentry.text.openSentry",
+  "plugins.sentry.text.pasteTheTokenAndEnterTheUrl",
+  "plugins.sentry.text.readASentryIssue",
+  "plugins.sentry.text.readOneSentryIssueProjection",
+  "plugins.sentry.text.readOneSentryOccurrence",
+  "plugins.sentry.text.readOneSentryTagDistribution",
+  "plugins.sentry.text.readRetainedSentryOccurrences",
+  "plugins.sentry.text.readSentryAuthenticationInstructions",
+  "plugins.sentry.text.resolveSentryIssue",
+  "plugins.sentry.text.resolveThisSentryIssueQuestion",
+  "plugins.sentry.text.sentryIssueChanged",
+  "plugins.sentry.text.sentryOccurrence",
+  "plugins.sentry.text.setsThisIssueToArchivedForeverIn",
+  "plugins.sentry.text.watchSentryIssues",
   "plugins.sentry.ui.activity.event.assigned",
   "plugins.sentry.ui.activity.event.first_seen",
   "plugins.sentry.ui.activity.event.note",
@@ -14002,6 +14563,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.sentry.ui.write.resolve",
   "plugins.sentry.ui.write.resolved",
   "plugins.sentry.watch.sourceDescription",
+  "plugins.social.account.accessToken",
+  "plugins.social.account.appPassword",
+  "plugins.social.account.clientId",
+  "plugins.social.account.clientSecret",
+  "plugins.social.account.handle",
+  "plugins.social.account.origin",
+  "plugins.social.account.pageId",
+  "plugins.social.account.personalApiKey",
+  "plugins.social.account.signIn.facebook-pages",
+  "plugins.social.account.signIn.instagram",
+  "plugins.social.account.signIn.linkedin",
+  "plugins.social.account.signIn.threads",
+  "plugins.social.account.signIn.x",
   "plugins.social.action.addAnalytics",
   "plugins.social.action.cancelPost",
   "plugins.social.action.draftWithAgent",
@@ -14362,6 +14936,59 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.tab.queue",
   "plugins.social.tab.replies",
   "plugins.social.tabs",
+  "plugins.social.text.accountOverrides",
+  "plugins.social.text.appPasswordForACustomService",
+  "plugins.social.text.cancelAScheduledSocialPost",
+  "plugins.social.text.cancelTheScheduledPostQuestion",
+  "plugins.social.text.confirmTheOriginalSendHasStoppedBefore",
+  "plugins.social.text.findTheNextAvailableSocialSlot",
+  "plugins.social.text.listRepliesToASocialPost",
+  "plugins.social.text.listScheduledSocialPosts",
+  "plugins.social.text.listSocialProviders",
+  "plugins.social.text.networkOverrides",
+  "plugins.social.text.originalPost",
+  "plugins.social.text.post",
+  "plugins.social.text.posts",
+  "plugins.social.text.prepareASocialMediaAttachment",
+  "plugins.social.text.previewAnAttachedSocialImage",
+  "plugins.social.text.previewTrackedLinksInASocialDraft",
+  "plugins.social.text.providerAccount",
+  "plugins.social.text.publicationRange",
+  "plugins.social.text.publicationsWhoseReceiptFallsInThisRange",
+  "plugins.social.text.publishAScheduledSocialPost",
+  "plugins.social.text.publishASocialPost",
+  "plugins.social.text.publishTheScheduledPostQuestion",
+  "plugins.social.text.publishThesePostsQuestion",
+  "plugins.social.text.publishThisReplyQuestion",
+  "plugins.social.text.publishToTheseAccountsQuestion",
+  "plugins.social.text.publishedPost",
+  "plugins.social.text.readPublishedPostMetrics",
+  "plugins.social.text.readRecentRepliesToPublishedPosts",
+  "plugins.social.text.readSiteVisitsOfPublishedPosts",
+  "plugins.social.text.readSocialAccount",
+  "plugins.social.text.readSocialAccountProfiles",
+  "plugins.social.text.readSocialPostContentDigest",
+  "plugins.social.text.reconcileAScheduledSocialPost",
+  "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion",
+  "plugins.social.text.reply",
+  "plugins.social.text.replyToASocialPost",
+  "plugins.social.text.result",
+  "plugins.social.text.reviewAnEvergreenPublication",
+  "plugins.social.text.reviewThisEvergreenPublicationQuestion",
+  "plugins.social.text.revisedPosts",
+  "plugins.social.text.saveAProjectFileAsAnAttachmentQuestion",
+  "plugins.social.text.scheduleAFollowUpReply",
+  "plugins.social.text.scheduleASocialPost",
+  "plugins.social.text.schedulePostsForTheseAccountsQuestion",
+  "plugins.social.text.scheduleThesePostsQuestion",
+  "plugins.social.text.scheduleThisFollowUpReplyQuestion",
+  "plugins.social.text.scheduledPost",
+  "plugins.social.text.scheduledTime",
+  "plugins.social.text.serviceUrl",
+  "plugins.social.text.social",
+  "plugins.social.text.updateAScheduledSocialPost",
+  "plugins.social.text.updateThisScheduledPostQuestion",
+  "plugins.social.text.writeWeeklySocialTakeawaysQuestion",
   "plugins.social.thread.length",
   "plugins.social.title",
   "plugins.social.when.date",
@@ -14496,6 +15123,39 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.request.shareOfRequest",
   "plugins.telemetry.request.slowest",
   "plugins.telemetry.request.slowestLine",
+  "plugins.telemetry.text.aDistinctFindingWasCapturedInThe",
+  "plugins.telemetry.text.aNativeExceptionIssueOpenedRegressedOr",
+  "plugins.telemetry.text.actorId",
+  "plugins.telemetry.text.bucketWidthMs",
+  "plugins.telemetry.text.cohortDayOffsets",
+  "plugins.telemetry.text.comparisonBucketWidthMs",
+  "plugins.telemetry.text.completesLinkedTasksWhenTelemetryIsClean",
+  "plugins.telemetry.text.currentFunnelRevision",
+  "plugins.telemetry.text.databaseFindingCaptured",
+  "plugins.telemetry.text.deleteThisFunnel",
+  "plugins.telemetry.text.dimension",
+  "plugins.telemetry.text.endEpochMs",
+  "plugins.telemetry.text.errors",
+  "plugins.telemetry.text.eventName",
+  "plugins.telemetry.text.exceptionAlerts",
+  "plugins.telemetry.text.filters",
+  "plugins.telemetry.text.format",
+  "plugins.telemetry.text.funnelId",
+  "plugins.telemetry.text.funnelName",
+  "plugins.telemetry.text.happierExceptionIssueChanged",
+  "plugins.telemetry.text.includeVisitsAndBounces",
+  "plugins.telemetry.text.metric",
+  "plugins.telemetry.text.openIssues",
+  "plugins.telemetry.text.orderedSteps",
+  "plugins.telemetry.text.pageOffset",
+  "plugins.telemetry.text.pageSize",
+  "plugins.telemetry.text.productionFindingObserved",
+  "plugins.telemetry.text.replaceAllFunnels",
+  "plugins.telemetry.text.requestLatencyP95",
+  "plugins.telemetry.text.settleIncidentsAfterThisDeploymentQuestion",
+  "plugins.telemetry.text.startEpochMs",
+  "plugins.telemetry.text.watchHappierExceptions",
+  "plugins.telemetry.text.watchProductionFindings",
   "plugins.telemetry.widgets.appVitals",
   "plugins.telemetry.widgets.appVitals.description",
   "plugins.telemetry.widgets.chooseEnvironment",
@@ -14538,6 +15198,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.approval.configured.new",
   "plugins.triage.approval.configured.reference",
   "plugins.triage.approval.configured.send",
+  "plugins.triage.approval.configured.sendBody",
+  "plugins.triage.approval.configured.sendConfirm",
+  "plugins.triage.approval.configured.sendTitle",
   "plugins.triage.approval.configured.separate",
   "plugins.triage.approval.configured.sessionStatus",
   "plugins.triage.approval.configured.shared",
@@ -15815,6 +16478,107 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.uncertainEdit",
   "plugins.triage.tasks.write.uncertainMove",
   "plugins.triage.tasks.write.unconfirmed",
+  "plugins.triage.text.aNewTaskIsAddedOnThis",
+  "plugins.triage.text.aTaskYouOwnIsReadyTo",
+  "plugins.triage.text.account",
+  "plugins.triage.text.addChangeRemoveReorderOrRestoreActions",
+  "plugins.triage.text.addSelectedOccurrenceToMessage",
+  "plugins.triage.text.applyThisConfiguredActionChangeQuestion",
+  "plugins.triage.text.applyThisSavedViewChangeQuestion",
+  "plugins.triage.text.applyThisSourceChangeQuestion",
+  "plugins.triage.text.attachAPullRequestIssueOrError",
+  "plugins.triage.text.changeAHappierTasksStatus",
+  "plugins.triage.text.changeATasksStatus",
+  "plugins.triage.text.changeThisTasksStatusQuestion",
+  "plugins.triage.text.changeWorkItemStatus",
+  "plugins.triage.text.changes",
+  "plugins.triage.text.checkAnUncertainTaskWrite",
+  "plugins.triage.text.claimOperation",
+  "plugins.triage.text.configureASource",
+  "plugins.triage.text.connectedSource",
+  "plugins.triage.text.controlTheMountedPrsIssuesView",
+  "plugins.triage.text.createAHappierTask",
+  "plugins.triage.text.createATask",
+  "plugins.triage.text.createThisTaskQuestion",
+  "plugins.triage.text.deleteAHappierTask",
+  "plugins.triage.text.deleteThisTaskQuestion",
+  "plugins.triage.text.discoverHappierTasks",
+  "plugins.triage.text.discoverReviews",
+  "plugins.triage.text.editAHappierTask",
+  "plugins.triage.text.editATask",
+  "plugins.triage.text.happierTasks",
+  "plugins.triage.text.initialState",
+  "plugins.triage.text.initialStatus",
+  "plugins.triage.text.investigateANativeFailure",
+  "plugins.triage.text.keepPersonalWorkInYourHappierAccount",
+  "plugins.triage.text.kind",
+  "plugins.triage.text.labelsAreAddedToOrRemovedFrom",
+  "plugins.triage.text.linkATaskToASession",
+  "plugins.triage.text.linkAnEntryToASession",
+  "plugins.triage.text.linkOrUnlinkAFixPullRequest",
+  "plugins.triage.text.linkOrUnlinkAHappierTask",
+  "plugins.triage.text.linkOrUnlinkATaskOriginError",
+  "plugins.triage.text.linkOrUnlinkSelectedReviewFindings",
+  "plugins.triage.text.linkThisTaskToTheSessionQuestion",
+  "plugins.triage.text.listTaskAutomationSubjects",
+  "plugins.triage.text.listTasks",
+  "plugins.triage.text.location",
+  "plugins.triage.text.originError",
+  "plugins.triage.text.pinOrUnpinAnEntry",
+  "plugins.triage.text.prepareAPullRequestReview",
+  "plugins.triage.text.prepareThisPullRequestReviewQuestion",
+  "plugins.triage.text.reReadAnEntryAfterAProvider",
+  "plugins.triage.text.readAHappierTask",
+  "plugins.triage.text.readAReview",
+  "plugins.triage.text.readATaskOriginError",
+  "plugins.triage.text.readATaskReviewRelationship",
+  "plugins.triage.text.readHappierTaskWork",
+  "plugins.triage.text.readHappierTasks",
+  "plugins.triage.text.readPullRequestStatus",
+  "plugins.triage.text.readReviewAttention",
+  "plugins.triage.text.readReviews",
+  "plugins.triage.text.readSourceSessionLinks",
+  "plugins.triage.text.readTheConfiguredActions",
+  "plugins.triage.text.readTheDurableFactsOfOneEntry",
+  "plugins.triage.text.readTheFixPullRequests",
+  "plugins.triage.text.readThePinnedEntries",
+  "plugins.triage.text.readTheSavedViews",
+  "plugins.triage.text.readTheSourcesYouConfigured",
+  "plugins.triage.text.resolveAGithubIssueOrOtherResource",
+  "plugins.triage.text.revealSelectedOccurrenceUserDetails",
+  "plugins.triage.text.runAConfiguredEntryAction",
+  "plugins.triage.text.saveTheseTaskChangesQuestion",
+  "plugins.triage.text.saveUpdateOrDeleteAView",
+  "plugins.triage.text.sessionCheckout",
+  "plugins.triage.text.sourceAttention",
+  "plugins.triage.text.startAPullRequestReview",
+  "plugins.triage.text.startASessionOnAnEntry",
+  "plugins.triage.text.startASessionOnThisEntryQuestion",
+  "plugins.triage.text.startThisPullRequestReviewQuestion",
+  "plugins.triage.text.targetState",
+  "plugins.triage.text.task",
+  "plugins.triage.text.taskBecomesReady",
+  "plugins.triage.text.taskCreated",
+  "plugins.triage.text.taskHomeAndAccount",
+  "plugins.triage.text.taskLabelsChanged",
+  "plugins.triage.text.taskOwner",
+  "plugins.triage.text.taskVersion",
+  "plugins.triage.text.tasks",
+  "plugins.triage.text.thisAddsATaskToThisHappier",
+  "plugins.triage.text.thisAddsChangesRemovesEnablesDisablesReorders",
+  "plugins.triage.text.thisAppliesTheSelectedStatusTransitionIn",
+  "plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession",
+  "plugins.triage.text.thisCreatesReconfiguresRemovesOrRestoresThe",
+  "plugins.triage.text.thisCreatesRenamesUpdatesOrRemovesA",
+  "plugins.triage.text.thisPermanentlyDeletesTheHappierTask",
+  "plugins.triage.text.thisPreparesTheSelectedWorkspaceAndCaptures",
+  "plugins.triage.text.thisRecordsTheTaskAsWorkFor",
+  "plugins.triage.text.thisRereadsTheSelectedPullRequestAnd",
+  "plugins.triage.text.thisUpdatesTheTaskInThisHappier",
+  "plugins.triage.text.thisUpdatesTheTaskStatusInThis",
+  "plugins.triage.text.unlinkAnEntryFromASession",
+  "plugins.triage.text.useHappierTasks",
+  "plugins.triage.text.verifyAnExistingReviewWorkspace",
   "plugins.triage.widget.byRepository",
   "plugins.triage.widget.empty",
   "plugins.triage.widget.empty.description",

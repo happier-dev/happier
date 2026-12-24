@@ -7,6 +7,8 @@ export type CommunityIndexActionInputById = {
     readonly "store.adopt": {
         kind: 'approvalProfile' | 'asset' | 'board' | 'botTemplate' | 'launchProfile' | 'projectSetup' | 'prompt' | 'promptBundle' | 'role' | 'widget';
         source: ActionDtoShape_050858da6954ce47;
+        replaceArtifactId?: string | undefined;
+        discardChanges?: true | undefined;
     };
     readonly "store.publish": {
         version: string;
@@ -184,6 +186,7 @@ export type CommunityIndexActionResultById = {
             details: string;
             status: 'dismissed' | 'open' | 'resolved' | 'triaged';
             createdAt: number;
+            title?: string | undefined;
             listingOperation?: 'restore' | 'restrict' | null | undefined;
         }[];
     };
