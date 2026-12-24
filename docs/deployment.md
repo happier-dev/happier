@@ -1054,8 +1054,8 @@ and deployments on another target cannot establish this absence. A missing Docke
 executable alone does not prove absence on a previously used target. Unavailable
 observation or interrupted removal keeps the outcome unknown, with a sanitized
 cause code in the step proof and Action details; command output is not included.
-Unknown teardown steps only re-observe: unchanged uncertainty writes nothing and
-never repeats removal. Authoritative absence permits continuation. A confirmed
+Retrying an unknown teardown step looks first: proved absence continues, what is
+still there is removed, and an unreadable state writes nothing. A confirmed
 Docker network-removal refusal settles failed, so explicit retry can resume the
 same receipt from its first unproved step while skipping completed steps.
 Native teardown runs on the recorded Environment controller, which dispatches

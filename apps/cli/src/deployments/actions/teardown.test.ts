@@ -35,7 +35,8 @@ describe('teardown operation custody', () => {
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
             },
-            boundary: { observe: async operation => reconciled && !retrySameStep
+            boundary: { observe: async operation => !reconciled
+                ? effects ? { kind: 'unknown', reason: 'EACCES' } : { kind: 'needed' } : !retrySameStep
                 ? operation.step === 'removeTarget' ? { kind: 'proved', resources: [] }
                     : { kind: nextOutcome, reason: 'domain_removal_failed' }
                 : { kind: 'needed' }, execute: async () => {
@@ -75,7 +76,7 @@ describe('teardown operation custody', () => {
         expect(effects).toBe(retrySameStep ? 2 : 1);
     });
 
-    it.each([false, true])('reconciles an unknown step without repeating its effect (absence proved=%s)', async absent => {
+    it.each([false, true])('finishes an unknown removal on a retry and repeats it only while something is left (already gone=%s)', async absent => {
         const environment = createDeploymentEnvironmentDetailV1();
         const link = environment.targetLinks[0].targetLink;
         const sample = createDeploymentReceiptDetailV1();
@@ -89,13 +90,11 @@ describe('teardown operation custody', () => {
                     machineId: member.machineId, installationId: member.installationId,
                     state: step === 'removeTarget' ? 'outcome_unknown' : 'succeeded', resources: [],
                     ...(step === 'removeTarget' ? { reason: 'action_failed' } : {}) })) } } });
-        let writes = 0;
         let effects = 0;
         const observed: string[] = [];
         const execute = createDeploymentTeardownExecutor({ serverId: 'home', machineId: member.machineId,
             readEnvironment: async () => environment, readReceipt: async () => receipt,
             writeTransition: async transition => {
-                writes++;
                 receipt = { deployment: { ...receipt.deployment,
                     revision: receipt.deployment.revision + 1, state: transition.state },
                     content: DeploymentOwnServerContentV1Schema.parse(transition.content) };
@@ -104,7 +103,7 @@ describe('teardown operation custody', () => {
             },
             boundary: { observe: async request => { observed.push(request.step); return absent
                 ? { kind: 'proved', resources: [] } : { kind: 'needed' }; },
-                execute: async () => { effects++; return { kind: 'unknown', reason: 'action_failed' }; } } });
+                execute: async () => { effects++; return { kind: 'proved', resources: [] }; } } });
         const request = { actionId: 'deployments.teardown' as const, input: { serverId: 'home',
             environmentId: environment.environment.id, targetLinkId: link.id, expectedRevision: environment.environment.revision,
             expectedTargetLinkRevision: link.revision, requestKey: receipt.deployment.requestKey, reason: 'manual' as const,
@@ -112,10 +111,9 @@ describe('teardown operation custody', () => {
             receipt: { ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state },
             context: { surface: 'cli' as const, operationAcceptance: { operationId: 'remove-operation', accept() {} } } };
-        expect(await execute(request)).toMatchObject(absent ? { ok: true, state: 'succeeded' } : { ok: false, errorCode: 'outcome_unknown' });
-        expect(effects).toBe(0);
+        expect(await execute(request)).toMatchObject({ ok: true, state: 'succeeded' });
+        expect(effects > 0).toBe(!absent);
         expect(observed[0]).toBe('removeTarget');
-        if (!absent) expect(writes).toBe(0);
     });
     it.each([
         { machineCount: 1, resuming: false, change: undefined },

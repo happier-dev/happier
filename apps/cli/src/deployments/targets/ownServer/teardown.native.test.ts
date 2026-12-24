@@ -391,7 +391,6 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     };
                     return { ...native, nativeIo: { ...native.nativeIo, run } };
                 } };
-            let writes = 0;
             let environmentReads = 0;
             let privateHistoryOpens = 0;
             const otherLineage = { ...prior.deployment, id: 'unrelated-lineage', targetLinkId: 'foreign-target' };
@@ -429,7 +428,6 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     }
                 },
                 async writeTransition(input) {
-                    writes++;
                     receipt.content = DeploymentOwnServerContentV1Schema.parse(input.content);
                     receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
                     return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
@@ -659,12 +657,12 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 expect.soft(environmentReads - environmentReadsBeforeEffect,
                     'Native teardown opens its Environment once per invocation').toBe(1);
             }
-            if (auditsImages || telemetryRelay || caddyPrimary || scenario === 'remote-already-absent' || scenario === 'remote-fleet-absent' || scenario === 'never-deployed' || scenario === 'remote-native' || scenario === 'remote-retry' || reconcile || scenario === 'remote-caddy') {
+            if (auditsImages || telemetryRelay || caddyPrimary || scenario === 'remote-already-absent' || scenario === 'remote-fleet-absent' || scenario === 'never-deployed' || scenario === 'remote-native' || scenario === 'remote-retry' || scenario === 'remote-unknown' || reconcile || scenario === 'remote-caddy') {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true, state: 'succeeded' });
                 if (scenario === 'remote-fleet-absent') expect(receipt.content.teardown?.proofs.filter(proof => proof.step === 'removeTarget'))
                     .toMatchObject(link.members.map(({ machineId, installationId }) => ({ machineId, installationId, state: 'succeeded',
                         resources: [{ resourceId: environment.environment.id, disposition: 'absent' }] })));
-                if (scenario === 'remote-retry' || reconcile) expect(receipt.content.failure).toBeUndefined();
+                if (scenario === 'remote-retry' || reconcile || scenario === 'remote-unknown') expect(receipt.content.failure).toBeUndefined();
                 expect(receipt.content.teardown?.proofs.find(proof => proof.step === 'removeTarget'))
                     .toMatchObject({ state: 'succeeded', ...(imageInUse ? { reason: 'image_removal_failed' }
                         : scenario === 'remote-already-absent' ? { reason: 'firewall_permit_removal_failed' } : {}),
@@ -675,11 +673,11 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     state: 'succeeded', resources: [{ resourceId: environment.environment.id, disposition: 'absent' }],
                 });
             } else {
-                const reason = scenario === 'remote-unknown' ? 'removal_unproved' : scenario === 'remote-caddy-other-endpoint' ? 'network_removal_failed' : scenario === 'missing-tool' || scenario === 'other-link' ? 'plugin_exec_system_tool_unavailable'
+                const reason = scenario === 'remote-caddy-other-endpoint' ? 'network_removal_failed' : scenario === 'missing-tool' || scenario === 'other-link' ? 'plugin_exec_system_tool_unavailable'
                     : scenario === 'engine-unreachable' ? 'ECONNREFUSED' : scenario.endsWith('observation-denied') ? 'EACCES' : 'ENOSPC';
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: scenario === 'remote-caddy-other-endpoint' ? 'deployment_failed' : 'outcome_unknown',
                     details: { step: 'removeTarget', reason },
-                    ...(scenario === 'remote-caddy-other-endpoint' || scenario === 'remote-unknown' ? {} : { failureCause: { errorCode: reason } }) });
+                    ...(scenario === 'remote-caddy-other-endpoint' ? {} : { failureCause: { errorCode: reason } }) });
                 expect(receipt.content.teardown?.proofs.find(proof => proof.step === 'removeTarget'))
                     .toMatchObject({ state: scenario === 'remote-caddy-other-endpoint' ? 'failed' : 'outcome_unknown', reason });
             }
@@ -699,7 +697,6 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 expect(observerStops).toBe(0);
             }
             if (docker) {
-                if (scenario === 'remote-unknown') expect(writes).toBe(0);
                 if (environmentRoot && emptyRelease && foreignEmptyDirectory) {
                     if (scenario === 'local-remove-environment') {
                         await expect(readdir(environmentRoot)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -732,10 +729,9 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 if (afterTunnelRetirement) expect(await docker.readVolumeNames()).toEqual([]);
                 expect(remoteJobs).toEqual(auditsImages || telemetryRelay ? [] : scenario === 'remote-already-absent' || reconcile || afterTunnelRetirement
                     ? ['removeTarget:observe', 'verify:observe'] : scenario === 'remote-fleet-absent'
-                        ? ['removeTarget:observe', 'verify:observe', 'removeTarget:observe', 'verify:observe'] : scenario === 'remote-unknown'
-                        ? ['removeTarget:observe'] : scenario === 'remote-caddy-other-endpoint'
+                        ? ['removeTarget:observe', 'verify:observe', 'removeTarget:observe', 'verify:observe'] : scenario === 'remote-caddy-other-endpoint'
                         ? ['removeTarget:observe', 'removeTarget:execute'] : ['removeTarget:observe', 'removeTarget:execute', 'verify:observe']);
-                expect(await docker.readNetworkIds()).toEqual(caddyPrimary || scenario === 'remote-caddy-other-endpoint' || scenario === 'remote-unknown'
+                expect(await docker.readNetworkIds()).toEqual(caddyPrimary || scenario === 'remote-caddy-other-endpoint'
                     ? ['owned-network', 'foreign-network'] : scenario === 'local-native'
                         ? ['other-lineage-network', 'other-environment-network', 'foreign-network'] : ['foreign-network']);
                 if (relay) await expect(docker.readPrivateRelaySocketPath(relay.host)).rejects.toThrow('fixture_private_relay_missing');

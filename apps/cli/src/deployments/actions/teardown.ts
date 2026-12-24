@@ -220,9 +220,6 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
                     failureCause = normalizeActionExecutorThrownError(error, 'deployment.teardown.observe').failureCause;
                     observed = { kind: 'unknown', reason: failureCause?.errorCode ?? 'observation_unavailable' };
                 }
-                if (observed.kind === 'needed' && prior?.state === 'outcome_unknown') {
-                    observed = { kind: 'unknown', reason: prior.reason ?? 'removal_unproved' };
-                }
                 const executesRemoval = observed.kind === 'needed';
                 if (executesRemoval) {
                     const started = await write('running', { step, ...member, state: 'running', resources: [] });
