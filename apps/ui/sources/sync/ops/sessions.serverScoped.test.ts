@@ -6,6 +6,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import type { SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -285,7 +286,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         const sessionId = surface === 'automated-action' ? 'c123456789012345678901234' : 'session-1';
         setSession(sessionId, { active: false,
             metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'guest.local', machineId, flavor: 'claude', claudeSessionId: 'native-session' }) });
-        const machine = { ...machineFixtures.createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner' }),
+        const machine = { ...machineFixtures.createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner' }), accessClass: 'full' as const,
             installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
         const originalHttp = respondHttp;
         let opened = false;
@@ -300,6 +301,8 @@ describe('session resume and fork routing through the Home and Account boundary'
         respondHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
             paths.push(path);
+            const signIn = answerOtherComputerSignInForTests(input, init, 'requester');
+            if (signIn) return signIn;
             if (path === '/v1/machines/read-batch') return machineFixtures.createMachineReadBatchResponseFixture(init?.body,
                 id => id === machineId ? machine : null);
             if (path === `/v1/machines/${machineId}`) return Response.json({ machine });

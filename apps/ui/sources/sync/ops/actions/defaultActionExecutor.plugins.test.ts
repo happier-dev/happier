@@ -15,6 +15,8 @@ import { PluginAccountSettingsMutationRequestV1Schema } from '@happier-dev/proto
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
@@ -169,7 +171,7 @@ describe('plugin-management Actions in the UI host', () => {
         expect(homes.artifacts(serverId).list()).toHaveLength(0);
         expect(homes.requestsFor('/v1/actions/plugins.install')).toHaveLength(2);
     });
-    it('delegates explicit install approval creation unchanged even when install approval is waived', async () => {
+    it('keeps an explicitly requested install approval in the Account even when install approval is waived', async () => {
         homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'plugins.install': ['ui'] } },
         } } } });
@@ -177,18 +179,16 @@ describe('plugin-management Actions in the UI host', () => {
             actionArgs: { machineId: 'admitted', source: { kind: 'marketplace', sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1,
                 pluginId: 'acme.plugin', version: '1.0.0', packageName: '@acme/coding-agent' } },
             summary: 'Review the exact installation', createdBy: { surface: 'system' } });
-        homes.answer(serverId, '/v1/actions/approval.request.create', { select: body => {
-            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
-            expect(request.target).toEqual({ kind: 'machine', machineId: 'admitted' });
-            expect(request.input).toEqual(input);
-            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.create',
-                requestId: request.requestId, execution: { ok: true, result: { artifactId: 'daemon-retained-install-approval' } } }) };
-        } });
-        expect(await createDefaultActionExecutor().execute('approval.request.create', input, {
+        // Approval creation belongs to the Account; its nested Machine is reached only after the person decides.
+        const created = await createDefaultActionExecutor().execute('approval.request.create', input, {
             serverId, expectedAccountId: 'owner', surface: 'ui', authority: 'present_user',
-        })).toEqual({ ok: true, result: { artifactId: 'daemon-retained-install-approval' } });
-        expect(homes.artifacts(serverId).list()).toHaveLength(0);
-        expect(homes.requestsFor('/v1/actions/approval.request.create')).toHaveLength(1);
+        });
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId: expect.any(String) } });
+        const artifacts = homes.artifacts(serverId).list();
+        expect(artifacts).toHaveLength(1);
+        expect(ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifacts[0]!.id) ?? 'null')))
+            .toMatchObject({ actionId: 'plugins.install' });
+        expect(homes.requestsFor('/v1/actions/approval.request.create')).toHaveLength(0);
         expect(homes.requestsFor('/v1/actions/plugins.install')).toHaveLength(0);
     });
     it('allows a registry Agent plugin to reach target selection without installing in the Agent picker', async () => {
@@ -222,10 +222,11 @@ describe('plugin-management Actions in the UI host', () => {
             agents: { serverIdentityId: 'srv_plugin_home', machineId: 'admitted' },
         })});
         const onOpenDefinition = vi.fn();
+        const onAddedStay = vi.fn();
         const registryRead: { current: ReturnType<typeof useRegistryItem> | null } = { current: null };
         const administration = await renderHook(() => useAgentAdministrationCatalog({ loadProjection: false }));
         const screen = await renderScreen(React.createElement(React.Fragment, null,
-            React.createElement(AgentAddModal, { onClose: () => {}, onAddedStay: onOpenDefinition,
+            React.createElement(AgentAddModal, { onClose: () => {}, onAddedStay,
                 params: { onOpenDefinition, onOpenAgent: () => {}, sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } }),
             React.createElement(RegistryAgentReadProbe, { read: registryRead })));
         try {
@@ -247,6 +248,7 @@ describe('plugin-management Actions in the UI host', () => {
             expect(await config.detailFooter(row).primary.onPress()).toBeNull();
             expect(config.detailFooter(row).afterAdd).toBeUndefined();
             expect(onOpenDefinition).not.toHaveBeenCalled();
+            expect(onAddedStay.mock.calls.filter(([definitionId]) => definitionId !== null)).toEqual([]);
             expect(homes.requestsFor('/v1/actions/plugins.install')).toHaveLength(0);
             expect(homes.requestsFor('/v1/actions/agents.acp.backends.installFromRegistry')).toHaveLength(0);
         } finally {
@@ -272,9 +274,7 @@ describe('plugin-management Actions in the UI host', () => {
                 execution: { ok: true, result: { ok: false, kind: 'plugins_install', outcome: 'reviewRequired', pendingReview: pending } },
             }) };
         } });
-        // This fixture is the authenticated, already-admitted headless host;
-        // unlike the UI entrypoint it retains the incoming present-user authority.
-        const executor = createDefaultActionExecutor({ admittedClientActionId: 'plugins.install' });
+        const executor = createDefaultActionExecutor();
         const context = { serverId, expectedAccountId: 'owner', surface: 'cli' as const, authority: 'present_user' as const };
         const result = await executor.execute('plugins.install', input, context);
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'plugins_install', outcome: 'reviewRequired', pendingReview: pending } });
@@ -356,8 +356,38 @@ describe('plugin-management Actions in the UI host', () => {
         expect(storage.getState().settings.actionsSettingsV1?.actions?.['plugins.settings.set']?.approvalRequiredSurfaces)
             .toContain('ui');
         let returned = false;
+        // The person's own Ask is confirmed in place; only a sign-in that may not decide leaves an approval behind.
+        const confirmation = changeAt === 'terminal-retirement' ? null : holdNativeConfirmation();
         const pending = projection.getCurrent().commit({ fieldId: 'enabled', mutation: { kind: 'set', value: true } })
             .then(result => { returned = true; return result; });
+        if (confirmation) {
+            await waitForHomeGovernance(() => expect(confirmation.presented, String(returned)).toHaveLength(1));
+            expect(values).toEqual({ enabled: false });
+            expect(homes.artifacts(serverId).list()).toHaveLength(0);
+            if (changeAt === 'approval') await projection.rerender({ sourceLifetimeIdentity: 'declaration-b' });
+            if (changeAt === 'encryption') {
+                observeEffectReads = true;
+                homes.answer(serverId, '/v1/account/encryption/currentness', { select: () => {
+                    const body = createPlainAccountEncryptionCurrentnessFixture();
+                    if (!holdNextModeRead) return { body };
+                    holdNextModeRead = false;
+                    modeReadPending = true;
+                    return { body, respondAfter: releaseModeRead.promise };
+                } });
+            }
+            confirmation.settle(true);
+            if (changeAt === 'encryption') {
+                await waitForHomeGovernance(() => expect(modeReadPending).toBe(true));
+                await projection.rerender({ sourceLifetimeIdentity: 'declaration-b' });
+                releaseModeRead.resolve();
+            }
+            expect(await pending).toMatchObject(changeIntent
+                ? { status: 'refused', errorCode: changeAt === 'approval' ? 'cancelled' : 'plugin_settings_target_not_current' } : { status: 'applied' });
+            expect(values).toEqual({ enabled: !changeIntent });
+            expect(revision).toBe(changeIntent ? 7 : 8);
+            await projection.unmount();
+            return;
+        }
         const observed = await waitForHomeGovernance(async () => {
             if (returned) return { kind: 'returned' as const, outcome: await pending };
             const artifact = homes.artifacts(serverId).list().find(row => ApprovalRequestSchema.safeParse(
@@ -378,42 +408,17 @@ describe('plugin-management Actions in the UI host', () => {
         expect(values).toEqual({ enabled: false });
         expect(JSON.parse(homes.artifacts(serverId).readPlainBody(observed.artifactId) ?? 'null')).toMatchObject({
             approval: { flow: 'blocking' }, executionOriginV1: {
-                authority: changeAt === 'terminal-retirement' ? 'account_automation' : 'present_user',
+                authority: 'account_automation',
                 surface: 'ui', caller: { kind: 'host' } },
         });
-        if (changeAt === 'terminal-retirement') {
-            expect(await createDefaultActionExecutor().execute('approval.request.decide',
-                { artifactId: observed.artifactId, decision: 'approve' }, { serverId }))
-                .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-            await connection?.dispose();
-            connection = null;
-            expect(await pending).toMatchObject({ status: 'unavailable' });
-            expect(values).toEqual({ enabled: false });
-            expect(revision).toBe(7);
-            await projection.unmount();
-            return;
-        }
-        if (changeAt === 'approval') await projection.rerender({ sourceLifetimeIdentity: 'declaration-b' });
-        if (changeAt === 'encryption') {
-            observeEffectReads = true;
-            homes.answer(serverId, '/v1/account/encryption', { select: () => {
-                if (!holdNextModeRead) return { body: { mode: 'plain', updatedAt: 1 } };
-                holdNextModeRead = false;
-                modeReadPending = true;
-                return { body: { mode: 'plain', updatedAt: 1 }, respondAfter: releaseModeRead.promise };
-            } });
-        }
-        const decision = createDefaultActionExecutor().execute('approval.request.decide', { artifactId: observed.artifactId, decision: 'approve' }, { serverId });
-        if (changeAt === 'encryption') {
-            await waitForHomeGovernance(() => expect(modeReadPending).toBe(true));
-            await projection.rerender({ sourceLifetimeIdentity: 'declaration-b' });
-            releaseModeRead.resolve();
-        }
-        expect(await decision)
-            .toMatchObject({ ok: true });
-        expect(await pending).toMatchObject({ status: changeIntent ? 'unavailable' : 'applied' });
-        expect(values).toEqual({ enabled: !changeIntent });
-        expect(revision).toBe(changeIntent ? 7 : 8);
+        expect(await createDefaultActionExecutor().execute('approval.request.decide',
+            { artifactId: observed.artifactId, decision: 'approve' }, { serverId }))
+            .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        await connection?.dispose();
+        connection = null;
+        expect(await pending).toMatchObject({ status: 'unavailable' });
+        expect(values).toEqual({ enabled: false });
+        expect(revision).toBe(7);
         await projection.unmount();
     });
     const caller = { kind: 'plugin' as const, pluginId: 'happier.inspector', contributionLocalId: 'inspector', occurrenceId: 'occurrence-1',

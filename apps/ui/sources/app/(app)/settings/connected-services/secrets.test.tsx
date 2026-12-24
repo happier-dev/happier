@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import 'fake-indexeddb/auto';
+import nacl from 'tweetnacl';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint} from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { McpServersSettingsV1Schema} from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { SavedSecretResourceMaterialV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -12,18 +15,20 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { renderScreen } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { SecretsSettingsPage, type SecretsSettingsPageProps } from '@/components/settings/secrets/SecretsSettingsPage';
 import { SavedSecretAccessEditor } from '@/components/secrets/SavedSecretAccessEditor';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -245,12 +250,12 @@ describe('SecretsSettingsScreen shared feature decision', () => {
 
     it('preserves Home-managed custody with confirmation when rotating or renaming a plain secret on an E2EE Account', async () => {
         const { page, account } = await render({ mode: 'e2ee', plaintextStorageEnabled: true }, 'plain');
-        vi.mocked(Modal.confirm).mockResolvedValue(false);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue({ confirmed: false, checked: false });
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
-        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(confirm).toHaveBeenCalledTimes(1);
         expect(account.updates).toEqual([]);
 
-        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        confirm.mockResolvedValue({ confirmed: true, checked: true });
         await act(async () => { await page().onRotateShared?.(page().sharedEntries[0], 'rotated-value'); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(1));
         expect(account.updates[0]).toEqual(expect.objectContaining({
@@ -320,30 +325,40 @@ describe('SecretsSettingsScreen shared feature decision', () => {
     });
 
     it('prepares the envelopes this custodian owes when the surface is opened', async () => {
-        const recipient = await createEncryptionFromAuthCredentials({ token: 'recipient-token', secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') });
+        const serverIdentityId = 'srv_secret_owed';
+        const recipient = await makeSignedAccountResourceRecipient({ homeId: serverIdentityId, accountId: 'account-b',
+            recoverySecret: new Uint8Array(32).fill(9) });
+        const contentPublicKey = nacl.box.keyPair().publicKey;
         const owedCensus = SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse({ resources: [{
             resourceId: 'resource-a', revision: 3, recipients: [{
                 account: { kind: 'account', accountId: 'account-b', name: 'Bob', firstName: 'Bob', lastName: null, username: null, avatarUrl: null },
-                readiness: { status: 'available', contentPublicKey: encodeBase64(recipient.contentDataKey, 'base64'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentDataKey) }, envelopeStatus: 'missing',
+                readiness: { status: 'available', contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
+                ...recipient.projection, envelopeStatus: 'missing',
             }],
         }] });
-        account = await createSecretSettingsTestHarness({ mode: 'e2ee',
-            handleRequest: async (path) => {
+        const kv = createAccountKvHttpFixture();
+        account = await createSecretSettingsTestHarness({ mode: 'e2ee', serverIdentityId,
+            handleRequest: async (path, init) => {
+                if (path.startsWith('/v1/kv')) return await kv.handleFetch(`https://home.test${path}`, init) ?? null;
                 if (path !== owedEnvelopesPath) return null;
                 // The Home stops reporting this recipient after accepting the repair.
                 return Response.json(account?.repairs.length ? { resources: [] } : owedCensus);
             },
         });
         const { resourceDataKey } = await account.addOwnerResource('e2ee');
+        // A key only goes to somebody this person chose for the secret.
+        await recordItemShare(account.scope, 'saved_secret', { id: 'resource-a',
+            audience: { accountIds: ['account-b'], teamIds: [], groupIds: [] } });
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><Screen /></InjectedAuthProvider>);
         screens.push(screen);
         await vi.waitFor(() => expect(account?.repairs).toHaveLength(1));
         const repair = account.repairs[0];
         expect(repair).toEqual({ resourceId: 'resource-a', expectedRevision: 3,
             keyEnvelopes: [{ recipientAccountId: 'account-b', encryptedDataKey: expect.any(String),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipient.contentDataKey) }] });
-        expect(await recipient.decryptEncryptionKey(repair.keyEnvelopes[0].encryptedDataKey, { ...account.scope, dataKeyPurpose: undefined })).toEqual(resourceDataKey);
+                recipientContentPublicKeyFingerprint: recipient.verified.bindingFingerprint }] });
+        expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(repair.keyEnvelopes[0].encryptedDataKey, 'base64'),
+            purpose: 'saved-secret', recipient: await createXWingDraft11Recipient(recipient.xWingSeed), kem: await loadXWingDraft11() })).toEqual(resourceDataKey);
         expect(JSON.stringify(repair)).not.toContain(encodeBase64(resourceDataKey, 'base64'));
         expect(account.updates).toEqual([]);
     });
