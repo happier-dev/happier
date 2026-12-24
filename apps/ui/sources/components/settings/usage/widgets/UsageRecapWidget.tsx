@@ -189,8 +189,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       .map((highlight): UsageRecapHighlight => {
         const base = { id: highlight.id, testID: highlight.testID, label: highlight.label,
           // A bounded streak's "at least" is the fact row's small lead, never baked into its figure (GO 344 RI D2).
-          value: highlight.id === 'streak' && highlight.qualifier
-            ? t('usage.board.charts.daysCount', { count: highlight.numericValue ?? 0 })
+          value: highlight.id === 'streak' && typeof highlight.numericValue === 'number'
+            ? t('usage.board.charts.daysCount', { count: highlight.numericValue })
             : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
         if (highlight.id === 'usage') {
           const totals = readUsageRecapTotals(viewModel);
