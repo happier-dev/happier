@@ -10,7 +10,8 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { automationSubjectKeyV1, type AutomationSubjectV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { admitAccountWritePolicy, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
     createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import { createAccountPqMigrationRecipient, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { encodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
@@ -68,9 +69,13 @@ describe("Action occurrence admission through the real router", () => {
     });
 
     it('rejects an Action write prepared before Workflow key rotation and admits a freshly prepared write', async () => {
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const owner = await createAccountPqMigrationRecipient('e2ee', 61);
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding);
+        const sealKey = async (dataKey: Uint8Array) => (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: targetRecipient },
+            purpose: 'artifact', dataKey, randomBytes: owner.randomBytes })).encryptedDataKey;
+        const rotatedKey = await sealKey(new Uint8Array(32).fill(2));
         const workflowId = randomUUID();
-        const sourceKey = Buffer.from([3, 4]);
+        const sourceKey = Buffer.from(await sealKey(new Uint8Array(32).fill(1)), 'base64');
         await db.artifact.create({ data: { id: workflowId, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
             header: Buffer.from([2, 1]), body: Buffer.from([2, 2]), dataEncryptionKey: sourceKey } });
         const automationId = randomUUID();
@@ -80,10 +85,10 @@ describe("Action occurrence admission through the real router", () => {
                 directory: '/tmp/shared-check', prompt: 'Check' }), workflow: { t: 'encrypted', c: 'private-context' } }) } });
         const stale = { t: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 }, content: { t: 'encrypted', c: 'sealed-with-displaced-workflow-key' } };
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
-            fromMode: 'e2ee', toMode: 'e2ee', directive: { action: 'migrate', items: [{ artifactId: workflowId,
+            fromMode: 'e2ee', toMode: 'e2ee', targetRecipient, directive: { action: 'migrate', items: [{ artifactId: workflowId,
                 expectedHeaderVersion: 1, expectedBodyVersion: 1, expectedDataEncryptionKey: sourceKey.toString('base64'),
                 header: Buffer.from([2, 3]).toString('base64'), body: Buffer.from([2, 4]).toString('base64'),
-                dataEncryptionKey: Buffer.from([5, 6]).toString('base64'), recipientKeyEnvelopes: [], blobs: [], revisions: [] }] } })))
+                dataEncryptionKey: rotatedKey, recipientKeyEnvelopes: [], blobs: [], revisions: [] }] } })))
             .toEqual({ status: 'applied' });
         const app = createAuthenticatedTestApp();
         automationRoutes(app);
@@ -115,6 +120,10 @@ describe("Action occurrence admission through the real router", () => {
             accountId: owner.id, accessLevel: 'edit', createdByAccountId: workflowOwner.id } });
         await db.artifactGrant.create({ data: { artifactId: workflowId, principalKind: 'account',
             accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const profileId = randomUUID();
+        await db.artifact.create({ data: { id: profileId, accountId: owner.id, headerVersion: 1, bodyVersion: 1,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_PROFILE_ARTIFACT_KIND_V1 }),
+            header: new Uint8Array([1]), body: new Uint8Array([1]), dataEncryptionKey: new Uint8Array([1]) } });
         const automationId = randomUUID();
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -124,7 +133,7 @@ describe("Action occurrence admission through the real router", () => {
             templateCiphertext: JSON.stringify({ ...createAutomationWorkflowRecipeFixture({ templateVersion: 1,
                 directory: '/tmp/shared-check', prompt: 'Check' }), ...(writerMode === 'e2ee'
                     ? { workflow: { t: 'encrypted', c: 'private-workflow' } } : {}) }) } });
-        const subject = { kind: 'approvalProfile' as const, serverId: await getOrCreateServerIdentityId(), profileId: workflowId };
+        const subject = { kind: 'approvalProfile' as const, serverId: await getOrCreateServerIdentityId(), profileId };
         const definition = { kind: 'action' as const, phase: 'after' as const, actionIds: ['session.archive'], subject,
             filter: { v: 1, all: [{ op: 'eq', field: '/input/reason', value: 'archive' }] } };
         const envelope = (revision: number) => ({ t: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 }, content: mode === 'plain'
