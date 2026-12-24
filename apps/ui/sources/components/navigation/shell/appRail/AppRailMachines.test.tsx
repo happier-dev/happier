@@ -215,7 +215,30 @@ describe('AppRailMachines', () => {
         }
     });
 
-    it('does not request machine resources before the popover opens', async () => {
+    it('names the new look reason, not the one this device has already seen', async () => {
+        const previousState = storage.getState();
+        const look = (id: string) => machine(id, { metadata: { host: id, displayName: id, platform: 'linux', happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home' },
+            daemonState: { resources: published('look', [{ key: `disk:${id}`, kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1,
+                volumeId: id, volumeLabel: 'Data' }]) } as never });
+        try {
+            await setHomeMachines([look('edge-a')]);
+            const { AppRailMachines } = await import('./AppRailMachines');
+            const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
+            const screen = await renderScreen(<AppRailMachines destination={destination} />);
+            const label = () => String(screen.findByTestId('app-rail-machines')?.props.accessibilityLabel);
+            expect(label()).toContain('edge-a');
+            await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            await act(async () => setHomeMachines([look('edge-a'), look('edge-b')]));
+            expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
+            expect(label()).toContain('edge-b');
+            expect(label()).not.toContain('edge-a');
+        } finally {
+            storage.setState(previousState);
+        }
+    });
+
+    it('asks no machine for its resources while the closed icon is entered, left and focused', async () => {
         const serverId = servedHome!.homes.rail!.id;
         const failed = machine('warm-failed');
         const ready = machine('warm-ready');
@@ -223,13 +246,12 @@ describe('AppRailMachines', () => {
             machineListByServerId: { [serverId]: [failed, ready] }, machineListStatusByServerId: { [serverId]: 'idle' } });
         recordMachineRequestFailed({ serverId, accountId: 'rail-account', machineId: failed.id });
         const { AppRailMachines } = await import('./AppRailMachines');
-        const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
         const screen = await renderScreen(<AppRailMachines destination={destination} />);
-        await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onWarmIntent?.());
+        const trigger = () => screen.findAll(node => typeof node.props.onPointerEnter === 'function' && typeof node.props.onPointerLeave === 'function')[0]!;
+        await act(async () => { trigger().props.onPointerEnter(); trigger().props.onPointerLeave(); });
+        await act(async () => screen.findAll(node => node.props.testID === 'app-rail-machines' && typeof node.props.onFocus === 'function')[0]?.props.onFocus({}));
         await flushHookEffects();
-        expect(vitalsRpc).not.toHaveBeenCalled();
-        await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onWarmIntent?.());
-        await flushHookEffects();
+        expect(screen.findByTestId('sidebar-machines-popover-content')).toBeNull();
         expect(vitalsRpc).not.toHaveBeenCalled();
     });
     it('names the counts on the closed icon, draws no badge for machines that are merely offline, and stays still on heartbeats', async () => {

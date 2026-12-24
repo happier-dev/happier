@@ -15,6 +15,18 @@ export type MachinesRailSeen = Readonly<{ look: Readonly<Record<string, readonly
 
 export type MachinesRailLevel = 'needs_you' | 'look' | 'guard';
 
+function isUnseenLook(entry: Pick<MachineResourceFleetAttention['look'][number], 'machineKey' | 'reasonKey'>, seen: MachinesRailSeen): boolean {
+    return !(seen.look[entry.machineKey] ?? []).includes(entry.reasonKey);
+}
+
+/** What the icon names: the fleet's headline, or under a dot the first look reason this device has not seen. */
+function selectRailSubject(level: MachinesRailLevel | null, fleet: MachineResourceFleetAttention, seen: MachinesRailSeen): MachineResourceFleetAttention['headline'] {
+    if (level !== 'look') return fleet.headline;
+    const unseen = fleet.look.filter(entry => isUnseenLook(entry, seen));
+    const headline = unseen.find(entry => entry.reason === fleet.headline?.reason) ?? unseen[0];
+    return headline ? { machineKey: headline.target, reason: headline.reason } : fleet.headline;
+}
+
 /**
  * The rail icon's one badge rule (R4, MPG-15): a count of the machines that need you now (until they
  * recover); else a dot for a "worth a look" reason this device has not seen since it appeared or got
@@ -29,7 +41,7 @@ export function resolveMachinesRailSignal(input: Readonly<{ fleet: MachineResour
     if (fleet.needsYou.length > 0) {
         return { level: 'needs_you', signal: { kind: 'count', value: fleet.needsYou.length, tone: resolveAppRailBadgeTone({ source: 'machines', level: 'needs_you' }) } };
     }
-    if (fleet.look.some(entry => !(seen.look[entry.machineKey] ?? []).includes(entry.reasonKey))) {
+    if (fleet.look.some(entry => isUnseenLook(entry, seen))) {
         return { level: 'look', signal: { kind: 'dot', tone: resolveAppRailBadgeTone({ source: 'machines', level: 'look' }) } };
     }
     if (fleet.lastAutomaticAction && fleet.lastAutomaticAction.action.at > seen.guardSeenAt) {
@@ -84,9 +96,10 @@ export function useMachinesRailSignal(): Readonly<{
     const { level, signal } = React.useMemo(() => resolveMachinesRailSignal({ fleet, seen }), [fleet, seen]);
     // The one machine the tooltip names: the headline (needs you or the look shown), or the guard's latest.
     const guard = level === 'guard' ? fleet.lastAutomaticAction : null;
-    const namedKey = guard?.machineKey ?? (fleet.needsYou.length === 1 || level === 'look' ? fleet.headline?.machineKey : null);
+    const subject = React.useMemo(() => selectRailSubject(level, fleet, seen), [fleet, level, seen]);
+    const namedKey = guard?.machineKey ?? (fleet.needsYou.length === 1 || level === 'look' ? subject?.machineKey : null);
     const name = useServerScopedMachineLabel(namedKey?.serverId, namedKey?.machineId);
-    const reason = level !== 'guard' ? fleet.headline?.reason : undefined;
+    const reason = level !== 'guard' ? subject?.reason : undefined;
     const language = usePreferredLanguage();
     const detail = React.useMemo(() => {
         void language;

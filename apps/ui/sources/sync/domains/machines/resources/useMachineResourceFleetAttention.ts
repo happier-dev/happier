@@ -17,7 +17,7 @@ const inventorySelection = { fromInventory: (machine: Machine): Machine => machi
 export type MachineResourceFleetAttention = Readonly<{
     accountScope: ServerAccountScope | null;
     needsYou: readonly MachineResourceKey[];
-    look: readonly Readonly<{ machineKey: string; reasonKey: string }>[];
+    look: readonly Readonly<{ machineKey: string; reasonKey: string; target: MachineResourceKey; reason: MachineResourceReasonV1 }>[];
     /** Machines whose published managed services are failing, as their rows show them (TH MB-2). */
     failingServices: readonly string[];
     /** Positive sampler evidence: absence from look alone may instead mean offline or unknown. */
@@ -42,7 +42,7 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
     }, [readMachines, scope, serverId]);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>, inputs?: ReturnType<typeof readDemandedInputs>) => {
         const needsYou: MachineResourceKey[] = [];
-        const look: { machineKey: string; reasonKey: string }[] = [];
+        const look: MachineResourceFleetAttention['look'][number][] = [];
         const failingServices: string[] = [];
         const reportingMachineKeys: string[] = [];
         let lastAutomaticAction: MachineResourceFleetAttention['lastAutomaticAction'] = null;
@@ -59,7 +59,7 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
             const machineKey = { serverId: entry.serverId, machineId: entry.machineId };
             if (needsAttention) needsYou.push(machineKey);
             for (const reason of entry.attention.reasons) {
-                if (reason.level === 'look') look.push({ machineKey: entry.key, reasonKey: reason.key });
+                if (reason.level === 'look') look.push({ machineKey: entry.key, reasonKey: reason.key, target: machineKey, reason });
                 if (!headline || (headline.reason.level === 'look' && reason.level === 'needs_you')) {
                     headline = { machineKey, reason };
                     headlineAttention = entry.attention;
