@@ -23,7 +23,7 @@ export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexical
     const words = databaseStatementWords(sql, tokens);
     const first = words[0];
     const transaction = ['BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE', 'START', 'XA'].includes(first ?? '');
-    const implicitCommit = (mode === 'read' && schemaChanges.has(first)) || ['INSTALL', 'UNINSTALL',
+    const implicitCommit = ['INSTALL', 'UNINSTALL',
         'LOCK', 'UNLOCK', 'CACHE', 'FLUSH', 'LOAD', 'RESET', 'STOP', 'CHANGE', 'SHUTDOWN'].includes(first ?? '');
     // SQL PREPARE/EXECUTE could hide an implicit commit in the statement body.
     const dynamicSql = first === 'PREPARE' || first === 'EXECUTE' || first === 'DEALLOCATE' || first === 'CALL';
@@ -31,5 +31,6 @@ export function admitMysqlWorkbenchStatement(sql: string, options?: MysqlLexical
     const modeSetting = first === 'SET' && (words[1] === 'STATEMENT' || words[1] === 'PASSWORD' || (words[1] === 'DEFAULT' && words[2] === 'ROLE')
         || words.some(word => ['TRANSACTION', 'TRANSACTION_READ_ONLY', 'TX_READ_ONLY', 'AUTOCOMMIT', 'SQL_MODE'].includes(word)));
     if (transaction || implicitCommit || dynamicSql || modeSetting) throw new DatabaseStatementError('mysql_transaction_control');
+    if (mode === 'read' && schemaChanges.has(first)) throw new DatabaseStatementError('statement_changes_database');
     return sql.slice(ranges[0]!.start, ranges[0]!.end);
 }

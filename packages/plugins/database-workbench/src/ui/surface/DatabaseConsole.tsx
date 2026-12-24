@@ -437,7 +437,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   // The host stops waiting immediately. The provider may still be processing cancellation.
   const stoppedWaiting = (sql.mode === 'read' && sql.error?.code === 'aborted')
     || (cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting');
-  const readModeRefusal = sql.mode === 'read' && cause?.source === 'engine' && (
+  // What the Workbench refuses before the server sees it arrives as a reason, not as words.
+  const refusedReason = sql.result?.ok === false && sql.result.code === 'unsupported_action' ? sql.result.reason : undefined;
+  const readModeRefusal = refusedReason === 'statement_changes_database' || sql.mode === 'read' && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
   );
@@ -446,6 +448,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     ? access.canWrite
       ? translate('plugins.database.console.readModeChooseWrite', 'This statement changes the database. Choose Write to run it.')
       : translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+    : refusedReason?.endsWith('_transaction_control')
+      ? translate('plugins.database.console.ownTransaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.')
+    : refusedReason === 'incomplete_sql_input'
+      ? translate('plugins.database.console.incompleteSql', 'This SQL isn’t complete. Look for an open quote or comment.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
     : error?.outcomeUnknown ? sql.mode === 'read'
       ? translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')

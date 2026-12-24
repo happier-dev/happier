@@ -424,6 +424,8 @@
   "plugins.database.console.partial": "Showing the first {count} rows",
   "plugins.database.console.read": "Read",
   "plugins.database.console.readModeChooseWrite": "This statement changes the database. Choose Write to run it.",
+  "plugins.database.console.ownTransaction": "The Console runs every statement in a transaction of its own, so this one can’t run here.",
+  "plugins.database.console.incompleteSql": "This SQL isn’t complete. Look for an open quote or comment.",
   "plugins.database.console.readModeRefusal": "Read mode only runs statements that leave the database unchanged.",
   "plugins.database.console.result": "Result",
   "plugins.database.console.resultRow": "Result row {number}",

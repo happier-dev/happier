@@ -5312,6 +5312,11 @@ describe('Database workbench surfaces', () => {
               source: 'engine', code: '25006', message: 'cannot execute INSERT in a read-only transaction', statementIndex: 0,
             } } };
           }
+          const refusedBeforeTheServer = { 'refused-write': 'statement_changes_database',
+            'refused-transaction': 'mysql_transaction_control', 'refused-incomplete': 'incomplete_sql_input' }[request.requestId];
+          if (refusedBeforeTheServer) {
+            return { ok: true, result: { ok: false, status: 'failed', code: 'unsupported_action', reason: refusedBeforeTheServer } };
+          }
           if (request.requestId === 'run-unknown-console') {
             return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
@@ -5404,6 +5409,15 @@ describe('Database workbench surfaces', () => {
       if (!document.body.textContent?.includes('25006')) await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(document.body.textContent).toContain('25006');
       await editDraft(sql);
+      for (const [requestId, sentence] of [
+        ['refused-write', 'This statement changes the database. Choose Write to run it.'],
+        ['refused-transaction', 'The Console runs every statement in a transaction of its own, so this one can’t run here.'],
+        ['refused-incomplete', 'This SQL isn’t complete. Look for an open quote or comment.'],
+      ] as const) {
+        await act(async () => { run?.publish({ kind: 'prepare', requestId }); });
+        await settle();
+        expect(await fixture.queryByText(sentence), requestId).toBeTruthy();
+      }
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-unknown-console' }); });
       await settle();
@@ -5835,6 +5849,7 @@ describe('Database workbench surfaces', () => {
     const describe = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
     const daemon = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: {
       storage: createMemoryDaemonStorageFixture().storage,
+      databaseEngines: computerOwnerEngines,
       worktreeEnvironment: {
         async resolveExistingFile() { return undefined; },
         async readDotenv() { return undefined; },

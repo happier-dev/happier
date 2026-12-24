@@ -24,6 +24,11 @@ describe('MySQL lexical boundary', () => {
             expect(() => admitMysqlWorkbenchStatement(sql, undefined, 'write')).toThrow(expect.objectContaining({ code: 'unsupported_action' }));
         }
     });
+    it('says a read refused a schema change because it changes the database', () => {
+        expect(() => admitMysqlWorkbenchStatement('CREATE INDEX by_label ON t(label)'))
+            .toThrow(expect.objectContaining({ reason: 'statement_changes_database' }));
+        expect(() => admitMysqlWorkbenchStatement('COMMIT')).toThrow(expect.objectContaining({ reason: 'mysql_transaction_control' }));
+    });
     it('keeps ordinary read and write effects at the engine', () => {
         expect(admitMysqlWorkbenchStatement('EXPLAIN ANALYZE SELECT 1')).toBe('EXPLAIN ANALYZE SELECT 1');
         expect(admitMysqlWorkbenchStatement('UPDATE t SET value = ?')).toBe('UPDATE t SET value = ?');

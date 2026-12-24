@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Es mostren les primeres {count} files",
   "plugins.database.console.read": "Lectura",
   "plugins.database.console.readModeChooseWrite": "Aquesta sentència modifica la base de dades. Tria Escriptura per executar-la.",
+  "plugins.database.console.ownTransaction": "La consola executa cada sentència en una transacció pròpia, així que aquesta no es pot executar aquí.",
+  "plugins.database.console.incompleteSql": "Aquest SQL no està complet. Busca una cometa o un comentari sense tancar.",
   "plugins.database.console.readModeRefusal": "El mode de lectura només executa sentències que deixen la base de dades intacta.",
   "plugins.database.console.result": "Resultat",
   "plugins.database.console.rowCount": "{count} files",

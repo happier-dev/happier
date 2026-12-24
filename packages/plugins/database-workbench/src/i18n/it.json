@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Prime {count} righe",
   "plugins.database.console.read": "Lettura",
   "plugins.database.console.readModeChooseWrite": "Questa istruzione modifica il database. Scegli Scrittura per eseguirla.",
+  "plugins.database.console.ownTransaction": "La console esegue ogni istruzione in una transazione propria, quindi questa non può essere eseguita qui.",
+  "plugins.database.console.incompleteSql": "Questo SQL non è completo. Cerca una virgoletta o un commento non chiuso.",
   "plugins.database.console.readModeRefusal": "La modalità di lettura esegue solo istruzioni che lasciano il database invariato.",
   "plugins.database.console.result": "Risultato",
   "plugins.database.console.rowCount": "{count} righe",

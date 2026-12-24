@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "先頭の {count} 行を表示",
   "plugins.database.console.read": "読み取り",
   "plugins.database.console.readModeChooseWrite": "このステートメントはデータベースを変更します。実行するには「書き込み」を選択してください。",
+  "plugins.database.console.ownTransaction": "コンソールは各ステートメントを個別のトランザクションで実行するため、このステートメントはここでは実行できません。",
+  "plugins.database.console.incompleteSql": "この SQL は完結していません。閉じられていない引用符またはコメントがないか確認してください。",
   "plugins.database.console.readModeRefusal": "読み取りモードではデータベースを変更しないステートメントのみ実行できます。",
   "plugins.database.console.result": "結果",
   "plugins.database.console.rowCount": "{count} 行",

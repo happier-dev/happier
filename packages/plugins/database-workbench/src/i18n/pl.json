@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Początkowe wiersze wyniku ({count})",
   "plugins.database.console.read": "Odczyt",
   "plugins.database.console.readModeChooseWrite": "Ta instrukcja zmienia bazę danych. Wybierz Zapis, aby ją wykonać.",
+  "plugins.database.console.ownTransaction": "Konsola wykonuje każdą instrukcję w osobnej transakcji, więc tej nie można tu uruchomić.",
+  "plugins.database.console.incompleteSql": "To zapytanie SQL jest niekompletne. Poszukaj niezamkniętego cudzysłowu lub komentarza.",
   "plugins.database.console.readModeRefusal": "W trybie odczytu można wykonywać tylko instrukcje, które nie zmieniają bazy danych.",
   "plugins.database.console.result": "Wynik",
   "plugins.database.console.rowCount": "Liczba wierszy: {count}",

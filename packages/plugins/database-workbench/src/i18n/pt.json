@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Mostrando as primeiras {count} linhas",
   "plugins.database.console.read": "Leitura",
   "plugins.database.console.readModeChooseWrite": "Esta instrução altera o banco de dados. Escolha Gravação para executá-la.",
+  "plugins.database.console.ownTransaction": "O console executa cada instrução em uma transação própria, por isso esta não pode ser executada aqui.",
+  "plugins.database.console.incompleteSql": "Este SQL não está completo. Procure uma aspa ou um comentário aberto.",
   "plugins.database.console.readModeRefusal": "O modo de leitura só executa instruções que deixam o banco de dados intacto.",
   "plugins.database.console.result": "Resultado",
   "plugins.database.console.rowCount": "{count} linhas",

@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Показаны первые строки · всего {count}",
   "plugins.database.console.read": "Чтение",
   "plugins.database.console.readModeChooseWrite": "Эта инструкция изменяет базу данных. Выберите «Запись», чтобы выполнить её.",
+  "plugins.database.console.ownTransaction": "Консоль выполняет каждую инструкцию в отдельной транзакции, поэтому эту здесь выполнить нельзя.",
+  "plugins.database.console.incompleteSql": "Этот SQL не завершён. Проверьте, нет ли незакрытой кавычки или комментария.",
   "plugins.database.console.readModeRefusal": "В режиме чтения выполняются только инструкции, которые оставляют базу данных без изменений.",
   "plugins.database.console.result": "Результат",
   "plugins.database.console.rowCount": "Строк: {count}",

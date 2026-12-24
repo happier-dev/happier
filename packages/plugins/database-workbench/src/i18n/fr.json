@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Les {count} premières lignes sont affichées",
   "plugins.database.console.read": "Lecture",
   "plugins.database.console.readModeChooseWrite": "Cette instruction modifie la base de données. Choisissez Écriture pour l’exécuter.",
+  "plugins.database.console.ownTransaction": "La console exécute chaque instruction dans sa propre transaction, celle-ci ne peut donc pas s’exécuter ici.",
+  "plugins.database.console.incompleteSql": "Ce SQL n’est pas complet. Cherchez un guillemet ou un commentaire non fermé.",
   "plugins.database.console.readModeRefusal": "Le mode Lecture exécute uniquement les instructions qui laissent la base de données intacte.",
   "plugins.database.console.result": "Résultat",
   "plugins.database.console.rowCount": "{count} lignes",

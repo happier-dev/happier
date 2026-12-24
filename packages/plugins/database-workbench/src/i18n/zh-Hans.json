@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "显示前 {count} 行",
   "plugins.database.console.read": "读取",
   "plugins.database.console.readModeChooseWrite": "此语句会更改数据库。选择“写入”即可运行。",
+  "plugins.database.console.ownTransaction": "控制台会在单独的事务中运行每条语句，因此无法在此运行这条语句。",
+  "plugins.database.console.incompleteSql": "此 SQL 不完整。请检查是否有未闭合的引号或注释。",
   "plugins.database.console.readModeRefusal": "读取模式只运行不会更改数据库的语句。",
   "plugins.database.console.result": "结果",
   "plugins.database.console.rowCount": "{count} 行",

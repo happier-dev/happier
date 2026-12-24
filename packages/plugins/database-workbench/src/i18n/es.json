@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Se muestran las primeras {count} filas",
   "plugins.database.console.read": "Lectura",
   "plugins.database.console.readModeChooseWrite": "Esta sentencia modifica la base de datos. Elige Escritura para ejecutarla.",
+  "plugins.database.console.ownTransaction": "La consola ejecuta cada sentencia en su propia transacción, así que esta no se puede ejecutar aquí.",
+  "plugins.database.console.incompleteSql": "Este SQL no está completo. Busca una comilla o un comentario sin cerrar.",
   "plugins.database.console.readModeRefusal": "El modo de lectura solo ejecuta sentencias que no modifican la base de datos.",
   "plugins.database.console.result": "Resultado",
   "plugins.database.console.rowCount": "{count} filas",

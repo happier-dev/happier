@@ -420,6 +420,8 @@
   "plugins.database.console.partial": "Die ersten {count} Zeilen werden angezeigt",
   "plugins.database.console.read": "Lesen",
   "plugins.database.console.readModeChooseWrite": "Diese Anweisung ändert die Datenbank. Wähle Schreiben, um sie auszuführen.",
+  "plugins.database.console.ownTransaction": "Die Konsole führt jede Anweisung in einer eigenen Transaktion aus, deshalb geht diese hier nicht.",
+  "plugins.database.console.incompleteSql": "Dieses SQL ist nicht vollständig. Prüfe, ob ein Anführungszeichen oder Kommentar offen ist.",
   "plugins.database.console.readModeRefusal": "Im Lesemodus werden nur Anweisungen ausgeführt, die die Datenbank unverändert lassen.",
   "plugins.database.console.result": "Ergebnis",
   "plugins.database.console.rowCount": "{count} Zeilen",
