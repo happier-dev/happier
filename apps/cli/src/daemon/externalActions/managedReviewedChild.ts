@@ -14,9 +14,9 @@ import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_S
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
-import { bindManagedAgentStartV1, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { projectManagedAgentStartActionInputV1, type ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { projectSessionSpawnNewActionAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readManagedWorkflowProjectFilesPlacementV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
 /** Restore signed native child consent through the single reviewed-child issuer. */
@@ -156,11 +156,11 @@ function isReviewedAgentStart(reviewed: ManagedAcquireAgentStartV1, actionInput:
   const received = SessionSpawnNewMachineActionInputV2Schema.safeParse(actionInput);
   if (!received.success) return false;
   const placement = received.data.sessionPlacement;
-  const expected = projectSessionSpawnNewActionAuthoringInputV2(bindManagedAgentStartV1(reviewed, {
+  const expected = projectManagedAgentStartActionInputV1(reviewed, {
     executionTarget: { serverId: binding.serverIdentityId, machineId: binding.machineId },
     managedCreation: { homeId: binding.serverIdentityId, managedId: continuation.managedId, controller: continuation.controller },
     ...(placement?.kind === 'managed' && placement.projectFiles ? { projectFiles: placement.projectFiles } : {}),
-  }));
+  });
   // A Start whose author named no creation key takes this signed request's own key on either side of the wire.
   const keyed = (start: unknown) => materializeSessionCreationActionInput(SESSION_SPAWN_NEW_ACTION_ID_V1, start, { actionRequestId: binding.requestId });
   return sameStrictJsonValue(keyed(received.data), keyed(expected), { omitUndefinedObjectMembers: true });

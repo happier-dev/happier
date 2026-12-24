@@ -1,7 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { refineCloudSessionSpawn, SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewTargetedAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
+import { projectSessionSpawnNewActionAuthoringInputV2, refineCloudSessionSpawn, SessionSpawnNewInputV2BaseSchema, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewTargetedAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import type { SessionExecutionTargetV1 } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../sessions/creation/sessionDirectoryIntentV1.js';
@@ -41,4 +42,11 @@ export function bindManagedAgentStartV1(agentStart: ManagedAcquireAgentStartV1,
   const sessionPlacement = projectFiles && placement.kind !== 'in_place' ? { ...placement, projectFiles } : placement;
   return { ...agentStart, sessionPlacement,
     executionTarget: enrolled.executionTarget, managedCreation: enrolled.managedCreation };
+}
+
+/** That Start as the public Action takes it, for whoever dispatches or compares it: the new computer, the App and the guest. */
+export function projectManagedAgentStartActionInputV1(agentStart: ManagedAcquireAgentStartV1,
+  enrolled: EnrolledManagedAgentStartV1): SessionSpawnNewActionAuthoringInputV2 {
+  return projectNativeJsonValueForTransport(projectSessionSpawnNewActionAuthoringInputV2(
+    bindManagedAgentStartV1(agentStart, enrolled))) as SessionSpawnNewActionAuthoringInputV2;
 }

@@ -272,7 +272,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
         return ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: 'opaque-preset', revision: 1 },
             ...(startAgent ? { agentStart: { directory: { kind: 'managed' }, agentTarget: {
                 kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-            } } } : {}),
+            }, organizationPlacement: { folderId: null, tagIds: [] } } } : {}),
             ...(missingPolicy ? {} : { retention, wakeOnAcceptedMessage: false }), presetContentOverride: override });
     };
     // The guest's published mode and Action envelopes must match this Account.
@@ -933,7 +933,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
             input = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
                 ...(startAgent ? { agentStart: { directory: { kind: 'managed' }, agentTarget: {
                     kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-                } } } : {}),
+                }, organizationPlacement: { folderId: null, tagIds: [] } } } : {}),
                 enrollmentIdentity, reviewedFacts });
         }
         // Captured public release HTTP bytes keep signature verification and

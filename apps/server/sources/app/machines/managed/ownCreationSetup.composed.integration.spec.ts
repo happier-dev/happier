@@ -457,7 +457,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
     }, 120_000);
 
     const press = { directory: { kind: 'path', path: tmpdir() }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        initialInput: { text: 'Tidy the README' } };
+        // The App always names the Session's folder, also when it has none.
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { text: 'Tidy the README' } };
     const birthOf = async (managedId: string) => await db.session.findMany({ where: { managedCreationId: managedId }, select: { accountId: true, id: true } });
 
     it('sets itself up and starts the Session a person pressed for, once, with every other device off', async () => {

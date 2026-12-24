@@ -4,8 +4,7 @@ import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuth
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { bindManagedAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { finishOwnCreationSetup } from './managedCreationSetup';
 
@@ -34,8 +33,8 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
   if (!failure && agentStart) {
     const started = await dispatchOriginalAccountAction({
       actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, target: { kind: 'machine', machineId },
-      input: projectNativeJsonValueForTransport(bindManagedAgentStartV1(agentStart, {
-        executionTarget: { serverId: homeId, machineId }, managedCreation: { homeId, managedId }, ...(projectFiles ? { projectFiles } : {}) })),
+      input: projectManagedAgentStartActionInputV1(agentStart, {
+        executionTarget: { serverId: homeId, machineId }, managedCreation: { homeId, managedId }, ...(projectFiles ? { projectFiles } : {}) }),
       credentials, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation', isCurrent, signal });
     const completed = started.ok ? completeSpawnActionResult(started.result) : started;
     // Started, or still on its way: the Session's own birth tells the Home.
