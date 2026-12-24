@@ -164,7 +164,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         ...launchOptions,
         backendTarget: input.effectiveBackendTarget,
     };
-    const providerSessionId = input.normalizedExistingSessionId || null;
+    const providerSessionId = input.normalizedExistingSessionId || input.options.scopedSessionReopen?.sessionId || null;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
     const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),

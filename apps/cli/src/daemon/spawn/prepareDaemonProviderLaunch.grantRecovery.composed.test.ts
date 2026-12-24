@@ -112,6 +112,12 @@ it('restarts an old Session with its exact Provider confirmation after reconcili
       if (!before.ok || !before.attempt || !preview.ok || !preview.attempt) throw new Error('Expected both granted bindings to admit');
       const previous = before.attempt.authorization.sessionBindingMetadata;
       const next = preview.attempt.authorization.sessionBindingMetadata;
+      // Another person's stopped Session names itself only in its reopening.
+      const reopened = await prepareDaemonProviderLaunch({ ...common, options: { ...options,
+        scopedSessionReopen: { sessionId: 'old-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
+          attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } } } },
+        persistedProviderBinding: previous, normalizedExistingSessionId: '', accountSettingsSnapshot: snapshot(alphaSettings) });
+      expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true, providerSessionId: 'old-session' });
       const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent: async () => true,
         snapshot: snapshot(ProviderSettingsV1Schema.parse({ ...betaSettings, machineGrants: alphaSettings.machineGrants })) });
       const refused = await prepareDaemonProviderLaunch({ ...common,
