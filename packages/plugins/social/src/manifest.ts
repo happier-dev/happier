@@ -29,7 +29,7 @@ const effect = { ...global, dangerLevel: 'externalSideEffect' as const, changesA
 const network = 'social-api';
 const workspace = 'social-media';
 const storage = 'social-storage';
-// Only the person's own unsent text: their page saves it without a question, and everyone else asks first.
+// Only the person's own unsent text.
 const ownDraft = { ...global, dangerLevel: 'writesLocal' as const, changesAccount: true, confirmationWhen: { presentUserUi: false }, hostAccess: [storage] };
 const selected = {
     hostAccess: [SOCIAL_PURPOSE, network],
@@ -40,8 +40,8 @@ const accountField = { path: 'account', title: { key: 'bundledPlugins.shared.con
 const contributedAccountField = { path: 'contributedAccount', title: { key: 'plugins.social.text.providerAccount', fallback: 'Provider account' } };
 const postsField = { path: 'parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const } };
 /**
- * For what a Workflow writes for the person who started or scheduled it: a document, or drafts they review. The grammar
- * has no plain "no", so the question depends on a value no valid input has.
+ * For what a Workflow or an Agent writes for the person only: a document, a draft they review, a file for a post.
+ * The grammar has no plain "no", so the question depends on a value no valid input has.
  */
 const neverAsks = (field: string) => ({ presentUserUi: false as const, default: { op: 'eq' as const, path: field, value: null } });
 /** The same facts when one press covers several accounts. */
@@ -131,7 +131,8 @@ export const actions = {
     [ids.mediaPrepare]: {
         ...global, hostAccess: [workspace], title: { key: 'plugins.social.text.prepareASocialMediaAttachment', fallback: 'Prepare a social media attachment' }, dangerLevel: 'writesRemote' as const,
         readOnly: { op: 'not' as const, predicate: importsProjectFile },
-        confirmationWhen: { presentUserUi: false, default: importsProjectFile, cli: importsProjectFile },
+        // The question comes once, with the post that shows this file.
+        confirmationWhen: neverAsks('path'),
         confirmation: { title: { key: 'plugins.social.text.saveAProjectFileAsAnAttachmentQuestion', fallback: 'Save a Project file as an attachment?' }, inputFields: [{ path: 'path', title: { key: 'bundledPlugins.shared.file', fallback: 'File' } }] },
         inputSchema: prepareMediaInput, run: prepareMedia,
     },
@@ -212,6 +213,8 @@ export const actions = {
     },
     [ids.draftsSave]: {
         ...ownDraft, title: { key: 'plugins.social.text.saveASocialDraft', fallback: 'Save a social draft' }, inputSchema: saveDraftInput, run: saveDraft,
+        // A draft is written for the person to review; nobody else sees it until they post it.
+        confirmationWhen: neverAsks('draft'),
         confirmation: { title: { key: 'plugins.social.text.saveThisDraftQuestion', fallback: 'Save this draft?' }, inputFields: [
             { path: 'draft.text', title: { key: 'plugins.social.compose.text', fallback: 'Post text' } }] },
     },

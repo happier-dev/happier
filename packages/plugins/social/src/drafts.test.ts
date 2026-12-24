@@ -64,12 +64,14 @@ describe('Social drafts', () => {
         await expect(desktop(SOCIAL_ACTIONS.draftsList)).resolves.toMatchObject({ items: [{ draft }] });
     });
 
-    it('lets the Home read no more than the random id, and asks before an Agent changes a draft', () => {
+    it('lets the Home read no more than the random id, lets an Agent write a draft, and asks before one deletes it', () => {
         const declared = social.manifest.contributes.accountCollections?.find(({ id }) => id === 'drafts');
         expect(declared).toMatchObject({ serverReadable: ['id'], rowIdField: 'id' });
-        for (const id of [SOCIAL_ACTIONS.draftsSave, SOCIAL_ACTIONS.draftsDelete]) {
-            const action = social.manifest.contributes.actions.find(item => item.id === id)!;
-            expect(pluginActionRequiresPresentUserIntent(action, 'agent', {}, 'account_automation')).toBe(true);
-        }
+        const asks = (id: string, input: Parameters<typeof pluginActionRequiresPresentUserIntent>[2]) => pluginActionRequiresPresentUserIntent(
+            social.manifest.contributes.actions.find(item => item.id === id)!, 'agent', input, 'account_automation');
+        expect(asks(SOCIAL_ACTIONS.draftsSave, { draft: { id: 'draft', text: 'For review' } })).toBe(false);
+        // The question comes once, with the post that shows the picture.
+        expect(asks(SOCIAL_ACTIONS.mediaPrepare, { path: 'card.png', project: { machineId: 'machine', directory: '/work' } })).toBe(false);
+        expect(asks(SOCIAL_ACTIONS.draftsDelete, { id: 'draft' })).toBe(true);
     });
 });
