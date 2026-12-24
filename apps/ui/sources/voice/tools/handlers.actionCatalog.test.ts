@@ -195,6 +195,19 @@ describe('Voice Action reference catalog', () => {
       expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(identity), expect.anything());
       expect(attachImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bytes: Uint8Array.of(10) }),
         expect.any(AbortSignal), expect.any(Function));
+      // The input is exactly what the start notice shows the model: Voice knows no Account scope.
+      const draw = async (callId: string, captureRef: string, extra = {}) => JSON.parse(await execute!({
+        actionId: 'media.annotation.apply', input: { target: { kind: 'capture', captureRef }, operations: [{ kind: 'mark.add', mark: {
+          id: '1', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 1000, y: 1000 }, color: 'blue', size: 'm' } }], ...extra },
+      }, { serverId, callId, personTurnSeq, turnOrigin: 'person', attachImage }));
+      const drawn = await draw('draw', 'fresh');
+      expect(drawn, JSON.stringify(drawn)).toMatchObject({ ok: true });
+      expect(share.marks.read()?.voice.marks).toEqual([expect.objectContaining({ kind: 'arrow', to: { x: 1, y: 1 } })]);
+      expect(await draw('draw-elsewhere', 'gone')).toMatchObject({ ok: false,
+        details: { explanation: expect.stringMatching(/^I didn't draw anything/) } });
+      expect(await draw('draw-into', 'fresh', { into: { sessionId: 'other' } })).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+        details: { explanation: expect.stringMatching(/^I didn't draw anything/) } });
+      expect(share.marks.read()?.voice.marks).toHaveLength(1);
       pictureDenied = true;
       expect(await call('second', 'fresh')).toMatchObject({ ok: true, result: { status: 'dispatched', imageStatus: 'unavailable',
         check: expect.stringMatching(/could not see/i) } });

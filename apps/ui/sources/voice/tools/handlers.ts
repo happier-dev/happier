@@ -11,7 +11,7 @@ import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/wo
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -235,6 +235,17 @@ export function resolveVoiceToolExecution(toolName: string, parameters?: unknown
 
 /** Stopped, declined, or a call Voice can correct from the named fields. */
 const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters']);
+
+/** Marks that did not reach the picture are a refusal Voice says as such, never a success it can mistake for a drawing. */
+function explainRefusedDrawing(result: ActionExecuteResult): ActionExecuteResult {
+  const missing = result.ok && asPlainObject(result.result)?.status === 'unavailable';
+  if (result.ok && !missing) return result;
+  return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', ...(result.ok ? {} : result), details: {
+    ...(result.ok ? {} : asPlainObject(result.details)),
+    explanation: missing ? "I didn't draw anything: that picture is no longer the one on show, so I need to look again."
+      : "I didn't draw anything on the picture.",
+  } };
+}
 
 /** What the person hears when a press or typing was refused: a bare code was told as done. */
 function formatVoiceComputerInputRefusal(code: string, access: 'see' | 'use' | undefined): string {
@@ -488,11 +499,15 @@ export function createVoiceToolHandlers(
       }
       const { feature, scope } = held;
       if (!computer) {
-        return format(await executeSpokenAction(invocationExecute, actionId, { ...input, scope }, {
-          surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
-          defaultSessionId: null, serverId: scope.serverId, expectedAccountId: scope.accountId,
-          actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal: ctx?.signal,
-        }, ctx?.turnOrigin, deps.playHostText));
+        // One check against the schema Voice was given; the scope of the shared picture is bound here.
+        const operands = getActionSpec(actionId).surfaceBindings?.voice?.inputSchema?.safeParse(input);
+        const result = operands?.success === false ? actionInputValidationFailure(operands.error)
+          : await executeSpokenAction(invocationExecute, actionId, { ...input, scope }, {
+            surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+            defaultSessionId: null, serverId: scope.serverId, expectedAccountId: scope.accountId,
+            actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined, signal: ctx?.signal,
+          }, ctx?.turnOrigin, deps.playHostText);
+        return format(actionId === 'media.annotation.apply' ? explainRefusedDrawing(result) : result);
       }
       const requestId = resolveVoiceActionRequestId(ctx);
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };

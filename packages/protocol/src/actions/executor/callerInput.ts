@@ -1,6 +1,7 @@
 import type { ActionSpec } from '../actionSpecs.js';
 import type { ActionExecutorContext } from '../actionExecutor.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
+import { ACTION_ID_FAMILIES_V1 } from '../actionIds.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import { isMissingActionSecretInputError, readMissingActionSecretInputPaths } from '../actionInputHintsRuntime.js';
 import { readProjectScriptCallerPlacementFailureV1 } from './projectActionPlacement.js';
@@ -19,6 +20,9 @@ export function callerInputSchema(spec: ActionSpec, ctx: ActionExecutorContext) 
     if (ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
       && ctx.externalActionTarget?.kind === 'machine' && spec.executionPlacement === 'machine'
       && spec.bindings?.voiceActionById === 'mounted_client') return spec.inputSchema;
+    // It checks marks the same way, then binds the Account scope of the shared picture.
+    if (ctx.surface === 'voice' && ctx.voiceActionTransport === 'mounted_client'
+      && (ACTION_ID_FAMILIES_V1.media_annotation as readonly string[]).includes(spec.id)) return spec.inputSchema;
     // Only a call of the Voice model names its transport. Without one, the App sends the person's own spoken or typed
     // words, with what its Composer attaches; the narrower Voice form is for what the model may fill in.
     if (ctx.surface === 'voice' && !ctx.voiceActionTransport && spec.id === 'session.message.send') return spec.inputSchema;
