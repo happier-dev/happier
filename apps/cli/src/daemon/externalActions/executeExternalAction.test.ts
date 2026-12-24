@@ -642,7 +642,7 @@ describe('executeExternalAction', () => {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
         accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
         serverIdentityId: 'srv_registry', machineId: target.machineId, custodianAccountId: principal.accountId,
-        installationId: 'installation', actionId, requestId: envelope.requestId, target,
+        installationId: 'installation', accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         ...(demand ? { registryAppUpdateAdmission: demand } : {}),
       } });
@@ -671,7 +671,7 @@ describe('executeExternalAction', () => {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
         accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
         serverIdentityId: 'srv_prepare', machineId: target.machineId, custodianAccountId: principal.accountId,
-        installationId: 'installation', actionId, requestId: envelope.requestId, target,
+        installationId: 'installation', accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         deploymentPreparationAdmission: { operation: 'prepare', source: { id: 'source', revision: 1 },
           workspace: { kind: 'workspace-ref', id: variant === 'purpose' ? 'another' : 'workspace' } },
@@ -689,7 +689,7 @@ describe('executeExternalAction', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
       accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
       serverIdentityId: 'srv_prepare', machineId: target.machineId, custodianAccountId: principal.accountId,
-      installationId: 'installation', actionId, requestId: envelope.requestId, target,
+      installationId: 'installation', accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       deploymentPreparationAdmission: { operation: 'prepare', source: { id: 'source', revision: 1 },
         workspace: { kind: 'workspace-ref', id: 'workspace' } },
@@ -734,10 +734,12 @@ describe('executeExternalAction', () => {
         // Home verification and installed encryption material are system boundaries;
         // the public input, real V2 codec, admission, target resolver and Action executor are not replaced.
         const result = await executeExternalAction({ actionId, envelope, principal: requestPrincipal, executionAuthorization: authorization,
-          currentMachineId: target.machineId, currentServerId: binding.serverIdentityId,
+          currentMachineId: target.machineId, currentServerId: binding.serverIdentityId, currentAccountId: principal.accountId,
           currentInstallationId: 'preparation-installation', externalActionMachineRequestPrivateKey: installation.secretKey,
           verifyExecutionAuthorization: async () => true,
-          resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+          // A full token proves itself by sealing with the keys this Machine's own sign-in holds.
+          resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material,
+            accountContentEncryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } }),
           resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
           executor: createActionExecutor(createUnavailableHostActionDeps()),
         });
@@ -853,7 +855,7 @@ describe('executeExternalAction', () => {
         accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId,
         grant: principal.grant,
         serverIdentityId: 'srv_read', machineId: target.machineId, custodianAccountId: principal.accountId,
-        installationId: 'installation', actionId, requestId: envelope.requestId, target,
+        installationId: 'installation', accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         deploymentReadAdmission: { actionId, environmentId: 'environment', deploymentId: variant === 'purpose' ? 'another' : 'receipt',
           targetLinkId: 'runtime', machineId: target.machineId, installationId: 'installation' },
@@ -872,7 +874,7 @@ describe('executeExternalAction', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
       accountId: principal.accountId, principalId: principal.principalId, credentialId: principal.credentialId,
       grant: principal.grant, serverIdentityId: 'srv_read', machineId: target.machineId, custodianAccountId: principal.accountId,
-      installationId: 'installation', actionId, requestId: envelope.requestId, target,
+      installationId: 'installation', accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       deploymentReadAdmission: { actionId, environmentId: 'environment', deploymentId: 'receipt',
         targetLinkId: 'runtime', machineId: target.machineId, installationId: 'installation' },
@@ -3054,15 +3056,13 @@ describe('executeExternalAction', () => {
   });
 
   it('uses the current signed grant instead of a wider cached PAT grant', async () => {
-    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
     const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId,
       credentialId: '00000000-0000-4000-8000-000000000001', actionId: 'session.permission_mode.set',
       requestId: 'narrowed-send', target: { kind: 'session' as const, sessionId: 'session-1' } };
-    const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
-      input: { sessionId: 'session-1', permissionMode: 'yolo' },
-      randomBytes: (length) => new Uint8Array(length).fill(2) });
+    const envelope = { v: 1 as const, requestId: binding.requestId, target: binding.target,
+      input: { sessionId: 'session-1', permissionMode: 'yolo' } };
     const authorization = { v: 1 as const, token: 'current-home-proof', binding: {
-      ...binding, principalId: principal.principalId, machineId: 'machine-1',
+      ...binding, principalId: principal.principalId, machineId: 'machine-1', accountEncryptionMode: 'plain' as const,
       custodianAccountId: principal.accountId, installationId: 'installation-1',
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] as ['default'] },
@@ -3074,14 +3074,11 @@ describe('executeExternalAction', () => {
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
       currentMachineId: 'machine-1', currentServerId: 'server-1',
       currentInstallationId: 'installation-1', verifyExecutionAuthorization: async () => true,
-      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
       resolveTarget: async () => binding.target,
       executor: createActionExecutor({ ...createUnavailableHostActionDeps(),
         actionAutomations: createEmptyActionAutomationPort(binding.accountId), sessionPermissionModeSet }),
     });
-    if (result.kind !== 'response' || result.response.v !== 2) throw new Error('Expected protected response');
-    expect(openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope }))
-      .toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+    expect(result).toMatchObject({ kind: 'response', response: { v: 1, execution: { ok: false, errorCode: 'permission_mode_not_granted' } } });
     expect(sessionPermissionModeSet).not.toHaveBeenCalled();
   });
 
@@ -3447,6 +3444,7 @@ describe('executeExternalAction', () => {
         machineId: 'machine-implied',
         custodianAccountId: principal.accountId,
         installationId: 'installation-1',
+        accountEncryptionMode: 'plain' as const,
         actionId: 'session.title.set',
         requestId: 'home-generated-request',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -3497,7 +3495,7 @@ describe('executeExternalAction', () => {
     );
   });
 
-  it('admits the ordinary PAT V1 Session carrier for an E2EE Account while enforcing its Session grant', async () => {
+  it('enforces the Session grant of an ordinary PAT V1 call, and refuses that call for an E2EE Account', async () => {
     const target = { kind: 'session' as const, sessionId: 'session-1' };
     const grant = { ...API_TOKEN_FULL_GRANT_V1,
       actions: { families: [], ids: ['session.board.get'] }, targets: { sessions: [target.sessionId], machines: [] } };
@@ -3514,13 +3512,13 @@ describe('executeExternalAction', () => {
           page: { cursor: null, hasNext: false } });
       },
     });
-    const run = (sessionId: string) => {
+    const run = (sessionId: string, accountEncryptionMode: 'plain' | 'e2ee' = 'plain') => {
       const envelope = { v: 1 as const, target: { ...target, sessionId }, input: { sessionId } };
       return executeExternalAction({ actionId: 'session.board.get', envelope, principal: pat,
         currentMachineId: 'machine-1', currentServerId: 'home-profile', currentInstallationId: 'installation-1',
         executionAuthorization: { v: 1, token: 'opaque-home-authorization', binding: {
           accountId: pat.accountId, principalId: pat.principalId, credentialId: pat.credentialId, grant,
-          accountEncryptionMode: 'e2ee', serverIdentityId: 'srv_home', machineId: 'machine-1',
+          accountEncryptionMode, serverIdentityId: 'srv_home', machineId: 'machine-1',
           custodianAccountId: pat.accountId, installationId: 'installation-1', actionId: 'session.board.get',
           requestId: 'home-generated-request', target: envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -3535,6 +3533,10 @@ describe('executeExternalAction', () => {
     } });
     expect(await run('outside-session')).toMatchObject({ kind: 'response', response: {
       execution: { ok: false, errorCode: 'credential_scope_denied' },
+    } });
+    // An unencrypted request proves nothing about the token, so an encrypted Account's Machine reads nothing for it.
+    expect(await run(target.sessionId, 'e2ee')).toMatchObject({ kind: 'response', response: {
+      v: 1, execution: { ok: false, errorCode: 'client_required', effectAttempted: false },
     } });
     expect(reads).toEqual([target.sessionId]);
   });

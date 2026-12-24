@@ -3,13 +3,39 @@ import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { definePlugin } from '@happier-dev/plugin-sdk';
+
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 
 import { prepareAgentSignIn } from '@/capabilities/cliAuth/agentSignIn';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 import { resolveDaemonTerminalLaunch } from './launch';
+
+// A plugin can leave its Agent's sign-in to Happier's own CLI. No bundled Agent does.
+const ACP_LOGIN_AGENT_ID = 'test.acp-login/agent';
+async function admitAcpLoginAgent() {
+  return await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, plugins: [{
+    manifest: definePlugin({ id: 'test.acp-login', version: '0.0.0', displayName: 'ACP sign-in fixture',
+      entrypoints: { daemon: './daemon.mjs' },
+      agents: { agent: { declaration: { title: 'ACP sign-in Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+        capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: false } },
+        cli: {
+          executable: { binaryName: 'acp-login-agent', sourcePreference: 'system-first', acceptsJavaScriptFileOverride: false },
+          install: { managed: null, manual: { kind: 'none' } },
+          auth: { support: 'login_terminal', loginLaunches: [{ kind: 'primary', target: 'agent_acp', args: [] }] },
+        } },
+        factory: () => { throw new Error('A sign-in opens no Session'); },
+        sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } } } }).manifest,
+    files: {
+      'agent.mjs': `export function createRuntime() { throw new Error('A sign-in opens no Session'); }`,
+      'daemon.mjs': `import { createRuntime } from './agent.mjs';
+        export function activate(api) { api.agents.register('agent', createRuntime, {
+          sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
+    },
+  }] });
+}
 
 describe('resolveDaemonTerminalLaunch', () => {
   it('resolves manifest login commands and initial input on the daemon', async () => {
@@ -38,9 +64,7 @@ describe('resolveDaemonTerminalLaunch', () => {
     }
   });
 
-  it('uses the Happier CLI auth owner for ACP login and refuses unsupported native login', async () => {
-    const launch = await resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'antigravity' });
-    expect(launch.args.slice(-4)).toEqual(['agents', 'auth', 'login', 'antigravity']);
+  it('refuses unsupported native login', async () => {
     await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'gemini' }))
       .rejects.toThrow(expect.objectContaining({ code: 'agent_login_unsupported' }));
     await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'claude', launchId: 'device_code' }))
@@ -80,27 +104,6 @@ describe('resolveDaemonTerminalLaunch', () => {
       env: undefined,
     });
     expect(buildLaunchSpec).toHaveBeenCalledWith(['attach', 'session-1']);
-  });
-
-  it('uses the admitted member Home for attaching and ACP sign-in', async () => {
-    const memberLaunch = {
-      memberIdentity: {
-        ...deriveAgentIsolationMemberIdentity({
-          homeServerIdentityId: 'stable-home',
-          requester: { serverId: 'stable-home', machineId: 'machine', installationId: 'installation', accountId: 'member' },
-        }),
-        agentUid: 41001,
-        agentGid: 41001,
-      },
-      managedHappierBinaryPath: '/opt/happier/current/happier',
-      runtimeHome: '/member/runtime',
-      homeApplicationUrl: 'https://member-home.example.test:8443',
-    };
-    const homeArgs = ['--server-url', memberLaunch.homeApplicationUrl];
-    await expect(resolveDaemonTerminalLaunch({ kind: 'session_attach', sessionId: 'session-1' }, { memberLaunch }))
-      .resolves.toEqual({ file: memberLaunch.managedHappierBinaryPath, args: [...homeArgs, 'attach', 'session-1'] });
-    await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'antigravity' }, { memberLaunch }))
-      .resolves.toEqual({ file: memberLaunch.managedHappierBinaryPath, args: [...homeArgs, 'agents', 'auth', 'login', 'antigravity'] });
   });
 
   it('delegates a typed Happier CLI launch to the same canonical runtime owner', async () => {
@@ -156,6 +159,35 @@ describe('resolveDaemonTerminalLaunch', () => {
     } finally {
       await runtime.dispose();
       await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  // Last: from here on the process has only this fixture's catalog.
+  it('signs an ACP Agent in through the Happier CLI, on the admitted member Home when there is one', async () => {
+    const memberLaunch = {
+      memberIdentity: {
+        ...deriveAgentIsolationMemberIdentity({
+          homeServerIdentityId: 'stable-home',
+          requester: { serverId: 'stable-home', machineId: 'machine', installationId: 'installation', accountId: 'member' },
+        }),
+        agentUid: 41001,
+        agentGid: 41001,
+      },
+      managedHappierBinaryPath: '/opt/happier/current/happier',
+      runtimeHome: '/member/runtime',
+      homeApplicationUrl: 'https://member-home.example.test:8443',
+    };
+    const homeArgs = ['--server-url', memberLaunch.homeApplicationUrl];
+    await expect(resolveDaemonTerminalLaunch({ kind: 'session_attach', sessionId: 'session-1' }, { memberLaunch }))
+      .resolves.toEqual({ file: memberLaunch.managedHappierBinaryPath, args: [...homeArgs, 'attach', 'session-1'] });
+    const runtime = await admitAcpLoginAgent();
+    try {
+      const launch = await resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: ACP_LOGIN_AGENT_ID });
+      expect(launch.args.slice(-4)).toEqual(['agents', 'auth', 'login', ACP_LOGIN_AGENT_ID]);
+      await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: ACP_LOGIN_AGENT_ID }, { memberLaunch }))
+        .resolves.toEqual({ file: memberLaunch.managedHappierBinaryPath, args: [...homeArgs, 'agents', 'auth', 'login', ACP_LOGIN_AGENT_ID] });
+    } finally {
+      await runtime.dispose();
     }
   }, 60_000);
 });
