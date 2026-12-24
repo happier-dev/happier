@@ -99,7 +99,7 @@ describe('local service public preview actions', () => {
         expect(prepared).toMatchObject({ status: 'succeeded' });
         if (!('status' in prepared) || prepared.status !== 'succeeded') throw new Error('Registration failed');
         if (prepared.target.kind !== 'localServicePreview') throw new Error('Registration returned a different target kind');
-        await expect(actions.create(prepared.target)).resolves.toMatchObject({ exposure: serviceExposure });
+        await expect(actions.create(prepared.target, { mode: 'people', ttlMs: 600_000, audience: [{ kind: 'account', accountId: 'account_b' }] })).resolves.toMatchObject({ exposure: serviceExposure });
         expect(requests.at(-1)).toMatchObject({ actionId: 'localServices.publicPreview.create',
             input: { machineId: 'machine_1', previewId: resource.previewId, serviceTarget } });
         expect(requests.at(-1)!.input).not.toHaveProperty('sessionId');
@@ -135,7 +135,7 @@ describe('local service public preview actions', () => {
         };
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'home-b', copyToClipboard: async () => false });
-        expect(await actions.create(qualifiedTarget)).toBeUndefined();
+        expect(await actions.create(qualifiedTarget, { mode: 'secret_link', ttlMs: 600_000 })).toBeUndefined();
         expect(requests).toEqual([]);
     });
 
@@ -197,7 +197,7 @@ describe('local service public preview actions', () => {
         const runtimeActionExecute = vi.fn(async () => ({ protocolVersion: 1 as const, exposure, snapshot }));
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => false });
-        await expect(actions.create(target.browserTarget)).resolves.toMatchObject({ exposure });
+        await expect(actions.create(target.browserTarget, { mode: 'secret_link', ttlMs: 600_000 })).resolves.toMatchObject({ exposure });
         expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({
             actionId: 'localServices.publicPreview.create',
             input: expect.objectContaining({ machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', confirmation: { acknowledged: true } }),
@@ -237,7 +237,7 @@ describe('local service public preview actions', () => {
             serverId: 'server_1',
         });
 
-        await expect(actions.create({ ...target, kind: 'http' })).resolves.toEqual(expect.objectContaining({
+        await expect(actions.create({ ...target, kind: 'http' }, { mode: 'secret_link', ttlMs: 600_000 })).resolves.toEqual(expect.objectContaining({
             exposure,
         }));
         expect(runtimeActionExecute).toHaveBeenCalledWith({

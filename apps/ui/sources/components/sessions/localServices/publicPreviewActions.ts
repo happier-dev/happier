@@ -21,14 +21,11 @@ type CopyToClipboard = (value: string) => Promise<boolean>;
 export type LocalServicePublicPreviewActionTarget = LocalServiceLaunchTargetV1 | Extract<BrowserViewTargetV1, { kind: 'localServicePreview' }>;
 
 /**
- * Exposure shape chosen by the user at create time (UB-4).
- *
- * The server policy has always carried `allowedModes` and `maxTtlMs`; the UI hard-coded
- * `secret_link` + 10 minutes and offered no choice, which is what made G15's silent expiry
- * unavoidable. Both stay optional so a caller with no preference still gets a working default.
+ * The share the person decided on: who may open it and for how long. There is no default, because the request
+ * says the person confirmed exactly this.
  */
-export type LocalServicePublicPreviewCreateOptions = Readonly<Partial<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
-    'mode' | 'ttlMs' | 'audience' | 'temporaryProvider'>>>;
+export type LocalServicePublicPreviewCreateOptions = Readonly<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
+    'mode' | 'ttlMs' | 'audience' | 'temporaryProvider'>>;
 
 export type LocalServicePublicPreviewActions = Readonly<{
     /** Same Home used by the Action executor, including background-Home controls. */
@@ -37,14 +34,11 @@ export type LocalServicePublicPreviewActions = Readonly<{
     preparePreview?: (target: LocalServiceLaunchTargetV1) => Promise<LocalServiceBrowserTargetResult>;
     create: (
         target: LocalServicePublicPreviewActionTarget,
-        options?: LocalServicePublicPreviewCreateOptions,
+        options: LocalServicePublicPreviewCreateOptions,
     ) => Promise<unknown>;
     copyUrl: (exposure: LocalServicePublicExposureV1) => Promise<unknown>;
     revoke: (exposure: LocalServicePublicExposureV1, options?: LocalServiceActionInvocationOptions) => Promise<unknown>;
 }>;
-
-/** Fallback lifetime when neither the caller nor the policy names one. */
-export const DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS = 600_000;
 
 type CreateLocalServicePublicPreviewActionsInput = Readonly<{
     runtimeActionExecute?: RuntimeActionExecute | null;
@@ -101,17 +95,17 @@ function context(input: CreateLocalServicePublicPreviewActionsInput) {
     };
 }
 
-function defaultCreateRequest(
+function createRequest(
     target: LocalServicePublicPreviewActionTarget,
     input: CreateLocalServicePublicPreviewActionsInput,
-    options?: LocalServicePublicPreviewCreateOptions,
+    options: LocalServicePublicPreviewCreateOptions,
 ): DaemonLocalServicePublicPreviewCreateRequestV1 | null {
     const preview = readLocalServicePublicPreviewBinding(target);
     const exposure = {
-        mode: options?.mode ?? 'secret_link',
-        ...(options?.mode === 'people' && options.audience ? { audience: options.audience } : {}),
-        ...(options?.temporaryProvider ? { temporaryProvider: options.temporaryProvider } : {}),
-        ttlMs: options?.ttlMs ?? DEFAULT_LOCAL_SERVICE_PUBLIC_PREVIEW_TTL_MS,
+        mode: options.mode,
+        ...(options.mode === 'people' && options.audience ? { audience: options.audience } : {}),
+        ...(options.temporaryProvider ? { temporaryProvider: options.temporaryProvider } : {}),
+        ttlMs: options.ttlMs,
         // The reviewed chooser supplies explicit acknowledgement.
         confirmation: { acknowledged: true },
     } satisfies LocalServicePublicPreviewCreateOptions & Pick<DaemonLocalServicePublicPreviewCreateRequestV1, 'confirmation'>;
@@ -166,7 +160,7 @@ export function createLocalServicePublicPreviewActions(
         },
         async create(target, options) {
             if (!isTargetInHome(target, input)) return undefined;
-            const request = defaultCreateRequest(target, input, options);
+            const request = createRequest(target, input, options);
             if (!runtimeActionExecute || !request) {
                 return undefined;
             }

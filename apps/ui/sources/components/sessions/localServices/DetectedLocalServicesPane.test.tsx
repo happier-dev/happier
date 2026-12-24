@@ -491,7 +491,7 @@ describe('DetectedLocalServicesPane', () => {
             const prefix = 'worker-pane-row:inventory:worker-listener-public-preview';
             const shareId = 'worker-pane-row:inventory:worker-listener-share';
             expect(screen.findByTestId(shareId)).toBeTruthy();
-            await act(async () => { await actions.create(workerTarget); });
+            await act(async () => { await actions.create(workerTarget, { mode: 'secret_link', ttlMs: 600_000 }); });
             expect(screen.findByTestId(`${prefix}-exposure:same-exposure`)).toBeTruthy();
             expect(screen.getTextContent()).toContain('worker.test');
             expect(screen.getTextContent()).not.toContain('source.test');
