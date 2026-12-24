@@ -58,7 +58,7 @@ export function projectFxOutputDiagnostic(
   connectedServiceId?: string,
 ): PluginDiagnosticData | null {
   if (turn?.stopReason !== 'refusal') return null;
-  const notice = /(?:^|\n)((?:API (?:request failed|access denied) · )?HTTP \d{3}(?: · ([a-z0-9_]+))?: [^\n]+)$/u.exec(text.trimEnd());
+  const notice = /(?:^|\n)((?:API (?:request failed|access denied) \u00B7 )?HTTP \d{3}(?: \u00B7 ([a-z0-9_]+))?: [^\n]+)$/u.exec(text.trimEnd());
   if (!notice) return null;
   const [, message, code] = notice;
   const limit = classifyProviderLimitEvidence({ message, ...(code ? { code } : {}) });
