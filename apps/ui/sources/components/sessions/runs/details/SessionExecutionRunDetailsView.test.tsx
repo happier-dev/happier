@@ -311,11 +311,11 @@ describe('SessionExecutionRunDetailsView', () => {
         expect(screen.findByTestId('session-run-details-send')).toBeNull();
     });
 
-    it('clears the inline send composer after a successful send on supported running runs', async () => {
+    it.each([{ turnInFlight: true, delivery: 'steer' }, { turnInFlight: false, delivery: 'prompt' }] as const)('uses $delivery for the selected Run and clears the draft after success', async ({ turnInFlight, delivery }) => {
         const sessionExecutionRuns = await import('@/sync/ops/sessionExecutionRuns');
         const sendSpy = vi.mocked(sessionExecutionRuns.sessionExecutionRunSend);
         sendSpy.mockResolvedValueOnce({ ok: true });
-        getRunSpy.mockResolvedValueOnce(createExecutionRunGetResponse());
+        getRunSpy.mockResolvedValueOnce(createExecutionRunGetResponse({ runClass: 'long_lived', turnInFlight }));
         const { SessionExecutionRunDetailsView } = await import('./SessionExecutionRunDetailsView');
 
         const screen = await renderScreen(<SessionExecutionRunDetailsView
@@ -335,7 +335,7 @@ describe('SessionExecutionRunDetailsView', () => {
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
 
-        expect(sendSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ runId: 'run_1', message: 'follow up' }));
+        expect(sendSpy).toHaveBeenLastCalledWith('s1', { runId: 'run_1', message: 'follow up', delivery });
         expect(screen.findByTestId('session-run-details-send-input')?.props.value).toBe('');
     });
 

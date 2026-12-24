@@ -33,7 +33,7 @@ describe('serverFetch auth invalidation', () => {
             if (url.endsWith('/v1/auth/ping')) {
                 return { ok: true, status: 200, headers: new Headers() };
             }
-            return { ok: false, status: 401, headers: new Headers() };
+            return Response.json({ error: 'Invalid token', code: 'invalid-token' }, { status: 401 });
         });
         vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
@@ -75,7 +75,7 @@ describe('serverFetch auth invalidation', () => {
             if (url.endsWith('/v1/auth/ping')) {
                 return { ok: true, status: 200, headers: new Headers() };
             }
-            return { ok: false, status: 401, headers: new Headers() };
+            return Response.json({ error: 'Invalid token', code: 'invalid-token' }, { status: 401 });
         });
         vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
@@ -125,7 +125,7 @@ describe('serverFetch auth invalidation', () => {
             }
             if (new URL(url).pathname === '/v1/account/profile') {
                 const response = profileCalls === 0
-                    ? { ok: false, status: 401, headers: new Headers() }
+                    ? Response.json({ error: 'Invalid token', code: 'invalid-token' }, { status: 401 })
                     : { ok: true, status: 200, headers: new Headers() };
                 profileCalls += 1;
                 return response;
@@ -151,5 +151,38 @@ describe('serverFetch auth invalidation', () => {
         );
         expect(getCredentials).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/account/profile')).toHaveLength(2);
+    });
+
+    it.each([
+        { reason: 'an internal fault of the Home', body: JSON.stringify({ error: 'Authentication failed' }), rejected: false },
+        { reason: 'a proxy in front of the Home', body: '<html>401</html>', rejected: false },
+        { reason: 'a deleted Account', body: JSON.stringify({ error: 'Invalid token', code: 'account-not-found' }), rejected: true },
+        { reason: 'a Home older than refusal codes', body: JSON.stringify({ error: 'Invalid token' }), rejected: true },
+    ])('removes the saved sign-in and its key only when the Home rejected it: $reason', async ({ body, rejected }) => {
+        vi.doMock('@/sync/domains/server/serverRuntime', () => ({
+            getActiveServerSnapshot: () => ({
+                serverId: 'server-a',
+                serverUrl: 'http://localhost:3012',
+                kind: 'custom',
+                generation: 1,
+            }),
+        }));
+        const invalidateCredentialsTokenForServerUrl = vi.fn(async () => true);
+        vi.doMock('@/auth/storage/tokenStorage', () => ({
+            TokenStorage: {
+                getCredentials: vi.fn(async () => ({ token: 'token-a', secret: 'secret-a' })),
+                invalidateCredentialsTokenForServerUrl,
+            },
+        }));
+        vi.stubGlobal('fetch', vi.fn(async (input: unknown) => new URL(String(input)).pathname === '/v1/machines'
+            ? new Response(body, { status: 401 })
+            : new Response(null, { status: 200 })) as unknown as typeof fetch);
+
+        const { serverFetch } = await import('./client');
+        const response = await serverFetch('/v1/machines');
+
+        expect(response.status).toBe(401);
+        expect(await response.text()).toBe(body);
+        expect(invalidateCredentialsTokenForServerUrl).toHaveBeenCalledTimes(rejected ? 1 : 0);
     });
 });

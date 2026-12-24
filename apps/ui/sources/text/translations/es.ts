@@ -6448,7 +6448,6 @@ export const es: TranslationStructure = {
             viewLess: "Ver menos",
           steerNow: "Insertar ahora",
           sendNow: "Enviar ahora",
-          sendToAgentNow: "Enviar al agente ahora",
           sendNowInterrupt: "Enviar ahora (interrumpir)",
           interruptAndRunNow: "Interrumpir y ejecutar ahora",
           continueWaiting: "Seguir esperando",
@@ -6485,9 +6484,7 @@ export const es: TranslationStructure = {
         sendConfirm: {
           title: "¿Enviar ahora?",
           interruptTitle: "¿Enviar ahora (interrumpir)?",
-          backgroundTitle: "¿Enviar al agente ahora?",
           body: "Esto detendrá el turno actual y enviará este mensaje inmediatamente.",
-          backgroundBody: "El agente recibirá este mensaje ahora. El trabajo en segundo plano continuará.",
           resumeBody: "Esto reanudará la sesión y enviará este mensaje inmediatamente.",
         },
         discarded: {
@@ -7848,6 +7845,7 @@ export const es: TranslationStructure = {
         question: "Claude muestra un diálogo. Abre la terminal para revisarlo y elegir cómo continuar.",
         openTerminal: "Abrir terminal",
         description: "Revisa y responde el diálogo en la terminal de Claude.",
+        closedInTerminal: "Cerrado en la terminal de Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, singular: "pregunta", plural: "preguntas" })}`,
@@ -11537,6 +11535,13 @@ settingsSession: {
       codeCopied: "Código copiado",
       copyFailed: "Error al copiar",
       mermaidRenderFailed: "Error al renderizar el diagrama mermaid",
+      mermaidViewer: {
+          title: "Diagrama Mermaid",
+          open: "Ampliar diagrama",
+          fit: "Ajustar diagrama a la pantalla",
+          zoomIn: "Acercar",
+          zoomOut: "Alejar",
+      },
       table: {
           open: "Abrir tabla",
           copyCsv: "Copiar como CSV",

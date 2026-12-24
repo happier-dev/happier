@@ -7015,7 +7015,6 @@ export const ru: TranslationStructure = {
             viewLess: "Показать меньше",
           steerNow: "Направить сейчас",
           sendNow: "Отправить сейчас",
-          sendToAgentNow: "Отправить агенту сейчас",
           sendNowInterrupt: "Отправить сейчас (прервать)",
           interruptAndRunNow: "Прервать и запустить сейчас",
           continueWaiting: "Продолжить ожидание",
@@ -7052,9 +7051,7 @@ export const ru: TranslationStructure = {
         sendConfirm: {
           title: "Отправить сейчас?",
           interruptTitle: "Отправить сейчас (прервать)?",
-          backgroundTitle: "Отправить агенту сейчас?",
           body: "Это остановит текущий ход и отправит сообщение немедленно.",
-          backgroundBody: "Агент получит это сообщение сейчас. Фоновая работа продолжится.",
           resumeBody: "Это возобновит сеанс и немедленно отправит сообщение.",
         },
         discarded: {
@@ -7855,6 +7852,7 @@ export const ru: TranslationStructure = {
         question: "Claude показывает диалог. Откройте терминал, чтобы проверить его и выбрать, как продолжить.",
         openTerminal: "Открыть терминал",
         description: "Проверьте диалог и ответьте на него в терминале Claude.",
+        closedInTerminal: "Закрыто в терминале Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>
         `${count} ${plural({ count, one: "вопрос", few: "вопроса", many: "вопросов" })}`,
@@ -11443,6 +11441,13 @@ settingsSession: {
       codeCopied: "Код скопирован",
       copyFailed: "Ошибка копирования",
       mermaidRenderFailed: "Не удалось отобразить диаграмму mermaid",
+      mermaidViewer: {
+          title: "Диаграмма Mermaid",
+          open: "Развернуть диаграмму",
+          fit: "Вписать диаграмму в экран",
+          zoomIn: "Увеличить",
+          zoomOut: "Уменьшить",
+      },
       table: {
           open: "Открыть таблицу",
           copyCsv: "Копировать как CSV",

@@ -47,6 +47,18 @@ async function makeReleasedV2Client(env: NodeJS.ProcessEnv = {}) {
 describe('OpenCodeServerRuntimeClient released V2 contract', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('projects V2 running sessions into the shared busy status', async () => {
+    stubReleasedV2Server((call) => call.path === '/api/session/active'
+      ? Response.json({ data: { ses_running: { type: 'running' } } })
+      : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.sessionStatusList()).resolves.toEqual({ ses_running: { type: 'busy' } });
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('retains V1 frontend-local selection without writing unsupported native model routes', async () => {
     const writes: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -63,6 +75,25 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       });
       await client.sessionSetAgent({ sessionId: 'ses_v1', agent: 'plan' });
       expect(writes).toEqual([]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
+  it('distinguishes a V2 prompt refusal before admission from a conflict with durable input', async () => {
+    let response: Response;
+    stubReleasedV2Server((call) => call.path.endsWith('/prompt') ? response : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      const input = { sessionId: 'ses_1', messageId: 'msg_1', parts: [{ type: 'text', text: 'Follow up' }], delivery: 'steer' as const };
+      // OpenCode 2.6.4 validates attachments before writing to the inbox.
+      response = Response.json({ _tag: 'InvalidRequestError', field: 'files', message: 'untrusted response text' }, { status: 400 });
+      const refusal: unknown = await client.sessionPromptAsync(input).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ name: 'ProviderPromptSubmissionRejectedBeforeEffectError', reason: 'provider_rejected_before_acceptance' });
+      expect(String(refusal)).not.toContain('untrusted response text');
+
+      response = Response.json({ _tag: 'ConflictError', resource: 'msg_1', message: 'input already exists' }, { status: 409 });
+      await expect(client.sessionPromptAsync(input)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('409') });
     } finally {
       await client.dispose();
     }

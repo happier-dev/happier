@@ -278,6 +278,62 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
+  it('applies a prompt-bound permission mode only when the deferred input is delivered', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const steerText = vi.fn(async () => {});
+    const setCurrentPermissionMode = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode,
+      inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText },
+    });
+    const message = { content: { text: 'Change mode for this message' }, localId: 'pending-mode', meta: { permissionMode: 'yolo' } };
+    const delivery = { seq: 12, providerAcceptancePending: true, pendingRequestedAction: { v: 1, kind: 'steer_if_active' } };
+    await emitUserMessage(message, { ...delivery, pendingProviderAction: 'steer' });
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['pending-mode'], reason: 'steering_unavailable', providerEffect: 'none',
+    });
+    expect(steerText).not.toHaveBeenCalled();
+    expect(setCurrentPermissionMode).not.toHaveBeenCalled();
+    expect(session.updateMetadata).not.toHaveBeenCalled();
+
+    await emitUserMessage(message, { ...delivery, pendingProviderAction: 'send' });
+    await expect(queue.waitForMessagesAndGetAsString()).resolves.toMatchObject({ mode: { permissionMode: 'yolo' } });
+    expect(setCurrentPermissionMode).toHaveBeenCalledWith('yolo');
+    expect(session.getMetadataSnapshot()).toMatchObject({ permissionMode: 'yolo' });
+  });
+
+  it('releases a conditional steer claim when prompt preparation fails before dispatch', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        isProviderNativeCommand: async () => { throw new Error('catalog unavailable'); },
+        steerText: async () => { throw new Error('must not dispatch without preparation'); },
+      },
+    });
+
+    await emitUserMessage(
+      { content: { text: '/project' }, localId: 'pending-unprepared', meta: {} },
+      { seq: 12, providerAcceptancePending: true, pendingProviderAction: 'steer',
+        pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+
+    expect(queue.size()).toBe(0);
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['pending-unprepared'], reason: 'steering_unavailable', providerEffect: 'none',
+    });
+  });
+
   it.each(['idle', 'unsupported', 'ended_before_dispatch', 'conditional_ended_before_dispatch'] as const)('queues a non-interrupting steer when live steering is unavailable (%s)', async (state) => {
     let active = state !== 'idle';
     const { session, emitUserMessage } = createSessionHarness();

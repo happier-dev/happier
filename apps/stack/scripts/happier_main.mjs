@@ -7,6 +7,7 @@ import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { getComponentDir, getRootDir, getStackName, resolveExplicitStackEnvFilePath } from './utils/paths/paths.mjs';
 import { resolveCliHomeDir } from './utils/stack/dirs.mjs';
+import { omitServerOnlyEnv } from './utils/server/server_only_env.mjs';
 import { getPublicServerUrlEnvOverride, resolveServerPortFromEnv } from './utils/server/urls.mjs';
 import { resolveLocalServerPortForStack } from './utils/server/resolve_stack_server_port.mjs';
 import { STACK_RESERVED_PORT_KEYS } from './utils/server/port.mjs';
@@ -42,7 +43,7 @@ function runCliProfileReconciliation({ resolvedCli, env, cliHomeDir, internalSer
   if (!serverId) return;
   const args = buildStackServerProfileSetArgs({ serverId, internalServerUrl, publicServerUrl });
   const verifyPersistedProfile = shouldVerifyStackServerProfileReconciliation(cliHomeDir);
-  const reconciliationEnv = { ...env, HAPPIER_DEFER_SERVER_SELECTION_FOLLOW_UP: '1' };
+  const reconciliationEnv = { ...omitServerOnlyEnv(env), HAPPIER_DEFER_SERVER_SELECTION_FOLLOW_UP: '1' };
   const result =
     resolvedCli.kind === 'runtime'
       ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...args], { windowsHide: true, stdio: 'ignore', env: reconciliationEnv })
@@ -415,15 +416,16 @@ async function main() {
     runCliProfileReconciliation({ resolvedCli, env, cliHomeDir, internalServerUrl, publicServerUrl });
   }
   const forwardedArgv = stripHstackHappierWrapperFlags(argv);
+  const cliEnv = omitServerOnlyEnv(env);
   const res =
     resolvedCli.kind === 'runtime'
       ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...forwardedArgv], {
           stdio: 'inherit',
-          env,
+          env: cliEnv,
         })
       : spawnSync(process.execPath, ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...forwardedArgv], {
           stdio: 'inherit',
-          env,
+          env: cliEnv,
         });
 
   if (res.error) {

@@ -493,6 +493,151 @@ describe('reducer', () => {
             });
         });
 
+        it.each<{ tokens: Record<string, number>; contextSize: number }>([
+            { tokens: { size: 100_000 }, contextSize: 1_200 },
+            { tokens: { used: 25_000, total: 26_000, size: 100_000 }, contextSize: 25_000 },
+        ])('keeps measured token totals when Gemini reports context only ($tokens)', ({ tokens, contextSize }) => {
+            const state = createReducer();
+            const normalizeUsage = (id: string, createdAt: number, tokens: Record<string, number>, key: string) => {
+                const message = normalizeRawMessage(id, null, createdAt, {
+                    role: 'agent',
+                    content: {
+                        type: 'acp',
+                        provider: 'gemini',
+                        data: { type: 'token_count', key, tokens, id },
+                    },
+                });
+                if (!message) throw new Error('Expected a normalized usage message');
+                return message;
+            };
+
+            reducer(state, [
+                normalizeUsage('usage', 1000, { input: 700, output: 250, cache_read: 500, context_used_tokens: 1_200 }, 'acp-prompt-usage'),
+            ]);
+            const result = reducer(state, [normalizeUsage('context', 2000, tokens, 'acp-usage-update')]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 700,
+                outputTokens: 250,
+                cacheCreation: 0,
+                cacheRead: 500,
+                contextSize,
+                contextSizeIsReported: true,
+                contextWindowTokens: 100_000,
+            });
+
+            const reset = reducer(state, [
+                normalizeUsage('reset', 3000, { input: 0, output: 0, cache_read: 0 }, 'acp-prompt-usage'),
+            ]);
+            expect(reset.usage).toMatchObject({ inputTokens: 0, outputTokens: 0, cacheRead: 0, contextSize });
+        });
+
+        it('replays measured usage behind a newer Gemini window update regardless of page order', () => {
+            const measured = normalizeRawMessage('measured-tokens', null, 1000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: {
+                        type: 'token-count',
+                        key: 'acp-prompt-usage',
+                        tokens: { input: 700, output: 250, used: 1_200, size: 80_000 },
+                    },
+                },
+            });
+            const window = normalizeRawMessage('context-window', null, 2000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'gemini',
+                    data: { type: 'token_count', key: 'acp-usage-update', tokens: { size: 100_000 } },
+                },
+            });
+            if (!measured || !window) throw new Error('Expected both usage records to normalize');
+
+            const state = createReducer();
+            reducer(state, [window]);
+            const backfilled = reducer(state, [measured]);
+
+            expect(backfilled.usage).toEqual(reducer(createReducer(), [measured, window]).usage);
+            expect(backfilled.usage).toMatchObject({
+                inputTokens: 700,
+                outputTokens: 250,
+                contextSize: 1_200,
+                contextSizeIsReported: true,
+                contextWindowTokens: 100_000,
+            });
+
+            const reopenedAfterReset = createReducer();
+            reducer(reopenedAfterReset, [window, {
+                id: 'reset-context',
+                localId: null,
+                createdAt: 3000,
+                role: 'event',
+                content: { type: 'message', message: 'Context was reset' },
+                isSidechain: false,
+            }]);
+            expect(reducer(reopenedAfterReset, [measured]).usage).toMatchObject({
+                inputTokens: 0,
+                outputTokens: 0,
+                contextSize: 0,
+                contextSizeIsReported: false,
+                contextWindowTokens: 100_000,
+            });
+        });
+
+        it('reports the timestamp of surviving usage observations when transcript order differs from wall time', () => {
+            const older: NormalizedMessage = {
+                id: 'older-seq',
+                seq: 1,
+                createdAt: 3000,
+                localId: null,
+                role: 'agent',
+                isSidechain: false,
+                content: [],
+                usage: { input_tokens: 100, output_tokens: 10, context_used_tokens: 200, context_window_tokens: 500 },
+            };
+            const newer = { ...older, id: 'newer-seq', seq: 2, createdAt: 1000 };
+            const chronological = createReducer();
+            const paged = createReducer();
+
+            reducer(chronological, [older, newer]);
+            reducer(paged, [newer]);
+            reducer(paged, [older]);
+
+            expect(chronological.latestUsage).toMatchObject({ timestamp: 1000 });
+            expect(paged.latestUsage).toEqual(chronological.latestUsage);
+        });
+
+        it('orders a context reset and usage recorded in the same millisecond by transcript sequence', () => {
+            const reset: NormalizedMessage = {
+                id: 'reset',
+                seq: 2,
+                localId: null,
+                createdAt: 1000,
+                role: 'event',
+                content: { type: 'message', message: 'Context was reset' },
+                isSidechain: false,
+            };
+            const before: NormalizedMessage = {
+                id: 'usage-before-reset',
+                seq: 1,
+                localId: null,
+                createdAt: 1000,
+                role: 'agent',
+                isSidechain: false,
+                content: [],
+                usage: { input_tokens: 100, output_tokens: 10 },
+            };
+            const after = { ...before, id: 'usage-after-reset', seq: 3 };
+
+            const state = createReducer();
+            reducer(state, [before]);
+            expect(reducer(state, [reset]).usage).toMatchObject({ inputTokens: 0, contextSize: 0 });
+            expect(reducer(state, [after]).usage).toMatchObject({ inputTokens: 100, contextSize: 100 });
+            expect(reducer(createReducer(), [before, reset, after]).usage).toEqual(reducer(state, []).usage);
+        });
+
         it('still derives contextSize from subsequent per-message usage after an earlier reported result', () => {
             const state = createReducer();
 

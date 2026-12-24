@@ -6134,7 +6134,6 @@ export const en = {
                 viewLess: 'View less',
                 steerNow: 'Steer now',
                 sendNow: 'Send now',
-                sendToAgentNow: 'Send to agent now',
                 sendNowInterrupt: 'Send now (interrupt)',
                 interruptAndRunNow: 'Interrupt and run now',
                 continueWaiting: 'Continue waiting',
@@ -6171,9 +6170,7 @@ export const en = {
             sendConfirm: {
                 title: 'Send now?',
                 interruptTitle: 'Send now (interrupt)?',
-                backgroundTitle: 'Send to agent now?',
                 body: 'This will stop the current turn and send this message immediately.',
-                backgroundBody: 'The agent will receive this now. Background work will continue.',
                 resumeBody: 'This will resume the session and send this message immediately.',
             },
             discarded: {
@@ -7443,6 +7440,7 @@ export const en = {
                 question: 'Claude is showing a dialog. Open the terminal to review it and choose how to continue.',
                 openTerminal: 'Open Claude terminal',
                 description: 'Review and answer the dialog in Claude’s terminal.',
+                closedInTerminal: 'Closed in Claude’s terminal',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,
             other: 'Other',
@@ -10903,6 +10901,13 @@ settingsSession: {
         codeCopied: 'Code copied',
         copyFailed: 'Failed to copy',
         mermaidRenderFailed: 'Failed to render mermaid diagram',
+        mermaidViewer: {
+            title: "Mermaid diagram",
+            open: "Expand diagram",
+            fit: "Fit diagram to screen",
+            zoomIn: "Zoom in",
+            zoomOut: "Zoom out",
+        },
         table: {
             open: 'Open table',
             copyCsv: 'Copy as CSV',

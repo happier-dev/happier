@@ -21,7 +21,9 @@ import {
     type PendingDeliveryStatusV1,
     type PendingClaimCustody,
     type PendingCustodyDeliveryStatus,
+    isPendingForegroundState,
     PendingRequestedActionV1Schema,
+    type PendingForegroundState,
     readPendingLocalId,
     type PendingProviderAction,
     type PendingRequestedActionV1,
@@ -187,7 +189,7 @@ type PendingMaterializePayload = Readonly<{
     expectedRuntimeActivityRevision?: number;
     deliveryState?: 'provider';
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 }> & PendingClaimCustody;
 
 export type PendingQueueDeliveryBlockedReason = PendingDeliveryBlockedReason;
@@ -317,7 +319,7 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
         ...(record.deliveryTiming === 'after_foreground_ready' || record.deliveryTiming === 'after_runtime_idle'
             ? { deliveryTiming: record.deliveryTiming }
             : {}),
-        ...(record.foregroundState === 'ready' || record.foregroundState === 'active_steerable' || record.foregroundState === 'active_unsteerable'
+        ...(isPendingForegroundState(record.foregroundState)
             ? { foregroundState: record.foregroundState }
             : {}),
     };
@@ -541,7 +543,7 @@ function buildPendingMaterializeBody(params: {
     expectedRuntimeActivityRevision?: number;
     deliveryStateOptIn?: boolean;
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 }): Record<string, unknown> {
     return {
         ...(typeof params.expectedPendingVersion === 'number'
@@ -1083,7 +1085,7 @@ async function tryMaterializeNextViaSocket(params: {
     knownPendingVersion?: number;
     deliveryStateOptIn?: boolean;
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 } & PendingClaimCustody): Promise<PendingQueueSocketMaterializeResult> {
     try {
         const rawAck = await emitSocketWithAck<Record<string, unknown>>({
@@ -1193,7 +1195,7 @@ async function tryMaterializeNextViaHttp(params: {
     expectedRuntimeActivityRevision?: number;
     deliveryStateOptIn?: boolean;
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 }): Promise<PendingQueueHttpMaterializeResult> {
     const serverUrl = resolveServerHttpBaseUrl();
     const response = await axios.post(
@@ -1256,7 +1258,7 @@ export async function materializeNextPendingQueueV2MessageViaHttp(params: {
     expectedRuntimeActivityRevision?: number;
     deliveryStateOptIn?: boolean;
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 }): Promise<PendingQueueMaterializeNextResult> {
     const res = await tryMaterializeNextViaHttp({
         ...params,
@@ -1312,7 +1314,7 @@ export async function materializeNextPendingQueueV2Message(params: {
     knownPendingVersion?: number;
     deliveryStateOptIn?: boolean;
     deliveryTiming?: SessionPendingQueueDeliveryTiming;
-    foregroundState?: 'ready' | 'active_steerable' | 'active_unsteerable';
+    foregroundState?: PendingForegroundState;
 } & PendingClaimCustody): Promise<PendingQueueMaterializeNextResult> {
     // Strict by default: callers that want best-effort suppression must do so explicitly.
     if (params.socket && params.socket.connected !== true) {

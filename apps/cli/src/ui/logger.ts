@@ -11,14 +11,18 @@
 
 import chalk from 'chalk'
 import { configuration } from '@/configuration'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { inspect } from 'node:util'
 import { redactBugReportSensitiveText } from '@happier-dev/protocol'
 import { writeConsoleErrorBestEffort, writeConsoleLogBestEffort } from '@/utils/writeConsoleBestEffort'
+import { createTimestampForFilename } from '@/utils/logs/logFileName'
 import { pruneLogsByCount } from '@/utils/logs/pruneLogsByCount'
 import {
   DAEMON_LOG_SUFFIX,
+  DAEMON_STDERR_LOG_PATH_ENV,
+  DAEMON_STDERR_LOG_SUFFIX,
+  DAEMON_STDERR_PID_PREFIX,
   LOG_FILE_SUFFIX,
   LOG_FILE_TAIL_WINDOW_BYTES,
   LOG_TOTAL_BUDGET_BYTES,
@@ -127,21 +131,6 @@ function formatFatalErrorForLog(error: unknown): string {
   }
 }
 
-/**
- * Consistent date/time formatting functions
- */
-function createTimestampForFilename(date: Date = new Date()): string {
-  return date.toLocaleString('sv-SE', {
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).replace(/[: ]/g, '-').replace(/,/g, '') + '-pid-' + process.pid
-}
-
 function createTimestampForLogEntry(date: Date = new Date()): string {
   return date.toLocaleTimeString('en-US', {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -159,20 +148,24 @@ function getSessionLogPath(): string {
   return join(configuration.logsDir, filename)
 }
 
-async function pruneDaemonLogsForCurrentLogger(logFilePath: string): Promise<void> {
+export async function pruneDaemonLogsForCurrentLogger(logFilePath: string, stderrPath?: string): Promise<void> {
   try {
     mkdirSync(dirname(logFilePath), { recursive: true })
     appendFileSync(logFilePath, '')
   } catch {
     // Best-effort pruning only.
   }
+  const stderrPaths = stderrPath ? [stderrPath] : []
   await pruneLogsByCount({
     dir: configuration.logsDir,
     suffix: DAEMON_LOG_SUFFIX,
+    excludeSuffix: stderrPath ? undefined : DAEMON_STDERR_LOG_SUFFIX,
     keepCount: resolveDaemonLogKeepCount(),
+    keepPaths: stderrPaths,
+    keepFile: stderrPath ? keepLiveDaemonCapture : undefined,
     keepPath: logFilePath,
   }).catch(() => ({ pruned: 0 }))
-  await pruneLogsWithinTotalBudget(logFilePath)
+  await pruneLogsWithinTotalBudget(logFilePath, stderrPaths)
 }
 
 async function pruneSessionLogsForCurrentLogger(logFilePath: string): Promise<void> {
@@ -188,19 +181,22 @@ async function pruneSessionLogsForCurrentLogger(logFilePath: string): Promise<vo
       ...resolveLiveProcessLogKeepPaths(configuration.logsDir),
     ],
   }).catch(() => ({ pruned: 0 }))
-  await pruneLogsWithinTotalBudget(logFilePath)
+  await pruneLogsWithinTotalBudget(logFilePath, [])
 }
 
 /** Install-wide budget across daemon and session logs; every live, crashed or current log stays. */
-async function pruneLogsWithinTotalBudget(logFilePath: string): Promise<void> {
+async function pruneLogsWithinTotalBudget(logFilePath: string, stderrPaths: string[]): Promise<void> {
   await pruneLogsByCount({
     dir: configuration.logsDir,
     suffix: LOG_FILE_SUFFIX,
+    excludeSuffix: stderrPaths.length ? undefined : DAEMON_STDERR_LOG_SUFFIX,
+    keepFile: stderrPaths.length ? keepLiveDaemonCapture : undefined,
     // No count cap in this pass: only the byte budget decides.
     keepCount: Number.MAX_SAFE_INTEGER,
     maxTotalBytes: LOG_TOTAL_BUDGET_BYTES,
     keepPath: logFilePath,
     keepPaths: [
+      ...stderrPaths,
       ...resolveCrashedSessionLogKeepPaths(configuration.logsDir),
       ...resolveLiveProcessLogKeepPaths(configuration.logsDir),
     ],
@@ -274,6 +270,30 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+// The launcher owns the file until its detached child writes the PID line.
+// Read only that line's space, never load the crash output into the daemon.
+function keepLiveDaemonCapture(path: string): boolean {
+  if (!path.endsWith(DAEMON_STDERR_LOG_SUFFIX)) return false
+  const launcher = /-pid-(\d+)-/.exec(basename(path))
+  if (launcher && isProcessAlive(Number(launcher[1]))) return true
+  try {
+    if (!lstatSync(path).isFile()) return false
+    const fd = openSync(path, 'r')
+    try {
+      const header = Buffer.alloc(DAEMON_STDERR_PID_PREFIX.length + String(0x7fffffff).length + 1)
+      const length = readSync(fd, header, 0, header.length, 0)
+      const line = header.toString('utf8', 0, length).split('\n', 1)[0] ?? ''
+      if (!line.startsWith(DAEMON_STDERR_PID_PREFIX)) return false
+      const pid = Number(line.slice(DAEMON_STDERR_PID_PREFIX.length))
+      return Number.isSafeInteger(pid) && pid > 0 && isProcessAlive(pid)
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return true
+  }
+}
+
 /** Logs (session or daemon) whose writing process is still running. */
 function resolveLiveProcessLogKeepPaths(logsDir: string): string[] {
   try {
@@ -299,7 +319,8 @@ function resolveLiveProcessLogKeepPaths(logsDir: string): string[] {
 
 function pruneLogsForCurrentLogger(logFilePath: string): void {
   if (configuration.isDaemonProcess) {
-    void pruneDaemonLogsForCurrentLogger(logFilePath)
+    // A detached child may lose the startup race. Only prune captures after acquiring the daemon lock.
+    if (!process.env[DAEMON_STDERR_LOG_PATH_ENV]) void pruneDaemonLogsForCurrentLogger(logFilePath)
     return
   }
   void pruneSessionLogsForCurrentLogger(logFilePath)

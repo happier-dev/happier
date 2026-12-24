@@ -264,6 +264,45 @@ if (metadata >= 0) writeFileSync(args[metadata + 1], JSON.stringify({'containeri
   });
 }
 
+test('public Docker images publish independently and resume only the failed image', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-docker-resume-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const admitted = { ...request, environment: 'dev', deployTargets: ['cli', 'server_runner'] };
+  const publishIds = ['docker:publish-dev-box', 'docker:publish-relay'];
+  const firstWave = [];
+  const retried = [];
+  const run = (resume) => runRelease({
+    mode: 'hosted', operationDir, resume, admit: () => admitted,
+    execute: async () => ({ sourceSha: sha }),
+    inspectCandidate: async () => ({ sourceSha: sha }),
+    inspectHostedRun: async () => ({ status: 'completed', conclusion: 'failure' }),
+    dispatch: async (nodes) => {
+      for (const { id } of nodes) {
+        if (!id.startsWith('docker:')) continue;
+        if (resume) retried.push(id);
+        else {
+          firstWave.push(id);
+          // Both ready images must start before either settles.
+          await new Promise((resolve) => setImmediate(resolve));
+          assert.deepEqual([...firstWave].sort(), publishIds);
+          if (id === 'docker:publish-relay') throw new Error('registry rejected relay');
+        }
+      }
+      return Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha: sha }]));
+    },
+  });
+  const first = await run();
+  assert.equal(first.surfaces.find(({ id }) => id === publishIds[0])?.result, 'success');
+  assert.equal(first.surfaces.find(({ id }) => id === publishIds[1])?.result, 'failed');
+  const checkpoint = JSON.parse(await readFile(join(operationDir, 'release-status.json'), 'utf8'));
+  const resume = resolveReleaseResume({ operationOrigin: true, status: checkpoint, expected: {
+    operationId: admitted.operationId, repository: admitted.repository, channel: admitted.environment,
+  } });
+  const final = await run(resume);
+  assert.deepEqual(retried, [publishIds[1]]);
+  assert.equal(final.surfaces.find(({ id }) => id === publishIds[1]).result, 'success');
+});
+
 for (const mode of ['local', 'hosted']) {
   test(`a ${mode} dev Docker failure does not prevent rolling verification`, async (t) => {
     const operationDir = await mkdtemp(join(tmpdir(), 'release-dev-docker-'));
@@ -273,12 +312,12 @@ for (const mode of ['local', 'hosted']) {
       admit: () => ({ ...request, environment: 'dev', deployTargets: ['cli'] }),
       execute: async () => ({ sourceSha: sha }),
       dispatch: async (nodes) => {
-        if (nodes[0].id === 'docker:publish') throw new Error('registry rejected publication');
+        if (nodes[0].id === 'docker:publish-dev-box') throw new Error('registry rejected publication');
         return Object.fromEntries(nodes.map(({ id }) => [id, { sourceSha: sha }]));
       },
     });
     assert.equal(status.surfaces.find(({ id }) => id === 'terminal:verify').result, 'success');
-    assert.equal(status.surfaces.find(({ id }) => id === 'docker:publish').result, 'failed');
+    assert.equal(status.surfaces.find(({ id }) => id === 'docker:publish-dev-box').result, 'failed');
     assert.equal(status.terminal, 'failed');
   });
 }

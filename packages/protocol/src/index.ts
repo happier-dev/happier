@@ -76,6 +76,10 @@ export {
 
 export {
   PendingRequestedActionV1Schema,
+    PENDING_FOREGROUND_STATES,
+    isPendingForegroundState,
+    resolvePendingPriorityInvocation,
+    type PendingForegroundState,
   type PendingRequestedActionV1,
 } from './sessionMessages/pendingRequestedActionV1.js';
 
@@ -2535,6 +2539,7 @@ export {
   ExecutionRunListResponseSchema,
   ExecutionRunGetRequestSchema,
   ExecutionRunGetResponseSchema,
+  ExecutionRunSendDeliverySchema,
   ExecutionRunSendRequestSchema,
   ExecutionRunSendResponseSchema,
   ExecutionRunStopRequestSchema,
@@ -2577,6 +2582,7 @@ export {
   type ExecutionRunListResponse,
   type ExecutionRunGetRequest,
   type ExecutionRunGetResponse,
+  type ExecutionRunSendDelivery,
   type ExecutionRunSendRequest,
   type ExecutionRunSendResponse,
   type ExecutionRunStopRequest,

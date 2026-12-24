@@ -129,7 +129,7 @@ describe('runPermissionModePromptLoop', () => {
     let shouldExit = false;
     const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[PermissionStartupTest]' });
     permissionHandler.setPermissionMode('yolo');
-    expect(permissionHandler.getImmediateDecision('before-start', 'Edit', {})).toEqual({ decision: 'approved' });
+    expect(permissionHandler.getImmediateDecision('before-start', 'Edit', {})).toMatchObject({ decision: 'approved' });
     const runtime = {
       ...createRuntime(),
       getSessionId: () => 'existing-native-session',

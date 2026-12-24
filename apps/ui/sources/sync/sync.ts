@@ -3011,14 +3011,14 @@ class Sync {
         rawRecord: unknown;
         text: string;
         displayText?: string;
-        deliveryIntent?: SendPendingMessageNowDeliveryIntent;
+        deliveryIntent: SendPendingMessageNowDeliveryIntent;
     }): Promise<SendPendingMessageNowResult> {
         const session = storage.getState().sessions[sessionId];
         if (!session) {
             throw new Error(`Session ${sessionId} not found in storage`);
         }
 
-        const deliveryIntent = pending.deliveryIntent ?? 'interrupt_and_send';
+        const { deliveryIntent } = pending;
         this.markSessionLiveTailIntent(sessionId);
         try {
             const state = storage.getState();

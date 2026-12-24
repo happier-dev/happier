@@ -1,6 +1,11 @@
 name: CI — Tests (manual dispatch)
 
 on:
+  # Pull requests and pushes run the areas a change can affect. Once a night the newest dev
+  # commit runs everything, to catch what that selection missed. Database providers, stress and
+  # self-host installs already have their own schedules.
+  schedule:
+    - cron: "30 2 * * *"
   workflow_dispatch:
     inputs:
       profile:
@@ -133,7 +138,7 @@ jobs:
       - name: Compute flags
         id: flags
         env:
-          PROFILE: ${{ inputs.profile }}
+          PROFILE: ${{ github.event_name == 'schedule' && 'nightly' || inputs.profile }}
           CUSTOM: ${{ inputs.custom_checks }}
           UI_E2E_SPECS: ${{ inputs.ui_e2e_specs }}
         run: node scripts/pipeline/checks/resolve-checks-plan.mjs --target hosted
@@ -191,8 +196,8 @@ jobs:
     with:
       select_jobs_explicitly: true
       run_ui_e2e: ${{ needs.resolve.outputs.run_ui_e2e == 'true' }}
-      run_network_transfer: ${{ inputs.network_transfer || inputs.network_transfer_enforce }}
-      network_transfer_enforce: ${{ inputs.network_transfer_enforce }}
+      run_network_transfer: ${{ inputs.network_transfer || inputs.network_transfer_enforce || false }}
+      network_transfer_enforce: ${{ inputs.network_transfer_enforce || false }}
       ui_e2e_specs: ${{ needs.resolve.outputs.ui_e2e_specs }}
       run_mobile_e2e_android: ${{ needs.resolve.outputs.run_mobile_e2e_android == 'true' }}
       run_mobile_e2e_ios: ${{ needs.resolve.outputs.run_mobile_e2e_ios == 'true' }}

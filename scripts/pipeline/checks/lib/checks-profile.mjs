@@ -11,6 +11,9 @@ const sharedChecks = [
 const localChecks = [...baseline, ...sharedChecks, 'build_website', 'build_docs', 'cli_smoke_linux', 'release_assets_e2e'];
 const hostedFast = ['ui', 'shared_packages', 'server', 'cli', 'stack', 'typecheck', 'e2e_core'];
 const hostedRelease = [...hostedFast, 'ui_e2e', 'daemon_e2e', 'server_db_contract', 'release_contracts', 'installers_smoke', 'binary_smoke', 'build_smoke'];
+// Everything a source change can break. Installers, database providers, stress and self-host
+// installs have their own schedules or run on their published artifacts.
+const hostedNightly = [...hostedRelease.filter((check) => check !== 'installers_smoke'), 'e2e_core_slow'];
 const hostedDeep = [...hostedRelease, ...sharedChecks, 'wsrepl_lima', 'mobile_e2e_android', 'mobile_e2e_ios', 'daemon_continuity', 'session_continuity', 'release_assets_docker', 'extended_db'];
 const hostedChecks = [...new Set([...hostedDeep, 'providers', 'cli_update_continuity'])];
 
@@ -22,7 +25,7 @@ const profiles = {
     full: [...baseline, 'ui_e2e', 'e2e_core_slow', 'server_db_contract', 'build_website', 'build_docs', 'cli_smoke_linux'],
     'release-assets': [...baseline, 'release_assets_e2e'],
   },
-  hosted: { fast: hostedFast, release: hostedRelease, deep: hostedDeep },
+  hosted: { fast: hostedFast, release: hostedRelease, nightly: hostedNightly, deep: hostedDeep },
 };
 
 /**

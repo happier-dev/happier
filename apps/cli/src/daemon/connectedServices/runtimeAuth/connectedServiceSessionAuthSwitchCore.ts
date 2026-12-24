@@ -14,6 +14,11 @@ type ActiveSessionLockOwner = Readonly<{
 
 const activeSessionLockOwners = new AsyncLocalStorage<ReadonlyArray<ActiveSessionLockOwner>>();
 
+/** Distribution runs independently of the session operation that triggered credential rotation. */
+export function runOutsideActiveSessionAuthSwitchLocks<T>(operation: () => T): T {
+  return activeSessionLockOwners.exit(operation);
+}
+
 export class ConnectedServiceSessionAuthSwitchLockRegistry {
   private readonly tailsBySessionId = new Map<string, LockTail>();
   private readonly activeOwnerIdsBySessionId = new Map<string, Set<symbol>>();
@@ -35,7 +40,21 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
     this.tailsBySessionId.set(sessionId, nextTail);
 
     await previous.catch(() => {});
-    const ownerId = Symbol('connected-service-session-auth-switch-lock-owner');
+    try {
+      return await this.runAsOwner(sessionId, Symbol('connected-service-session-auth-switch-lock-owner'), operation);
+    } finally {
+      release();
+      if (this.tailsBySessionId.get(sessionId) === nextTail) {
+        this.tailsBySessionId.delete(sessionId);
+      }
+    }
+  }
+
+  private async runAsOwner<T>(
+    sessionId: string,
+    ownerId: symbol,
+    operation: () => Promise<T>,
+  ): Promise<T> {
     this.addActiveOwner(sessionId, ownerId);
     try {
       const parentOwners = activeSessionLockOwners.getStore() ?? [];
@@ -45,16 +64,7 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
       ], operation);
     } finally {
       this.removeActiveOwner(sessionId, ownerId);
-      release();
-      if (this.tailsBySessionId.get(sessionId) === nextTail) {
-        this.tailsBySessionId.delete(sessionId);
-      }
     }
-  }
-
-  clearSession(sessionId: string): void {
-    this.tailsBySessionId.delete(sessionId);
-    this.activeOwnerIdsBySessionId.delete(sessionId);
   }
 
   private hasActiveOwner(sessionId: string): boolean {
@@ -94,7 +104,6 @@ export type ConnectedServiceSessionAuthSwitchCore = Readonly<{
     reason: ConnectedServiceSessionAuthSwitchReason;
     execute: () => Promise<T>;
   }>): Promise<T>;
-  clearSession(sessionId: string): void;
 }>;
 
 export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
@@ -109,9 +118,6 @@ export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
     }>): Promise<T> {
       void input.reason;
       return await locks.runExclusive(input.sessionId, input.execute);
-    },
-    clearSession(sessionId: string): void {
-      locks.clearSession(sessionId);
     },
   };
 }

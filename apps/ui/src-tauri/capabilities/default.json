@@ -19,6 +19,8 @@
       "allow": [
         { "url": "https://*" },
         { "url": "http://*" },
+        { "url": "x-apple.systempreferences:com.apple.preference.security[?]Privacy_Microphone" },
+        { "url": "ms-settings:privacy-microphone" },
         { "url": "mailto:*" }
       ]
     },

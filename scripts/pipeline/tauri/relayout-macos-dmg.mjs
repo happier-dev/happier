@@ -1,43 +1,14 @@
 // @ts-check
 
-/**
- * Re-lays-out the macOS DMG that `tauri build` produced, before notarization.
- *
- * Tauri's DMG step (tauri-bundler bundle_dmg) cannot express two things the
- * installer window needs:
- *   - an icon size: it never passes --icon-size, so icons render at 128pt;
- *   - hiding the volume's dot-files: it parks "every item" off-window, but
- *     Finder's "every item" skips invisible files, so `.background` and
- *     `.VolumeIcon.icns` stay where they land. Anyone who shows hidden files
- *     then sees them on top of the background.
- *
- * This step converts the DMG to read-write, applies the layout from
- * tauri.conf.json (bundle.macOS.dmg) plus the icon/text size below, parks the
- * dot-files outside the window by name, converts back to a compressed image
- * under the same name, and re-signs it when a signing identity is available
- * (Tauri signed the original; any change invalidates that signature). It must
- * run before notarization. See apps/ui/src-tauri/dmg/README.md.
- */
-
+// Apply the installer layout to Tauri's headless DMG before notarization.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { runCodesignWithRetry } from '../release/notarize-standalone-binary.mjs';
-
-export const DMG_ICON_SIZE = 88;
-export const DMG_TEXT_SIZE = 12;
-
-/** Dot-files a DMG volume can carry; parked outside the window by name. */
-export const HIDDEN_VOLUME_ITEMS = Object.freeze(['.background', '.VolumeIcon.icns', '.fseventsd', '.Trashes']);
-
-function fail(message) {
-  console.error(message);
-  process.exit(1);
-}
 
 /**
  * @param {string} dir
@@ -81,61 +52,6 @@ export function pickBundledDmg(files) {
 }
 
 /**
- * @param {string} value
- */
-function appleScriptString(value) {
-  return `"${String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
-}
-
-/**
- * @param {{
- *   volumeName: string;
- *   appName: string;
- *   windowSize: { width: number; height: number };
- *   appPosition: { x: number; y: number };
- *   applicationFolderPosition: { x: number; y: number };
- *   iconSize: number;
- *   textSize: number;
- *   hiddenItems: ReadonlyArray<string>;
- *   backgroundFileName?: string | null;
- * }} layout
- * @returns {string}
- */
-export function buildLayoutAppleScript(layout) {
-  const { width, height } = layout.windowSize;
-  const parkX = width + 200;
-  const hidden = layout.hiddenItems
-    .map((name, index) => `      try\n        set position of item ${appleScriptString(name)} of container window to {${parkX}, ${100 + index * 150}}\n      end try`)
-    .join('\n');
-  return `tell application "Finder"
-  tell disk ${appleScriptString(layout.volumeName)}
-    open
-    tell container window
-      set current view to icon view
-      set toolbar visible to false
-      set statusbar visible to false
-      set the bounds to {100, 100, ${100 + width}, ${100 + height}}
-    end tell
-    set opts to the icon view options of container window
-    tell opts
-      set arrangement to not arranged
-      set icon size to ${layout.iconSize}
-      set text size to ${layout.textSize}
-    end tell
-${layout.backgroundFileName ? `    set background picture of opts to file ${appleScriptString(`.background:${layout.backgroundFileName}`)}\n` : ''}    set position of item ${appleScriptString(layout.appName)} of container window to {${layout.appPosition.x}, ${layout.appPosition.y}}
-    set position of item "Applications" of container window to {${layout.applicationFolderPosition.x}, ${layout.applicationFolderPosition.y}}
-${hidden}
-    close
-    open
-    update without registering applications
-    delay 2
-    close
-  end tell
-end tell
-`;
-}
-
-/**
  * @param {{ dryRun: boolean }} opts
  * @param {string} cmd
  * @param {string[]} args
@@ -156,34 +72,18 @@ function run(opts, cmd, args, extra = {}) {
   );
 }
 
-/**
- * @param {string} attachOutput
- * @returns {string | null}
- */
-export function parseMountPoint(attachOutput) {
-  const lines = String(attachOutput).split('\n').filter((l) => l.includes('/Volumes/'));
-  const last = lines.at(-1);
-  if (!last) return null;
-  const idx = last.indexOf('/Volumes/');
-  return last.slice(idx).trim();
-}
-
 function main() {
   const { values } = parseArgs({
     options: {
       'ui-dir': { type: 'string', default: 'apps/ui' },
       'tauri-target': { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
-      // Finder's `item ".background"` only resolves invisible files while
-      // Finder shows them. On a CI runner we flip the preference for the
-      // duration of the step; never pass this on a developer's machine.
-      'show-hidden-files': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
   const opts = { dryRun: values['dry-run'] === true };
 
-  if (process.platform !== 'darwin') fail('relayout-macos-dmg must run on macOS.');
+  if (process.platform !== 'darwin') throw new Error('relayout-macos-dmg must run on macOS.');
 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   const uiDir = path.resolve(repoRoot, String(values['ui-dir']));
@@ -191,7 +91,7 @@ function main() {
   const config = JSON.parse(fs.readFileSync(path.join(tauriDir, 'tauri.conf.json'), 'utf8'));
   const dmgConfig = config?.bundle?.macOS?.dmg;
   if (!dmgConfig?.windowSize || !dmgConfig?.appPosition || !dmgConfig?.applicationFolderPosition) {
-    fail('tauri.conf.json bundle.macOS.dmg must define windowSize, appPosition and applicationFolderPosition.');
+    throw new Error('tauri.conf.json bundle.macOS.dmg must define windowSize, appPosition and applicationFolderPosition.');
   }
 
   const targetDir = path.join(tauriDir, 'target', String(values['tauri-target']));
@@ -207,72 +107,57 @@ function main() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-dmg-relayout-'));
   const rwPath = path.join(work, 'rw.dmg');
   const outPath = path.join(work, 'out.dmg');
-  let mountPoint = null;
-  let hiddenFilesToggled = false;
-
+  const mountPoint = path.join(work, 'volume');
+  const dependencies = path.join(work, 'python');
+  const requirements = fileURLToPath(new URL('./dmg-layout-requirements.txt', import.meta.url));
+  const writer = fileURLToPath(new URL('./write-dmg-layout.py', import.meta.url));
+  let mounted = false;
   try {
-    run(opts, 'hdiutil', ['convert', dmgPath, '-format', 'UDRW', '-o', rwPath]);
-    const attach = run(opts, 'hdiutil', ['attach', rwPath, '-readwrite', '-noverify', '-noautoopen']);
-    mountPoint = opts.dryRun ? '/Volumes/DRY_RUN' : parseMountPoint(attach);
-    if (!mountPoint) fail(`Could not find the mount point in hdiutil output:\n${attach}`);
-    const volumeName = path.basename(mountPoint);
-
-    const appName = opts.dryRun
-      ? 'DRY_RUN.app'
-      : fs.readdirSync(mountPoint).find((name) => name.endsWith('.app'));
-    if (!appName) fail(`No .app found in ${mountPoint}.`);
-
-    if (values['show-hidden-files']) {
-      run(opts, 'defaults', ['write', 'com.apple.finder', 'AppleShowAllFiles', '-bool', 'true']);
-      run(opts, 'killall', ['Finder']);
-      hiddenFilesToggled = true;
-      if (!opts.dryRun) execFileSync('sleep', ['3']);
+    run(opts, 'python3', [
+      '-I', '-m', 'pip', '--isolated', '--disable-pip-version-check', 'install',
+      '--index-url', 'https://pypi.org/simple', '--require-hashes', '--only-binary=:all:', '--no-deps',
+      '--target', dependencies, '-r', requirements,
+    ]);
+    if (!opts.dryRun) fs.mkdirSync(mountPoint);
+    run(opts, 'hdiutil', [
+      'convert', dmgPath, '-format', 'UDRW', '-o', rwPath,
+    ]);
+    run(opts, 'hdiutil', [
+      'attach', rwPath, '-readwrite', '-noverify', '-noautoopen', '-nobrowse', '-mountpoint', mountPoint,
+    ]);
+    mounted = true;
+    let layoutFailed = false;
+    try {
+      run(opts, 'python3', ['-I', writer, mountPoint, JSON.stringify(dmgConfig), dependencies]);
+      if (!opts.dryRun) fs.rmSync(path.join(mountPoint, '.fseventsd'), { recursive: true, force: true });
+    } catch (error) {
+      layoutFailed = true;
+      throw error;
+    } finally {
+      try {
+        try {
+          run(opts, 'hdiutil', ['detach', mountPoint]);
+        } catch {
+          run(opts, 'hdiutil', ['detach', mountPoint, '-force']);
+        }
+        mounted = false;
+      } catch (error) {
+        if (!layoutFailed) throw error;
+        console.warn('DMG detach failed:', error);
+      }
     }
 
-    const script = buildLayoutAppleScript({
-      volumeName,
-      appName,
-      windowSize: dmgConfig.windowSize,
-      appPosition: dmgConfig.appPosition,
-      applicationFolderPosition: dmgConfig.applicationFolderPosition,
-      iconSize: DMG_ICON_SIZE,
-      textSize: DMG_TEXT_SIZE,
-      hiddenItems: HIDDEN_VOLUME_ITEMS,
-      // Re-apply the background Tauri copied, so the saved layout never
-      // depends on Tauri's own Finder pass having succeeded.
-      backgroundFileName: opts.dryRun
-        ? null
-        : (fs.existsSync(path.join(mountPoint, '.background'))
-            ? fs.readdirSync(path.join(mountPoint, '.background')).find((n) => /\.(png|jpe?g|gif|tiff?)$/i.test(n)) ?? null
-            : null),
-    });
-    run(opts, 'osascript', ['-e', script], { stdio: ['ignore', 'inherit', 'inherit'] });
-
-    if (!opts.dryRun) {
-      // Finder writes .DS_Store asynchronously; wait for it like Tauri does.
-      const dsStore = path.join(mountPoint, '.DS_Store');
-      for (let i = 0; i < 20 && !fs.existsSync(dsStore); i += 1) execFileSync('sleep', ['1']);
-      if (!fs.existsSync(dsStore)) fail('Finder did not write .DS_Store; the layout was not saved.');
-      fs.rmSync(path.join(mountPoint, '.fseventsd'), { recursive: true, force: true });
-    }
+    run(opts, 'hdiutil', ['convert', rwPath, '-format', 'UDZO', '-imagekey', 'zlib-level=9', '-o', outPath]);
+    if (!opts.dryRun) fs.copyFileSync(outPath, dmgPath);
   } finally {
-    if (hiddenFilesToggled) {
+    if (!mounted) {
       try {
-        run(opts, 'defaults', ['delete', 'com.apple.finder', 'AppleShowAllFiles']);
-        run(opts, 'killall', ['Finder']);
-      } catch {}
-    }
-    if (mountPoint) {
-      try {
-        run(opts, 'hdiutil', ['detach', mountPoint]);
-      } catch {
-        run(opts, 'hdiutil', ['detach', mountPoint, '-force']);
+        fs.rmSync(work, { recursive: true, force: true });
+      } catch (error) {
+        console.warn('DMG temporary directory cleanup failed:', error);
       }
     }
   }
-
-  run(opts, 'hdiutil', ['convert', rwPath, '-format', 'UDZO', '-imagekey', 'zlib-level=9', '-o', outPath]);
-  if (!opts.dryRun) fs.copyFileSync(outPath, dmgPath);
 
   const identity = String(process.env.APPLE_SIGNING_IDENTITY ?? '').trim();
   if (identity && identity !== '-') {
@@ -291,10 +176,9 @@ function main() {
     console.log('No APPLE_SIGNING_IDENTITY: DMG left unsigned (Tauri did not sign it either).');
   }
 
-  fs.rmSync(work, { recursive: true, force: true });
-  console.log(`DMG re-laid-out: icon size ${DMG_ICON_SIZE}, text size ${DMG_TEXT_SIZE}, hidden items parked.`);
+  console.log(`DMG layout saved: ${dmgPath}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main();
 }

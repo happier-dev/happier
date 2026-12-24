@@ -83,11 +83,15 @@ const baseOptions = {
 };
 
 describe('submitSessionUserMessage', () => {
-    it('persists ordinary input with the canonical enqueue action', async () => {
+    it.each([
+        { busySteerSendPolicy: 'steer_immediately', kind: 'steer_if_active' },
+        { busySteerSendPolicy: 'server_pending', kind: 'enqueue' },
+    ] as const)('persists input for a ready agent as $kind when the busy policy is $busySteerSendPolicy', async ({ busySteerSendPolicy, kind }) => {
         const harness = createPort();
 
         const result = await submitSessionUserMessage(harness.port, {
             ...baseOptions,
+            busySteerSendPolicy,
             session: createSession(),
             localId: 'local-enqueue',
         });
@@ -99,7 +103,7 @@ describe('submitSessionUserMessage', () => {
             expect.objectContaining({ happierDeliveryIntentV1: 'default' }),
             expect.objectContaining({
                 localId: 'local-enqueue',
-                requestedAction: { v: 1, kind: 'enqueue' },
+                requestedAction: { v: 1, kind },
             }),
         );
         expect(harness.sendMessage).not.toHaveBeenCalled();

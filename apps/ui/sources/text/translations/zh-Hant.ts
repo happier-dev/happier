@@ -5713,7 +5713,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     viewLess: '收起',
                     steerNow: '立即引導',
                     sendNow: '立即傳送',
-                    sendToAgentNow: '立即傳送給代理',
                     sendNowInterrupt: '立即傳送（中斷）',
                     interruptAndRunNow: '中斷並立即執行',
                     continueWaiting: '繼續等待',
@@ -5750,9 +5749,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 sendConfirm: {
                     title: '立即傳送？',
                     interruptTitle: '立即傳送（中斷）？',
-                    backgroundTitle: '立即傳送給代理？',
                     body: '這會停止目前回合，並立即傳送此訊息。',
-                    backgroundBody: '代理會立即收到此訊息。背景工作將繼續。',
                     resumeBody: '這將恢復工作階段並立即傳送此訊息。',
                 },
                 discarded: {
@@ -6697,6 +6694,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 question: 'Claude 正在顯示對話框。請開啟終端機查看並選擇如何繼續。',
                 openTerminal: '開啟終端機',
                 description: '在 Claude 終端機中查看並回答該對話框。',
+                closedInTerminal: '已在 Claude 終端機中關閉',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} 個問題`,
             other: '其他',
@@ -9538,6 +9536,13 @@ settingsSession: {
         codeCopied: '程式碼已複製',
         copyFailed: '複製失敗',
         mermaidRenderFailed: '渲染 mermaid 圖表失敗',
+        mermaidViewer: {
+            title: "Mermaid 圖表",
+            open: "展開圖表",
+            fit: "將圖表配合螢幕大小",
+            zoomIn: "放大",
+            zoomOut: "縮小",
+        },
         table: {
             open: '開啟表格',
             copyCsv: '複製為 CSV',
