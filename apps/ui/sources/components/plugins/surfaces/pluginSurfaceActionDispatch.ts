@@ -3209,8 +3209,9 @@ async function executeContributedAction(
             machineOrigin?.machineId, accountOrigin ? true : undefined);
     }
     // Missing confidential operands enter the existing request producer before
-    // either placement's executable schema can reject the value-free input.
-    if (readActionSecretInputAdmission(projectedAction, settlement.input).missingPaths.length > 0) {
+    // either placement's executable schema can reject the value-free input. That
+    // producer asks for secret form fields; `secretInputPaths` only hides values.
+    if (readActionSecretInputAdmission({ inputHints: projectedAction.inputHints }, settlement.input).missingPaths.length > 0) {
         const targetServerId = projectedAction.execution.target === 'daemon' ? undefined
             : resolveClientContributedActionSelection(input, identity, projectedAction)?.registration.authority?.serverId;
         return prepareContributedActionInvocation(input, identity, projectedAction, settlement.input,

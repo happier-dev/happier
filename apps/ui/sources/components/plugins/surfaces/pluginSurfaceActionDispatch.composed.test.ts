@@ -13150,6 +13150,16 @@ describe('plugin-surface action branch selection', () => {
         expect(spoken).toEqual(['Save this connection?\n\nName: Billing']);
     });
 
+    it('sends an Action whose listed secret belongs to an operand this call leaves out', async () => {
+        const execute = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({ supported: true as const, result: { ok: true as const, result: { saved: true } } }));
+        await expect(dispatchPluginSurfaceAction({
+            callerPluginId: CALLER_PLUGIN_ID, action: 'refresh-index', input: { selectedTransport: 'checkpointedPull' }, invocationSurface: 'voice',
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity), secretInputPaths: ['endpointContinuation.registrationSecret'] }),
+            contributedAction: { machineId: 'machine-1', execute },
+        })).resolves.toMatchObject({ ok: true, result: { saved: true } });
+        expect(execute).toHaveBeenCalledOnce();
+    });
+
     it('refreshes a stale occurrence refused by the Action schema read before dispatch', async () => {
         const scope = { serverId: 'schema-home', machineId: 'schema-machine' };
         const before = getMachineContributionRegistryProjectionRevision(scope);
