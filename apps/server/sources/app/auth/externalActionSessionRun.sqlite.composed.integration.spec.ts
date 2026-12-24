@@ -26,12 +26,16 @@ import { readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages
 import axios, { AxiosHeaders } from 'axios';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
 import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createSessionRpcAuthorization } from '../../../../cli/src/api/session/client/sessionRpcAuthorization';
 import { prepareRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { createRequesterCurrentnessSocketHarness } from '../../../../cli/src/testkit/backends/requesterCurrentnessSocketHarness';
 import { prepareAccountSettingsV2Content } from '../../../../cli/src/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { EXECUTION_RUN_KIND_BY_INTENT, ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { readLlmTaskPermissionModeV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
+
+/** These Actions open their Run through one nested `execution.run.start`. */
+const isNestedStart = (actionId: string) => ['scm.diffSummary.generate', 'review.start', 'subagents.delegate.start'].includes(actionId);
 
 describe('signed Account Session Run RPC admission', () => {
     let harness: LightSqliteHarness;
@@ -41,7 +45,7 @@ describe('signed Account Session Run RPC admission', () => {
     }, 300_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture(actionId: 'execution.run.start' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'scm.diffSummary.generate' | 'review.start', preflight = false) {
+    async function fixture(actionId: 'execution.run.start' | 'execution.run.ensure' | 'execution.run.ensure_or_start' | 'scm.diffSummary.generate' | 'review.start' | 'subagents.delegate.start', preflight = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const keys = nacl.sign.keyPair();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
@@ -49,7 +53,7 @@ describe('signed Account Session Run RPC admission', () => {
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'session-key' } });
-        const methodSuffix = preflight ? RPC_METHODS.CAPABILITIES_DESCRIBE : actionId === 'execution.run.start' || actionId === 'scm.diffSummary.generate' || actionId === 'review.start' ? SESSION_RPC_METHODS.EXECUTION_RUN_START
+        const methodSuffix = preflight ? RPC_METHODS.CAPABILITIES_DESCRIBE : actionId === 'execution.run.start' || isNestedStart(actionId) ? SESSION_RPC_METHODS.EXECUTION_RUN_START
             : actionId === 'execution.run.ensure' ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE : SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START;
         const params = preflight ? {} : actionId === 'scm.diffSummary.generate'
             ? ExecutionRunStartRequestSchema.parse({ kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary,
@@ -78,7 +82,7 @@ describe('signed Account Session Run RPC admission', () => {
             credentials: { token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) },
             invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
             purpose: { kind: 'machine_rpc', method: methodSuffix, params }, installationPublicKey: new Uint8Array(keys.publicKey), randomBytes: nacl.randomBytes });
-        const effectActionId = actionId === 'scm.diffSummary.generate' || actionId === 'review.start' ? 'execution.run.start' : actionId;
+        const effectActionId = !preflight && isNestedStart(actionId) ? 'execution.run.start' : actionId;
         const packet = (sessionId = preflight ? machine.id : session.id, signingKey = keys.secretKey) => {
             const method = `${sessionId}:${methodSuffix}`;
             const requestId = randomUUID();
@@ -93,7 +97,7 @@ describe('signed Account Session Run RPC admission', () => {
         return { account, machine, session, authorization, packet, resolveCurrentSessionMachine, keys };
     }
 
-    it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start'] as const)(
+    it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start', 'subagents.delegate.start'] as const)(
         'admits only the exact installed Machine preflight under %s', async actionId => {
             const f = await fixture(actionId, true);
             const packet = f.packet();
@@ -107,7 +111,7 @@ describe('signed Account Session Run RPC admission', () => {
                 { ...forged, resolveCurrentSessionMachine: f.resolveCurrentSessionMachine })).toBeNull();
         });
 
-    async function relayFixture(publisherOnOtherMachine = false, actionId: 'execution.run.start' | 'scm.diffSummary.generate' | 'review.start' = 'execution.run.start',
+    async function relayFixture(publisherOnOtherMachine = false, actionId: 'execution.run.start' | 'scm.diffSummary.generate' | 'review.start' | 'subagents.delegate.start' = 'execution.run.start',
         receive?: (issued: Awaited<ReturnType<typeof fixture>>, packet: SocketRpcRequestPayload) => Promise<unknown>) {
         const f = await fixture(actionId);
         const publisherMachine = publisherOnOtherMachine
@@ -168,7 +172,7 @@ describe('signed Account Session Run RPC admission', () => {
             authorization: { kind: 'session.write', sessionId: f.session.id } });
     });
 
-    it.each(['scm.diffSummary.generate', 'review.start'] as const)('admits the issued %s root through the relay and real daemon requester preparation', async actionId => {
+    it.each(['scm.diffSummary.generate', 'review.start', 'subagents.delegate.start'] as const)('admits the issued %s root through the relay and real daemon requester preparation', async actionId => {
         const channel = await createRequesterCurrentnessSocketHarness();
         const get = vi.spyOn(axios, 'get');
         const post = vi.spyOn(axios, 'post');
@@ -200,6 +204,10 @@ describe('signed Account Session Run RPC admission', () => {
                 });
                 const receiver = new RpcHandlerManager({ scopePrefix: issued.session.id, scopeKind: 'session',
                     localMachineId: issued.machine.id, encryptionMode: 'plain', logger: () => {},
+                    // The Session client's own receiver: Home sends its Machine admission with every attached Run.
+                    authorizeRequest: createSessionRpcAuthorization({ sessionId: issued.session.id, localMachineId: issued.machine.id,
+                        serverUrl: 'https://requester.test', isClosed: () => false,
+                        readHomeServerIdentityId: () => issued.authorization.binding.serverIdentityId }),
                     prepareRequesterAccountContext: ({ authorization, purpose, signal }) => prepareRequesterAccountActionContext({
                         authorization, purpose: purpose ?? { kind: 'external_action' }, signal,
                         machineId: issued.machine.id, installationId: issued.machine.installationId!,
@@ -237,7 +245,7 @@ describe('signed Account Session Run RPC admission', () => {
         } finally { get.mockRestore(); post.mockRestore(); await channel.close(); }
     });
 
-    it.each(['scm.diffSummary.generate', 'review.start'] as const)('keeps %s Start isolated to its signed installation, Account and current Session publisher', async actionId => {
+    it.each(['scm.diffSummary.generate', 'review.start', 'subagents.delegate.start'] as const)('keeps %s Start isolated to its signed installation, Account and current Session publisher', async actionId => {
         const f = await relayFixture(true, actionId);
         const ack = vi.fn();
         await triggerSocketHandler(f.caller, SOCKET_RPC_EVENTS.CALL, f.packet, ack);

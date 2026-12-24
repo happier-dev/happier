@@ -1595,6 +1595,11 @@ export function isCrewRowRunActionV1(actionId: string): actionId is 'execution.r
   return actionId === 'execution.run.start' || actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
 }
 
+/** Starts named after what they are for: each opens its Runs through a nested `execution.run.start`. */
+export function isIntentRunStartActionIdV1(value: string): boolean {
+  return value === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || value === 'subagents.plan.start' || value === 'voice_agent.start';
+}
+
 /** Run creation/recovery Actions that perform passive protocol preflight. */
 export function isExecutionRunStartActionIdV1(value: string): boolean {
   return value === EXECUTION_RUN_START_ACTION_ID_V1 || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;

@@ -146,7 +146,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(methods['projects.manifest.update'], binding)).toBeNull();
   });
   it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start',
-    REVIEW_START_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1] as const)(
+    'subagents.delegate.start', 'subagents.plan.start', 'voice_agent.start', REVIEW_START_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1] as const)(
     'retains %s only for passive preflight on its installed Machine', async actionId => {
       const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
       const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-root', binding: {

@@ -1,11 +1,11 @@
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
-import { isReviewInitialRunActionIdV1 } from './actionIds.js';
+import { isIntentRunStartActionIdV1, isReviewInitialRunActionIdV1 } from './actionIds.js';
 import { isScmDiffSummaryRunAction } from './scmGitActionSpecs.js';
 import { SESSION_RPC_METHODS } from '../rpc/methods.js';
 
 /** The exact nested Run Start effect these roots admit before transport. */
 export function isExecutionRunStartActionPurpose(actionId: string, effectActionId: string | null): boolean {
-  return (isScmDiffSummaryRunAction(actionId) || isReviewInitialRunActionIdV1(actionId)
+  return (isScmDiffSummaryRunAction(actionId) || isReviewInitialRunActionIdV1(actionId) || isIntentRunStartActionIdV1(actionId)
     || isContributedActionRoot(actionId))
     && effectActionId === 'execution.run.start';
 }

@@ -48,7 +48,8 @@ describe('SCM Action parity', () => {
     expect(spec.outputSchema?.safeParse({ success: false, errorCode: 'ENOENT', error: 'Missing folder' }).success).toBe(true);
   });
   it.each(['scm.diffSummary.generate', 'scm.diffSummary.draftPullRequest', 'scm.diffSummary.refine',
-    'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'])('binds the nested Run Start purpose for %s', actionId => {
+    'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss',
+    'subagents.delegate.start', 'subagents.plan.start', 'voice_agent.start'])('binds the nested Run Start purpose for %s', actionId => {
     const method = `session:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
     expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.start', method)).toBe(true);
     expect(isExecutionRunStartRpcPurpose(actionId, 'execution.run.send', method)).toBe(false);
