@@ -3128,6 +3128,7 @@ function Canvas(props: CanvasProps) {
         ]));
       },
       onToolPress: ({ tool, layerId, x, y }) => {
+        placedText = tool === 'text';
         if (tool === 'comment' && layerId && pressed) {
           const node = pressed.renderer.layerElement(layerId);
           if (node) {
@@ -3144,6 +3145,12 @@ function Canvas(props: CanvasProps) {
       },
     });
 
+    // The browser focuses the canvas on the mousedown that follows a press; a text just placed keeps the keyboard.
+    let placedText = false;
+    const keepPlacedTextFocus = (event: MouseEvent) => {
+      if (placedText) event.preventDefault();
+      placedText = false;
+    };
     // Double-click a text layer (or place one with Text) to type into it; the renderer leaves it alone until it ends.
     let inlineEdit: { finish: () => void; detach: () => void } | undefined;
     // The gesture captures each press's pointer, so a browser dispatches the dblclick at the canvas and the layer is
@@ -3238,6 +3245,7 @@ function Canvas(props: CanvasProps) {
       if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
     };
     viewport.addEventListener('pointerdown', takeFocus);
+    viewport.addEventListener('mousedown', keepPlacedTextFocus);
     viewport.addEventListener('dblclick', onDoubleClick);
     paint();
     return () => {
@@ -3246,6 +3254,7 @@ function Canvas(props: CanvasProps) {
       pinLayer.removeEventListener('click', openPin);
       viewport.removeEventListener('dblclick', onDoubleClick);
       viewport.removeEventListener('pointerdown', takeFocus);
+      viewport.removeEventListener('mousedown', keepPlacedTextFocus);
       beginPendingEdit.current = () => undefined;
       if (latest.current.commandsRef.current === commands) latest.current.commandsRef.current = NO_COMMANDS;
       detachGestures();

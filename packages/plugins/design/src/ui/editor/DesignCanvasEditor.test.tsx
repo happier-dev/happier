@@ -668,6 +668,33 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('keeps the keyboard in a text just placed when the press ends', async () => {
+    let work = createPricingWork();
+    const editor = await mount({ work, chrome: 'studio' });
+    const draw = (onEdit: DesignCanvasEditorProps['onEdit']) => editor.root.render(
+      <DesignCanvasEditor title="Pricing hero" work={work} chrome="studio" readCode={async () => ''} onEdit={onEdit} />);
+    const onEdit = (frameId: string, edits: DesignLayerEditV1[]) => {
+      work = editDesignWorkLayers(work, frameId, edits, work.frames[frameId]!.frameRevision + 1).work;
+      draw(onEdit);
+    };
+    await act(async () => draw(onEdit));
+    const viewport = editor.container.querySelector<HTMLElement>('[aria-label="Design canvas"]')!;
+    const typing = () => [...viewport.querySelectorAll('[data-dce-placement]')]
+      .flatMap(host => [...host.shadowRoot?.querySelectorAll('[contenteditable="plaintext-only"]') ?? []]);
+    const press = (type: string) => viewport.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, button: 0, buttons: 1, clientX: 300, clientY: 300 }));
+
+    await act(async () => editor.button('Text')!.click());
+    await act(async () => { press('pointerdown'); });
+    expect(typing().map(node => node.textContent)).toEqual(['Text']);
+    // The browser moves the keyboard to the canvas unless this mousedown is prevented.
+    await act(async () => { if (press('mousedown')) typing()[0]!.dispatchEvent(new FocusEvent('blur')); });
+    expect(typing()).toHaveLength(1);
+    // The next press on the canvas ends the typing as usual.
+    expect(press('mousedown')).toBe(true);
+    await editor.unmount();
+  });
+
   it('releases the active panel drag when the editor closes', async () => {
     const add = vi.spyOn(window, 'addEventListener');
     const remove = vi.spyOn(window, 'removeEventListener');
