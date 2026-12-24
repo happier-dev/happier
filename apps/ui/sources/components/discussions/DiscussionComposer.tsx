@@ -46,7 +46,6 @@ import type { SessionCollaborationAvailability } from '@/hooks/session/useSessio
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { reportDiscussionTypingEdit, stopDiscussionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { t } from '@/text';
-import { Modal } from '@/modal';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { DiscussionComposerMount } from './DiscussionComposerMount';
@@ -69,7 +68,6 @@ import {
     buildDiscussionModelSlotMentionPayload,
     projectDiscussionEntryParts,
     readDiscussionMentionParticipant,
-    readUnresolvedDiscussionMentionTokens,
 } from './discussionComposerDocument';
 
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
@@ -447,9 +445,8 @@ export function DiscussionComposer(props: Readonly<{
         if (presenceTarget) stopDiscussionTyping(presenceTarget, accountLifetime);
         const mentions = reconcileStructuredInputMentionsWithText({ previousText: latest.text, nextText: text,
             mentions: latest.mentions });
-        const unresolvedMentions = readUnresolvedDiscussionMentionTokens(text, mentions);
         const needsModelSessions = mentions.some(mention => readDiscussionMentionParticipant(mention)?.kind === 'model');
-        if (!needsModelSessions && !hasFiles && unresolvedMentions.length === 0) {
+        if (!needsModelSessions && !hasFiles) {
             onSendProp(buildDiscussionContent(text, mentions, undefined, undefined, entryParts));
             return;
         }
@@ -463,13 +460,6 @@ export function DiscussionComposer(props: Readonly<{
             && revisionRef.current === revision && sending.current === attempt;
         sending.current = attempt;
         try {
-            if (unresolvedMentions.length > 0) {
-                const confirmed = await Modal.confirm(t('session.collaboration.discussion.composer.unresolvedMentionsTitle'),
-                    `${unresolvedMentions.join(', ')}\n\n${t('session.collaboration.discussion.composer.unresolvedMentionsBody')}`, {
-                        confirmText: t('session.collaboration.discussion.composer.sendAsText'), cancelText: t('common.cancel'),
-                    });
-                if (!confirmed || !isCurrent()) return;
-            }
             // Model slots resolve to Sessions first (only on Send); a send with files carries them as attachment parts.
             const resolved = needsModelSessions && prepareParticipantMentions ? await prepareParticipantMentions({ text, mentions }, isCurrent) : null;
             if ((needsModelSessions && !resolved) || !isCurrent()) return;
