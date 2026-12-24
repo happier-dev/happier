@@ -265,6 +265,12 @@ describe('Session organization Action scope', () => {
         expect(home.requests.slice(requestCountBeforeReorder)
             .filter(request => request.path.startsWith('/v2/session-organization'))
             .map(request => request.path)).toEqual(['/v2/session-organization/folders']);
+        const requestCountBeforeRename = home.requests.length;
+        expect(await execute('session.folders.update', { folderId, name: 'Release' }, context))
+            .toMatchObject({ ok: true, result: { folder: { folderId, displayState: { value: { name: 'Release', icon: 'rocket-outline' } } } } });
+        expect(home.requests.slice(requestCountBeforeRename)
+            .filter(request => request.path.startsWith('/v2/session-organization'))
+            .map(request => request.path)).toEqual(['/v2/session-organization/folders']);
         expect(folders.filter(folder => retained.some(row => row.folderId === folder.folderId))
             .map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder))
             .toEqual(retained.map(({ sortKey: _sortKey, updatedAt: _updatedAt, ...folder }) => folder));

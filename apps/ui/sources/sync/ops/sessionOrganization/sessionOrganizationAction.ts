@@ -115,14 +115,9 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
                 readSnapshot: async request => {
                     account.assertCurrent();
                     const state = getStorage().getState();
-                    // Editing preserves omitted private display fields from the current opened
-                    // definition. Assignments use the same admitted projection as a mounted move.
-                    if (actionId === 'session.folders.update' && request.folderIds?.length) {
-                        const folders = request.folderIds.map(id => state.sessionOrganizationFoldersByFolderKey[
-                            buildSessionOrganizationServerKey(account.serverId, id)]);
-                        if (folders.every(folder => folder !== undefined)) return { folders, folderAssignments: [] };
-                    }
-                    if (actionId === SESSION_FOLDERS_REORDER_ACTION_ID_V1 && state.sessionOrganizationFoldersCompleteByServerId[account.serverId] === true) {
+                    // Editing one folder reads the others, which a completely loaded list already holds.
+                    if ((actionId === 'session.folders.update' || actionId === SESSION_FOLDERS_REORDER_ACTION_ID_V1)
+                        && state.sessionOrganizationFoldersCompleteByServerId[account.serverId] === true) {
                         const folders = Object.entries(state.sessionOrganizationFoldersByFolderKey)
                             .filter(([key]) => sessionOrganizationTupleKeyBelongsToServer(key, account.serverId))
                             .map(([, folder]) => folder);
