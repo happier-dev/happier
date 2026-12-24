@@ -506,6 +506,8 @@ describe('Companion glance consumed owners', () => {
         const { upsertServerProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const serverUrl = 'https://local-services-alias.test';
         await upsertServerProfile({ serverUrl });
+        // Boot follows the Home the page address names; leave the first Home's Session page.
+        window.history.replaceState(null, '', '/');
         await runtime.restoreRealm({ serverUrl, serverIdentityId: 'srv_local_services_alias', accountId: 'account-a' });
         await publishMachineInventoryForTest(runtime.accountScope!, [plainMachine({ activeAt: Date.now() })]);
         const canonical = resolveMachineDaemonReadServerId(runtime.serverId);
