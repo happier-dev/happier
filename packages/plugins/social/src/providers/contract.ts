@@ -146,7 +146,9 @@ export async function request(
     }
     if (response.status >= 200 && response.status < 300) return response;
     const providerError = jsonBody(response).error;
-    if (response.status === 401 || providerError === 'ExpiredToken' || providerError === 'InvalidToken') {
+    // Meta reports an invalid or expired token as HTTP 400 with Graph code 190.
+    if (response.status === 401 || providerError === 'ExpiredToken' || providerError === 'InvalidToken'
+        || asObject(providerError).code === 190) {
         throw refusal('reconnect_required');
     }
     if (response.status === 403) throw refusal(options.forbidden ?? 'unsupported_by_provider');

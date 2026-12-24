@@ -145,6 +145,14 @@ describe('social provider publication', () => {
         expect(peakRetainedBodies).toBe(1);
     });
 
+    it.each(['facebook-pages', 'threads'] as const)('asks to reconnect when Meta refuses the %s sign-in', async provider => {
+        // Recorded from the Graph API with a made-up token: an invalid or expired token is HTTP 400 with code 190, never 401.
+        const { http } = fixture(() => ({ status: 400, body: { error: {
+            message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } } }));
+        await expect(social.publishThread(async () => social.openNativeProvider(provider, JSON.stringify(grant), { http, signal }),
+            [{ text: 'Release notes' }])).rejects.toMatchObject({ code: 'reconnect_required' });
+    });
+
     it('preserves X read-tier and rate-limit refusals', async () => {
         const denied = fixture(() => ({ status: 403 }));
         await expect(social.xAdapter({ http: denied.http, signal }, grant).listReplies('1'))
