@@ -82,6 +82,7 @@ import {
 } from './recovery';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { installMissingAgentsDuringAdmission, isHomeMadeOwnComputer } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
@@ -334,6 +335,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     createCoordinatorForMachine(input: Readonly<{
       machineId: string;
       teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
+      /** The Home delegated this Account's first start to the computer it made; its sign-in can't read the Home's record. */
+      homeMadeOwnComputer?: true;
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
@@ -434,7 +437,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       });
       const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async (claim) => {
         const target = { machineId: input.machineId, directory: claim.directory, signal: claim.signal };
-        const materialization = claim.restrictedLaunchFacts
+        const observe = async () => claim.restrictedLaunchFacts
           ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
           : await (async () => {
             // The admitted origin supplies context. The claim's workspace still belongs to the executor.
@@ -449,6 +452,16 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               ...(origin ? { roleSelection: projectWorkflowConversationRoleSelection(origin, input.machineId) } : {}),
             });
           })();
+        const observed = await observe();
+        // Only this Machine's own work: another person's Run never installs software here.
+        const materialization = params.machineOwnRuntime !== true || input.teamArmedFirstStart ? observed
+          : installMissingAgentsDuringAdmission({ materialization: observed, observeAgain: observe,
+            transport: input.machineActionDirectTargetTransport,
+            mayInstall: async () => input.homeMadeOwnComputer === true || input.serverIdentityId !== undefined
+              && await isHomeMadeOwnComputer({ credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                homeId: input.serverIdentityId, enrolledMachineId: input.machineId, accountId: params.accountId,
+                ...(claim.signal ? { signal: claim.signal } : {}) }),
+            ...(claim.signal ? { signal: claim.signal } : {}) });
         const current = materialization.agentStartPolicySnapshot;
         return { ...materialization, admitLeaf: async (leaf, facts) => admitAgentStartV1(current.policy,
           readWorkflowRunLeafStartRequestV1(leaf), {

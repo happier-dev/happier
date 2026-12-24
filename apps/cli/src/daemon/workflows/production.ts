@@ -2095,6 +2095,8 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   blockId?: string;
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
+  /** Why this computer's installer could not add the missing Agent. */
+  agentInstallErrorCode?: string;
   targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
   workflowInputReason?: WorkflowValidationIssueCode;
   /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
@@ -2334,6 +2336,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(stage === 'preview_source' ? { stage } : {}),
           ...(diagnostic === undefined ? {} : { targetUnavailableReason: diagnostic.reason }),
           ...(diagnostic?.platformReason === undefined ? {} : { targetUnavailablePlatformReason: diagnostic.platformReason }),
+          ...(diagnostic?.reason === 'agent_not_installed' && typeof details.errorCode === 'string'
+            ? { agentInstallErrorCode: details.errorCode } : {}),
           ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
         };
       };

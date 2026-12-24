@@ -351,6 +351,7 @@ export function createDaemonMachineBootstrapRuntime(
     createWorkflowRunCoordinatorForMachine?: (input: Readonly<{
       machineId: string;
       teamArmedFirstStart?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['teamArmedFirstStart'];
+      homeMadeOwnComputer?: true;
       onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
       sessionStartup?: WorkflowSessionStartup;
       runCredentials?: AutomationRunCredentials;
@@ -899,6 +900,7 @@ export function createDaemonMachineBootstrapRuntime(
             if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
             const coordinate = await createCoordinator({
               machineId: runtimeMachineId,
+              ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
               sessionStartup: trustedSessionStartup(automationApiMachine),
               machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
               machineActionDirectTargetTransport: {

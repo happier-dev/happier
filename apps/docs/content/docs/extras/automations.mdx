@@ -154,6 +154,16 @@ cannot bypass this confirmation. A denied request leaves the Workflow
 unchanged. If the reviewed revision has changed, review it again before
 requesting conversion. Automatic recovery does not confirm conversion for you.
 
+### Agents on a new cloud computer
+
+In unreleased 0.3 development, a Workflow can run on a cloud computer your
+Happier server creates for you. When the Agent chosen for a step isn't on
+that computer yet, the Run installs it before the first step starts. If the install
+fails, the Run fails with the reason. You still sign in to the Agent as usual.
+
+Happier installs nothing this way on your own computers, on computers shared
+with you, or for another person's Run.
+
 ### Unattended encrypted Workflows
 
 In unreleased 0.3 development, saving an enabled trigger on an end-to-end
