@@ -29,6 +29,7 @@ import { ToolInlineBody } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { doesToolInlineBodyStateError, resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
@@ -349,6 +350,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }
 
     let statusIcon = null;
+    const waitsForMessage = useToolCallWaitsForMessage(toolForRendering);
 
     let isToolUseError = false;
     if (toolForRendering.state === 'error' && toolForRendering.result && parseToolUseError(toolForRendering.result).isToolUseError) {
@@ -369,7 +371,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     } else {
         switch (statusKind) {
             case 'running':
-                if (!noStatus) {
+                if (!noStatus && !waitsForMessage) {
                     statusIcon = <ActivitySpinner size="small" color={theme.colors.text.secondary} style={{ transform: [{ scaleX: 0.8 }, { scaleY: 0.8 }] }} />;
                 }
                 break;
@@ -484,7 +486,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             </Text>
                         ) : null}
                     </View>
-                    {tool.state === 'running' && !isWaitingForPermission && (
+                    {tool.state === 'running' && !isWaitingForPermission && !waitsForMessage && (
                         <View style={styles.elapsedContainer}>
                             <ElapsedView from={toolForRendering.startedAt ?? toolForRendering.createdAt} />
                         </View>

@@ -580,8 +580,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       });
       const streamed =
         run.ioMode === 'streaming' && Boolean(ctrl2.streamWriter) && ctrl2.sidechainStreamBuffer.trim().length > 0;
-      if (!structuredPublished && !streamed && rawText.length > 0) {
-        await args.sendAcp(args.parentProvider, { type: 'message', message: rawText, sidechainId: run.sidechainId });
+      // The retained Session may have written this turn's answer already.
+      if (!structuredPublished && !streamed && !observedTurn?.committedResultLocalId && rawText.length > 0) {
+        const localId = randomUUID();
+        // The retained Session may finish this turn later. It finds the answer noted here and doesn't write it again.
+        const openTurn = ctrl2.currentInputTurn;
+        if (nativeInputId && openTurn?.inputIds.includes(nativeInputId)) ctrl2.currentInputTurn = { ...openTurn, committedResultLocalId: localId };
+        await args.sendAcp(args.parentProvider, { type: 'message', message: rawText, sidechainId: run.sidechainId }, { localId });
       }
     } catch (e: any) {
       if (ctrl2.cancelled) return;

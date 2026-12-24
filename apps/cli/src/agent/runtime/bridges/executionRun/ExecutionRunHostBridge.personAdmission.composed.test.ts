@@ -280,6 +280,33 @@ it.each([
     } });
 });
 
+it.each(['request_response', 'streaming'] as const)(
+    'writes each answer of a kept Run into its conversation once (%s)', { timeout: 75_000 }, async ioMode => {
+    const transcript: unknown[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        observeLiveTranscript: () => {}, observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const { bridge } = admittedRunActions(fixture);
+        const { runId, sidechainId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode });
+        const rowsWith = (text: string) => new Set(transcript.map(row => row as { localId?: string; sidechainId?: string })
+            .filter(row => row.sidechainId === sidechainId && JSON.stringify(row).includes(text)).map(row => row.localId)).size;
+        const written = () => [rowsWith('The first answer.'), rowsWith('The second answer.')];
+
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+        native.complete('The first answer.');
+        await vi.waitFor(() => expect(written()).toEqual([1, 0]));
+        await enqueuePersonMessage(fixture, runId, 'second-question');
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+        native.complete('The second answer.');
+        await vi.waitFor(() => expect(written()).toEqual([1, 1]));
+
+        await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+        expect(written()).toEqual([1, 1]);
+    } });
+});
+
 it('stops a kept Run when Home confirms its first message only after Stop was pressed', { timeout: 75_000 }, async () => {
     await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, run: async fixture => {
         const native = createNativeSessionBoundary();

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isExecutionRunActive, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -80,6 +80,16 @@ export function useSessionFinishedCrewRuns(params: Omit<SessionRunRosterParams, 
 export function useSessionRunListAnswered(params: Omit<SessionRunRosterParams, 'refreshKey'>): boolean {
     const answered = useSessionRunRoster(params, readListAnswered);
     return params.enabled && answered;
+}
+
+/** Which of these Runs only wait for the next message, as one text that changes when the answer does. */
+export function useSessionWaitingRunIds(params: Omit<SessionRunRosterParams, 'refreshKey'> & Readonly<{ runIds: readonly string[] }>): string {
+    const wanted = params.runIds.join(' ');
+    const select = React.useCallback((snapshot: RunningExecutionRunRosterSnapshot) => {
+        const ids = wanted.split(' ');
+        return snapshot.runs.filter((run) => ids.includes(run.runId) && !isExecutionRunActive(run)).map((run) => run.runId).join(' ');
+    }, [wanted]);
+    return useSessionRunRoster(params, select);
 }
 
 const readRunningRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.runs;

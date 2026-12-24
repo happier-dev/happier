@@ -14,6 +14,7 @@ import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/T
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
+import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolCallsGroupRunLine } from '@/components/sessions/transcript/toolCalls/toolCallsGroupRunLine';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import {
@@ -135,14 +136,15 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
     }, [expanded, previewCount, props.toolMessages, props.toolChromeCommon.showToolCalls]);
     const previewMessages = expanded ? EMPTY_PREVIEW_MESSAGES : presentation.visibleToolCalls;
     const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
+    const toolMessagesInFlight = useToolMessagesInFlight(props.toolMessages);
     const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
-        toolMessages: props.toolMessages,
+        toolMessages: toolMessagesInFlight,
         metadata: props.metadata,
         density,
         expanded,
         previewCount,
         showToolCalls: props.toolChromeCommon.showToolCalls,
-    }), [density, expanded, previewCount, props.metadata, props.toolChromeCommon.showToolCalls, props.toolMessages]);
+    }), [density, expanded, previewCount, props.metadata, props.toolChromeCommon.showToolCalls, toolMessagesInFlight]);
     const { hiddenCount, showExpandMore: showExpandButton, showBody } = presentation;
     const showCollapsedPreview = previewMessages.length > 0;
     const { setExpanded } = props;

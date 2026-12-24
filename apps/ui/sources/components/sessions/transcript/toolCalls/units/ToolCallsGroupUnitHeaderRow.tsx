@@ -20,6 +20,7 @@ import {
     ToolCallsGroupUnitRowFrame,
 } from './toolCallsGroupChrome';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { resolveToolCallsGroupRunLine } from '../toolCallsGroupRunLine';
 import type { ToolCallsGroupUnitRowCommonProps } from './unitRowProps';
@@ -56,9 +57,10 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
     const { setExpanded } = props;
     const onToggleExpanded = React.useCallback(() => setExpanded(!props.expanded), [props.expanded, setExpanded]);
 
+    const toolMessages = useToolMessagesInFlight(props.toolMessages);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
-        toolMessages: props.toolMessages,
+        toolMessages,
         permissionDisabledReason: props.interaction.permissionDisabledReason,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
@@ -67,13 +69,13 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
     const density = props.messageDisplayCommon.transcriptDensity ?? 'full';
     const previewCount = resolveTranscriptToolCallsCollapsedPreviewCount(props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount);
     const runLine = React.useMemo(() => resolveToolCallsGroupRunLine({
-        toolMessages: props.toolMessages,
+        toolMessages,
         metadata: props.metadata,
         density,
         expanded: props.expanded,
         previewCount,
         showToolCalls: props.toolChromeCommon.showToolCalls,
-    }), [density, previewCount, props.expanded, props.metadata, props.toolChromeCommon.showToolCalls, props.toolMessages]);
+    }), [density, previewCount, props.expanded, props.metadata, props.toolChromeCommon.showToolCalls, toolMessages]);
 
     if (props.toolMessages.length === 0) return null;
 

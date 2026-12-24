@@ -17,6 +17,7 @@ import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/T
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
+import { useToolCallWaitsForMessage } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import {
     isPendingUserActionRequest,
     resolvePermissionPromptSurface,
@@ -333,7 +334,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     }, [headerModel.icon, iconSize]);
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
-    const showTaskRunningIndicator = isSubAgentTranscriptTool;
+    const waitsForMessage = useToolCallWaitsForMessage(toolForRendering);
+    const showTaskRunningIndicator = isSubAgentTranscriptTool && !waitsForMessage;
     const statusKind = resolveToolStatusIndicatorKind(toolForRendering, declinedApproval);
     const actionFailure = statusKind === 'error' ? resolveToolActionFailure(toolForRendering) : null;
     // A refusal is the product working as designed: its mark stays in the quiet ink, never the failure rose.

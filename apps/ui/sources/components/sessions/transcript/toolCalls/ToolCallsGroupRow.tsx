@@ -14,6 +14,7 @@ import { TRANSCRIPT_WEB_TOOL_GROUP_PREPEND_ANCHOR_TEST_ID_PREFIX } from '@/compo
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { resolveInactiveSessionToolCallFailure } from '@/components/tools/shell/permissions/resolveInactiveSessionToolCallFailure';
+import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
 import { resolveToolCallsGroupSummary } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import {
     type TranscriptSessionCommonProps,
@@ -87,9 +88,10 @@ export const ToolCallsGroupRowWithSessionCommon = React.memo(function ToolCallsG
         });
     }, [props.interaction.permissionDisabledReason, toolMessages]);
 
+    const toolMessagesInFlight = useToolMessagesInFlight(toolMessagesForSession);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
-        toolMessages: toolMessagesForSession,
+        toolMessages: toolMessagesInFlight,
         approvalRequests: props.approvalRequests,
         sessionId: props.sessionId,
     });

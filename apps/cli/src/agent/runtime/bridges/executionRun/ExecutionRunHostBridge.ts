@@ -1156,7 +1156,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
     const publishTurn = async (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
       diagnostic?: Readonly<{ code: string; message?: string }> }>): Promise<void> => {
-      await publishExecutionRunTurn({
+      const published = await publishExecutionRunTurn({
         ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
         profileCatalog, parentProvider: this.parentProvider,
         sendAcp: async (provider, body, options) => {
@@ -1199,6 +1199,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
         controller.lastInputTurn = { ...currentInput, committedResultLocalId: answer.localId,
           ...(answer.didDeliver ? {} : { resultAwaitsHome: true }) };
+      }
+      // Streaming only decides whether an answer also shows while it is written. Without it, the answer is written here.
+      const text = turn.rawText.trim();
+      const run = this.runs.get(runId);
+      if (!published && !controller.streamWriter && !currentInput.committedResultLocalId && text && run
+        && resolveExecutionRunIntentProfileFromCatalog(profileCatalog, run.intent, run.profileId, run.profileSourceCustody)
+          .transcriptMaterialization === 'full') {
+        await this.commitRunCompletionMessage({ runId, controller, provider: this.parentProvider,
+          body: { type: 'message', message: text, sidechainId }, meta: { runtimeTurnId: turn.turnId }, finishedAtMs: turn.finishedAtMs });
       }
       await this.commitRunCompletionMarker(runId, controller, turn.turnId, turn.finishedAtMs);
     };

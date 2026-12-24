@@ -327,6 +327,38 @@ function createRetainedOpenCodeBackend(provider: Awaited<ReturnType<typeof creat
 }
 
 describe('ExecutionRunHostBridge retained exact input observation', () => {
+    it.each([
+        { first: 'Session', localInputId: 'named-input' }, { first: 'Session', localInputId: undefined },
+        { first: 'direct sender', localInputId: 'named-input' }, { first: 'direct sender', localInputId: undefined },
+    ])('writes the answer to a directly sent message once when the $first finishes the turn first (input $localInputId)', async ({ first, localInputId }) => {
+        const listeners = new Set<(event: RuntimeEvent) => void>();
+        const completion = createDeferred<void>();
+        const lifetime = new AbortController();
+        let inputId: string | undefined;
+        const backend = {
+            interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+            deliverInput: async (_runtimeId: string, _input: unknown, meta?: { localId?: string }) => { inputId = meta?.localId; return { status: 'admitted' as const }; },
+            waitForTurnCompletion: () => completion.promise,
+            subscribeRuntimeEvents: (handler: (event: RuntimeEvent) => void) => { listeners.add(handler); return () => { listeners.delete(handler); }; },
+            getRuntimeLifetimeSignal: () => lifetime.signal, subscribeMessages: () => () => undefined, readResumeSupport: async () => true,
+            provisionRuntime: async () => ({ runtimeId: 'provider-session-1' }), cancel: async () => undefined, dispose: async () => undefined,
+        } as unknown as ExecutionRunHostRuntime;
+        const { manager, internals, attachment, transcriptPublications } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend);
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, ioMode: 'request_response' });
+        const controller = internals.controllers.get('run-1')!;
+        const emit = (event: Record<string, unknown>) => { for (const listener of [...listeners]) listener({ sessionId: 'session-1', sequence: 1, emittedAtMs: 1, ...event } as RuntimeEvent); };
+        const answers = () => transcriptPublications.filter(({ body }) => body.type === 'message' && body.message === 'The answer.');
+        const finishInSession = async () => { emit({ kind: 'turn-complete', turnId: 'native-turn' }); await controller.pendingHostBarrier; };
+        const finishForSender = async () => { const settled = controller.directTurnCompletion!.settled; completion.resolve(); await settled; };
+        try {
+            await expect(manager.send('run-1', { message: 'A question', ...(localInputId ? { localInputId } : {}) })).resolves.toMatchObject({ ok: true });
+            emit({ kind: 'input-accepted', inputIds: [inputId], delivery: { kind: 'newTurn', turnId: 'native-turn' } });
+            controller.buffer = 'The answer.';
+            for (const finish of first === 'Session' ? [finishInSession, finishForSender] : [finishForSender, finishInSession]) await finish();
+            expect(answers()).toHaveLength(1);
+        } finally { await attachment.release(); }
+    });
+
     it('observes a protected attached Run after its admitted requester settings are unavailable', async () => {
         const { manager, internals, attachment, emitRuntimeEvent } = composeRetainedRun();
         const sessionId = 'session-1';
