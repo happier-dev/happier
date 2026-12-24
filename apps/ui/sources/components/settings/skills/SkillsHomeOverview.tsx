@@ -39,6 +39,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
   SKILLS_COLLECTION_ROUTE,
   buildSkillsReach,
+  skillDisplayDescription,
   skillDisplayName,
   skillHref,
   skillSource,
@@ -367,7 +368,7 @@ function NeedsALookRow(
       ? t('capabilities.skills.home.maskedOn', { machine: entry.machineName })
       : entry.kind === 'removed'
         ? // The status word says "Removed from source"; the line goes on with what the skill is, as the column does.
-          item.description
+          skillDisplayDescription(item)
         : item.modified
           ? t('capabilities.skills.home.modifiedUpstream')
           : t('capabilities.skills.home.updateWaiting');

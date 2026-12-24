@@ -23,7 +23,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
-import { SKILLS_COLLECTION_ROUTE, skillSource } from '../skillsCollectionModel';
+import { SKILLS_COLLECTION_ROUTE, skillDisplayDescription, skillSource } from '../skillsCollectionModel';
 import { useSkillPlaces } from '../useSkillPlaces';
 import { useSkillsFirstRun, type SkillsFirstRun } from './useSkillsFirstRun';
 import { useSkillSourceNames } from '../useSkillSourceNames';
@@ -164,7 +164,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
                     key={item.skillId}
                     testID={`skills.choose.${item.skillId}`}
                     title={item.name}
-                    description={item.description}
+                    description={skillDisplayDescription(item)}
                     // What the row will be once Turn on runs: Everywhere when ticked, else it stays Off.
                     whereSummary={
                       checked

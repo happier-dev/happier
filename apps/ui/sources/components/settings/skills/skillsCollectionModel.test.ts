@@ -17,10 +17,13 @@ import {
   groupSkillsByUse,
   resolveSkillsFirstVisit,
   resolveSkillsPresent,
+  skillDisplayDescription,
   skillSource,
   skillsReachLegendCount,
 } from './skillsCollectionModel';
 import { buildSkillsNeedsALook } from './status/skillStatus';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import { arrivedReachDots } from './skillsReachTravel';
 
 // Fixtures go through the canonical strict schema `skills.list` outputs, so a shape drift fails here.
@@ -411,5 +414,20 @@ describe('Skills collection model', () => {
       .toBe('Team playbook');
     expect(sourceName({ provenance: { kind: 'wellKnown', indexUrl: 'https://skills.example.test:8443/another.json', name: 'private', digest: `sha256:${'a'.repeat(64)}` } }))
       .toBeUndefined();
+  });
+});
+
+describe('skillDisplayDescription', () => {
+  it('describes every built-in Skill in the App language and leaves written Skills alone', async () => {
+    const builtIn = FIRST_PARTY_SKILLS_V1.map(({ skillId, name, description, provenance }) => skill(skillId, { name, description, provenance }));
+    // The App's English is the description Agents read, so a changed Skill cannot keep an old translation.
+    expect(builtIn.map(skillDisplayDescription)).toEqual(builtIn.map(item => item.description));
+    await preloadTranslationsForSettings('de'); setPreferredLanguageFromSettings('de');
+    try {
+      expect(builtIn.filter(item => skillDisplayDescription(item) === item.description)).toEqual([]);
+      expect(skillDisplayDescription(skill('happier:happier'))).toBe('happier:happier description');
+    } finally {
+      setPreferredLanguageFromSettings('en');
+    }
   });
 });

@@ -55,6 +55,7 @@ import {
   skillSource,
   skillReachesMachine,
   hasOwnSkills,
+  skillDisplayDescription,
 } from './skillsCollectionModel';
 import { SKILLS_FOUND_ROUTE } from './found/foundSkillsModel';
 import { useSkillsNeedsALook } from './status/useSkillsNeedsALook';
@@ -120,7 +121,7 @@ const SkillListRow = React.memo(function SkillListRow(props: Readonly<{
     <CapabilityRow
       testID={`skills.rail.row.${item.skillId}`}
       title={item.name}
-      description={item.description}
+      description={skillDisplayDescription(item)}
       whereSummary={shortWhereItsOn(item.rules, names)}
       mark={props.makerFace ? <SessionBotFace facts={props.makerFace} size={20} motion={false} /> : <SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       // Source and cost live in the skill's detail; scripts stay on the row as a safety signal (lab k:home).
@@ -168,7 +169,7 @@ export const SkillsListView = React.memo(function SkillsListView(
   const visible = React.useMemo(() => {
     const needle = searchable ? query.trim().toLowerCase() : '';
     return needle
-      ? library.items.filter((item) => `${item.name} ${item.description ?? ''}`.toLowerCase().includes(needle))
+      ? library.items.filter((item) => `${item.name} ${skillDisplayDescription(item) ?? ''}`.toLowerCase().includes(needle))
       : library.items;
   }, [library.items, query, searchable]);
   // Source and Machine (P8): held facts of the listed skills, read through the Skills adapter's registry.

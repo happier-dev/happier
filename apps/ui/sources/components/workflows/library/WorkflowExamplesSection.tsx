@@ -26,7 +26,7 @@ import { Typography } from '@/constants/Typography';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import { getPreferredLanguage, t, tLoose } from '@/text';
-import { en } from '@/text/translations/en';
+import { localizeWorkflowStarterSteps } from './localizeWorkflowStarterSteps';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -363,9 +363,7 @@ function ExampleCards(props: Readonly<{
     const projections = React.useMemo(() => {
         // Compact cards draw no flow map: skip full DAG layout (projectWorkMapV1) on sheet/picker open.
         if (compact) return null;
-        const nodeLabels = Object.fromEntries(Object.keys(en.workflows.examples.nodes).map(key => [key,
-            t(`workflows.examples.nodes.${key as keyof typeof en.workflows.examples.nodes}`)]));
-        return new Map(examples.map(example => [example.key, projectWorkflowFlow(example.definition, {}, nodeLabels)]));
+        return new Map(examples.map(example => [example.key, projectWorkflowFlow(localizeWorkflowStarterSteps(example.definition))]));
     }, [compact, examples, language]);
     const onOpenChange = React.useCallback((key: string | null) => {
         const example = examples.find(candidate => candidate.key === key);
@@ -393,7 +391,7 @@ function ExampleCards(props: Readonly<{
                         const structure = projections.get(example.key)?.nodes.find(node => node.kind === 'parallel' || node.kind === 'loop' || node.kind === 'if');
                         return structure?.kind === 'parallel' ? t('workflows.editor.addParallel') : structure?.label;
                     })()
-                    : resolveCompactExampleStructureShape(example.definition);
+                    : resolveCompactExampleStructureShape(localizeWorkflowStarterSteps(example.definition));
                 return <Text style={styles.meta}>{[t('workflows.examples.stepCount', { count: countWorkflowStepsV1(example.definition.blocks) }), shape].filter(Boolean).join(' · ')}</Text>;
             },
             ...(compact ? {} : { body: { render: (example: WorkflowStarterExampleV1) => {

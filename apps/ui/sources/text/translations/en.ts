@@ -70,6 +70,7 @@ import { machineResourceUiTranslations } from './machineResourceUiTranslations.s
 import { machineSharing } from './features/machineSharing.en';
 import { approvalProfileConnections } from './features/approvalProfileConnections.en';
 import { sideQuestion } from './features/sideQuestion.en';
+import { bundledContentEn } from './bundledContent/en';
 import { sessionHooks } from './features/sessionHooks.en';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.en';
 import { managedMachines } from './features/managedMachines.en';
@@ -27237,6 +27238,7 @@ export const en: TranslationStructure = {
   ...machineSharing,
   ...approvalProfileConnections,
   ...sideQuestion,
+  ...bundledContentEn,
   sessionHooks,
   ...mcpOAuthConsent,
   sideChat: enSideChat,
@@ -28365,7 +28367,7 @@ type EnglishNamespaces32 = TranslationOverlay<
   typeof sideQuestion & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
-type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent>;
+type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn>;
 
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;

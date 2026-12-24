@@ -23298,7 +23298,6 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailyHealthDigest: { title: "每日健康摘要", description: "彙整你的環境與服務的運作情況並傳送給你。新增觸發器即可每天收到。" },
         restartWhenNeeded: { title: "按需重新啟動", description: "依排程檢查設定的更新資訊，僅在需要時重新啟動。仍遵循維護時段和一般重新啟動核准。" },
         noSessions: "啟動一個工作階段以使用此範本。",
-        nodes: { ask: '提問', 'review-correctness': '審查正確性', 'review-tests': '審查測試', summarize: '彙總發現', analyze: '分析', review: '審查', fix: '修復', check: '檢查', classify: '分類', reply: '起草回覆', digest: '彙總變更', deploy: '部署事件的確切提交' },
         title: '從範例開始', fromExample: '使用範例', description: '每個範例都以草稿開啟。選擇「立即執行」之前不會執行。', sessionDescription: '每個都會在此工作階段以草稿開啟。開啟之前不會執行。', use: '使用此範例', chooseSession: '選擇工作階段…', builtInDescription: 'Happier 內建。複製後即可修改。', stepCount: ({ count }) => `${count} 個步驟`,
         askOnce: { title: '問一次', description: '一個步驟：向代理提問並取得回答。' },
         reviewPullRequest: { title: '審查提取請求', description: '貼上提取請求連結或輸入編號，對目前最新提交進行一次審查。',

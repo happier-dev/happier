@@ -2,7 +2,7 @@ import type { SkillListItemV1 } from '@happier-dev/protocol/prompts/library/skil
 import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { pickMostBlockingCapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { defineSettingsCollectionAdapter, type SettingsCollectionRowFacts } from '../shell/settingsCollectionAdapter';
-import { skillDisplayName } from './skillsCollectionModel';
+import { skillDisplayDescription, skillDisplayName } from './skillsCollectionModel';
 
 export const skillsColumnAdapter = defineSettingsCollectionAdapter(['source', 'machine', 'maker']);
 
@@ -13,7 +13,7 @@ export function skillColumnFacts(item: SkillListItemV1, input: Readonly<{
     makerIds?: readonly string[];
     statuses: readonly CapabilityStatus[];
 }>): SettingsCollectionRowFacts<'source' | 'machine' | 'maker'> {
-    return { key: item.skillId, title: skillDisplayName(item.name, item.skillId), context: item.description ?? null,
+    return { key: item.skillId, title: skillDisplayName(item.name, item.skillId), context: skillDisplayDescription(item) ?? null,
         status: pickMostBlockingCapabilityStatus(input.statuses)?.kind ?? null,
         fields: { source: input.sourceIds, machine: input.machineIds, maker: input.makerIds ?? ['anyone'] } };
 }

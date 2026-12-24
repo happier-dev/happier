@@ -27,6 +27,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ca';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ca';
 import { sideQuestion } from './features/sideQuestion.ca';
+import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
 import { managedMachines } from './features/managedMachines.ca';
@@ -21725,6 +21726,7 @@ La meva pregunta: `,
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,
    sideChat: {

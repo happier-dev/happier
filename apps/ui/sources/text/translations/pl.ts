@@ -27,6 +27,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.pl';
 import { approvalProfileConnections } from './features/approvalProfileConnections.pl';
 import { sideQuestion } from './features/sideQuestion.pl';
+import { bundledContentPl } from './bundledContent/pl';
 import { sessionHooks } from './features/sessionHooks.pl';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.pl';
 import { managedMachines } from './features/managedMachines.pl';
@@ -22682,6 +22683,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...bundledContentPl,
    sessionHooks,
    ...mcpOAuthConsent,
    sideChat: {

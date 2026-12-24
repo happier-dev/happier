@@ -4,7 +4,7 @@ import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/accoun
 import { getResolvedAgentCatalogEntries, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { createAgentSettingsRoute, createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { mcpServerDisplayName, mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
-import { skillDisplayName, skillHref } from '@/components/settings/skills/skillsCollectionModel';
+import { skillDisplayDescription, skillDisplayName, skillHref } from '@/components/settings/skills/skillsCollectionModel';
 import { skillStatus } from '@/components/settings/skills/status/skillStatus';
 import { skillSourceId } from '@/components/settings/skills/skillSource';
 import { buildPluginDetailRoute, buildStoreBrowserProfileRoute, buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -268,7 +268,7 @@ function presentInventoryRowInternal(
                 .flatMap(place => portable(place.machineId) ?? []) : null;
             break;
         case 'skill':
-            title = skillDisplayName(row.native.name, row.native.skillId); context = row.native.description ?? null;
+            title = skillDisplayName(row.native.name, row.native.skillId); context = skillDisplayDescription(row.native) ?? null;
             href = skillHref(row.native.skillId); statuses = skillStatus(row.native).map(status => status.kind);
             included = skillSourceId(row.native) === 'happier';
             if (!input.machine) machines = serverIdentityId ? row.reach.filter(place => place.agents.some(agent => agent.enabled))

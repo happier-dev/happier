@@ -27,6 +27,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.zh-Hans';
 import { approvalProfileConnections } from './features/approvalProfileConnections.zh-Hans';
 import { sideQuestion } from './features/sideQuestion.zh-Hans';
+import { bundledContentZhHans } from './bundledContent/zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hans';
 import { managedMachines } from './features/managedMachines.zh-Hans';
@@ -22484,6 +22485,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...bundledContentZhHans,
    sessionHooks,
    ...mcpOAuthConsent,
    sideChat: {

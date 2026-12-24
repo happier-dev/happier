@@ -27,6 +27,7 @@ import { mediaKeyboardTranslations } from './mediaKeyboardTranslations';
 import { machineSharing } from './features/machineSharing.ja';
 import { approvalProfileConnections } from './features/approvalProfileConnections.ja';
 import { sideQuestion } from './features/sideQuestion.ja';
+import { bundledContentJa } from './bundledContent/ja';
 import { sessionHooks } from './features/sessionHooks.ja';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ja';
 import { managedMachines } from './features/managedMachines.ja';
@@ -22773,6 +22774,7 @@ settingsSession: {
    ...machineSharing,
    ...approvalProfileConnections,
    ...sideQuestion,
+   ...bundledContentJa,
    sessionHooks,
    ...mcpOAuthConsent,
    sideChat: {

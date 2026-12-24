@@ -9,7 +9,7 @@ import {
   type ReachMachine,
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 
-import { t } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
 import { groupRowsByFolder } from '@/components/settings/prompts/collection/promptCollectionModel';
 
 import { isSkillOff } from './status/skillStatus';
@@ -39,6 +39,19 @@ export function useSkillsDestination(requestedScope: AccountSettingsScope | null
  */
 export function skillDisplayName(name: string | null | undefined, skillId: string): string {
   return name && name !== skillId ? name : t('capabilities.skills.home.byId', { id: skillId.split('-')[0] });
+}
+
+const FIRST_PARTY_DESCRIPTION_KEYS: Readonly<Record<string, TranslationKeyNoParams>> = {
+  'happier:happier': 'builtInSkills.happier',
+  'happier:deploy': 'builtInSkills.deploy',
+  'happier:workflows': 'builtInSkills.workflows',
+  'happier:hatch-pet': 'builtInSkills.hatchPet',
+};
+
+/** Happier's own Skills are described in the App's language; Agents keep reading the text in SKILL.md. */
+export function skillDisplayDescription(item: Pick<SkillListItemV1, 'skillId' | 'description' | 'provenance'>): string | null | undefined {
+  const key = item.provenance.kind === 'first_party' ? FIRST_PARTY_DESCRIPTION_KEYS[item.skillId] : undefined;
+  return key ? t(key) : item.description;
 }
 
 /** The collection offers a search field only once it no longer fits at a glance (the Machines rule). */

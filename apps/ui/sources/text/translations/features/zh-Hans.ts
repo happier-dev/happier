@@ -23278,7 +23278,6 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         restartWhenNeeded: { title: "按需重启", description: "按计划检查设置的更新信息，仅在需要时重启。仍遵循维护时段和常规重启审批。" },
         summarizeArrivedFile: { title: "汇总新到达的文件", description: "用无需工具的判断步骤对被监视文件夹中已稳定的文件分类，然后在需要关注时汇总并通知。" },
         noSessions: "启动一个工作会话以使用此模板。",
-        nodes: { ask: '提问', 'review-correctness': '审查正确性', 'review-tests': '审查测试', summarize: '汇总发现', analyze: '分析', review: '审查', fix: '修复', check: '检查', classify: '分类', reply: '起草回复', digest: '汇总变更', deploy: '部署事件的确切提交' },
         title: '从示例开始', fromExample: '使用示例', description: '每个示例都以草稿打开。选择“立即运行”之前不会运行。', sessionDescription: '每个都会在此会话中以草稿打开。打开之前不会运行。', use: '使用此示例', chooseSession: '选择会话…', builtInDescription: 'Happier 内置。复制后即可修改。', stepCount: ({ count }) => `${count} 个步骤`,
         askOnce: { title: '问一次', description: '一个步骤：向代理提问并获取回答。' },
         reviewPullRequest: { title: '审查拉取请求', description: '粘贴拉取请求链接或输入编号，对当前最新提交进行一次审查。',

@@ -7,6 +7,8 @@ import { useRegistryItems } from './useRegistryItems';
 import { useRegistrySources } from './useRegistrySources';
 import type { RegistryCatalogItemSummary } from './registryBrandMark';
 import * as React from 'react';
+import { usePreferredLanguage } from '@/text';
+import { localizeStoreCuration } from './storeCatalogText';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 const EMPTY_ITEMS: ReturnType<typeof useRegistryItems>['items'] = [];
@@ -38,9 +40,10 @@ export function useRegistryCuration(input: Readonly<{ sourceIds?: readonly strin
     const refresh = React.useCallback(async () => { await sources.refresh(); await catalog.refresh(); }, [sources.refresh, catalog.refresh]);
     const layout = React.useMemo(() => ({ hasValue, loading, error, status, refresh, sourceFailures: catalog.sourceFailures }),
         [hasValue, loading, error, status, refresh, catalog.sourceFailures]);
-    return React.useMemo(() => ({ ...catalog, pages, ...layout, layout,
-        curation: hasValue ? catalog.curation : EMPTY_CURATION, sources: sources.sources,
-    }), [catalog, pages, layout, hasValue, sources.sources]);
+    const language = usePreferredLanguage();
+    const curation = React.useMemo(() => hasValue ? localizeStoreCuration(catalog.curation) : EMPTY_CURATION, [catalog.curation, hasValue, language]);
+    return React.useMemo(() => ({ ...catalog, pages, ...layout, layout, curation, sources: sources.sources,
+    }), [catalog, pages, layout, curation, sources.sources]);
 }
 export type RegistryCuration = ReturnType<typeof useRegistryCuration>;
 

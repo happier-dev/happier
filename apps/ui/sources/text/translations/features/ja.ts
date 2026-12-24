@@ -23338,7 +23338,6 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         dailyHealthDigest: { title: "毎日のヘルスダイジェスト", description: "環境とサービスの状態をまとめて送ります。毎日受け取るにはトリガーを追加します。" },
         restartWhenNeeded: { title: "必要な場合に再起動", description: "スケジュールに従ってセットアップの更新情報を確認し、必要な場合のみ再起動します。メンテナンス時間帯と通常の承認が適用されます。" },
         noSessions: "このテンプレートを使うには作業セッションを開始してください。",
-        nodes: { ask: '質問', 'review-correctness': '正確性をレビュー', 'review-tests': 'テストをレビュー', summarize: '指摘をまとめる', analyze: '分析', review: 'レビュー', fix: '修正', check: '確認', classify: '分類', reply: '返信を作成', digest: '変更をまとめる', deploy: '正確なコミットをデプロイ' },
         title: '例から始める', fromExample: '例から', description: 'どれも下書きとして開きます。「今すぐ実行」を選ぶまで実行されません。', sessionDescription: 'どれもこのセッションの下書きとして開きます。オンにするまで実行されません。', use: 'これを使う', chooseSession: 'セッションを選択…', builtInDescription: 'Happierに組み込まれています。変更するには複製してください。', stepCount: ({ count }) => `${count} ステップ`,
         askOnce: { title: '一度だけ質問', description: '1ステップ：エージェントに質問して回答を受け取ります。' },
         reviewPullRequest: { title: 'プルリクエストをレビュー', description: 'プルリクエストのリンクを貼り付けるか番号を入力して、現在の先端を一度レビューします。',

@@ -54,6 +54,7 @@ import {
   SKILLS_COLLECTION_ROUTE,
   skillHref,
   skillSource,
+  skillDisplayDescription,
 } from '../skillsCollectionModel';
 import { skillStatus } from '../status/skillStatus';
 import { SkillDetailsDisclosure } from './SkillDetailsDisclosure';
@@ -195,7 +196,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const name = read?.name ?? listItem?.name ?? '';
   // A folded YAML description keeps its source newlines; the header reads it as one sentence.
   const purpose = (
-    listItem?.description ??
+    (listItem && skillDisplayDescription(listItem)) ??
     (read ? readSkillFrontmatterV1(read.skillMd).description : undefined)
   )?.replace(/\s+/g, ' ').trim();
   const facts = React.useMemo(
