@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { openCodexNativeAppServerSession } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
+import { openCodexNativeAppServerConversation } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -55,7 +55,7 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
       const session = createNativeSessionClientTestPort(sessionId);
       await session.updateMetadata(metadata => ({ ...metadata, path: directory, machineId: 'machine-1', flavor: 'codex' }));
       const nativePlan = await createNativeAgentRuntimeSessionPlanFixture({
-        runtime: { sessions: { open: openCodexNativeAppServerSession } },
+        runtime: { sessions: { open: openCodexNativeAppServerConversation } },
         lease, backend: resolution.backend, agent: resolution.agent,
         createSessionHostServiceOwners,
         // The process/native IPC boundary is the canonical Codex socket fixture.
@@ -134,7 +134,7 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
           }));
           expect(admitted).toMatchObject({ effectiveResume: 'fresh-thread', runtimeDescriptorV1: metadata.runtimeDescriptorV1 });
           if ('type' in admitted) throw new Error('Inactive admission refused the automatically stopped Session');
-          const resumed = await openCodexNativeAppServerSession({
+          const resumed = await openCodexNativeAppServerConversation({
             kind: 'resume', providerSessionId: admitted.effectiveResume, sessionId, cwd: directory,
             runtimeDescriptorV1: admitted.runtimeDescriptorV1,
             launchEnvironment: { values: { CODEX_HOME: directory }, unset: [] },

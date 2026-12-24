@@ -8,7 +8,7 @@ import type { AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeCo
 
 import { buildCodexAppServerArgs, createCodexNativeAppServerClient } from './client.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime, type CodexAppServerRuntimeHost } from './runtime.js';
-import { openCodexNativeAppServerExecutionRunConversation, openCodexNativeAppServerSession } from './native.js';
+import { openCodexNativeAppServerConversation } from './native.js';
 import type { CodexProviderBindingEngineConfigV1 } from '../../providerBinding/runtimeConfig.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { connectManagedJsonRpcTestClient, createManagedJsonRpcTestClient } from '../../../../../../../apps/cli/src/testkit/process/managedJsonRpc';
@@ -495,7 +495,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-goal' }) }) },
         ui: { title: { set: async () => undefined } },
       } as unknown as AgentSessionRuntimeContext;
-      const openSession = options.sessionFactory?.open ?? openCodexNativeAppServerSession;
+      const openSession = options.sessionFactory?.open ?? openCodexNativeAppServerConversation;
       opened.session = await openSession({
         ...(providerSessionId ? { kind: 'resume' as const, providerSessionId } : { kind: 'create' as const }),
         sessionId: 'actual-happier-session', cwd: root,
@@ -533,8 +533,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
             ? { auth: { services: { refreshRuntimeAuth: options.runtimeAuthHost.refreshRuntimeAuth } } } : {}),
         } },
       } as unknown as AgentExecutionRunRuntimeContextV1;
-      opened.run = await openCodexNativeAppServerExecutionRunConversation({
-        ...(providerSessionId ? { kind: 'resume' as const, checkpointId: providerSessionId } : { kind: 'create' as const }),
+      opened.run = await openCodexNativeAppServerConversation({
+        ...(providerSessionId ? { kind: 'resume' as const, checkpointId: providerSessionId } : { kind: 'create' as const, input: { text: '' } }),
         runId: 'skills-run-1', cwd: root,
         profile: { pluginId: 'happier.agent.codex', localId: 'codex' },
         launchEnvironment: configuredLaunchEnvironment,

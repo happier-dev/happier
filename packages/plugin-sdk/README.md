@@ -923,8 +923,9 @@ results carry `requestId` and the matching `kind`:
 
 - `requestApproval({ kind: 'approval', title, description?, subject,
   allowSessionPersistence? })` returns `approved`, `declined`, or a terminal
-  status. An approval can carry `persistence: 'once' | 'session'`, but `session`
-  is possible only when the author allowed it;
+  status. When the author enables lasting approval, `persistence: 'session'`
+  applies within the host-stamped Session or Run. App-scoped approvals are
+  one-time;
 - `askQuestions({ kind: 'questions', title?, questions })` returns `answered`
   with typed answers, or a terminal status. An Agent whose own tool call asks passes
   that call's id as the `toolCallId` option, so the transcript shows one row;

@@ -433,7 +433,7 @@ import {
 } from './runtime.js';
 import {
   createCodexNativeAppServerExecutionRunConversationRuntime,
-  createCodexNativeAppServerExecutionRunRuntimeHost,
+  createCodexNativeAppServerRuntimeHost,
   createCodexNativeAppServerSessionRuntime,
 } from './native.js';
 import {
@@ -4442,7 +4442,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
           } } },
         } },
       } as unknown as AgentExecutionRunRuntimeContextV1;
-      const host = createCodexNativeAppServerExecutionRunRuntimeHost({
+      const host = createCodexNativeAppServerRuntimeHost({
         context, processEnv,
         sharedAppServer: {
           endpoint: 'ws+unix:///fixture',

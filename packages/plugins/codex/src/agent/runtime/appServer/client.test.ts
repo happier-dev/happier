@@ -17,7 +17,7 @@ import type {
 } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, probeCodexRealtimeConversationFeature } from './client';
-import { openCodexNativeAppServerSession } from './native';
+import { openCodexNativeAppServerConversation } from './native';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { admitTestExecSpawn, prepareTestNativeSocketDirectory } from './client.test-support';
 import { buildCodexAppServerConfigOverrides } from './config/overrides';
@@ -245,7 +245,7 @@ describe('createCodexAppServerClient', () => {
             workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
         } as unknown as AgentSessionRuntimeContext;
         const guestHome = join(osBoundary.home, 'nonexistent-guest-home');
-        const error: unknown = await openCodexNativeAppServerSession({ kind: 'create', sessionId: 'member-startup',
+        const error: unknown = await openCodexNativeAppServerConversation({ kind: 'create', sessionId: 'member-startup',
             cwd: osBoundary.home, launchEnvironment: { values: { CODEX_HOME: guestHome, CODEX_SQLITE_HOME: guestHome }, unset: [] },
         }, context).then(async runtime => { await runtime.dispose(); return null; }, error => error);
         expect(error).toMatchObject({ code: 'agent_cli_not_runnable', retryable: false });
@@ -267,7 +267,7 @@ describe('createCodexAppServerClient', () => {
             session: { id: 'restricted-startup', services: {} },
             workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
         } as unknown as AgentSessionRuntimeContext;
-        const failure: unknown = await openCodexNativeAppServerSession({
+        const failure: unknown = await openCodexNativeAppServerConversation({
             ...(kind === 'create' ? { kind: 'create' as const } : { kind: 'fork' as const,
                 source: { sessionId: 'source-session', providerSessionId: '11111111-1111-4111-8111-111111111111' } }),
             sessionId: 'restricted-startup', cwd: osBoundary.home,
@@ -307,7 +307,7 @@ describe('createCodexAppServerClient', () => {
         // A stdio-only native fixture needs no Unix socket service.
         runs.mockImplementation(async request => processResult(request.args.includes('--version') ? 'codex-cli 0.130.0' : ''));
 
-        const runtime = await openCodexNativeAppServerSession({
+        const runtime = await openCodexNativeAppServerConversation({
             kind: 'fork', sessionId: 'fork-mcp', cwd: osBoundary.home,
             source: {
                 sessionId: 'source-session',
@@ -359,14 +359,14 @@ describe('createCodexAppServerClient', () => {
                 } },
                 workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-plan' }) }) },
             } as unknown as AgentSessionRuntimeContext;
-            const runtime = await openCodexNativeAppServerSession({
+            const runtime = await openCodexNativeAppServerConversation({
                 kind: 'create', sessionId: 'late-bind', cwd: osBoundary.home,
                 launchEnvironment: { values: { CODEX_HOME: codexHome }, unset: [] },
                 configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: variant.model, updatedAtMs: 0 },
                     permissionIntent: { value: variant.permission, updatedAtMs: 0 }, options: {} },
                 mcpServers: { [variant.mcp]: { command: `/fixture/${variant.mcp}` } },
                 startupInstructions: { v: 1, id: 'instructions', revision: 1, instructions: variant.instructions },
-            } as Parameters<typeof openCodexNativeAppServerSession>[0], context);
+            } as Parameters<typeof openCodexNativeAppServerConversation>[0], context);
             await runtime.dispose();
             return capture;
         };

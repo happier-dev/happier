@@ -45,7 +45,7 @@ vi.mock('./sharedServer.js', async importOriginal => ({
 import {
   createCodexNativeAppServerSessionRuntime,
   createCodexNativeAppServerRuntimeHost,
-  openCodexNativeAppServerSession,
+  openCodexNativeAppServerConversation,
 } from './native.js';
 import type { CodexAppServerEvent, CodexAppServerSession } from './core.js';
 import { handleTokenUsageNotification } from '../../usage/handleTokenUsageNotification.js';
@@ -166,7 +166,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
         ui: { title: { set: vi.fn(async () => undefined) } },
       } as unknown as AgentSessionRuntimeContext;
 
-      const session = await openCodexNativeAppServerSession({
+      const session = await openCodexNativeAppServerConversation({
         kind: 'create',
         sessionId: 'session-1',
         cwd: root,
@@ -202,7 +202,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    const session = await openCodexNativeAppServerSession({
+    const session = await openCodexNativeAppServerConversation({
       kind: 'resume',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
@@ -270,7 +270,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    const session = await openCodexNativeAppServerSession({
+    const session = await openCodexNativeAppServerConversation({
       kind: 'resume',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
@@ -356,7 +356,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    await openCodexNativeAppServerSession(request, context);
+    await openCodexNativeAppServerConversation(request, context);
 
     expect(runtimeModuleMocks.startCodexAppServerRuntime).toHaveBeenCalledWith(
       appServer.runtime,
@@ -381,7 +381,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    await openCodexNativeAppServerSession({
+    await openCodexNativeAppServerConversation({
       kind: 'resume',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
@@ -416,7 +416,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       workState: nativeSessionWorkState,
     } as unknown as AgentSessionRuntimeContext;
 
-    await openCodexNativeAppServerSession({
+    await openCodexNativeAppServerConversation({
       kind: 'fork',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
@@ -502,7 +502,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
 
     let rejection: unknown;
     try {
-      await openCodexNativeAppServerSession(request, context);
+      await openCodexNativeAppServerConversation(request, context);
     } catch (error) {
       rejection = error;
     }
@@ -557,7 +557,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    const rejection = await openCodexNativeAppServerSession({
+    const rejection = await openCodexNativeAppServerConversation({
       kind: 'create', sessionId: 'session-1', cwd: '/tmp/codex',
     }, context).then(() => null, error => error);
 
@@ -600,7 +600,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    const rejection = await openCodexNativeAppServerSession({
+    const rejection = await openCodexNativeAppServerConversation({
       kind: 'create', sessionId: 'session-1', cwd: '/tmp/codex',
     }, context).then(() => null, error => error);
 
@@ -990,7 +990,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1034,7 +1033,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       session: { id: 'session-1', services: {} },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1057,7 +1055,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       session: { id: 'session-1', services: {} },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1095,7 +1092,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       session: { id: 'session-1', services: {} },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1142,7 +1138,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1188,7 +1183,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       } } },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest, context, processEnv: {},
+      context, processEnv: {},
     });
     await expect(host.refreshRuntimeAuth?.({ serviceId: 'openai-codex', reason: 'credential_expired' }))
       .resolves.toMatchObject({ status: 'failed', reason: 'runtime_auth_current_access_material_unavailable' });
@@ -1213,7 +1208,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     } as unknown as AgentSessionRuntimeContext;
 
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1249,7 +1243,6 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
     const host = createCodexNativeAppServerRuntimeHost({
-      request: { sessionId: 'session-1' } as AgentSessionOpenRequest,
       context,
       processEnv: {},
     });
@@ -1285,7 +1278,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       ui: { title: { set: vi.fn(async () => undefined) } },
     } as unknown as AgentSessionRuntimeContext;
 
-    await expect(openCodexNativeAppServerSession({
+    await expect(openCodexNativeAppServerConversation({
       kind: 'create',
       sessionId: 'session-1',
       cwd: '/tmp/codex',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { openCodexNativeAppServerSession } from './native.js';
+import { openCodexNativeAppServerConversation } from './native.js';
 import { prepareCodexConnectedAccountKeyRequest } from '../connectedAccountKeys.js';
 
 const configuration = {
@@ -24,14 +24,14 @@ describe('Codex tool restriction launch boundaries', () => {
       } },
     });
     const beforeLaunch = { services: { exec: { readEnvironment: () => ({}) } } } as AgentSessionRuntimeContext;
-    await expect(openCodexNativeAppServerSession(request, beforeLaunch))
+    await expect(openCodexNativeAppServerConversation(request, beforeLaunch))
       .rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
   });
 
   it('refuses a proxy whose already-running server cannot receive the confinement overrides', async () => {
     // The refusal must precede any process/host service access.
     const unavailableContext = {} as AgentSessionRuntimeContext;
-    await expect(openCodexNativeAppServerSession({
+    await expect(openCodexNativeAppServerConversation({
       kind: 'resume', sessionId: 'restricted', cwd: '/workspace', providerSessionId: 'thread-1',
       configuration,
       runtimeDescriptorV1: {
@@ -45,7 +45,7 @@ describe('Codex tool restriction launch boundaries', () => {
 
   it('refuses Restricted Cloud resume before accessing the vendor CLI or credentials', async () => {
     const context = { signal: new AbortController().signal } as AgentSessionRuntimeContext;
-    await expect(openCodexNativeAppServerSession({
+    await expect(openCodexNativeAppServerConversation({
       kind: 'resume', sessionId: 'restricted-cloud', cwd: '/workspace',
       providerSessionId: '5db9d20b-19f9-41b8-a786-0f42369fd81d',
       configuration,

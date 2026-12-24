@@ -6,7 +6,7 @@ import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions'
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withCodexNativeAttachFixture } from './runtime.nativeAttach.test-support.js';
 import { createCodexAgentRuntime } from '../engine.js';
-import { openCodexNativeAppServerSession } from './native.js';
+import { openCodexNativeAppServerConversation } from './native.js';
 
 describe('Codex native host function tools', () => {
   it.skipIf(process.platform === 'win32')('reuses executable qualification when a placed Session falls back to stdio', async () => {
@@ -22,7 +22,7 @@ describe('Codex native host function tools', () => {
     }, {
       sessionFactory: { open: (request, context) => {
         const exec = context.services.exec;
-        return openCodexNativeAppServerSession(request, { ...context, services: { ...context.services, exec: {
+        return openCodexNativeAppServerConversation(request, { ...context, services: { ...context.services, exec: {
           ...exec,
           systemTools: { ...exec.systemTools, async resolve(...args) {
             discoveries++;

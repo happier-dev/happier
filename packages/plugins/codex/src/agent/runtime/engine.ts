@@ -1,5 +1,6 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
+  AgentConversationOpener,
   AgentRuntime,
   AgentRuntimeFactory,
   AgentExecutionRunOpenRequest,
@@ -18,12 +19,10 @@ import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
-import {
-  openCodexNativeAppServerExecutionRunConversation,
-  openCodexNativeAppServerSession,
-} from './appServer/native.js';
-import { createCodexNativeSessionControls, type CodexSessionCatalogBinder } from './controls.js';
-import { createCodexGoalProjection, type CodexGoalProjection } from './appServer/work/goalProjection.js';
+import { openCodexNativeAppServerConversation } from './appServer/native.js';
+import { prepareCodexConnectedAccountKeyRequest } from './connectedAccountKeys.js';
+import { createCodexNativeSessionControls } from './controls.js';
+import { createCodexGoalProjection } from './appServer/work/goalProjection.js';
 import { codexHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import {
   buildCodexAgentRuntimeDescriptorV1,
@@ -64,55 +63,14 @@ function readCodexBackendMode(
   return resolved === 'acp' ? 'acp' : 'appServer';
 }
 
-async function openCodexExecutionRunConversation(
-  request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunConversationRuntimeV1> {
-  if (readCodexBackendMode(request) === 'acp') {
-    const open = requireAcpExecutionRunConversation(context.protocols.acp);
-    return await open(
-      request, buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
-    );
-  }
-  return await openCodexNativeAppServerExecutionRunConversation(request, context);
-}
+const openCodexAcpConversation = createAcpConversationOpener((request, context) => ({
+  options: buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
+}));
 
-function requestHasStartupInstructions(request: AgentSessionOpenRequest): boolean {
-  return 'startupInstructions' in request && request.startupInstructions !== undefined;
-}
-
-async function openCodexSession(
-  request: AgentSessionOpenRequest,
-  context: AgentSessionRuntimeContext,
-  goalProjection: CodexGoalProjection,
-  bindSessionCatalog: CodexSessionCatalogBinder,
-): Promise<AgentSessionRuntime> {
-  if (readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)?.appServerTransport === 'cloud') {
-    return await openCodexNativeAppServerSession(request, context);
-  }
-  const selectedBackendMode = readCodexBackendMode(request);
-  // Fresh host-function Sessions require the native implementation. Retained
-  // Sessions keep their captured backend identity when resuming or forking.
-  const backendMode = request.kind === 'create' && request.functionTools?.length
-    ? 'appServer' : selectedBackendMode;
-  if (backendMode === 'acp') {
-    if (requestHasStartupInstructions(request)) {
-      throw new PluginError({
-        code: 'agent_session_startup_instructions_unsupported',
-        message: 'Codex ACP does not support Agent session startup instructions. Switch the Codex routing mode to App Server.',
-        remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
-      });
-    }
-    if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
-      throw new Error('Codex Provider binding is unavailable in ACP mode.');
-    }
-  }
-  const session = backendMode === 'acp'
-    ? await context.protocols.acp.open(
-        request,
-        buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
-      )
-    : await openCodexNativeAppServerSession(request, context, goalProjection, bindSessionCatalog);
+function projectCodexSessionCapabilities(
+  session: AgentSessionRuntime,
+  backendMode: 'appServer' | 'acp',
+): AgentSessionRuntime {
   return {
     ...session,
     // ACP exposes no native Goal port. Let the host use its unsupported/Goal
@@ -142,6 +100,44 @@ async function openCodexSession(
 export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => {
   const goalProjection = createCodexGoalProjection();
   const { bindSessionCatalog, ...controls } = createCodexNativeSessionControls(goalProjection);
+  function open(request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1): Promise<AgentExecutionRunConversationRuntimeV1>;
+  function open(request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): Promise<AgentSessionRuntime>;
+  async function open(
+    incoming: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+    host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+  ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
+    const request = prepareCodexConnectedAccountKeyRequest(incoming);
+    const backendMode = readCodexBackendMode(request);
+    if ('runId' in request && 'executionRun' in host) {
+      return backendMode === 'acp'
+        ? await openCodexAcpConversation(request, host)
+        : await openCodexNativeAppServerConversation(request, host);
+    }
+    if (!('sessionId' in request) || 'executionRun' in host) {
+      throw new Error('Codex conversation request must match the admitted host scope');
+    }
+    if (readCanonicalCodexAgentRuntimeDescriptorV1(request.runtimeDescriptorV1)?.appServerTransport === 'cloud') {
+      return await openCodexNativeAppServerConversation(request, host);
+    }
+    // Fresh host-function Sessions require App Server. Reopened Sessions keep their native backend.
+    const sessionMode = request.kind === 'create' && request.functionTools?.length ? 'appServer' : backendMode;
+    if (sessionMode === 'acp') {
+      if ('startupInstructions' in request && request.startupInstructions !== undefined) {
+        throw new PluginError({
+          code: 'agent_session_startup_instructions_unsupported',
+          message: 'Codex ACP does not support Agent session startup instructions. Switch the Codex routing mode to App Server.',
+          remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
+        });
+      }
+      if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
+        throw new Error('Codex Provider binding is unavailable in ACP mode.');
+      }
+      return projectCodexSessionCapabilities(await openCodexAcpConversation(request, host), sessionMode);
+    }
+    return projectCodexSessionCapabilities(
+      await openCodexNativeAppServerConversation(request, host, goalProjection, bindSessionCatalog), sessionMode,
+    );
+  }
   return {
     sessions: {
       ...controls,
@@ -179,10 +175,7 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
           environmentOverlay: { HAPPIER_CODEX_BACKEND_MODE: backendMode },
         };
       },
-      open: async (request, context) => await openCodexSession(request, context, goalProjection, bindSessionCatalog),
-      executionRunContextV1: {
-        openConversation: openCodexExecutionRunConversation,
-      },
+      open: Object.assign(open, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
     },
     surfaces: {
       handoff: codexHandoffSurface,

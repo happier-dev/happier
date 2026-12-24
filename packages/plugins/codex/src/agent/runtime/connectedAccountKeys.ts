@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { requireAgentLaunchModelId } from '@happier-dev/plugin-sdk/agents/runtime';
-import { findConflictingConnectedAccountAlternative } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { AgentConnectedAccountLaunchContributionV1, AgentLaunchEnvironment, AgentPreflightSessionControlsContributionV1, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   KIMI_CONNECTED_ACCOUNT_SERVICE,
@@ -10,6 +9,7 @@ import {
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_SELECTED_API_KEY_ENV,
+  findConflictingConnectedAccountAlternative,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
 import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV, type CodexProviderBindingEngineConfigV1 } from '../providerBinding/runtimeConfig.js';

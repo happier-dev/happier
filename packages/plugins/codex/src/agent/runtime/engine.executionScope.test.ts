@@ -5,22 +5,19 @@ import type {
   AgentExecutionRunRuntimeContextV1,
   AgentRuntimeFactoryContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({
-  openSession: vi.fn(),
-  openExecutionRunConversation: vi.fn(),
+const { openCodexNativeAppServerConversation } = vi.hoisted(() => ({
+  openCodexNativeAppServerConversation: vi.fn(),
 }));
 
-vi.mock('./appServer/native.js', () => ({
-  openCodexNativeAppServerSession: native.openSession,
-  openCodexNativeAppServerExecutionRunConversation: native.openExecutionRunConversation,
-}));
+vi.mock('./appServer/native.js', () => ({ openCodexNativeAppServerConversation }));
 
 import { createCodexAgentRuntime } from './engine.js';
 
 describe('Codex truthful detached execution scope', () => {
-  it('uses the execution-run facet without passing the Run id to a Session owner', async () => {
+  it('keeps the Run identity through the shared conversation opener', async () => {
     const listeners = new Set<Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0]>();
     const conversation: AgentExecutionRunConversationRuntimeV1 = {
       async send(request) {
@@ -37,7 +34,7 @@ describe('Codex truthful detached execution scope', () => {
       },
       async dispose() {},
     };
-    native.openExecutionRunConversation.mockResolvedValueOnce(conversation);
+    openCodexNativeAppServerConversation.mockResolvedValueOnce(conversation);
     const context = {
       scope: { kind: 'execution_run', executionRunId: 'run-codex-1' },
       executionRun: {
@@ -64,13 +61,12 @@ describe('Codex truthful detached execution scope', () => {
     };
 
     const agent = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
-    const execution = await openFiniteAgentConversation(agent.sessions!.executionRunContextV1!, request, context);
+    const execution = await openFiniteAgentConversation(readAgentExecutionRunConversationFactory(agent.sessions)!, request, context);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
     await vi.waitFor(() => expect(events.some((event) => event.kind === 'run-complete')).toBe(true));
 
-    expect(native.openSession).not.toHaveBeenCalled();
-    expect(native.openExecutionRunConversation).toHaveBeenCalledWith(request, context);
+    expect(openCodexNativeAppServerConversation).toHaveBeenCalledWith(request, context);
     expect(events.every((event) => event.runId === 'run-codex-1' && !('sessionId' in event))).toBe(true);
   });
 });

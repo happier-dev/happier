@@ -6,12 +6,12 @@ import type {
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-const { openCodexNativeAppServerSession } = vi.hoisted(() => ({
-  openCodexNativeAppServerSession: vi.fn(),
+const { openCodexNativeAppServerConversation } = vi.hoisted(() => ({
+  openCodexNativeAppServerConversation: vi.fn(),
 }));
 
 vi.mock('./appServer/native.js', () => ({
-  openCodexNativeAppServerSession,
+  openCodexNativeAppServerConversation,
 }));
 
 import { createCodexAgentRuntime } from './engine.js';
@@ -27,7 +27,7 @@ function createSession(): AgentSessionRuntime {
 describe('Codex Provider-bound Sessions', () => {
   it('carries the bounded configuration and Provider binding into the native session owner', async () => {
     const session = createSession();
-    openCodexNativeAppServerSession.mockResolvedValueOnce(session);
+    openCodexNativeAppServerConversation.mockResolvedValueOnce(session);
     const providerConnectionId = ProviderConnectionIdSchema.parse('pc_codex');
     const configuration = {
       mode: { value: null, updatedAtMs: 0 },
@@ -72,7 +72,7 @@ describe('Codex Provider-bound Sessions', () => {
       launchEnvironment,
     }, context);
 
-    expect(openCodexNativeAppServerSession.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+    expect(openCodexNativeAppServerConversation.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
       kind: 'create',
       sessionId: 'run-provider-codex',
       configuration,

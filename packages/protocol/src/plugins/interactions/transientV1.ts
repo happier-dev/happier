@@ -512,7 +512,7 @@ export function normalizeInteractionTransientRequestV1(
           ...(request.description === undefined ? {} : { description: request.description }),
           subject: request.subject,
           ...(request.nativeChoices === undefined ? {} : { nativeChoices: request.nativeChoices }),
-          ...(request.allowSessionPersistence === true && parsedStamp.data.scope.kind === 'session'
+          ...(request.allowSessionPersistence === true && parsedStamp.data.scope.kind !== 'app'
             ? { allowedPersistenceScopes: ['session'] as const }
             : {}),
         }
