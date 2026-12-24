@@ -462,7 +462,14 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   roundOrdinal?: number;
   renderNewRoundOffer?: (offer: Readonly<{ reviewedHead?: string; refusal?: ReviewNewRoundRefusalV1 | null; pending?: boolean;
     onReview: (scope: ReviewNewRoundScopeV1) => void }>) => React.ReactNode;
+  /** `embedded`: the findings, or the state that stands in for them, are drawn; the page may show what follows them. */
+  onSettled?: () => void;
 }>;
+
+/** Tell the embedding page in the same frame, so what it draws under the findings arrives with them. */
+function useSettledReport(settled: boolean, onSettled: (() => void) | undefined): void {
+  React.useLayoutEffect(() => { if (settled) onSettled?.(); }, [onSettled, settled]);
+}
 
 export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactElement {
   const router = useRouter();
@@ -502,7 +509,9 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     enabled: presented && tab !== 'runs',
   });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
-  if (props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
+  const homeUnbound = props.serverId !== undefined && resolution.kind !== 'bound' && resolution.kind !== 'resolving';
+  useSettledReport(homeUnbound || (!artifact && Boolean(detail.error ?? detail.data)), props.onSettled);
+  if (homeUnbound) {
     return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.serverId} testIDPrefix="review-detail" />;
   }
   if (!artifact) {
@@ -589,6 +598,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     enabled: presented && (activeTab === 'findings' || canRecoverFromDirectRun
       || (storedRound?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
     includeStructured: activeTab !== 'changes' });
+  const questionRunsLoading = questionRuns.state.kind === 'loading' && questionRuns.members.length === 0;
+  // A record that can't be read asks for no findings; its own notice stands instead. A reviewer's questions and overview
+  // stand around the findings, so they count as well.
+  useSettledReport((!record || comments.status === 'loaded' || comments.status === 'failed')
+    && !questionRunsLoading, props.onSettled);
   const round = React.useMemo(() => canRecoverFromDirectRun
     ? projectDirectReviewRoundFailure(storedRound, questionRuns.runs) : storedRound,
   [canRecoverFromDirectRun, storedRound, questionRuns.runs]);
@@ -1057,7 +1071,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
           label={t(comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')} onPress={() => void comments.loadMore()} /> : null}
         {!embedded && canEdit && selecting ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
-        {questionRuns.state.kind === 'loading' && questionRuns.members.length === 0
+        {questionRunsLoading
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
         {questionRuns.state.kind === 'unavailable' && !(canRecoverFromDirectRun && questionRuns.state.reason === 'read_failed')
           ? <SurfaceStateCard testID="review-detail:questions-unavailable"

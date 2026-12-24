@@ -318,7 +318,7 @@ export const HappierReviewSummary = memo(function HappierReviewSummary(
           {props.more ?? null}
         </View>
       ) : null}
-      <View style={[styles.foot, { borderTopColor: theme.colors.border }]}>
+      {props.actions || props.reviewers || props.reviewerMarks ? <View style={[styles.foot, { borderTopColor: theme.colors.border }]}>
         <View style={styles.reviewers}>
           {props.reviewerMarks ?? null}
           <Text
@@ -332,7 +332,7 @@ export const HappierReviewSummary = memo(function HappierReviewSummary(
         {props.actions ? (
           <View style={styles.actions}>{props.actions}</View>
         ) : null}
-      </View>
+      </View> : null}
     </View>
   );
 });

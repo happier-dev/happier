@@ -42,7 +42,8 @@ afterEach(async () => {
   fixture = undefined;
 });
 
-async function setupBoundRound(namedReviewer = false) {
+async function setupBoundRound(namedReviewer = false, card?: Readonly<{
+  onSettled: () => void; comments: Readonly<{ answered: Promise<void>; status: number }> }>) {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
@@ -102,6 +103,9 @@ async function setupBoundRound(namedReviewer = false) {
       if (parsed.pathname === '/v1/reviews/get')
         return Response.json(parsed.searchParams.get('includeContentArtifact') === 'true' && storedRow
           ? { ...reviewGet, contentArtifact: projectArtifactBoundaryReadRow(storedRow) } : reviewGet);
+      if (parsed.pathname === '/v1/reviews/comments') await card?.comments.answered;
+      if (parsed.pathname === '/v1/reviews/comments' && card && card.comments.status !== 200)
+        return Response.json({}, { status: card.comments.status });
       if (parsed.pathname === '/v1/reviews/comments')
         // One more page waits behind the first, so the page's own paging control shows.
         return Response.json(parsed.searchParams.get('cursor')
@@ -148,7 +152,7 @@ async function setupBoundRound(namedReviewer = false) {
     target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: fixture.scope.serverId } });
   const embedded = (
     <PluginUiPresentationHostProviderInternal host={host}>
-      {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: 1 })}
+      {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: 1, onSettled: card?.onSettled })}
     </PluginUiPresentationHostProviderInternal>
   );
   return { view: fixture, embedded, reviewId, first, second, requests };
@@ -209,6 +213,27 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
       { timeout: 10_000 });
   } finally {
     await page.unmount();
+  }
+});
+
+// The card that embeds the Review shows its own buttons once told: with the findings, or with the failure that stands in
+// for them, so a refused read never leaves the card without a way on.
+it.each([['the findings', 200], ['the failed read', 500]] as const)('tells the embedding card once %s can be drawn', async (_what, status) => {
+  let answer: () => void = () => {};
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  const onSettled = vi.fn();
+  const { view, embedded } = await setupBoundRound(false, { onSettled, comments: { answered, status } });
+  const screen = await view.render(embedded);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:loading')).not.toBeNull(), { timeout: 10_000 });
+    expect(onSettled).not.toHaveBeenCalled();
+    await act(async () => { answer(); });
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalled(), { timeout: 10_000 });
+    expect(screen.findHostByTestId('review-findings:loading')).toBeNull();
+    expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(status === 200 ? 2 : 0);
+  } finally {
+    answer();
+    await screen.unmount();
   }
 });
 

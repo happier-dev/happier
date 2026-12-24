@@ -634,9 +634,10 @@ export type PluginUiPresentationHost = Readonly<{
   /**
    * An admitted Review's findings through the host's one Review findings owner (the Review page's rows, decisions,
    * questions and paging), pinned to a round when given. Absent where the host cannot read Reviews: the caller keeps
-   * its read-only summary rows.
+   * its read-only summary rows. `onSettled` says that the findings, or the state that stands in for them, are drawn,
+   * so what the caller draws under them can arrive with them.
    */
-  renderReviewRoundFindings?(input: Readonly<{ reviewId: string; roundOrdinal?: number;
+  renderReviewRoundFindings?(input: Readonly<{ reviewId: string; roundOrdinal?: number; onSettled?: () => void;
     renderNewRoundOffer?: (offer: Pick<HappierReviewNewCommitsProps, 'reviewedHead' | 'refusal' | 'pending' | 'onReview'>) => ReactNode }>): ReactNode;
   renderReviewFindingExtensions?(input: Readonly<{
     reviewId: string;

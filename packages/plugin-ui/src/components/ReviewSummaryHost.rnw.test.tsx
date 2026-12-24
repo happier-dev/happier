@@ -177,6 +177,23 @@ describe('HappierReviewSummaryHost on a pull request', () => {
     }
   });
 
+  // The findings stand above the card's buttons: a button drawn before them slides away under the finger.
+  it('shows its buttons together with the findings the host draws, never before them', async () => {
+    let settle: (() => void) | undefined;
+    const view = await renderSummary(HEAD_A, HEAD_A, ({ onSettled }) => {
+      settle = onSettled;
+      return <div data-testid="host-review-findings" />;
+    });
+    try {
+      expect(view.container.querySelector('[data-testid="host-review-findings"]')).not.toBeNull();
+      expect(view.container.textContent).not.toContain('Open review');
+      act(() => settle?.());
+      expect(view.container.textContent).toContain('Open review');
+    } finally {
+      view.unmount();
+    }
+  });
+
   // FINALISE B3 / pre-land 3–4: when the host draws the Review page's findings, that owner reads them and shows the
   // round's quality with each reviewer's reason, so the card makes no findings read and says quality once.
   it('leaves the findings read and the quality line to the host findings owner', async () => {

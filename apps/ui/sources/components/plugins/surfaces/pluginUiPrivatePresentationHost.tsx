@@ -1117,7 +1117,7 @@ export function createPluginUiPrivatePresentationHost(
             renderReviewRoundFindings(input: Parameters<NonNullable<PluginUiPresentationHost['renderReviewRoundFindings']>>[0]) {
                 return <React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
                     <LazyReviewDetailHost reviewId={input.reviewId} serverId={markdownWorkspace.serverId} presentation="embedded"
-                        renderNewRoundOffer={input.renderNewRoundOffer}
+                        renderNewRoundOffer={input.renderNewRoundOffer} onSettled={input.onSettled}
                         {...(input.roundOrdinal === undefined ? {} : { roundOrdinal: input.roundOrdinal })} />
                 </React.Suspense>;
             },

@@ -167,14 +167,17 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const publish = publication.status === 'current' && (reviewState === 'completed' || reviewState === 'partial')
     ? pullRequest?.publish : undefined;
   const showNewRoundOffer = detail.freshness === 'fresh' && publication.status !== 'current';
+  // The card's buttons stand under the findings, so they wait for them: a button drawn first slides away from a press.
+  const [settledReviewId, setSettledReviewId] = React.useState<string | null>(null);
+  const onSettled = React.useCallback(() => setSettledReviewId(reviewId), [reviewId]);
   // Stable across the card's own renders, so the summary's memo holds while nothing the findings depend on changed.
-  const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId,
+  const hostFindings = React.useMemo(() => presentationHost?.renderReviewRoundFindings?.({ reviewId, onSettled,
     ...(findingsOrdinal === undefined ? {} : { roundOrdinal: findingsOrdinal }),
     ...(observedHead && showNewRoundOffer ? { renderNewRoundOffer: offer => (
       <HappierReviewNewCommits key={`${reviewId}:${observedHead}`} {...offer} observedHead={observedHead} />
     ) } : {}),
   }),
-    [presentationHost, reviewId, findingsOrdinal, showNewRoundOffer, observedHead]);
+    [presentationHost, reviewId, findingsOrdinal, showNewRoundOffer, observedHead, onSettled]);
   const decision = row ? readReviewFindingDecisionV1(row.comment.reviewTriageStatus, row.comment.state, window?.pending[row.rowId]) : null;
   return <HappierPageSheet colors={palette} rowDividers={false}>
     <Stack gap="small" style={{ paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
@@ -193,7 +196,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
           onOpenRow={id => setOpened(current => current === id ? null : id)} reviewers=""
           more={!hostFindings && window?.cursor ? <Button title={text('happier.plugin-ui.review.more', 'More findings · Open review')}
             variant="plain" size="small" onPress={openReview} /> : undefined}
-          actions={<>
+          actions={hostFindings && settledReviewId !== reviewId ? null : <>
             {publish ? <Button title={publish.title} size="small" variant="plain" onPress={publish.onPress} /> : null}
             <Button title={text('happier.plugin-ui.review.open', 'Open review')} size="small" onPress={openReview}
             // The Review owner's needsYou: a requested verdict or a finding still to decide (Triage's header reads the same).
