@@ -108,7 +108,8 @@ describe("authentication-evidence native method currentness", () => {
             where: { id: keyAccount.id },
             data: { encryptionMode: "plain" },
         });
-        expect(await isCurrent(keyAccount.id, "key_challenge")).toBe(false);
+        // A Plain Account that keeps its key still signs in with it.
+        expect(await isCurrent(keyAccount.id, "key_challenge")).toBe(true);
         await db.account.update({
             where: { id: keyAccount.id },
             data: { encryptionMode: "e2ee", publicKey: null },

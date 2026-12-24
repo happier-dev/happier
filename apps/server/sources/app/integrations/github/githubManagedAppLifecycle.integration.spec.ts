@@ -19,7 +19,6 @@ vi.mock("octokit", () => {
 });
 
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
@@ -55,6 +54,7 @@ import {
     validateHomeManagedIdentityProvider,
 } from "@/app/home/governance/homeManagedIdentityProviders";
 import { createTeamIdentityConnectionForActor } from "@/app/teams/identity/teamIdentityConnectionAdministration";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import {
     createGitHubAppRegistration,
@@ -149,8 +149,7 @@ it("issues only to seated requesters of the Team App and audits the exact reposi
         signal: new AbortController().signal })).resolves.toMatchObject({ kind: 'installations', installations: [{ id: installation.id,
             owner: { kind: 'team', teamId: team.id }, githubOrganizationLogin: 'Acme' }] });
     const directoryApp = Fastify();
-    directoryApp.setValidatorCompiler(validatorCompiler);
-    directoryApp.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(directoryApp);
     const directoryRoutes = directoryApp as unknown as AppFastify;
     enableAuthentication(directoryRoutes);
     registerGitHubAppCloneSourcesRoute(directoryRoutes);
@@ -348,8 +347,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         return { authorizationToken: authorization.token, requestId };
     };
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app as unknown as AppFastify;
     enableAuthentication(typed);
     const path = GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1;
@@ -462,8 +460,7 @@ it("reads and decrypts only the selected registration through the authenticated 
     })));
     const selectedId = registrations[0]!.id;
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app as unknown as AppFastify;
     enableAuthentication(typed);
     registerManagedGitHubAppRoutes(typed);
@@ -502,8 +499,8 @@ it("reads and decrypts only the selected registration through the authenticated 
 });
 
 beforeEach(() => {
-    githubMocks.app.mockImplementation(() => ({ octokit: { request: githubMocks.appRequest } }));
-    githubMocks.installationOctokit.mockImplementation(() => ({ request: githubMocks.installationRequest }));
+    githubMocks.app.mockImplementation(function () { return { octokit: { request: githubMocks.appRequest } }; });
+    githubMocks.installationOctokit.mockImplementation(function () { return { request: githubMocks.installationRequest }; });
     githubMocks.appRequest.mockImplementation(async (route: string) => ({
         data: route.startsWith("POST ")
             ? { token: "installation-token" }

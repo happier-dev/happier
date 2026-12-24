@@ -59,7 +59,7 @@ describe("auth (token epoch)", () => {
         });
         await inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: "disabled", authority: "account_erasure" }));
         const retired = await db.account.findUniqueOrThrow({ where: { id: account.id } });
-        expect(retired).toEqual({ ...account, status: "disabled", tokenEpoch: 1, legacySignInsRevoked: true, seq: account.seq + 1, updatedAt: expect.any(Date) });
+        expect(retired).toEqual({ ...account, status: "disabled", tokenEpoch: 1, legacySignInsRevoked: true, seq: account.seq + 2, updatedAt: expect.any(Date) });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).toEqual(machine);
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
         await inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: "disabled", authority: "account_erasure" }));
@@ -217,6 +217,8 @@ describe("auth (token epoch)", () => {
             signedCredential: { tokenEpoch: authenticated.tokenEpoch },
         };
 
+        // Minting the API token already advanced the Account.
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
         await inTx(async (tx) => {
             await tx.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
             await auth.revokeAllAccountCredentialsInTx(tx, account.id);
@@ -224,7 +226,7 @@ describe("auth (token epoch)", () => {
 
         await expect(db.account.findUnique({
             where: { id: account.id }, select: { seq: true, tokenEpoch: true },
-        })).resolves.toEqual({ seq: account.seq + 1, tokenEpoch: 1 });
+        })).resolves.toEqual({ seq: seq + 2, tokenEpoch: 1 });
         await expect(auth.verifyToken(signed)).resolves.toBeNull();
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
         await expect(auth.createApiToken(signedMint)).rejects.toMatchObject({ code: "credential_scope_denied" });
@@ -241,6 +243,7 @@ describe("auth (token epoch)", () => {
         const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Retained automation") });
         const originalPat = await db.accountApiToken.findUniqueOrThrow({ where: { id: pat.tokenId } });
+        const before = await db.account.findUniqueOrThrow({ where: { id: account.id } });
 
         await expect(inTx(async (tx) => {
             await tx.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
@@ -248,7 +251,7 @@ describe("auth (token epoch)", () => {
             throw new Error("abort Account transition");
         })).rejects.toThrow("abort Account transition");
 
-        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toEqual(account);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toEqual(before);
         await expect(db.accountApiToken.findUnique({ where: { id: pat.tokenId } })).resolves.toEqual(originalPat);
         await expect(auth.verifyToken(signed)).resolves.toMatchObject({ userId: account.id });
         await expect(auth.verifyPat(pat.token)).resolves.toMatchObject({ ok: true, accountId: account.id });

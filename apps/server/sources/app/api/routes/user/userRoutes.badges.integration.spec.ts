@@ -1,18 +1,18 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { userRoutes } from "./userRoutes";
 import { auth } from "@/app/auth/auth";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import tweetnacl from "tweetnacl";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 
 function createTestApp(authenticatedUserId?: string) {
     const app = Fastify();
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
 
     typed.decorate("authenticate", async (request: any, reply: any) => {

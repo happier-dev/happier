@@ -55,3 +55,8 @@ export async function refreshAuthDiagnosticsLogsFlag(): Promise<void> {
             `Diagnostics flags refresh failed; keeping the previous value (${error instanceof Error ? error.name : 'error'})`);
     }
 }
+
+/** A test that deletes the Home settings record starts again at revision 0. */
+export function resetDiagnosticsFlagsForTests(): void {
+    admitted = null;
+}

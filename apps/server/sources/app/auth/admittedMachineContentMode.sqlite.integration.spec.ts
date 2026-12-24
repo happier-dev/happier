@@ -49,10 +49,10 @@ describe('retained Machine codec admissions consume the stored-content mode owne
             actorAccountId: requester.id, custodianAccountId: custodian.id, encryptionMode: mode, role: 'use' as const };
         expect(await readAdmittedExternalActionHandoffMachineInTx(db, binding, machine.id, claimed))
             .toMatchObject({ kind: 'admitted', role: 'use' });
-        // The retained admission carries its admitted role, including shared Manage
-        // for a non-owner receiver (72105c7511a); this reader does not re-derive it.
-        expect(await readAdmittedExternalActionHandoffMachineInTx(db, binding, machine.id, { ...claimed, role: 'manage' }))
-            .toMatchObject({ kind: 'admitted', role: 'manage' });
+        // Shared Manage for a non-owner comes only from the role the signed binding admitted.
+        expect(await readAdmittedExternalActionHandoffMachineInTx(db, { ...binding, admittedMachineRole: 'manage' }, machine.id,
+            { ...claimed, role: 'manage' })).toMatchObject({ kind: 'admitted', role: 'manage' });
+        expect(await readAdmittedExternalActionHandoffMachineInTx(db, binding, machine.id, { ...claimed, role: 'manage' })).toBeNull();
         expect(await readAdmittedExternalActionHandoffMachineInTx(db, binding, machine.id, { ...claimed,
             actorAccountId: custodian.id })).toBeNull();
         expect(await readAdmittedExternalActionHandoffMachineInTx(db, binding, machine.id, { ...claimed,

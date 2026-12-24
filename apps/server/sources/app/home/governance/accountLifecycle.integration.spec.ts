@@ -62,17 +62,19 @@ describe("Account lifecycle", () => {
 
     it("atomically disables, revokes and invalidates once; re-enable retains keys and never revives credentials", async () => {
         const actor = await db.account.create({ data: { homeRole: "owner" } });
-        const account = await db.account.create({ data: { publicKey: "invalid-key-is-still-disableable", encryptionMode: "e2ee", settings: "retained" } });
-        const machine = await db.machine.create({ data: { id: "lifecycle-retained-machine", accountId: account.id, metadata: "retained" } });
-        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-        const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "Before disable") });
+        const created = await db.account.create({ data: { publicKey: "invalid-key-is-still-disableable", encryptionMode: "e2ee", settings: "retained" } });
+        const machine = await db.machine.create({ data: { id: "lifecycle-retained-machine", accountId: created.id, metadata: "retained" } });
+        const signed = await auth.createToken(created.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const pat = await auth.createApiToken({ accountId: created.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(created.id, "Before disable") });
+        // The token fixture makes its Account plain; compare from there.
+        const account = await db.account.findUniqueOrThrow({ where: { id: created.id } });
         observeSocketTransport();
         const disable = () => inTx((tx) => setAccountStatusInTx(tx, {
             actorAccountId: actor.id, targetAccountId: account.id, status: "suspended", authority: "home_administration",
         }));
         await expect(disable()).resolves.toMatchObject({ status: "applied" });
         const disabled = await db.account.findUniqueOrThrow({ where: { id: account.id } });
-        expect(disabled).toEqual({ ...account, status: "suspended", tokenEpoch: 1, seq: account.seq + 1, updatedAt: expect.any(Date) });
+        expect(disabled).toEqual({ ...account, status: "suspended", tokenEpoch: 1, legacySignInsRevoked: true, seq: account.seq + 2, updatedAt: expect.any(Date) });
         expect(disconnectedRooms.sort()).toEqual([
             `account-revocation:${account.id}`,
             `user:${account.id}`,
@@ -93,16 +95,17 @@ describe("Account lifecycle", () => {
 
     it("rolls back status, cursor and complete credentials without disconnecting", async () => {
         const actor = await db.account.create({ data: { homeRole: "owner" } });
-        const target = await db.account.create({ data: {} });
+        const target = await db.account.create({ data: { encryptionMode: "plain" } });
         const pat = await auth.createApiToken({ accountId: target.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(target.id, "Retained") });
         const row = await db.accountApiToken.findUniqueOrThrow({ where: { id: pat.tokenId } });
+        const before = await db.account.findUniqueOrThrow({ where: { id: target.id } });
         observeSocketTransport();
         await expect(inTx(async (tx) => {
             await setAccountStatusInTx(tx, { actorAccountId: actor.id, targetAccountId: target.id, status: "suspended", authority: "home_administration" });
             expect(disconnectedRooms).toEqual([]);
             throw new Error("abort lifecycle");
         })).rejects.toThrow("abort lifecycle");
-        expect(await db.account.findUnique({ where: { id: target.id } })).toEqual(target);
+        expect(await db.account.findUnique({ where: { id: target.id } })).toEqual(before);
         expect(await db.accountApiToken.findUnique({ where: { id: row.id } })).toEqual(row);
         expect(disconnectedRooms).toEqual([]);
     });
@@ -196,7 +199,7 @@ describe("Account lifecycle", () => {
         const shared = await db.session.create({ data: {
             accountId: actor.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
             responsibleAccountId: target.id,
-            shares: { create: { sharedByUserId: actor.id, sharedWithUserId: target.id, accessLevel: "view" } },
+            grants: { create: { principalKind: "account", createdByAccountId: actor.id, accountId: target.id, accessLevel: "view" } },
         } });
         const owned = await db.session.create({ data: {
             accountId: target.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain",
@@ -251,19 +254,19 @@ describe("Account lifecycle", () => {
             ...common,
             accountId: actor.id,
             tag: crypto.randomUUID(),
-            shares: { create: { sharedByUserId: actor.id, sharedWithUserId: target.id, accessLevel: "view" } },
+            grants: { create: { principalKind: "account", createdByAccountId: actor.id, accountId: target.id, accessLevel: "view" } },
         } });
         const teamSession = await db.session.create({ data: {
             ...common,
             accountId: actor.id,
             tag: crypto.randomUUID(),
-            teamGrants: { create: { teamId: team.id, accessLevel: "edit", effectiveAt: new Date() } },
+            grants: { create: { principalKind: "team", teamId: team.id, accessLevel: "edit", effectiveAt: new Date() } },
         } });
         const groupSession = await db.session.create({ data: {
             ...common,
             accountId: actor.id,
             tag: crypto.randomUUID(),
-            groupGrants: { create: { teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date() } },
+            grants: { create: { principalKind: "group", teamGroupId: group.id, accessLevel: "view", effectiveAt: new Date() } },
         } });
         const unrelated = await db.session.create({ data: {
             accountId: actor.id,
@@ -345,7 +348,7 @@ describe("Account lifecycle", () => {
             encryptionMode: "plain",
             currentStorageState: "hosted",
             responsibleAccountId: target.id,
-            shares: { create: { sharedByUserId: actor.id, sharedWithUserId: target.id, accessLevel: "view" } },
+            grants: { create: { principalKind: "account", createdByAccountId: actor.id, accountId: target.id, accessLevel: "view" } },
         } });
         const key = sessionDraftPhysicalKey({ kind: "session", sessionId: session.id });
         if (!key) throw new Error("expected Session draft key");

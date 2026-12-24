@@ -2,12 +2,13 @@ import { AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryRoute';
 import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
 import { createTeamInvitationInTx } from '@/app/teams/invitations/invitationLifecycle';
@@ -123,8 +124,7 @@ describe('resolveAuthEntry', () => {
 
     function routeApp() {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         registerAuthEntryRoute(app, { isEmailDeliveryReady: () => true });
         return app;
     }
@@ -145,7 +145,7 @@ describe('resolveAuthEntry', () => {
             });
             const { result: privateEntry, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("HomeGovernancePolicy", () =>
                 entry('127.0.0.1'));
-            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 2, writeTransactions: 0 });
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
             expect(privateEntry.statusCode, privateEntry.body).toBe(200);
             expect(privateEntry.headers['cache-control']).toBe('no-store');
             expect(privateEntry.json()).toMatchObject({ state: 'ready', scope: { kind: 'home' } });

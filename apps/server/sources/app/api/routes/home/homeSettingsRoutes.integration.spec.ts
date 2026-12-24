@@ -16,6 +16,7 @@ import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmai
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
+import { resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
@@ -131,6 +132,7 @@ afterEach(async () => {
     sent.length = 0;
     await db.homeAdministrationEvent.deleteMany({});
     await db.homeSettings.deleteMany({});
+    resetDiagnosticsFlagsForTests();
     await db.managedMachine.deleteMany({});
     await db.account.deleteMany({});
 });

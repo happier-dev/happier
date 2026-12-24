@@ -1,11 +1,12 @@
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HomeAccountListResultV1Schema, HomeGovernanceProjectionV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
@@ -18,8 +19,7 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 function createTestApp(authenticatedAccountId?: string) {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     if (authenticatedAccountId === undefined) {
         enableAuthentication(typed);
@@ -173,7 +173,7 @@ describe("Home governance routes", () => {
             let censusQueries = 0;
             const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
                 if (model === "Account" && action === "aggregate"
-                    || action === "queryRaw" && /COUNT\(.*Account/is.test(JSON.stringify(args))) censusQueries++;
+                    || action === "queryRaw" && /COUNT\(\*\) AS total/i.test(JSON.stringify(args))) censusQueries++;
             } });
             const response = await post(app, "/v1/home/accounts/list", owner.token, { limit: 1, cursor }).finally(stop);
             expect(censusQueries).toBe(1);
