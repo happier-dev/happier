@@ -71,8 +71,9 @@ export function resolveWebhookNotificationSigningSecret(input: Readonly<{
  *
  * Notifications require HTTPS for public destinations: their automatic payload
  * carries Session previews and a channel HMAC. Explicitly authored JSON Actions
- * may use HTTP as well. Both use the same host-locality and pinned-socket policy.
- * A non-public destination is
+ * may use HTTP, and a name in the person's own network: they wrote the address
+ * themselves. Both use the same host-locality and pinned-socket policy, which
+ * refuses cloud metadata addresses. A notification's non-public destination is
  * admitted only when the configured URL itself names it — a literal address, or
  * a `localhost` host that the locality owner confirms resolves wholly inside
  * loopback. A name that merely *resolves* into loopback, private, link-local or
@@ -116,7 +117,7 @@ async function admitWebhookDestination(
     if (requirePublicHttps && parsed.protocol !== 'https:') {
       throw new Error('Webhook notification destination must use HTTPS');
     }
-  } else if (literalAddress === null && classifyProviderHostnameSyntax(hostname) !== 'loopback') {
+  } else if (requirePublicHttps && literalAddress === null && classifyProviderHostnameSyntax(hostname) !== 'loopback') {
     throw new Error('Webhook notification destination resolved to a non-public address');
   }
 

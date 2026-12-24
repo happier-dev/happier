@@ -115,11 +115,22 @@ describe('workflow JSON webhook transport', () => {
     expect(cancelled).toBe(true);
   });
 
-  it('uses the notification destination policy before any JSON effect', async () => {
+  it.each(['192.168.1.20', '100.100.10.5', 'fd7a:115c:a1e0::5'])("reaches a name in the person's own network at %s, which a notification channel still refuses", async address => {
+    const transport = createRecordingTransport({ status: 202 });
+    const network = { resolveAddresses: resolvesTo(address), openPinnedStream: transport.openPinnedStream };
+    await expect(postWebhookJsonAsync({ url: 'http://nas.home.example.test/work', body: {},
+      idempotencyKey: 'run/step/0', network })).resolves.toEqual({ status: 202, body: '' });
+    expect(transport.requests).toMatchObject([{ validatedAddresses: [address] }]);
+    await expect(sendWebhookActivityNotificationAsync({ channel: webhookChannel('https://nas.home.example.test/work'),
+      event: READY_EVENT, network })).rejects.toThrow('resolved to a non-public address');
+    expect(transport.requests).toHaveLength(1);
+  });
+
+  it('refuses a name that resolves to a cloud metadata address before any JSON effect', async () => {
     const transport = createRecordingTransport({ status: 200 });
     await expect(postWebhookJsonAsync({ url: 'https://hooks.example.test/work', body: {}, idempotencyKey: 'run/step/0',
-      network: { resolveAddresses: resolvesTo('127.0.0.1'), openPinnedStream: transport.openPinnedStream } }))
-      .rejects.toThrow();
+      network: { resolveAddresses: resolvesTo('169.254.169.254'), openPinnedStream: transport.openPinnedStream } }))
+      .rejects.toThrow('unsafe_address');
     expect(transport.requests).toHaveLength(0);
   });
 });
