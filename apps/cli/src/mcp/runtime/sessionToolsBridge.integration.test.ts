@@ -147,7 +147,7 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     const connection = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
     try {
       const found = await connection.client.callTool({ name: 'tools_search', arguments: { query: 'records', limit: 1 } });
-      expect(found.structuredContent, JSON.stringify(found)).toEqual({ tools: [expect.objectContaining({ source: 'records', tool: 'count' })] });
+      expect(found.structuredContent, JSON.stringify(found)).toMatchObject({ tools: [expect.objectContaining({ source: 'records', tool: 'count' })] });
       await expect(access(spawnLog)).rejects.toMatchObject({ code: 'ENOENT' });
       for (let count = 1; count <= 5; count++) {
         const called = await connection.client.callTool({ name: 'tools_call', arguments: { source: 'records', tool: 'count' } });

@@ -10,6 +10,9 @@ import { isSessionToolsBootstrapAction } from '@/agent/tools/happierTools/action
 import type { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { SessionMcpCustomToolsBridge } from './sessionMcpToolsBridge';
 
+/** A broad word matches hundreds of tools; the same default as `action.spec.search`. */
+const DEFAULT_QUERY_MATCHES = 20;
+
 type Execute = ReturnType<typeof createActionToolExecutorBridge>['executeActionByToolName'];
 
 /** Project an MCP invocation through the same tools.call result contract in every host. */
@@ -35,7 +38,7 @@ export function bindSessionToolActions(params: Readonly<{
       const [actions, custom] = await Promise.all([
         params.execute('action_execute', {
           actionId: 'action.spec.search',
-          input: { ...input, limit: input.limit ?? null },
+          input: { ...input, limit: null },
         }, params.sessionId, { signal: ctx.signal }),
         params.bridge.list(ctx.signal),
       ]);
@@ -69,8 +72,11 @@ export function bindSessionToolActions(params: Readonly<{
         if (left.matchesAllTokens !== right.matchesAllTokens) return left.matchesAllTokens ? -1 : 1;
         return right.score - left.score || left.title.localeCompare(right.title);
       });
+      const limit = input.limit === undefined && normalized.text ? DEFAULT_QUERY_MATCHES : input.limit ?? scored.length;
+      const more = scored.length - limit;
       return {
-        tools: scored.slice(0, input.limit ?? undefined).map(match => match.item),
+        tools: scored.slice(0, limit).map(match => match.item),
+        ...(more > 0 ? { more } : {}),
         ...(custom.warnings.length > 0 ? { warnings: [...custom.warnings] } : {}),
       };
     },

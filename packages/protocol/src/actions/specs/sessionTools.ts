@@ -13,10 +13,13 @@ const toolSummary = lazyZodSchema(() => z.strictObject({
 const toolWarning = lazyZodSchema(() => z.strictObject({ source: identity, error: z.string() }));
 export const SessionToolsSearchInputV1Schema = lazyZodSchema(() => z.strictObject({
   query: z.optional(z.string().check(z.trim())),
-  limit: z.optional(z.number().check(z.int(), z.positive())),
+  /** Without a limit a query answers with its best matches; `null` asks for all of them. */
+  limit: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
 }));
 export const SessionToolsSearchOutputV1Schema = lazyZodSchema(() => z.strictObject({
   tools: z.array(toolSummary),
+  /** Matches left out by the limit. */
+  more: z.optional(z.number().check(z.int(), z.positive())),
   warnings: z.optional(z.array(toolWarning)),
 }));
 
@@ -46,7 +49,7 @@ const common = {
 
 export const SESSION_TOOLS_ACTION_SPECS_V1 = lazyActionSpecArray(() => [
   { ...common, id: SESSION_TOOLS_SEARCH_ACTION_ID_V1, title: 'Search Session tools',
-    description: 'Find available Happier Actions and configured MCP tools.',
+    description: 'Find available Happier Actions and configured MCP tools. A query returns the 20 best matches; `more` counts the ones left out, and a higher `limit` returns them.',
     inputHints: { description: 'Find Actions and configured tools available in the selected Session.', fields: [] },
     bindings: { mcpToolName: 'tools_search' },
     inputSchema: SessionToolsSearchInputV1Schema, outputSchema: SessionToolsSearchOutputV1Schema,

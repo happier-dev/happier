@@ -241,7 +241,7 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
       }
       try {
         const ctx = { signal: activeSignal, surface: 'cli' as const };
-        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse(input), ctx) };
+        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
         const result = SessionToolsCallOutputV1Schema.parse(await actions.sessionToolsCall(SessionToolsCallInputV1Schema.parse(input), ctx));
         return result.ok ? result : { ok: false, error: result.errorCode, errorCode: result.errorCode, failureCause: result.refusalCause };
