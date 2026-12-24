@@ -2090,9 +2090,9 @@ describe('executionRuns session RPC handlers', () => {
     expect(sent.filter((m: any) => m?.body?.type === 'message').length).toBe(1);
   });
 
-  it('keeps one message waiting for a detached bounded task in flight and refuses the next as busy', async () => {
+  it('keeps several messages waiting for a detached bounded task in flight and gives them in order', async () => {
     const { backend, events, finishTurn } = createSequencedBackend({
-      responses: [{ text: 'reply', delayMs: null }, { text: 'after', delayMs: 0 }],
+      responses: [{ text: 'reply', delayMs: null }, { text: 'after', delayMs: 0 }, { text: 'last', delayMs: 0 }],
     });
 
     const client = createDetachedRunRpcTestClient({
@@ -2127,16 +2127,16 @@ describe('executionRuns session RPC handlers', () => {
     const send = (message: string, delivery: 'prompt' | 'steer_if_supported') => client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, {
       sessionId: null, runId: started.runId, message, delivery,
     });
-    const waiting = send('second', 'steer_if_supported');
-    await expect(send('third', 'prompt')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
+    const waiting = [send('second', 'steer_if_supported'), send('third', 'prompt')];
+    await expect(Promise.race([...waiting, new Promise(resolve => setTimeout(resolve, 50, 'waiting'))])).resolves.toBe('waiting');
     expect(events.sendPrompts).toHaveLength(1);
 
     finishTurn();
-    await expect(waiting).resolves.toMatchObject({ ok: true });
+    await expect(Promise.all(waiting)).resolves.toMatchObject([{ ok: true }, { ok: true }]);
     const got = await waitForExecutionRunTerminalState(client, started.runId);
     expect(got.run?.status).toBe('succeeded');
-    expect(got.latestToolResult).toBe('after');
-    expect(events.sendPrompts).toEqual([expect.stringContaining('Start.'), 'second']);
+    expect(got.latestToolResult).toBe('last');
+    expect(events.sendPrompts).toEqual([expect.stringContaining('Start.'), 'second', 'third']);
     expect(events.cancelCount).toBe(0);
   });
 
