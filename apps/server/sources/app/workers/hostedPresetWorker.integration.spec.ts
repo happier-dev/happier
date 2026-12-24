@@ -776,8 +776,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 copyReady = true;
                 const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
                 try {
-                    await vi.waitFor(async () => expect(await db.managedMachine.findFirstOrThrow({ where: { presetId } }))
-                        .toMatchObject({ allocation: 'bound' }), { timeout: 5_000 });
+                    // This Home has no guest payload to install, so the new computer is removed again a moment later.
+                    await vi.waitFor(() => expect(deleted).toBe(true), { timeout: 5_000 });
                     expect(acquireRequests).toBe(1);
                 } finally { await restarted.stop(); }
                 return;
