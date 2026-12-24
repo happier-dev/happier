@@ -1,10 +1,12 @@
 import * as React from 'react';
+import type { TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { TeamSharedUsageMemberDetail } from '@/components/settings/teams/usage/TeamSharedUsageNames';
+import { TeamUsageBudgets } from '@/components/settings/teams/usage/TeamUsageBudgets';
 import { TeamSharedUsageMembers, TeamSharedUsageView } from '@/components/settings/teams/usage/TeamSharedUsageView';
 import { accountDisplayProfileFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -52,6 +54,19 @@ const names: TeamSharedUsageNames = {
 };
 const unreadable: TeamSharedUsageNames = { nora: { projects: 'unreadable' }, jun: names.jun!, sam: { projects: 'waiting' } };
 const views = { roster, viewerAccountId: 'nora' };
+/** The 25th of a month: 24 of 31 days are over. */
+const month = { startMs: Date.UTC(2026, 11, 1), days: 31, finishedDays: 24 };
+const budgets: readonly TeamUsageBudgetV1[] = [
+  { subject: { kind: 'team' }, monthlyUsd: 120 },
+  { subject: { kind: 'member', accountId: 'nora' }, monthlyUsd: 80 },
+  { subject: { kind: 'member', accountId: 'jun' }, monthlyUsd: 35 },
+  { subject: { kind: 'member', accountId: 'sam' }, monthlyUsd: 6.5 },
+  { subject: { kind: 'member', accountId: 'theo' }, monthlyUsd: 40 },
+  { subject: { kind: 'project', keys: [{ accountId: 'nora', key: 'harbor' }] }, monthlyUsd: 60 },
+  { subject: { kind: 'project', keys: [{ accountId: 'eva', key: 'gone' }] }, monthlyUsd: 25 },
+];
+const budgetView = { ...views, budgets, members: named, names, month };
+const saves = { onSave: async () => null };
 
 export default function DevTeamUsage() {
   return (
@@ -59,7 +74,15 @@ export default function DevTeamUsage() {
       <View testID="dev-team-usage-projects">
         <Text>Some share Projects and Session titles</Text>
         <TeamSharedUsageView {...views} metric="cost" names={names} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: named }}
+          budgets={<TeamUsageBudgets {...budgetView} monthMembers={named} {...saves} />}
           renderMemberDetail={(row) => <TeamSharedUsageMemberDetail {...views} member={row} names={names} sessions={row} titles={names} metric="cost" />} />
+      </View>
+      <View testID="dev-team-usage-budgets">
+        <Text>Budgets while the month is read, when that failed, on the first of a month, and before any is set</Text>
+        <TeamUsageBudgets {...budgetView} monthMembers={null} />
+        <TeamUsageBudgets {...budgetView} monthMembers={null} onRetryMonth={() => {}} />
+        <TeamUsageBudgets {...budgetView} monthMembers={null} month={{ ...month, finishedDays: 0 }} />
+        <TeamUsageBudgets {...budgetView} budgets={[]} monthMembers={null} {...saves} />
       </View>
       <Text>A reader without encryption, names that wait, and names that could not be read</Text>
       <TeamSharedUsageView {...views} metric="cost" names={unreadable} read={{ range: TEAM_SHARED_USAGE_FIXTURE_RANGE, members: named }} />

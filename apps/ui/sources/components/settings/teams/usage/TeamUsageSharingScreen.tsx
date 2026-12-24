@@ -38,6 +38,7 @@ import type { TeamSectionContext } from '../teamSectionContext';
 import { WITHOUT_PROJECT, type TeamSharedUsageMetric } from './teamSharedUsageModel';
 import { TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
 import { TeamSharedUsageAgentMix, TeamSharedUsageMembers } from './TeamSharedUsageView';
+import { teamUsageBudgetMoney } from './TeamUsageBudgets';
 import type { TeamUsagePeople } from './teamUsagePeople';
 
 const NOTHING: TeamUsageSharingV1 = { level: 'none', includeOutside: false };
@@ -94,7 +95,8 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
     try {
       const outcome = await setTeamUsageSharing({ scope: context.scope, address: context.address, ...choice });
       if (outcome.kind === 'succeeded') {
-        sharing.accept(outcome.value);
+        // The answer to a choice says nothing about the budget, which stays.
+        sharing.accept({ ...saved, ...outcome.value });
         setDraft(null);
       } else setError(outcome.failure);
     } catch (cause) {
@@ -151,6 +153,12 @@ function TeamUsageSharingBody(props: Readonly<{ context: TeamSectionContext }>) 
       </ItemGroup>
       {errorMessage ? <SectionButtonRow footnote={errorMessage} footnoteTone="danger" footnoteTestID="team-usage-sharing-error">{null}</SectionButtonRow> : null}
       <TeamUsageSharingPreview context={context} choice={choice} />
+      {saved.monthlyBudgetUsd !== undefined ? (
+        <ItemGroup>
+          <Item testID="team-usage-sharing-budget" title={t('teams.usage.budget.ownTitle')} subtitle={t('teams.usage.budget.ownDescription')}
+            detail={t('teams.usage.budget.perMonth', { amount: teamUsageBudgetMoney(saved.monthlyBudgetUsd) })} mode="info" showChevron={false} />
+        </ItemGroup>
+      ) : null}
       <ItemGroup surface="none">
         {TEAM_USAGE_NAME_LISTS_V1[choice.level].length > 0 ? (
           <Text variant="meta" style={styles.foot} testID="team-usage-sharing-names">{t('teams.usage.shared.namesRemoved')}</Text>

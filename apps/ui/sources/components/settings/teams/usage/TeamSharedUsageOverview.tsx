@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { changeTeamUsageBudgetsV1, type TeamUsageBudgetChangeV1, type TeamUsageBudgetV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
+
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { UsageFilterBar, usageTokensCostMetricOptions } from '@/components/settings/usage/UsageFilterBar';
@@ -6,8 +8,12 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { readTeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
+import { readTeamSharedUsageNames, type TeamSharedUsageNames } from '@/sync/ops/teams/teamUsageNames';
 import {
+  readTeamSharedUsageMonth,
+  resolveTeamSharedUsageMonthRange,
   TEAM_SHARED_USAGE_PERIODS,
   teamSharedUsageMemberNamesReader,
   teamSharedUsageMemberReader,
@@ -18,12 +24,15 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useTeamPlanRead, type TeamPlanRead } from '../plan/useTeamPlanRead';
+import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { TeamReadFailureRows } from '../TeamReadFailureRows';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamUsageSharingPath } from '../teamsRoutes';
-import type { TeamSharedUsageMetric } from './teamSharedUsageModel';
-import { sharesProjectNames, sharesSessionTitles, TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
+import { sharesProjectNames, type TeamSharedUsageMetric } from './teamSharedUsageModel';
+import { sharesSessionTitles, TeamSharedUsageMemberDetail } from './TeamSharedUsageNames';
 import { TeamSharedUsageMembers, TeamSharedUsageView } from './TeamSharedUsageView';
+import { TeamUsageBudgets } from './TeamUsageBudgets';
+import type { TeamUsagePeople } from './teamUsagePeople';
 
 const NO_SCOPE_FILTERS: readonly never[] = [];
 const NO_COST_BASES: readonly never[] = [];
@@ -63,8 +72,13 @@ export function TeamSharedUsageOverview(props: Readonly<{
   const names = useTeamPlanRead(context, readTeamSharedUsageNames, shown?.members.some(sharesProjectNames) ?? false, true);
   const retryNames = !names.value && names.failure ? { onRetryNames: names.reload } : {};
 
+  // A Home from before the budgets answers none at all, and would refuse one.
+  const budgets = shown?.budgets
+    ? <TeamSharedUsageBudgets {...people} context={context} read={read} shown={shown} budgets={shown.budgets} names={names.value} /> : null;
+
   if (shown && !shown.members.some((member) => member.usage)) {
     return (
+      <>
       <ItemGroup testID="team-shared-usage-empty-section" title={t('teams.usage.shared.totalTitle')}>
         <SurfaceStateCard
           testID="team-shared-usage-empty"
@@ -78,6 +92,8 @@ export function TeamSharedUsageOverview(props: Readonly<{
           } } : {})}
         />
       </ItemGroup>
+      {shown.budgets?.length ? budgets : null}
+      </>
     );
   }
   return (
@@ -100,7 +116,7 @@ export function TeamSharedUsageOverview(props: Readonly<{
         />
       </ItemGroup>
       {shown ? (
-        <TeamSharedUsageView {...people} read={shown} metric={metric} names={names.value} {...retryNames} replacing={shown !== read.value}
+        <TeamSharedUsageView {...people} read={shown} metric={metric} names={names.value} {...retryNames} replacing={shown !== read.value} budgets={budgets}
           renderMemberDetail={(member) => (
             <TeamSharedUsageOpenedMember {...people} {...retryNames} context={context} member={member} period={period} names={names.value} metric={metric} />
           )} />
@@ -119,6 +135,43 @@ export function TeamSharedUsageOverview(props: Readonly<{
         </>
       )}
     </>
+  );
+}
+
+/** The budgets with the month they are for. The page stands without waiting for that month. */
+function TeamSharedUsageBudgets(props: TeamUsagePeople & Readonly<{
+  context: TeamSectionContext;
+  read: TeamPlanRead<TeamSharedUsageRead>;
+  shown: TeamSharedUsageRead;
+  budgets: readonly TeamUsageBudgetV1[];
+  names: TeamSharedUsageNames | null;
+}>) {
+  const { context, read, shown, budgets, names, ...people } = props;
+  const range = resolveTeamSharedUsageMonthRange();
+  // The page's own answer serves when it covers exactly this month.
+  const pageIsMonth = read.value?.range.startMs === range.startMs && read.value.range.endMs === range.endMs;
+  const month = useTeamPlanRead(context, readTeamSharedUsageMonth, budgets.length > 0 && !pageIsMonth && range.endMs > range.startMs, true);
+  const { reload } = month;
+  const kept = month.value !== null;
+  React.useEffect(() => { if (kept) reload(); }, [reload]);
+  const save = async (changes: readonly TeamUsageBudgetChangeV1[]): Promise<string | null> => {
+    try {
+      const outcome = await setTeamPolicy({ scope: context.scope, address: context.address, usageBudgets: [...changes] });
+      if (outcome.kind !== 'succeeded') return teamMutationFailureLabel(outcome.failure, 'policy');
+      if (read.value) read.accept({ ...read.value, budgets: changeTeamUsageBudgetsV1(budgets, changes) });
+      read.reload();
+      return null;
+    } catch (cause) {
+      if (!isTeamActionApprovalPendingError(cause)) return t('teams.errors.generic');
+      context.requestApproval(cause.registration);
+      return null;
+    }
+  };
+  const members = pageIsMonth ? read.value!.members : month.value?.members ?? null;
+  return (
+    <TeamUsageBudgets {...people} budgets={budgets} members={shown.members} monthMembers={members} names={names}
+      {...(!members && month.failure ? { onRetryMonth: month.reload } : {})}
+      {...(context.team.capabilities.managePolicy && context.canMutate ? { onSave: save } : {})} />
   );
 }
 

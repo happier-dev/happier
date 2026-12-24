@@ -82,6 +82,7 @@ export function teamUsageSharingLevelLabel(level: TeamUsageSharingLevelV1): stri
 
 type SharingMember = TeamSharedUsageMemberV1 & Readonly<{ usage: TeamSharedUsageV1 }>;
 export const isSharingMember = (member: TeamSharedUsageMemberV1): member is SharingMember => member.usage !== null;
+export const sharesProjectNames = (member: TeamSharedUsageMemberV1) => TEAM_USAGE_NAME_LISTS_V1[member.sharing.level].includes('projects');
 
 /** Who shares comes first, the largest amount leading; then the people who don't, in the Home's order. */
 export function orderTeamSharedUsageMembers(members: readonly TeamSharedUsageMemberV1[], metric: TeamSharedUsageMetric): readonly TeamSharedUsageMemberV1[] {
@@ -171,12 +172,15 @@ export type TeamSharedUsageNamedRow = Readonly<{
   amounts: readonly TeamSharedUsageAmounts[];
 }>;
 
+/** A Project's line with the keys its members' usage carries, by which a budget finds it again. */
+export type TeamSharedUsageProjectRow = TeamSharedUsageNamedRow & Readonly<{ keys: readonly Readonly<{ accountId: string; key: string }>[] }>;
+
 const CLOSING_KINDS = ['waiting', 'unreadable', 'without_project', 'totals_only'] as const;
 
 /** Largest first by the shown amount; the lines without a name of their own close the list in one fixed order. */
-function orderNamedRows(rows: readonly TeamSharedUsageNamedRow[], metric: TeamSharedUsageMetric): readonly TeamSharedUsageNamedRow[] {
+function orderNamedRows<TRow extends TeamSharedUsageNamedRow>(rows: readonly TRow[], metric: TeamSharedUsageMetric): readonly TRow[] {
   const amount = new Map(rows.map((row) => [row, addTeamSharedUsageAmounts(row.amounts, metric).value ?? -1]));
-  const largestFirst = (left: TeamSharedUsageNamedRow, right: TeamSharedUsageNamedRow) => amount.get(right)! - amount.get(left)!;
+  const largestFirst = (left: TRow, right: TRow) => amount.get(right)! - amount.get(left)!;
   return [rows.filter((row) => row.kind === 'named'), ...CLOSING_KINDS.map((kind) => rows.filter((row) => row.kind === kind))]
     .flatMap((group) => group.sort(largestFirst));
 }
@@ -187,12 +191,13 @@ function orderNamedRows(rows: readonly TeamSharedUsageNamedRow[], metric: TeamSh
  */
 export function teamSharedUsageProjectRows(
   members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames, metric: TeamSharedUsageMetric,
-): readonly TeamSharedUsageNamedRow[] {
-  const rows: TeamSharedUsageNamedRow[] = [];
+): readonly TeamSharedUsageProjectRow[] {
+  const rows: TeamSharedUsageProjectRow[] = [];
   for (const { accountId, sharing, usage } of members.filter(isSharingMember)) {
-    const own = new Map<string, TeamSharedUsageNamedRow>();
-    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts'>, amount: TeamSharedUsageAmounts) =>
-      own.set(row.id, { ...row, accountIds: [accountId], amounts: [...(own.get(row.id)?.amounts ?? []), amount] });
+    const own = new Map<string, TeamSharedUsageProjectRow>();
+    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts'>, amount: TeamSharedUsageAmounts & Readonly<{ key?: string }>) =>
+      own.set(row.id, { ...row, accountIds: [accountId], amounts: [...(own.get(row.id)?.amounts ?? []), amount],
+        keys: [...(own.get(row.id)?.keys ?? []), ...(amount.key ? [{ accountId, key: amount.key }] : [])] });
     const list = names[accountId]?.projects ?? 'waiting';
     if (!TEAM_USAGE_NAME_LISTS_V1[sharing.level].includes('projects')) add({ id: 'totals_only', kind: 'totals_only', name: null }, usage.totals);
     else for (const entry of usage.projects ?? []) {
@@ -211,7 +216,8 @@ export function teamSharedUsageProjectRows(
         && (other.id === row.id || sameScmHostingRepositoryIdentity(other.repository, row.repository)));
       const shared = rows[index];
       if (!shared) rows.push(row);
-      else rows[index] = { ...shared, name: shared.name ?? row.name, accountIds: [...shared.accountIds, accountId], amounts: [...shared.amounts, ...row.amounts] };
+      else rows[index] = { ...shared, name: shared.name ?? row.name, accountIds: [...shared.accountIds, accountId],
+        amounts: [...shared.amounts, ...row.amounts], keys: [...shared.keys, ...row.keys] };
     }
   }
   return orderNamedRows(rows, metric);

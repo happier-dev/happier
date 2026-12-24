@@ -819,6 +819,10 @@ policy that every member receives leaves them out. A Project's amount is stored 
 Project keys its usage carries, each with its member. This tells the Home which of those keys
 belong together, and nothing else: no name, repository or folder.
 
+The App adds up what a budget used (`teamUsageBudgetModel.ts`) from the shared usage of the
+month's finished days, with the same functions as the rest of the page. It asks for that month
+only when an amount is set and the page doesn't already show exactly those days.
+
 ## Live Session presence
 
 The 0.3 development source projects who is currently viewing a readable Session through the

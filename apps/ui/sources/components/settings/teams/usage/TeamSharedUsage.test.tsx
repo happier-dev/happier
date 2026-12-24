@@ -383,6 +383,133 @@ describe('Projects and Session titles', () => {
   });
 });
 
+describe('Budget this month', () => {
+  const POLICY_PATH = '/v1/teams/policy/set';
+  const NORA = { subject: { kind: 'member', accountId: 'account-nora' }, monthlyUsd: 30 };
+  const TEAM = { subject: { kind: 'team' }, monthlyUsd: 40 };
+  const budgetsOf = (screen: Screen) => names(screen, 'team-usage-budgets');
+  /** 25 December: 24 finished days. The month's answer is told apart from the page's by its amount. */
+  const budgetHome = async (budgets: readonly unknown[] | undefined, capabilities: Parameters<typeof teamCapabilitiesFixture>[0] = { ...ADMIN, managePolicy: true }) => {
+    const serverId = await home(capabilities);
+    harness.answer(serverId, SHARED_PATH, { select: (input) => ({ body: { ...(budgets ? { budgets } : {}), members: [
+      member({ accountId: 'account-nora', days: [(input as { firstDay: string }).firstDay === '2026-12-01' ? 24 : 26] }), member({ accountId: 'account-jun' }), member({ accountId: 'account-eva' })] } }) });
+    return serverId;
+  };
+  const asked = () => harness.requestsFor(SHARED_PATH).map((request) => (request.input as { firstDay: string }).firstDay);
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 25, 10) }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('shows what the month used of each amount, and names the amount alone for somebody who shares nothing', async () => {
+    const serverId = await budgetHome([TEAM, NORA, { subject: { kind: 'member', accountId: 'account-jun' }, monthlyUsd: 700 }]);
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(budgetsOf(screen)).toContain('$24.00'));
+    // 24 of 24 days: a dollar a day, so 31 by the end of the month.
+    expect(budgetsOf(screen)).toContain('teams.usage.budget.wholeTeam, $24.00 teams.usage.budget.ofAmount(amount=$40), teams.usage.budget.onPace(amount=$31)');
+    expect(budgetsOf(screen)).toMatch(/\$24\.00 teams\.usage\.budget\.ofAmount\(amount=\$30\), teams\.usage\.budget\.runsOut\(date=December 30\)/);
+    expect(budgetsOf(screen)).toContain('Jun, teams.usage.shared.notShared · $700');
+    expect(text(screen)).toContain('teams.usage.budget.counts(shared=1,total=3)');
+    expect(asked()).toContain('2026-12-01');
+    await screen.unmount();
+  });
+
+  it('lets the page stand while the month is read, and asks for no month without a budget', async () => {
+    const without = await usagePage(await budgetHome([]));
+    await vi.waitFor(() => expect(text(without)).toContain('teams.usage.budget.none'));
+    await settle();
+    expect(asked()).toEqual(asked().filter((day) => day !== '2026-12-01'));
+    await without.unmount();
+
+    await harness.reset();
+    resetTeamsSnapshotsForTests();
+    const serverId = await budgetHome([TEAM]);
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    harness.answer(serverId, SHARED_PATH, { select: (input) => {
+      const month = (input as { firstDay: string }).firstDay === '2026-12-01';
+      return { ...(month ? { respondAfter: gate } : {}), body: { budgets: [TEAM], members: [member({ accountId: 'account-nora', days: [month ? 24 : 26] })] } };
+    } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(text(screen)).toContain('$26.00'));
+    expect(budgetsOf(screen)).toContain('$40');
+    expect(budgetsOf(screen)).not.toContain('$26.00');
+    answer();
+    await vi.waitFor(() => expect(budgetsOf(screen)).toContain('$24.00'));
+    await screen.unmount();
+  });
+
+  it('doesn’t ask again for a month the page already shows', async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 31, 10));
+    const screen = await usagePage(await budgetHome([TEAM]));
+    await vi.waitFor(() => expect(budgetsOf(screen)).toContain('$24.00'));
+    await settle();
+    expect(new Set(asked())).toEqual(new Set(['2026-12-01']));
+    expect(asked()).toHaveLength(1);
+    await screen.unmount();
+  });
+
+  it('starts on the second day of a month', async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 1, 10));
+    const screen = await usagePage(await budgetHome([TEAM]));
+    await vi.waitFor(() => expect(budgetsOf(screen)).toContain('teams.usage.budget.startsTomorrow · $40'));
+    expect(asked()).not.toContain('2026-12-01');
+    await screen.unmount();
+  });
+
+  it('saves only the changed amounts, in one change of the Team', async () => {
+    const serverId = await budgetHome([TEAM, NORA]);
+    harness.answer(serverId, POLICY_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ ...ADMIN, managePolicy: true }), counts: null }) });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-budgets-edit'));
+    await act(async () => { screen.pressByTestId('team-usage-budgets-edit'); });
+    const type = (id: string, value: string) => act(async () => { screen.changeTextByTestId(`team-usage-budget-field-${id}`, value); });
+    await type('team', 'a lot');
+    expect(text(screen)).toContain('teams.usage.budget.invalid');
+    await type('team', '40');
+    await type('member:account-nora', '');
+    await type('member:account-jun', '12,50');
+    await act(async () => { screen.pressByTestId('team-usage-budgets-save'); });
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-budgets-edit'));
+    expect(harness.requestsFor(POLICY_PATH).map((request) => request.input)).toEqual([{ v: 1, teamId: 'team-1', usageBudgets: [
+      { subject: { kind: 'member', accountId: 'account-nora' }, monthlyUsd: null }, { subject: { kind: 'member', accountId: 'account-jun' }, monthlyUsd: 12.5 }] }]);
+    await screen.unmount();
+  });
+
+  it('keeps what was typed and says why when the Home refuses it', async () => {
+    const serverId = await budgetHome([]);
+    harness.answer(serverId, POLICY_PATH, { status: 400, body: { error: 'invalid_team_input' } });
+    const screen = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-budgets-edit'));
+    await act(async () => { screen.pressByTestId('team-usage-budgets-edit'); });
+    await act(async () => { screen.changeTextByTestId('team-usage-budget-field-team', '90'); });
+    await act(async () => { screen.pressByTestId('team-usage-budgets-save'); });
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-budgets-error'));
+    expect(screen.findByTestId('team-usage-budget-field-team')!.props.value).toBe('90');
+    await screen.unmount();
+  });
+
+  it('offers no budget on a Home that doesn’t keep any, and no change to who can’t make one', async () => {
+    const older = await usagePage(await budgetHome(undefined));
+    await vi.waitFor(() => expect(text(older)).toContain('$26.00'));
+    expect(ids(older)).not.toContain('team-usage-budgets');
+    await older.unmount();
+    await harness.reset();
+    resetTeamsSnapshotsForTests();
+    const reader = await usagePage(await budgetHome([TEAM], { ...ADMIN, managePolicy: false }));
+    await vi.waitFor(() => expect(budgetsOf(reader)).toContain('$24.00'));
+    expect(ids(reader)).not.toContain('team-usage-budgets-edit');
+    await reader.unmount();
+  });
+
+  it('tells a member their own amount, also when they share nothing', async () => {
+    const serverId = await home({ viewRoster: true });
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'none', includeOutside: false, monthlyBudgetUsd: 700 } });
+    const screen = await sharingPage(serverId);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-sharing-budget'));
+    expect(text(screen)).toContain('teams.usage.budget.perMonth(amount=$700)');
+    await screen.unmount();
+  });
+});
+
 describe('What you share', () => {
   const levels = (screen: Screen) => ids(screen).filter((id) => /^team-usage-sharing-level:[a-z]+$/.test(id)).map((id) => id.split(':')[1]);
 

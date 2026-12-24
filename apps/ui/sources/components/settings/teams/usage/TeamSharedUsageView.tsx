@@ -44,13 +44,14 @@ import {
   isSharingMember,
   orderTeamSharedUsageMembers,
   readTeamSharedUsageFigure,
+  sharesProjectNames,
   teamSharedUsageAgentMix,
   teamSharedUsageSeries,
   teamUsageSharingLabel,
   UNKNOWN_VALUE,
   type TeamSharedUsageMetric,
 } from './teamSharedUsageModel';
-import { sharesProjectNames, TeamSharedUsageNamesPending, TeamSharedUsageProjects } from './TeamSharedUsageNames';
+import { TeamSharedUsageNamesPending, TeamSharedUsageProjects } from './TeamSharedUsageNames';
 import { useTeamPeople, type TeamUsagePeople } from './teamUsagePeople';
 
 const AVATAR = 22;
@@ -283,16 +284,19 @@ export function TeamSharedUsageView(props: TeamUsagePeople & Readonly<{
   names: TeamSharedUsageNames | null;
   onRetryNames?: () => void;
   renderMemberDetail?: (member: TeamSharedUsageMemberV1) => React.ReactNode;
+  /** The month's budgets, which don't follow the chosen period. */
+  budgets?: React.ReactNode;
   /** These numbers are another period's, kept until the chosen one arrives. */
   replacing?: boolean;
 }>) {
-  const { read, metric, names, onRetryNames, renderMemberDetail, replacing = false, ...people } = props;
+  const { read, metric, names, onRetryNames, renderMemberDetail, budgets, replacing = false, ...people } = props;
   return (
     <View style={replacing ? styles.replacing : undefined} accessibilityState={{ busy: replacing }} testID="team-shared-usage-view">
       <ItemGroup testID="team-shared-usage-total" title={t('teams.usage.shared.totalTitle')} description={t('teams.usage.shared.totalDescription')}
         action={replacing ? <Text variant="meta" style={styles.quiet} testID="team-shared-usage-refreshing">{t('widgetDefinition.refreshing')}</Text> : undefined}>
         <TeamSharedUsageTotal {...people} read={read} metric={metric} />
       </ItemGroup>
+      {budgets}
       <ItemGroup testID="team-shared-usage-members-section" title={t('teams.tabs.members')} description={t('teams.usage.shared.membersDescription')}>
         <TeamSharedUsageMembers {...people} members={read.members} metric={metric} {...(renderMemberDetail ? { renderDetail: renderMemberDetail } : {})} />
       </ItemGroup>

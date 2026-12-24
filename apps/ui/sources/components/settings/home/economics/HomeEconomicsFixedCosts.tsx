@@ -35,6 +35,7 @@ import {
 } from '@/sync/ops/home/homeEconomicsOperations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { moneyCentsText, parseMoneyCents } from '@/utils/format/moneyInput';
 
 import type { HomeEconomicsMonth } from './homeEconomicsStatement';
 
@@ -196,19 +197,6 @@ export function showFixedCostSheet(props: FixedCostSheetProps): void {
   });
 }
 
-/** "12.50" or "12,5" as cents; anything else is not an amount. */
-function parseCents(text: string): number | null {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(text.trim());
-  if (!match) return null;
-  const cents =
-    Number(match[1]) * 100 + Number((match[2] ?? '0').padEnd(2, '0'));
-  return Number.isSafeInteger(cents) && cents <= 2_147_483_647 ? cents : null;
-}
-
-function centsText(cents: number): string {
-  return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
-}
-
 function FixedCostSheet(props: FixedCostSheetProps & CustomModalInjectedProps) {
   const { context, month, entry, onChanged, onClose, setChrome } = props;
   const { theme } = useUnistyles();
@@ -218,19 +206,21 @@ function FixedCostSheet(props: FixedCostSheetProps & CustomModalInjectedProps) {
   const [id] = React.useState(() => entry?.id ?? randomUUID());
   const [name, setName] = React.useState(entry?.category ?? '');
   const [amount, setAmount] = React.useState(
-    entry ? centsText(entry.amountCents) : '',
+    entry ? moneyCentsText(entry.amountCents) : '',
   );
   const [currency, setCurrency] = React.useState(entry?.currency ?? 'usd');
   const [busy, setBusy] = React.useState<'save' | 'remove' | null>(null);
   const [message, setMessage] = React.useState<string | null>(null);
 
-  const cents = parseCents(amount);
+  const cents = parseMoneyCents(amount);
   const code = currency.trim().toLowerCase();
   const category = name.trim();
   const valid =
     category.length > 0 &&
     category.length <= 191 &&
     cents !== null &&
+    // The Home stores a fixed cost as a 32-bit number.
+    cents <= 2_147_483_647 &&
     /^[a-z]{3}$/.test(code);
 
   const apply = React.useCallback(

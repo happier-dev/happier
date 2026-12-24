@@ -172,7 +172,6 @@ function TeamSharedUsageNothing() {
   return <Row><Text variant="meta" style={styles.quiet}>{t('teams.usage.shared.nothingUsed')}</Text></Row>;
 }
 
-export const sharesProjectNames = (member: TeamSharedUsageMemberV1) => TEAM_USAGE_NAME_LISTS_V1[member.sharing.level].includes('projects');
 export const sharesSessionTitles = (member: TeamSharedUsageMemberV1) => TEAM_USAGE_NAME_LISTS_V1[member.sharing.level].includes('sessions');
 
 /** An opened member: their Projects, and their Sessions when they share those too. */
