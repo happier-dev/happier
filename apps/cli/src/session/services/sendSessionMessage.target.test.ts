@@ -971,11 +971,16 @@ describe('target Session input authoring through HTTP', () => {
       failureCause: { errorCode: 'execution_run_not_running' } } },
     { status: 'succeeded', taken: true, result: { status: 'accepted', localId: 'input-a' } },
     { status: 'running', taken: false, result: { status: 'accepted', localId: 'input-a' } },
-  ] as const)('tells the sender whether a $status Run still takes the message (already taken: $taken)', async ({ status, taken, result }) => {
+    // The message opens a kept Run again whose host ended while it waited.
+    { status: 'succeeded', taken: false, kept: 'recoverable', result: { status: 'accepted', localId: 'input-a' } },
+    { status: 'succeeded', taken: false, kept: 'unavailable', result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+    { status: 'failed', taken: false, kept: 'recoverable', result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+  ] as const)('tells the sender whether a $status Run still takes the message (already taken: $taken, kept: $kept)', async ({ status, taken, result, ...row }) => {
     rpc.callSessionRpc.mockImplementation(async () => ({ ok: true, data: { run: {
       runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'delegate',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read-only',
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming', status, startedAtMs: 1,
+      ...('kept' in row ? { retentionPolicy: 'resumable', runClass: 'long_lived', lifecycle: { v: 1, state: row.kept } } : {}),
       ...(taken ? { inputTurns: { occurrenceId: 'occurrence-a', last: { turnId: 'turn-a', inputIds: ['input-a'], state: 'completed' } } } : {}),
     } } }));
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });

@@ -122,6 +122,14 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
 /** Begins the occurrence id of every Run whose host was lost before it could end the Run. */
 export const EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX = 'host-loss:';
 
+/** The last turn's result is kept and nothing else was going on: the host's end takes nothing from this Run. */
+export function isExecutionRunResultSettled(run: Pick<ExecutionRunState, 'inputTurns' | 'latestToolResult' | 'error'>): boolean {
+  const result = run.latestToolResult;
+  return run.inputTurns?.current?.state !== 'active' && run.inputTurns?.last?.state === 'completed' && !run.error
+    && result !== null && typeof result === 'object'
+    && (('status' in result && result.status === 'succeeded') || ('success' in result && result.success === true));
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   const run = record.state;
   if (run.status !== 'running') return record;
@@ -134,6 +142,10 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
       ...(run.inputTurns && current?.state === 'active'
         ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
     } };
+  }
+  if (isExecutionRunResultSettled(run)) {
+    return { ...record, terminalEventId: terminalOccurrenceId,
+      state: { ...run, status: 'succeeded', finishedAtMs: nowMs, terminalOccurrenceId } };
   }
   return {
     ...record,

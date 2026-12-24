@@ -325,6 +325,29 @@ describe('execution lifecycle restart recovery', () => {
     expect(readFileSync(path, 'utf8')).toBe(corrupt);
   });
 
+  it.each(['ephemeral', 'resumable'] as const)('keeps the result of a Run that only waited when its host ended (%s)', async (retentionPolicy) => {
+    const output = { status: 'succeeded', summary: 'The answer' };
+    const last = { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' as const };
+    const run: ExecutionRunState = { ...state('parent-session', retentionPolicy), summary: 'The answer', latestToolResult: output,
+      inputTurns: { occurrenceId: 'old-occurrence', last } };
+    await retainExecutionRunState(run);
+    await gcExecutionRunMarkers({ nowMs: 20, terminalTtlMs: 100, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    const restarted = bridge();
+    await restarted.waitForTerminal(run.runId);
+    const kept = restarted.getPublic(run.runId);
+    expect(kept).toMatchObject({ status: 'succeeded', finishedAtMs: 20,
+      inputTurns: { last }, lifecycle: { state: retentionPolicy === 'resumable' ? 'recoverable' : 'unavailable' } });
+    expect(kept).not.toHaveProperty('error');
+    expect(restarted.get(run.runId)).toMatchObject({ summary: 'The answer', latestToolResult: output });
+  });
+
+  it('does not call a Run finished when its host ended after a failed turn', () => {
+    const waited: ExecutionRunState = { ...state('parent-session', 'resumable'), latestToolResult: { status: 'failed' },
+      inputTurns: { occurrenceId: 'old-occurrence', last: { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' } } };
+    expect(projectExecutionRunHostLoss({ ownerPid: 1, state: projectRetainedExecutionRunState(waited) }, 20).state)
+      .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
+  });
+
   it.each(['ephemeral', 'resumable'] as const)('records abrupt host loss and exact input failure (%s)', async (retentionPolicy) => {
     const run = state('parent-session', retentionPolicy);
     await writeExecutionRunActivityMarker({

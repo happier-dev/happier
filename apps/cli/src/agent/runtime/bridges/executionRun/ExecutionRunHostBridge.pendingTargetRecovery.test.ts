@@ -2465,7 +2465,27 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(nativeOpen).toHaveBeenCalledOnce();
     expect(harness.runs.size).toBe(2);
   }));
-  it.each(['failed', 'succeeded', 'cancelled', 'timeout'] as const)('requires explicit recovery before ordinary input to a %s exact target', async status => {
+  it('opens a kept Run whose host ended while it waited for the next ordinary message', async () => {
+    nativeOpen.mockReset();
+    const deliveredInputs: string[] = [];
+    nativeOpen.mockImplementation(async () => ({
+      watch(next) { next({ kind: 'provider-session-id', providerSessionId: 'provider-session-1', sequence: 1, sessionId: 'session-parent', emittedAtMs: 1 }); return { dispose() {} }; },
+      async send(input) { deliveredInputs.push(...input.inputIds); return { status: 'admitted' as const }; }, async dispose() {},
+    }));
+    const harness = createHarness();
+    harness.runs.set('run-1', runState({ status: 'succeeded', finishedAtMs: 2 }));
+    try {
+      await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+      expect(harness.blockExecutionRunPendingDelivery).not.toHaveBeenCalled();
+      expect(nativeOpen.mock.calls.map(([request]) => request)).toMatchObject([{ kind: 'resume', providerSessionId: 'provider-session-1' }]);
+      expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'running', lifecycle: { state: 'current' } });
+      expect(harness.consume({ role: 'user', content: { type: 'text', text: 'One more thing' }, localId: 'queued-1',
+        authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' })).toBe(true);
+      await vi.waitFor(() => expect(deliveredInputs).toEqual(['queued-1']));
+    } finally { await harness.manager.dispose(); }
+  });
+
+  it.each(['failed', 'cancelled', 'timeout'] as const)('requires explicit recovery before ordinary input to a %s exact target', async status => {
     nativeOpen.mockReset();
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     const deliveredInputs: string[] = [];

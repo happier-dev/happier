@@ -39,7 +39,7 @@ function run(overrides: Partial<ExecutionRunState> = {}): ExecutionRunState {
 }
 
 describe('resolveExecutionRunLifecycle', () => {
-  it.each(['failed', 'succeeded', 'cancelled', 'timeout'] as const)('keeps %s recovery explicit while projecting its retained checkpoint', status => {
+  it.each(['failed', 'cancelled', 'timeout'] as const)('keeps %s recovery explicit while projecting its retained checkpoint', status => {
     const retained = run({ status, runClass: 'long_lived' });
     expect(resolveExecutionRunLifecycle(retained, null).projection.state).toBe('recoverable');
     expect(resolveExecutionRunLifecycle(retained, null, 'input')).toMatchObject({
@@ -49,6 +49,12 @@ describe('resolveExecutionRunLifecycle', () => {
     expect(resolveExecutionRunLifecycle(retained, controller, 'input').projection.state).toBe('unavailable');
     expect(resolveExecutionRunLifecycle({ ...retained, status: 'running' }, controller, 'input').projection.state).toBe('current');
     expect(resolveExecutionRunLifecycle({ ...retained, status: 'running' }, null, 'input').projection.state).toBe('recoverable');
+  });
+  it('lets the next message open a kept Run whose host ended while it waited', () => {
+    const waited = run({ status: 'succeeded', runClass: 'long_lived' });
+    expect(resolveExecutionRunLifecycle(waited, null, 'input').projection.state).toBe('recoverable');
+    expect(resolveExecutionRunLifecycle({ ...waited, retentionPolicy: 'ephemeral' }, null, 'input').projection.state).toBe('unavailable');
+    expect(resolveExecutionRunLifecycle({ ...waited, runClass: 'bounded' }, null, 'input').projection.state).toBe('unavailable');
   });
   it('distinguishes a current controller from controller-less recovery', () => {
     const controller = { kind: 'backend', cancelled: false } as never as ExecutionRunController;

@@ -6055,7 +6055,10 @@ Existing process supervision records proven host death or PID reuse as
 `execution_run_host_lost`, not transport disconnection or inconclusive process
 recognition. The interrupted input
 fails, the native handle determines recoverability, and the retained failure
-points to the partial transcript. A one-task Run stores its finished answer in
+points to the partial transcript. A long-lived Run that had finished its last
+turn with a result and only waited lost nothing: whether its host ended cleanly,
+handed over at an update or died, it is `succeeded`, keeps that result, and the
+next ordinary message opens it again if its Agent can be reopened. A one-task Run stores its finished answer in
 its retained record before it asks Home whether another message waits, so the
 Run ends with that answer when Stop, the end of the host or host death comes
 while Home does not answer. A review is the exception: it is finished only once

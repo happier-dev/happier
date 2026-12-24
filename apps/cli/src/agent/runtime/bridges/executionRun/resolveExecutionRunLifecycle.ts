@@ -1,5 +1,6 @@
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLifecycleV1 } from '@happier-dev/protocol';
+import { isExecutionRunWaitingForReopen } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { areExecutionRunBackendTargetsEqual } from './backendTargets';
@@ -16,9 +17,9 @@ export function resolveExecutionRunLifecycle(
   controller: ExecutionRunController | null,
   operation: 'observe' | 'input' = 'observe',
 ): ResolvedExecutionRunLifecycle {
-  // A retained checkpoint permits explicit recovery, not ordinary input admission.
+  // A failed or stopped Run's checkpoint permits explicit recovery, not ordinary input admission.
   // Keep that distinction here, including the terminal-publication/retirement gap.
-  if (operation === 'input' && run.status !== 'running') {
+  if (operation === 'input' && run.status !== 'running' && !isExecutionRunWaitingForReopen(run)) {
     return { projection: { v: 1, state: 'unavailable' }, unavailableReason: 'explicit_resume_required' };
   }
   if (controller && run.status === 'running' && !controller.cancelled && !controller.terminalMarkerWritePromise) {

@@ -34,7 +34,7 @@ import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolve
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamStartRequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { isExecutionRunWaitingForReopen, normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -1090,14 +1090,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (sessionId !== null) {
         // Ordinary attached input uses Session Pending. Exact recovery takes
         // the same checkpoint lifecycle decision the host publishes to callers.
-        const recoverable = run.intent !== 'side_question'
-          && params.manager.projectPublicState(run).lifecycle?.state === 'recoverable_with_input';
+        const lifecycle = run.intent === 'side_question' ? undefined : params.manager.projectPublicState(run).lifecycle?.state;
+        const recoverable = lifecycle === 'recoverable_with_input';
         const canSend = run.intent === 'side_question'
           ? run.promoted === true
           : parsed.resume === true && parsed.localInputId !== undefined && recoverable;
         if (!canSend) {
           return refuseExecutionRunSendV1(recoverable ? 'not_continuing'
-            : run.status === 'running' && run.intent !== 'side_question' ? 'working' : 'closed');
+            : run.status === 'running' && run.intent !== 'side_question' ? 'working'
+              : lifecycle === 'recoverable' && isExecutionRunWaitingForReopen(run) ? 'waiting' : 'closed');
         }
       }
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);

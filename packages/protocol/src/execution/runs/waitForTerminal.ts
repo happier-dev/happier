@@ -69,6 +69,14 @@ export function isExecutionRunTerminalStatus(status: unknown): status is Executi
   return ExecutionRunTerminalStatusSchema.safeParse(status).success;
 }
 
+/**
+ * A long-lived Run ends `succeeded` only because its host ended while it waited for the next message.
+ * That message opens it again, where its lifecycle says it can be reopened.
+ */
+export function isExecutionRunWaitingForReopen(run: Readonly<{ status?: unknown; runClass?: unknown }>): boolean {
+  return run.status === 'succeeded' && run.runClass === 'long_lived';
+}
+
 function readExecutionRunStatus(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const run = (value as Readonly<Record<string, unknown>>).run;

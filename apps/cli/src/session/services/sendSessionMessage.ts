@@ -37,7 +37,7 @@ import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { isExecutionRunTerminalStatus, isExecutionRunWaitingForReopen } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -2534,7 +2534,8 @@ export async function sendSessionMessage(
       && (params.readExecutionRun || !params.resolveAuthorizationHeaders)) {
       const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
       // It may also have taken this message first and finished with it.
-      if (run && isExecutionRunTerminalStatus(run.status) && readExecutionRunInputTurnOutcome({ run, localId }) === null) {
+      const reopens = run?.lifecycle?.state === 'recoverable' && isExecutionRunWaitingForReopen(run);
+      if (run && !reopens && isExecutionRunTerminalStatus(run.status) && readExecutionRunInputTurnOutcome({ run, localId }) === null) {
         return refuseFinishedExecutionRunInput(localId);
       }
     }

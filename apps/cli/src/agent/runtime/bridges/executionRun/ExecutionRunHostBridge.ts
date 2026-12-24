@@ -174,7 +174,7 @@ import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type E
 import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
-import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, type RetainedExecutionRunRecord } from './retainedState';
+import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
@@ -4812,10 +4812,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         if (run?.status === 'running' && run.retentionPolicy === 'resumable'
           && controller?.kind === 'backend' && isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
           && !isExecutionRunActive(projectExecutionRunPublicState(run, controller))
-          && run.inputTurns?.last?.state === 'completed'
-          && run.latestToolResult !== null && typeof run.latestToolResult === 'object'
-          && (('status' in run.latestToolResult && run.latestToolResult.status === 'succeeded')
-            || ('success' in run.latestToolResult && run.latestToolResult.success === true)) && !run.error) {
+          && isExecutionRunResultSettled(run)) {
           // Retiring the host closes native custody, not the completed turn.
           // Keep its published result and exact resume identity for replacement.
           controller.cancelled = true;
