@@ -2753,6 +2753,8 @@ function Canvas(props: CanvasProps) {
           }),
           placement: placementsByKey.current.get(placement.key) ?? placement,
         });
+        // A picture has no size until it has loaded; the selection box follows it then.
+        host.shadowRoot?.addEventListener('load', () => latest.current.paintRequestRef.current(), true);
       };
       refCallbacks.current.set(placement.key, callback);
       return callback;
@@ -4195,6 +4197,11 @@ function InspectorBody(props: InspectorProps) {
         onParameter={(key, value) => props.library!.onParameter!(placement, key, value)} />
     ) : null}
   </> : null;
+  // A template's own fields come first; in a design without any, they don't push the layer's styles down.
+  const parameters = frameId && layerId && element && props.onEdit ? (
+    <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
+      onEdit={(edits) => props.onEdit?.(frameId, edits)} />
+  ) : null;
   return (
     <div className="dce-ins">
       <div className="dce-ih" hidden={props.phone}>
@@ -4264,10 +4271,7 @@ function InspectorBody(props: InspectorProps) {
         ) : (
           <>
             {librarySection}
-            {props.onEdit ? (
-              <DesignParameterAuthoring key={`parameter:${frameId}:${layerId}`} work={work} layer={element} layerId={layerId}
-                onEdit={(edits) => props.onEdit?.(frameId, edits)} />
-            ) : null}
+            {work.parameters?.length ? parameters : null}
             <StyleSections
               key={`${frameId}:${layerId}`}
               frameId={frameId}
@@ -4287,6 +4291,7 @@ function InspectorBody(props: InspectorProps) {
               onReplaceImage={props.onReplaceImage}
               removeBackground={props.removeBackground}
             />
+            {work.parameters?.length ? null : parameters}
           </>
         )}
       </div>

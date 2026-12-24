@@ -27,6 +27,10 @@ export const DESIGN_LAYOUT_CSS = `
 .dce-focal .grid button.on i{width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 0 0 2px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.35)}
 .dce-focal .grid button:disabled{cursor:default}
 .dce-fcap{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dce-sec progress{display:block;width:100%;height:4px;margin:0 0 6px;border:0;border-radius:2px;overflow:hidden;appearance:none;background:var(--dce-row-sel)}
+.dce-sec progress::-webkit-progress-bar{background:var(--dce-row-sel)}
+.dce-sec progress::-webkit-progress-value{background:var(--dce-text)}
+.dce-sec progress::-moz-progress-bar{background:var(--dce-text)}
 .dce-fcap svg{flex:none;margin-top:2px}
 .dce-fcap b{color:var(--dce-text);font-weight:var(--dce-semi)}
 .dce-vstroke{display:flex;align-items:center;gap:8px}

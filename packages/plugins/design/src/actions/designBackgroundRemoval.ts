@@ -24,7 +24,8 @@ export const designBackgroundRemovalActions = {
         cli: { path: ['design', 'assets', 'remove-background'] },
         scopes: ['global', 'session'],
         surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
-        dangerLevel: 'writesRemote',
+        // The picture changes in the person's own design and Undo brings it back: their press on Remove background is the answer.
+        dangerLevel: 'writesLocal',
         confirmation: { title: { key: 'plugins.design.text.removeImageBackgroundQuestion', fallback: 'Remove image background?' }, body: { key: 'plugins.design.text.saveTheCutoutInThisDesignWork', fallback: 'Save the cutout in this Design Work.' }, confirmLabel: { key: 'plugins.design.text.removeBackground', fallback: 'Remove background' } },
         confirmationWhen: { presentUserUi: false },
         operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
@@ -62,7 +63,10 @@ export const designBackgroundRemovalActions = {
                     const label = phase === 'needs_runtime'
                         ? 'Installing local ML runtime'
                         : modelName ? `Downloading ${modelName}` : 'Downloading background removal model';
-                    if (current !== undefined && total !== undefined && total > 0) {
+                    if (phase === 'needs_download' && current !== undefined && current === total) {
+                        // The model is there: what takes time now is the picture.
+                        operation?.update({ phase: 'removing', label: 'Removing background' });
+                    } else if (current !== undefined && total !== undefined && total > 0) {
                         operation?.update({ current, total, label });
                     } else {
                         operation?.update({ phase, label });

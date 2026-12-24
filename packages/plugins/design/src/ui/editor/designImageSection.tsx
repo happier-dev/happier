@@ -171,7 +171,7 @@ export function DesignImageSection({
         </span>
       </p>
       {onReplace || removeBackground ? (
-        <div className="dce-row2">
+        <div className="dce-row2 wrap">
           {onReplace ? (
             <button
               type="button"
