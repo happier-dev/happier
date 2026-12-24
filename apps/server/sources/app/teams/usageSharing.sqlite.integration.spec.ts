@@ -106,6 +106,23 @@ describe('Team usage sharing', () => {
         expect(after.text).not.toMatch(/tokens|cost|3300/);
     });
 
+    it('tells owners and admins every budget of the people still in the Team, and a member only their own', async () => {
+        const [owner, member, left] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member', [left.id]: 'member' });
+        expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId, ...days })).json()).toMatchObject({ budgets: [] });
+        const amount = (subject: object, monthlyUsd: number) => ({ subject, monthlyUsd });
+        const forMember = (accountId: string, monthlyUsd: number) => amount({ kind: 'member', accountId }, monthlyUsd);
+        const forTeam = amount({ kind: 'team' }, 3000);
+        const usageBudgets = [forTeam, forMember(member.id, 700), forMember(left.id, 200)];
+        expect((await post('/v1/teams/policy/set', owner.id, { v: 1, teamId, usageBudgets })).statusCode).toBe(200);
+        await db.teamMembership.deleteMany({ where: { teamId, accountId: left.id } });
+
+        expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId, ...days })).json().budgets).toEqual([forTeam, forMember(member.id, 700)]);
+        expect((await post('/v1/teams/usage/sharing', member.id, { v: 1, teamId })).json()).toEqual(
+            { level: 'none', includeOutside: false, monthlyBudgetUsd: 700 });
+        expect((await post('/v1/teams/usage/shared', member.id, { v: 1, teamId, ...days })).statusCode).toBe(403);
+    });
+
     it('answers the numbers of the member\'s own page and names no Session, computer, project or record', async () => {
         const [owner, member] = [await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [member.id]: 'member' });

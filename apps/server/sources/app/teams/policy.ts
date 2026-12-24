@@ -4,6 +4,7 @@ import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 import { type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 
 import { resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import type { Tx } from "@/storage/inTx";
@@ -66,7 +67,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -117,6 +118,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "managedGroupDefaults"
     | "userBrowserExtension"
     | "autoApproveSeats"
+    | "usageBudgets"
 >;
 
 async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementsAudienceInTx> {
@@ -140,7 +142,8 @@ export function authorizeTeamPolicyPatch(
         || patch.reviewCreationPolicy !== undefined
         || patch.externalSharingPolicy !== undefined
         || patch.defaultSessionHistoryAccess !== undefined
-        || patch.userBrowserExtension !== undefined;
+        || patch.userBrowserExtension !== undefined
+        || patch.usageBudgets !== undefined;
     const changesAuthentication = patch.admissionMode !== undefined
         || patch.authenticationPolicy !== undefined;
     return (!changesResourcePolicy || capabilities.managePolicy)
@@ -203,6 +206,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         && input.managedDefaults === undefined
         && input.managedGroupDefaults === undefined
         && input.userBrowserExtension === undefined
+        && input.usageBudgets === undefined
         && input.autoApproveSeats === undefined
         && input.admissionMode === undefined;
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, {
@@ -216,11 +220,12 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (!qualification.ok) return qualification;
 
     let managedDefaults = input.managedDefaults;
-    const storedPolicy = input.managedGroupDefaults !== undefined || managedDefaults !== undefined || input.userBrowserExtension !== undefined
+    const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
+    const storedPolicy = input.managedGroupDefaults !== undefined || managedDefaults !== undefined || changesOtherPolicy
         ? readStoredTeamPolicyDocument(viewer.team.managedDefaults)
         : null;
     const stored = storedPolicy?.managedDefaults;
-    if (input.userBrowserExtension !== undefined && managedDefaults === undefined && stored?.status === 'repair_required') {
+    if (changesOtherPolicy && managedDefaults === undefined && stored?.status === 'repair_required') {
         return { ok: false, error: 'invalid_team_input' };
     }
     if (input.managedGroupDefaults !== undefined) {
@@ -297,7 +302,10 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     const next = {
         managedDefaults: storedPolicy === null ? undefined : writeStoredTeamPolicyDocument(
             managedDefaults === undefined ? stored?.defaults ?? null : managedDefaults,
-            input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
+            {
+                userBrowserExtension: input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
+                usageBudgets: changeTeamUsageBudgetsV1(storedPolicy.usageBudgets, input.usageBudgets ?? []),
+            },
         ),
         sessionCreationPolicy: input.sessionCreationPolicy,
         reviewCreationPolicy: input.reviewCreationPolicy,

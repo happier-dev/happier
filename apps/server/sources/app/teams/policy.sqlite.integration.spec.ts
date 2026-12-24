@@ -197,6 +197,53 @@ describe("Team accepted-authentication policy (SQLite integration)", () => {
             .toEqual(layer === "team" ? { team: defaults, groups: {} } : { team: {}, groups: { [group.id]: defaults } });
     });
 
+    it("keeps budgets, Session defaults and the browser setting apart in the one policy document", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const [admin, member] = await Promise.all((["admin", "member"] as const).map(async role => {
+            const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+            await db.teamMembership.create({ data: { teamId, accountId: account.id, role } });
+            return account.id;
+        }));
+        const save = (actorAccountId: string, patch: Partial<Parameters<typeof setTeamPolicyInTx>[1]>) =>
+            inTx(tx => setTeamPolicyInTx(tx, { actorAccountId, teamId, ...patch }));
+        const stored = async () => (await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults;
+        const forTeam = { subject: { kind: "team" as const }, monthlyUsd: 3000 };
+        const forMember = { subject: { kind: "member" as const, accountId: member! }, monthlyUsd: 700 };
+        const harbor = { kind: "project" as const, keys: [{ accountId: member!, key: "a" }, { accountId: admin!, key: "b" }] };
+        const defaults = { team: { permissionModeByAgentTargetKey: { "agent:example.agent/example": "safe-yolo" as const } }, groups: {} };
+
+        expect(await save(owner.id, { managedDefaults: defaults, userBrowserExtension: "deny" })).toMatchObject({ ok: true });
+        expect(await save(owner.id, { usageBudgets: [forTeam] })).toMatchObject({ ok: true, team: { policy: { managedDefaults: defaults, userBrowserExtension: "deny" } } });
+        // Another admin's amount joins the first one instead of replacing it.
+        const second = await save(admin!, { usageBudgets: [forMember, { subject: harbor, monthlyUsd: 500 }] });
+        expect(await stored()).toEqual({ ...defaults, userBrowserExtension: "deny", usageBudgets: [forTeam, forMember, { subject: harbor, monthlyUsd: 500 }] });
+        // Every member receives the Team's policy; amounts are for owners and admins.
+        expect(JSON.stringify(second)).not.toMatch(/udget|3000/);
+
+        // A Project is the same one when any of its keys is.
+        const grown = { subject: { kind: "project" as const, keys: [{ accountId: admin!, key: "b" }, { accountId: owner.id, key: "c" }] }, monthlyUsd: 600 };
+        expect((await save(owner.id, { usageBudgets: [grown, { ...forTeam, monthlyUsd: null }] })).ok).toBe(true);
+        expect(await stored()).toMatchObject({ usageBudgets: [forMember, grown] });
+
+        expect(await save(member!, { usageBudgets: [forTeam] })).toEqual({ ok: false, error: "team_forbidden" });
+        // Clearing the defaults leaves the amounts, and the emptied document still reads as "no defaults".
+        expect(await save(owner.id, { managedDefaults: null })).toMatchObject({ ok: true, team: { policy: { managedDefaults: null, managedDefaultsStatus: "available" } } });
+        expect(await stored()).toEqual({ userBrowserExtension: "deny", usageBudgets: [forMember, grown] });
+    });
+
+    it("leaves a Team without budgets as it was before them, and unreadable Session defaults to their own repair", async () => {
+        const { owner, teamId } = await ownedTeam();
+        const save = (monthlyUsd: number | null) => inTx(tx => setTeamPolicyInTx(tx, { actorAccountId: owner.id, teamId,
+            usageBudgets: [{ subject: { kind: "team" }, monthlyUsd }] }));
+        expect((await save(50)).ok).toBe(true);
+        expect((await save(null)).ok).toBe(true);
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toBeNull();
+
+        await db.team.update({ where: { id: teamId }, data: { managedDefaults: { team: "broken" } } });
+        expect(await save(50)).toEqual({ ok: false, error: "invalid_team_input" });
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({ team: "broken" });
+    });
+
     it("refuses member writes and foreign or archived Group targets without changing defaults", async () => {
         const { owner, teamId } = await ownedTeam();
         const member = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });

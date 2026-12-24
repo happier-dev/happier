@@ -3,6 +3,7 @@ import { UsageAnalyticsBreakdownEntrySchema, UsageAnalyticsCoverageSchema,
   UsageAnalyticsSeriesBucketSchema, UsageAnalyticsTotalsSchema, UsageObservationCostSchema } from '../usage/usageAnalyticsContracts.js';
 import { z } from '../zodRuntimePolicy.js';
 import { TeamRefInputV1Schema } from './team.js';
+import { TeamUsageBudgetV1Schema } from './teamUsageBudgetV1.js';
 
 /** What a Team's owners and admins may see of one member's usage. The member alone chooses it, per Team. */
 export const TEAM_USAGE_SHARING_LEVELS_V1 = ['none', 'totals', 'projects', 'sessions'] as const;
@@ -15,6 +16,12 @@ export const TeamUsageSharingV1Schema = lazyZodSchema(() => z.object({
   includeOutside: z.boolean(),
 }));
 export type TeamUsageSharingV1 = z.infer<typeof TeamUsageSharingV1Schema>;
+
+/** The acting person's own choice, and the amount the Team's owners and admins set for them, if any. */
+export const TeamOwnUsageSharingV1Schema = lazyZodSchema(() => z.extend(TeamUsageSharingV1Schema, {
+  monthlyBudgetUsd: z.optional(z.number()),
+}));
+export type TeamOwnUsageSharingV1 = z.infer<typeof TeamOwnUsageSharingV1Schema>;
 
 /** Always the acting person's own membership; there is no field that names somebody else's. */
 export const TeamUsageSharingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -77,5 +84,7 @@ export type TeamSharedUsageMemberV1 = z.infer<typeof TeamSharedUsageMemberV1Sche
 
 export const TeamSharedUsageResponseV1Schema = lazyZodSchema(() => z.object({
   members: z.array(TeamSharedUsageMemberV1Schema),
+  /** What owners and admins set per month. Absent on a Home from before budgets. */
+  budgets: z.optional(z.array(TeamUsageBudgetV1Schema)),
 }));
 export type TeamSharedUsageResponseV1 = z.infer<typeof TeamSharedUsageResponseV1Schema>;

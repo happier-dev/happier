@@ -6,7 +6,7 @@ import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTIO
     TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_SHARED_USAGE_NAMES_PATH_V1, TEAM_USAGE_NAMES_PATH_V1, TeamSharedUsageNamesV1Schema, TeamUsageNamesV1Schema,
     TeamUsageNamesWriteV1Schema } from '@happier-dev/protocol/teams/teamUsageNamesV1';
-import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '@happier-dev/protocol/teams/teamUsageSharingV1';
+import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamOwnUsageSharingV1Schema, TeamUsageSharingV1Schema } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
 import type { Fastify } from "@/app/api/types";
@@ -136,7 +136,7 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_GET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
         config: { allowAdmittedRemoteMcpAction: TEAM_USAGE_SHARING_GET_ACTION_ID_V1 },
-        schema: { body: TeamRefInputV1Schema, response: { 200: TeamUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamRefInputV1Schema, response: { 200: TeamOwnUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
         const result = await inReadSnapshot(tx => readOwnTeamUsageSharingInTx(tx, {

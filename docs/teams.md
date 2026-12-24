@@ -809,6 +809,16 @@ with the same functions, and offers the two levels with names only when the Home
 `GET /v1/teams/usage/sharing/names`. Owners and admins see two members' Projects as one line only
 when both name the same repository.
 
+Owners and admins can set monthly amounts in US dollars for the Team, a member or a Project.
+`teams.policy.set` takes the changed amounts (`usageBudgets`, `managePolicy`) and leaves the
+others. They live in the Team's policy document (`storedPolicyDocument.ts`) beside the Session
+defaults and the Browser setting; changing one never changes the others. Nothing that starts,
+sends or runs work reads them. `teams.usage.shared.get` returns the amounts to owners and admins,
+without those of people who left. `teams.usage.sharing.get` tells a member only their own; the
+policy that every member receives leaves them out. A Project's amount is stored by the opaque
+Project keys its usage carries, each with its member. This tells the Home which of those keys
+belong together, and nothing else: no name, repository or folder.
+
 ## Live Session presence
 
 The 0.3 development source projects who is currently viewing a readable Session through the

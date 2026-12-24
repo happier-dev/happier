@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
-import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '../../teams/teamUsageSharingV1.js';
+import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamOwnUsageSharingV1Schema, TeamUsageSharingV1Schema } from '../../teams/teamUsageSharingV1.js';
 import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import { ConnectedAccountServiceIdentityV1Schema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
@@ -136,6 +136,7 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('defaultSessionHistoryAccess', 'Default history access'),
   approvalField('admissionMode', 'Admission mode'),
   approvalField('autoApproveSeats', 'Charge new seats without asking'),
+  approvalField('usageBudgets', 'Monthly budgets in US dollars, for information only', { widget: 'json' }),
   approvalField('authenticationPolicy.mode', 'Authentication policy'),
   approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
@@ -941,7 +942,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     cliPath: ['teams', 'usage', 'sharing', 'get'],
     path: '/v1/teams/usage/sharing',
     inputSchema: TeamRefInputV1Schema,
-    outputSchema: TeamUsageSharingV1Schema,
+    outputSchema: TeamOwnUsageSharingV1Schema,
     inputHints: { description: 'Read what you share of your own usage with this Team.', fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({

@@ -12,6 +12,7 @@ export {
   type TeamRoleV1,
 };
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
+import { TeamUsageBudgetChangeV1Schema } from './teamUsageBudgetV1.js';
 import { BrowserUserBrowserExtensionPolicyV1Schema } from '../browser/permissions/v1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
@@ -236,6 +237,8 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
   /** Owners only: every new seat is then charged at once, without a request to approve. */
   autoApproveSeats: z.optional(z.boolean()),
+  /** Changed amounts only. They inform the Team's owners and admins and never stop any work. */
+  usageBudgets: z.optional(z.array(TeamUsageBudgetChangeV1Schema).check(z.minLength(1))),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
@@ -261,6 +264,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.admissionMode !== undefined
     || input.userBrowserExtension !== undefined
     || input.autoApproveSeats !== undefined
+    || input.usageBudgets !== undefined
     || input.managedDefaults !== undefined
     || input.managedGroupDefaults !== undefined
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));

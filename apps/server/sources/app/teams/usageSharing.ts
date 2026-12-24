@@ -1,5 +1,5 @@
 import type { TeamErrorCodeV1 } from '@happier-dev/protocol/teams';
-import { TEAM_USAGE_SHARING_LEVELS_V1, TeamUsageSharingLevelV1Schema, type TeamSharedUsageInputV1, type TeamSharedUsageResponseV1, type TeamSharedUsageV1,
+import { TEAM_USAGE_SHARING_LEVELS_V1, TeamUsageSharingLevelV1Schema, type TeamSharedUsageInputV1, type TeamSharedUsageResponseV1, type TeamSharedUsageV1, type TeamOwnUsageSharingV1,
     type TeamUsageSharingSetInputV1, type TeamUsageSharingV1 } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { TEAM_USAGE_NAME_LISTS_V1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
@@ -16,6 +16,7 @@ import { acquireTeamMutationLockInTx, qualifyTeamOperationAuthenticationInTx, re
     type TeamOperationAuthenticationContext } from './actorContext';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from './memberships/effectiveMembership';
 import { acquireTeamMutationAccountAdmissionInTx } from './memberships/sessionAccessEffects';
+import { readStoredTeamPolicyDocument } from './storedPolicyDocument';
 import { publishTeamChangedInTx } from './teamChanges';
 import { toTeamViewer } from './viewer';
 
@@ -60,9 +61,17 @@ export async function readOwnMembershipInTx(tx: Tx, input: TeamUsageActor) {
     return { ok: true as const, id: row.id, sharing: projectSharing(row) };
 }
 
-export async function readOwnTeamUsageSharingInTx(tx: Tx, input: TeamUsageActor): Promise<Readonly<{ ok: true; sharing: TeamUsageSharingV1 }> | Denied> {
+export async function readOwnTeamUsageSharingInTx(tx: Tx, input: TeamUsageActor): Promise<Readonly<{ ok: true; sharing: TeamOwnUsageSharingV1 }> | Denied> {
     const own = await readOwnMembershipInTx(tx, input);
-    return own.ok ? { ok: true, sharing: own.sharing } : own;
+    if (!own.ok) return own;
+    const budget = (await readUsageBudgetsInTx(tx, input.teamId))
+        .find(({ subject }) => subject.kind === 'member' && subject.accountId === input.actorAccountId);
+    return { ok: true, sharing: { ...own.sharing, ...(budget ? { monthlyBudgetUsd: budget.monthlyUsd } : {}) } };
+}
+
+async function readUsageBudgetsInTx(tx: Tx, teamId: string) {
+    const { managedDefaults } = await tx.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
+    return readStoredTeamPolicyDocument(managedDefaults).usageBudgets;
 }
 
 export async function setOwnTeamUsageSharingInTx(
@@ -110,7 +119,7 @@ export async function readSharedTeamUsage(
     const access = await inReadSnapshot(async tx => {
         const admitted = await admitSharedUsageReaderInTx(tx, input);
         if (!admitted.ok) return admitted;
-        return { ok: true as const, memberships: await tx.teamMembership.findMany({
+        return { ok: true as const, budgets: await readUsageBudgetsInTx(tx, input.teamId), memberships: await tx.teamMembership.findMany({
             where: { teamId: input.teamId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...(input.accountId === undefined ? {} : { accountId: input.accountId }) },
             select: { accountId: true, ...SHARING_SELECT }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }) };
     });
@@ -126,7 +135,9 @@ export async function readSharedTeamUsage(
                 return UNREAD_USAGE;
             }) });
     }
-    return { ok: true, usage: { members } };
+    const memberIds = new Set(members.map(({ accountId }) => accountId));
+    const budgets = access.budgets.filter(({ subject }) => subject.kind !== 'member' || memberIds.has(subject.accountId));
+    return { ok: true, usage: { members, budgets } };
 }
 
 /** The fold of the member's own usage page, cut to what their choice shows. */
