@@ -285,7 +285,7 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
       reconnectRequired: scenario.healthStatus === 'needs_reauth' });
     // The export declaration travels on the same write and keeps the stored health.
     expect(harness.mutateCredentialHealth.mock.calls.filter(([{ patch }]) =>
-      !QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch).exportProjection))
+      !('exportProjection' in QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch))))
       .toHaveLength(scenario.healthStatus === 'connected' ? 1 : 0);
     expect(harness.writtenCredential()).toBeUndefined();
   });

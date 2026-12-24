@@ -380,7 +380,7 @@ describe('refreshQualifiedConnectedAccount', () => {
       expect(fetch).toHaveBeenCalledOnce();
       expect(harness.mutateCredential).toHaveBeenCalledTimes(persistenceOutcome === 'not_attempted' ? 0 : 1);
       // The export declaration travels on the same write; no health may be reported for this outcome.
-      expect(harness.mutateCredentialHealth.mock.calls.filter(([{ patch }]) => !patch.exportProjection)).toEqual([]);
+      expect(harness.mutateCredentialHealth.mock.calls.filter(([{ patch }]) => !('exportProjection' in patch))).toEqual([]);
     },
   );
 
