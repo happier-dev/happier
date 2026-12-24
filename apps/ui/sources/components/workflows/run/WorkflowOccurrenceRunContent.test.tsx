@@ -1389,6 +1389,71 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
     });
 
+    it('links a locked Event to device repair on its exact Home and Account', async () => {
+        const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { AutomationStoredContentEnvelopeV1ReadSchema } = await import('@happier-dev/protocol/automations/automationStoredContentEnvelopeV1');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { createDataKeyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { default: sodium } = await import('@/encryption/libsodium.lib');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkflowEventCarries } = await import('../events/WorkflowEventDetail');
+        const accountId = 'account-a';
+        const secret = new Uint8Array(32).fill(7);
+        const device = sodium.crypto_box_seed_keypair(new Uint8Array(32).fill(4));
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), encryption: {
+            publicKey: encodeBase64(device.publicKey), machineKey: encodeBase64(device.privateKey),
+        } };
+        await connection?.dispose();
+        connection = null;
+        harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 0 } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
+            machineKey: device.privateKey, publicKey: device.publicKey,
+        }) });
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: RUN_HOME_IDENTITY,
+            accountId, credentials, request: harness.request });
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('Expected the signed-in Event Account');
+        const retained = privateDetail();
+        const envelope = AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(retained.triggerEvidenceEnvelope!));
+        if (envelope.t !== 'plain' || retained.cause.kind !== 'trigger' || retained.cause.triggerKind !== 'pluginEvent') {
+            throw new Error('Expected contributed Event evidence');
+        }
+        const ciphertext = sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'automation_trigger_evidence', material: { type: 'legacy', secret }, payload: envelope.v,
+            randomBytes: length => new Uint8Array(length).fill(5),
+        });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), version: 2, updatedAt: 2,
+        } });
+        invalidateAccountEncryptionModeCache({ serverId });
+        harness.answer(serverId, DETAIL_PATH, { body: detail(run({ cause: retained.cause, triggerId: retained.triggerId }), {
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'encrypted', c: ciphertext }),
+        }) });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <WorkflowEventCarries active automatable scope={scope} testID="locked-event" presentation={{
+                fact: { kind: 'pluginEvent', key: 'locked-event', coverage: 'retained', cause: retained.cause,
+                    automationId: retained.automationId, runId: retained.id, occurredAt: retained.cause.occurredAt,
+                    sourceRevision: retained.revision },
+                title: 'Repository event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
+                needsYou: false, lines: [{ key: 'machine', label: 'Machine', value: 'Observing laptop' }], open: null, runsStarted: [],
+            }} />
+        </InjectedAuthProvider>);
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('locked-event:payload.header');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('This device does not have the current Account encryption key.'));
+        expect(screen.getTextContent()).toContain('Observing laptop');
+        expect(screen.getTextContent()).not.toContain('{"issue":{"number":42}}');
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+        await screen.pressByTestIdAsync('workflow-event-payload-relink');
+        expect(routerPushSpy).toHaveBeenCalledExactlyOnceWith({ pathname: '/restore/show-qr', params: {
+            serverId: scope.serverId, repairAccountId: accountId,
+        } });
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+    });
+
     it.each([['Folder', 'person'], ['Folder', 'agent'], ['Webhook', 'person'], ['Folder', 'retry'], ['Folder', 'blank']] as const)(
         'opens the ordinary editor from a selected %s Event for the %s with its exact disabled source', async (transport, caller) => {
         const { AutomationTriggerCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');

@@ -106,8 +106,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
     }, [authenticatedAccountId, checkoutId, profileScope, receiptKey]);
     const resolvedReceipt = receipt?.key === receiptKey ? receipt : null;
     const onRelink = useAccountContentRelink(router,
-        routeTargetsActiveHome && targetAccountScope.kind === 'bound' ? targetAccountScope.scope : null,
-        authenticatedAccountId, auth.credentials);
+        routeTargetsActiveHome && targetAccountScope.kind === 'bound' ? targetAccountScope.scope : null);
     const securityClient = React.useMemo(() => createAccountSecurityActionClient({
         resolveServerId: () => routeServerId ?? activeServer.serverId,
     }), [activeServer.serverId, routeServerId]);

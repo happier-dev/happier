@@ -267,7 +267,7 @@ export const WorkspaceRouteBody = React.memo(() => {
     }, [auth.credentials]);
     // A stable element: every mounted Devices cell reads it.
     const addDevice = React.useMemo(() => <AccountAddDeviceAction />, []);
-    const onRelink = useAccountContentRelink(router, accountScope, accountId, auth.credentials);
+    const onRelink = useAccountContentRelink(router, accountScope);
     const identityMeta = resolveAccountIdentityFacts({ username: profile.username, homeName: activeHomeName, security });
     return (
         // One virtualized page: the sections above Devices are its header, the Devices sheet its rows (an Account can hold

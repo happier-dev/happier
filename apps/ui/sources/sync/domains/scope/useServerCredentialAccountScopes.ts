@@ -257,7 +257,7 @@ function useCredentialScopeEntries(
                 if (!binding.isCurrent()) return current;
                 const next = new Map(current);
                 next.set(requestedServerId, Object.freeze({
-                    resolution: Object.freeze({ kind: 'bound' as const, scope }),
+                    resolution,
                     binding,
                 }));
                 return next;

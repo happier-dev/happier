@@ -177,11 +177,11 @@ describe('useServerCredentialAccountScopeResolutions', () => {
         const hook = await renderHook(() => useServerCredentialAccountScopeResolutions(['home-a', 'home-b']));
 
         await vi.waitFor(() => {
-            expect(hook.getCurrent().get('home-a')).toEqual({
+            expect(hook.getCurrent().get('home-a')).toMatchObject({
                 kind: 'bound',
                 scope: { serverId: 'home-a', accountId: 'account-a' },
             });
-            expect(hook.getCurrent().get('home-b')).toEqual({
+            expect(hook.getCurrent().get('home-b')).toMatchObject({
                 kind: 'bound',
                 scope: { serverId: 'home-b', accountId: 'account-b' },
             });
@@ -230,7 +230,7 @@ describe('useServerCredentialAccountScopeResolutions', () => {
             });
 
             await vi.waitFor(() => {
-                expect(hook.getCurrent().get('home-a')).toEqual({
+                expect(hook.getCurrent().get('home-a')).toMatchObject({
                     kind: 'bound',
                     scope: { serverId: 'home-a', accountId: 'account-a' },
                 });
@@ -273,7 +273,7 @@ describe('useServerCredentialAccountScopeResolutions', () => {
             expect(getServerProfileById('home-moved')?.serverUrl).toBe('https://home-moved.example.test');
 
             expect(hook.getCurrent().bindings.has('home-moved')).toBe(false);
-            expect(hook.getCurrent().resolutions.get('home-moved')).toEqual({
+            expect(hook.getCurrent().resolutions.get('home-moved')).toMatchObject({
                 kind: 'bound',
                 scope: { serverId: 'home-moved', accountId: 'account-moved' },
             });
@@ -311,7 +311,7 @@ describe('useServerCredentialAccountScopeResolution', () => {
         const hook = await renderHook(() => useServerCredentialAccountScopeResolution('home-a'));
 
         await vi.waitFor(() => {
-            expect(hook.getCurrent()).toEqual({
+            expect(hook.getCurrent()).toMatchObject({
                 kind: 'bound',
                 scope: { serverId: 'home-a', accountId: 'account-a' },
             });

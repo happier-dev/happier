@@ -72,14 +72,14 @@ function SelectedWorkflowEventPayload({ fact, scope }: Readonly<{
     target: { kind: 'occurrence', automationId: fact.automationId, runId: fact.runId },
     serverId: scope.serverId, accountScope: scope, eventOnly: true,
   });
-  return <WorkflowPrivateEventPayload detail={detail} />;
+  return <WorkflowPrivateEventPayload detail={detail} scope={scope} />;
 }
 
-function WorkflowPrivateEventPayload({ detail }: Readonly<{ detail: WorkflowPrivateEventRead }>) {
+function WorkflowPrivateEventPayload({ detail, scope }: Readonly<{ detail: WorkflowPrivateEventRead; scope: ServerAccountScope }>) {
   const { privateContent, loading, loadFailed, scopeUnavailable, refresh } = detail;
   if (scopeUnavailable) return <Item title={t('workflows.contentUnavailable')} mode="info" showChevron={false} />;
   if (loadFailed) return <Item title={t('workflows.events.failed')} detail={t('common.retry')} onPress={refresh} showChevron={false} />;
-  if (privateContent?.event) return <WorkflowEventPayload event={privateContent.event} />;
+  if (privateContent?.event) return <WorkflowEventPayload event={privateContent.event} scope={scope} />;
   return <Item title={t(loading ? 'common.loading' : 'workflows.contentUnavailable')} mode="info" showChevron={false} />;
 }
 
@@ -142,7 +142,7 @@ export const WorkflowEventCarries = React.memo(function WorkflowEventCarries(
       {props.active && props.scope && fact.kind === 'pluginEvent' ? (
         <CountedDisclosureItem key={serverAccountScopedResourceKey(props.scope, fact.key)}
           title={t('automations.detail.runDetail.payload')} testID={`${props.testID}:payload`}>
-          {props.privateEventDetail ? <WorkflowPrivateEventPayload detail={props.privateEventDetail} />
+          {props.privateEventDetail ? <WorkflowPrivateEventPayload detail={props.privateEventDetail} scope={props.scope} />
             : <SelectedWorkflowEventPayload fact={fact} scope={props.scope} />}
         </CountedDisclosureItem>
       ) : null}

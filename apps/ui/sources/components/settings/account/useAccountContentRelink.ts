@@ -1,20 +1,22 @@
 import { useMemo } from 'react';
 
-import { needsPairingContentRelink, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { needsPairingContentRelink } from '@/auth/storage/tokenStorage';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readBoundServerCredentials } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
 export function useAccountContentRelink(
     router: Pick<ReturnType<typeof useRouter>, 'push'>,
-    scope: AccountSettingsScope | null,
-    authenticatedAccountId: string | null,
-    credentials: AuthCredentials | null,
+    scope: ServerAccountScope | null,
 ): (() => void) | undefined {
     const serverId = scope?.serverId;
-    const repairAccountId = scope?.accountId === authenticatedAccountId && needsPairingContentRelink(credentials)
-        ? authenticatedAccountId
-        : null;
-    return useMemo(() => serverId && repairAccountId
-        ? () => router.push({ pathname: '/restore/show-qr', params: { serverId, repairAccountId } })
-        : undefined, [repairAccountId, router, serverId]);
+    const repairAccountId = scope?.accountId;
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const credentials = binding?.isCurrent() && binding.accountId === repairAccountId && resolution.kind === 'bound'
+        ? readBoundServerCredentials(resolution) ?? null : null;
+    return useMemo(() => {
+        if (!serverId || !repairAccountId || !needsPairingContentRelink(credentials)) return undefined;
+        return () => router.push({ pathname: '/restore/show-qr', params: { serverId, repairAccountId } });
+    }, [credentials, repairAccountId, router, serverId]);
 }
