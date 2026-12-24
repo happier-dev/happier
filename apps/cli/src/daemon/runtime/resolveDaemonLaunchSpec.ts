@@ -215,6 +215,8 @@ async function resolveSelectedStackSourceLaunch(
     for (const [name, value] of Object.entries(launch.env)) {
       if ((name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT'
         || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA'
+        // Without it the successor would add to its predecessor's list, and the Stack would find none for it.
+        || name === 'HAPPIER_SOURCE_RUNTIME_LOADED_FILES'
         || name === IROH_RELAY_POLICY_ENV_KEY || name === IROH_RELAY_URLS_ENV_KEY)
         && typeof value === 'string') publishedEnv[name] = value;
     }
@@ -226,7 +228,7 @@ async function resolveSelectedStackSourceLaunch(
   return {
     filePath: runtimeExecutable,
     args: ['--no-warnings', '--no-deprecation', ...resolveSourceRevisionCliRuntimeFlags(launch.entrypoint), launch.entrypoint, ...cliArgs],
-    // Stack publishes the guest CLI payload and validated relay settings.
+    // Stack publishes the guest CLI payload, the list of loaded files and validated relay settings.
     // Root/entry fields still derive
     // from the validated selection so no incumbent support root survives.
     env: {

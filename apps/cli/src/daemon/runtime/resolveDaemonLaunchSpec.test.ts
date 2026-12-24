@@ -146,6 +146,7 @@ describe('resolveDaemonLaunchSpec', () => {
           HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: 'selected-payload-metadata',
           // An earlier Stack put the command path of whichever daemon started last here.
           PATH: [join(root, 'cli-identities', 'other', 'source-runtime', 'bin'), join(root, 'tools')].join(delimiter),
+          HAPPIER_SOURCE_RUNTIME_LOADED_FILES: join(root, 'loaded', 'next.txt'),
           UNRELATED_SOURCE_VALUE: 'do-not-forward',
         } },
       }));
@@ -174,6 +175,8 @@ describe('resolveDaemonLaunchSpec', () => {
       expect(result.env?.PATH?.split(delimiter)).toEqual([
         join(root, 'cli-identities', 'mine', 'source-runtime', 'bin'), join(root, 'tools'),
       ]);
+      // The Stack reads this list to restart a daemon only for files it runs.
+      expect(result.env?.HAPPIER_SOURCE_RUNTIME_LOADED_FILES).toBe(join(root, 'loaded', 'next.txt'));
       expect(result.env?.UNRELATED_SOURCE_VALUE).toBeUndefined();
       rmSync(selected);
       await expect(mod.resolveDaemonLaunchSpec(['daemon', 'start-sync'], {
