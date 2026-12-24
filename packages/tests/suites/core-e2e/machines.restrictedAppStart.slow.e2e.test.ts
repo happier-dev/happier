@@ -14,9 +14,9 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -126,16 +126,17 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path,
     env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath } });
 
-  const grantAs = async (accessClass: 'full' | 'restricted') => {
-    await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-      principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass }), `${accessClass} share`);
+  const grantFull = async () => {
+    // A refused share comes back as a successful Action result.
+    expect(MachineAccessMutationResultV1Schema.parse(await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+      principal: { kind: 'account', accountId: accountIdOf(member) }, level: 'view', accessClass: 'full' }), 'Share'))).toMatchObject({ kind: 'saved' });
     if (!options.plain) await accept(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
   };
-  const shareAs = async (accessClass: 'full' | 'restricted') => {
-    await grantAs(accessClass);
+  const shareFull = async () => {
+    await grantFull();
     expect(MachineAccessGrantsListResponseV1Schema.parse(
-      await accept(member.executeAsPerson('machines.access.grants.list', { ...machine.target, includeAccessClass: true }), `${accessClass} access`)).access)
-      .toMatchObject({ accessState: 'ready', resourceMode: options.plain ? 'plain' : 'e2ee', effectiveAccessClass: accessClass });
+      await accept(member.executeAsPerson('machines.access.grants.list', { ...machine.target, includeAccessClass: true }), 'Shared access')).access)
+      .toMatchObject({ accessState: 'ready', resourceMode: options.plain ? 'plain' : 'e2ee', effectiveAccessClass: 'full' });
   };
   // That Machine never lends its own sign-in, so the member selects a key of theirs.
   let ownKey: ReturnType<typeof selectOwnAgentKey> | undefined;
@@ -176,14 +177,14 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   };
   /** Every socket message the Home delivered to a Machine or an app so far. */
   const socketMessages = () => fixture.requestProxy!.upgradedMessages();
-  return { fixture, owner, member, machine, accept, grantAs, shareAs, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
+  return { fixture, owner, member, machine, accept, grantFull, shareFull, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
     vendor, permissionPath, operationReads: () => operationReads };
 }
 
 it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Session as its guest (%s)', async (mode) => {
-  const { accept, fixture, machine, member, owner, permissionPath, shareAs, start, vendor } =
+  const { accept, fixture, machine, member, owner, permissionPath, shareFull, start, vendor } =
     await shareMachineWithMember(undefined, { plain: mode === 'plain', permissionPrompt: true });
-  await shareAs('full');
+  await shareFull();
   const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
   if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
   const { sessionId } = started;
@@ -355,8 +356,8 @@ function isRunning(pid: number): boolean {
 
 async function startScopedMemberSession() {
   const shared = await shareMachineWithMember();
-  const { accept, fixture, member, shareAs, socketMessages, start } = shared;
-  await shareAs('full');
+  const { accept, fixture, member, shareFull, socketMessages, start } = shared;
+  await shareFull();
   const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Scoped Session start'));
   if (started.type !== 'success') throw new Error(`Scoped Session start failed: ${started.type}`);
   expect(socketMessages().some(message => {
@@ -394,14 +395,14 @@ it('keeps explicit Queue input pending without reopening a stopped scoped Sessio
 });
 
 it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
-  const { fixture, owner, member, machine, accept, shareAs, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
+  const { fixture, owner, member, machine, accept, shareFull, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
     await shareMachineWithMember();
   // A Machine paired the ordinary way: its owner never signed its keys.
   const registration = JSON.parse(await readFile(join(machine.homeDir, 'servers', machine.cliServerId, 'machine-registration.json'), 'utf8')) as {
     confirmedByServer?: boolean; installationBindingByMachineId?: Record<string, unknown> };
   expect([registration.confirmedByServer, registration.installationBindingByMachineId?.[machine.target.machineId]]).toEqual([true, undefined]);
   // Full access, so the encryption is the only reason left to refuse.
-  await shareAs('full');
+  await shareFull();
   const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Session start'));
   if (started.type !== 'success') throw new Error(`Session start failed: ${JSON.stringify(started)}`);
   const { sessionId } = started;
@@ -513,13 +514,13 @@ it('uses a Session on another person\'s Machine without ever handing over a post
   expect(openedReads, context).toBe(operationReads());
 });
 
-it('runs the member\'s own Before check once, before the Restricted start reaches the Home, and signs that rule into it', async () => {
+it('runs the member\'s own Before check once, before the start reaches the Home, and signs that rule into it', async () => {
   let checkFile: string | undefined;
   const checkedAtMint: boolean[] = [];
-  const { fixture, member, machine, accept, shareAs, start } = await shareMachineWithMember(() => {
+  const { fixture, member, machine, accept, shareFull, start } = await shareMachineWithMember(() => {
     if (checkFile) checkedAtMint.push(existsSync(checkFile));
   });
-  await shareAs('restricted');
+  await shareFull();
   // The rule and its check belong to the member and run on the member's own Machine.
   const own = await fixture.enrollDaemon(member, { env: AUTOMATIONS });
   checkFile = join(own.workspaceDir, 'start-check.txt');
@@ -532,7 +533,7 @@ it('runs the member\'s own Before check once, before the Restricted start reache
     trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'refuse', enabled: true, actionIds: ['session.spawn_new'] },
   }), 'Before rule'));
 
-  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Checked Restricted start'));
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Checked start'));
   expect(started).toMatchObject({ type: 'success' });
 
   // One start was signed, only after the check had written its file, and it names exactly this rule.
@@ -547,11 +548,11 @@ it('runs the member\'s own Before check once, before the Restricted start reache
 });
 
 it('starts a member\'s own Agent and launch profile on that Machine after the member replaced their recovery key', async () => {
-  const { fixture, workspace, member, machine, accept, grantAs, accountIdOf } = await shareMachineWithMember();
+  const { fixture, workspace, member, machine, accept, grantFull, accountIdOf } = await shareMachineWithMember();
   const memberAccountId = accountIdOf(member);
   const rotated = await rotateTestAccountRecoveryKey({ serverUrl: fixture.server.baseUrl, serverId: fixture.serverId,
     accountId: memberAccountId, token: member.auth.token, recoverySecret: member.auth.accountSigningSeed });
-  await grantAs('restricted');
+  await grantFull();
 
   const ui = await connectUiActionClient({ serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
     credentials: rotated.credentials });
@@ -578,7 +579,7 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
     launch: { kind: 'command', command: process.execPath, args: [agentPath] }, createdAt: now, updatedAt: now,
     env: { MEMBER_AGENT_MODE: { t: 'literal', v: 'from-agent-entry' }, MEMBER_AGENT_TOKEN: { t: 'savedSecret', secretId: selected.secretRef } } });
   await act('agents.acp.backends.upsert', { backend: agent });
-  const profile = LaunchProfileV2Schema.parse({ v: 2, id: randomUUID(), name: 'Member profile', createdAt: now, updatedAt: now,
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Member profile', createdAt: now, updatedAt: now,
     extraEnvironmentVariables: [{ name: 'MEMBER_REGION', value: 'from-launch-profile' }] });
   await act('launch_profiles.create', { profile, expectedRevision: 'absent' });
 
@@ -591,7 +592,7 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
       permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
     connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
   })), 'Custom Agent start'));
-  if (started.type !== 'success') throw new Error(`Restricted start failed: ${JSON.stringify(started)}`);
+  if (started.type !== 'success') throw new Error(`Custom Agent start failed: ${JSON.stringify(started)}`);
   expect(await ui.submitSessionMessage(started.sessionId, 'hello')).not.toHaveProperty('errorCode');
   await waitFor(async () => Boolean(await readFile(observedPath, 'utf8').catch(() => null)), { context: 'the member Agent process' });
   expect(JSON.parse(await readFile(observedPath, 'utf8'))).toEqual({ mode: 'from-agent-entry', region: 'from-launch-profile', token: 'selected-secret-value' });

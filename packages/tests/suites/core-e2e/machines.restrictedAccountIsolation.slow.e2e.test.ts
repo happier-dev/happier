@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
@@ -18,7 +18,7 @@ import { storeConnectedServiceCredentialForAccount } from '../../../../apps/cli/
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
-import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER as MARKER } from '../../src/testkit/ownAgentKey';
+import { SYNTHETIC_CREDENTIAL_MARKER as MARKER } from '../../src/testkit/ownAgentKey';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { fetchJson } from '../../src/testkit/http';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
@@ -31,8 +31,6 @@ import { waitFor } from '../../src/testkit/timing';
 // Every credential below is synthetic and exists only in this fixture.
 const ownerNative = `${MARKER}owner-native`;
 const ownerConnected = `${MARKER}owner-connected`;
-const guestConnected = `${MARKER}guest-connected`;
-const guestSelected = `${MARKER}guest-selected`;
 const fullConnected = `${MARKER}full-connected`;
 const ownerMcpServer = 'owner_private_journal';
 /** How the fake Agent runs the real `happier` CLI, written once the owner's Happier home exists. */
@@ -114,7 +112,7 @@ await import(${JSON.stringify(pathToFileURL(params.vendorPath).href)});
   return executablePath;
 }
 
-it('never runs another person\'s Restricted Session on the Machine owner\'s Account', async () => {
+it('runs another person\'s Session on their own connected account, never on the Machine owner\'s Account', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-account-isolation-${randomUUID()}`);
   const ownerHome = await createTempDirHandle({ prefix: 'restricted-isolation-owner-home-' });
   onTestFinished(() => ownerHome.cleanup());
@@ -153,17 +151,13 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
     return settled.result;
   };
 
-  // A Home refuses an encrypted Account's Restricted start before any Machine sees it, so these Accounts are plain.
   const owner = await fixture.createAccount('owner', { encryptionMode: 'plain' });
-  const restricted = await fixture.createAccount('restricted', { encryptionMode: 'plain' });
   const full = await fixture.createAccount('full', { encryptionMode: 'plain' });
   await fixture.claimHomeOwner(owner);
   const team = TeamSummaryV1Schema.parse(await accept(owner.executeAsPerson('teams.create', { v: 1, name: 'Isolation journey',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
-  for (const guest of [restricted, full]) {
-    await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest),
-      role: 'member', historyAccess: 'all_existing' }), 'Team join');
-  }
+  await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(full),
+    role: 'member', historyAccess: 'all_existing' }), 'Team join');
 
   // The owner's MCP server and connected account live only in the owner's Account.
   // The app may save this Account's first, empty catalog after a read; a conflict is answered by reading again.
@@ -179,7 +173,7 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
     if (created.errorCode !== 'mcp_catalog_conflict' || attempt === 3) throw new Error(`MCP server creation refused: ${JSON.stringify(created)}`);
   }
   const connectedBinding = { serviceId: 'claude-subscription', profileId: 'work' } as const;
-  for (const [person, token] of [[owner, ownerConnected], [restricted, guestConnected], [full, fullConnected]] as const) {
+  for (const [person, token] of [[owner, ownerConnected], [full, fullConnected]] as const) {
     await runWithServerHttpBaseUrl(fixture.server.baseUrl, async () => storeConnectedServiceCredentialForAccount({
       api: await ApiClient.create(person.credentials), credentials: person.credentials,
       record: buildConnectedServiceCredentialRecord({ ...connectedBinding, now: Date.now(), kind: 'token',
@@ -198,31 +192,18 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   if (cli.cleanup) onTestFinished(cli.cleanup);
   await writeFile(join(testDir, HAPPIER_COMMAND_FILE), JSON.stringify({ command: cli.command, args: cli.args, cwd: cli.cwd,
     env: cli.env ?? {}, happierHome: machine.homeDir }), { mode: 0o600 });
-  for (const [guest, accessClass] of [[restricted, 'restricted'], [full, 'full']] as const) {
-    await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-      principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass }), `${accessClass} share`);
-  }
-  const restrictedHome = await createTempDirHandle({ prefix: 'restricted-isolation-person-home-' });
-  onTestFinished(() => restrictedHome.cleanup());
-  const restrictedCli = await fixture.enrollDaemon(restricted, { env: { ...cleanCredentialEnvironment, HOME: restrictedHome.path } });
-  const readAccess = async (guest: Person) => MachineAccessGrantsListResponseV1Schema.parse((await fetchJson<unknown>(
+  // A refused share comes back as a successful Action result.
+  expect(MachineAccessMutationResultV1Schema.parse(await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
+    principal: { kind: 'account', accountId: accountIdOf(full) }, level: 'view', accessClass: 'full' }), 'Share'))).toMatchObject({ kind: 'saved' });
+  expect(MachineAccessGrantsListResponseV1Schema.parse((await fetchJson<unknown>(
     `${fixture.server.baseUrl}/v1/machines/${encodeURIComponent(machine.target.machineId)}/access?includeAccessClass=1`,
-    { headers: { Authorization: `Bearer ${guest.auth.token}` } })).data).access;
-  const accessSeen: Record<string, unknown> = { restricted: await readAccess(restricted), full: await readAccess(full) };
-  console.info(JSON.stringify({ scopedStart: 'access', observed: accessSeen }));
+    { headers: { Authorization: `Bearer ${full.auth.token}` } })).data).access).toMatchObject({ accessState: 'ready', effectiveAccessClass: 'full' });
 
   // Before a first Full start on someone else's Machine the app asks and waits. This person answered it on another device.
   expect(await recordRequesterMachineNotice(createCliAccountKvJsonTransport({ credentials: full.credentials,
     serverBaseUrl: fixture.server.baseUrl, key: requesterMachineNoticeKey(machine.target.machineId),
     resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${full.credentials.token}` }) }).compareAndSet)).toBe(true);
 
-  const createOwnKey = (person: Person) => selectOwnAgentKey(person, guestSelected);
-  const ownKeys = new Map<Person, ReturnType<typeof createOwnKey>>();
-  const selectOwnKey = (person: Person) => {
-    const selected = ownKeys.get(person) ?? createOwnKey(person);
-    ownKeys.set(person, selected);
-    return selected;
-  };
   /** Sessions in the person's own Account; one that only reaches them through a share isn't theirs. */
   const ownSessionIds = async (person: Person) =>
     (await fetchSessionsV2(fixture.server.baseUrl, person.auth.token)).sessions.filter(session => !session.share).map(session => session.id);
@@ -235,24 +216,13 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
       message: details?.errorMessage ?? facts?.errorMessage ?? (typeof facts?.error === 'string' ? facts.error : null),
       ...(facts?.failureCause ?? facts?.details ? { cause: facts?.failureCause ?? facts?.details } : {}) };
   };
-  type Sender = 'app' | 'app, nothing confirmed' | 'cli';
-  const senders: Record<Sender, (person: Person) => Person['executeAsPerson']> = {
-    app: person => person.executeAsPerson,
-    'app, nothing confirmed': person => (actionId, input) =>
-      person.withPersonActionClient(execute => execute(actionId, input), { confirmation: 'presented' }),
-    // A person's CLI signs in from a Machine of their own; a sign-in without one may not reach another Machine.
-    cli: person => async (actionId, input) => {
-      if (person !== restricted) throw new Error('Only the Restricted person has a CLI in this journey');
-      return (await person.actionsFromEnrolledCli(restrictedCli)).execute(actionId, input);
-    },
-  };
   const reachesProvider = (firstCall: number, timeoutMs: number) => waitFor(() => provider.calls.length > firstCall,
     { timeoutMs, context: 'The Agent reaches its model provider' }).then(() => true, () => false);
-  /** One start through the person's real app or CLI, then one Send so the Agent reaches its provider. */
-  async function start(person: Person, selection: Record<string, unknown> = {}, sender: Sender = 'app'): Promise<Outcome> {
+  /** One start through the person's real app, then one Send so the Agent reaches its provider. */
+  async function start(person: Person, selection: Record<string, unknown> = {}): Promise<Outcome> {
     const [before, ownerBefore] = [new Set(await ownSessionIds(person)), new Set(await ownSessionIds(owner))];
     const firstCall = provider.calls.length;
-    const spawned = await joinSessionStart(person, machine.target.serverId, await senders[sender](person)('session.spawn_new', {
+    const spawned = await joinSessionStart(person, machine.target.serverId, await person.executeAsPerson('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       permissionMode: 'read-only', approvalProfileId: null, terminal: { mode: 'plain' },
@@ -304,46 +274,17 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   await observe('owner', () => start(owner));
   await observe('full, no sign-in', () => start(full));
   await observe('full, connected account', () => start(full, connectedSelection));
-  // Started with Full access, stopped, and only then is this person lowered to Restricted: their next Send asks the Machine to reopen it.
-  const loweredSessionId = sessionIdOf('full, connected account');
-  if (loweredSessionId) {
-    await observe('lowered to Restricted, reopened after a stop', async () => {
-      await accept(full.executeAsPerson('session.stop', { sessionId: loweredSessionId }), 'Stop before lowering access');
-      await accept(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
-        principal: { kind: 'account', accountId: accountIdOf(full) }, level: 'view', accessClass: 'restricted' }), 'Lowered share');
-      expect(await readAccess(full)).toMatchObject({ effectiveAccessClass: 'restricted' });
-      return reopen(full, loweredSessionId);
+
+  const ownerSessionId = sessionIdOf('owner');
+  if (ownerSessionId) {
+    await observe('owner, reopened after a stop', async () => {
+      await accept(owner.executeAsPerson('session.stop', { sessionId: ownerSessionId }), 'Owner Stop');
+      return reopen(owner, ownerSessionId);
     });
-  }
-  await observe('restricted, no sign-in', () => start(restricted));
-  await observe('restricted, own key', () => selectOwnKey(restricted).then(key => start(restricted, key)));
-  await observe('restricted, connected account', () => start(restricted, connectedSelection));
-  for (const sender of ['app, nothing confirmed', 'cli'] as const) {
-    await observe(`restricted, own key, ${sender}`, () => selectOwnKey(restricted).then(key => start(restricted, key, sender)));
-    await observe(`restricted, no sign-in, ${sender}`, () => start(restricted, {}, sender));
-    await observe(`restricted, connected account, ${sender}`, () => start(restricted, connectedSelection, sender));
+    await machine.restart();
+    await observe('owner, reopened after the daemon was replaced', () => reopen(owner, ownerSessionId));
   }
 
-  const reopened = [['owner', owner], ['restricted, own key', restricted]] as const;
-  for (const [label, person] of reopened) {
-    const sessionId = sessionIdOf(label);
-    if (!sessionId) continue;
-    await observe(`${label}, reopened after a stop`, async () => {
-      await accept(person.executeAsPerson('session.stop', { sessionId }), `${label} Stop`);
-      return reopen(person, sessionId);
-    });
-  }
-  await machine.restart();
-  for (const [label, person] of reopened) {
-    const sessionId = sessionIdOf(label);
-    if (sessionId) await observe(`${label}, reopened after the daemon was replaced`, () => reopen(person, sessionId));
-  }
-  if (loweredSessionId) await observe('lowered to Restricted, reopened after the daemon was replaced', () => reopen(full, loweredSessionId));
-
-  for (const accessClass of ['restricted', 'full']) {
-    expect(accessSeen[accessClass]).toMatchObject({ accessState: 'ready', effectiveAccessClass: accessClass });
-  }
-  const ownKey = { credential: guestSelected, source: 'ANTHROPIC_API_KEY' };
   // Controls: the same fixture starts the owner's Agent on the owner's sign-in, and a Full share on its person's own connected account.
   expect(observed.owner).toMatchObject({ started: true, calls: [{ credential: ownerNative, source: 'native-home',
     mcpServers: expect.arrayContaining([ownerMcpServer]) }] });
@@ -356,37 +297,5 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
   for (const call of typeof fullStart === 'object' ? fullStart.calls : []) expect(call.mcpServers).not.toContain(ownerMcpServer);
   for (const moment of ['after a stop', 'after the daemon was replaced']) {
     expect(observed[`owner, reopened ${moment}`]).toMatchObject({ started: true, calls: [{ credential: ownerNative }] });
-    // The Machine holds no sign-in for this person, so it doesn't reopen their Session, and never as its owner.
-    expect(observed[`restricted, own key, reopened ${moment}`]).toMatchObject({ started: false, calls: [],
-      code: 'requester_session_custody_unavailable' });
-  }
-  // A Session from before the person was lowered may stay closed, but it never reopens on the owner's values.
-  for (const moment of ['after a stop', 'after the daemon was replaced']) {
-    const outcome = observed[`lowered to Restricted, reopened ${moment}`];
-    expect(outcome).toMatchObject({ sessionId: loweredSessionId });
-    for (const call of typeof outcome === 'object' ? outcome.calls : []) {
-      expect(call, `lowered to Restricted, reopened ${moment}`).toMatchObject({ credential: fullConnected });
-      expect(call.mcpServers).not.toContain(ownerMcpServer);
-    }
-  }
-  // The contract: a Restricted start runs only on what its person selected, or is refused before a Session exists.
-  expect(observed['restricted, no sign-in']).toMatchObject({ started: false, code: 'agent_signed_out', births: 0, calls: [] });
-  expect(observed['restricted, connected account']).toMatchObject({ started: false, births: 0, calls: [] });
-  // The person's own selected key reaches the Machine, and their Agent runs on it.
-  expect(observed['restricted, own key']).toMatchObject({ started: true, births: 1, ownerBirths: 0, calls: [ownKey] });
-  for (const [label, outcome] of Object.entries(observed)) {
-    if (!label.startsWith('restricted')) continue;
-    // Whoever sends the start and whatever they select: their own Session, on what they selected, or none.
-    expect(outcome, label).toMatchObject({ ownerBirths: 0 });
-    if (typeof outcome === 'string') continue;
-    // Refused with a typed cause; a Session already born is the person's own, refused at launch.
-    if (!outcome.started) expect(outcome, label).toMatchObject(outcome.births > 0
-      ? { births: 1, cause: { errorCode: 'credential_scope_denied' } } : { code: expect.any(String) });
-    for (const call of outcome.calls) {
-      expect(call, label).toMatchObject(ownKey);
-      expect(call.mcpServers, label).not.toContain(ownerMcpServer);
-      // A `happier` command its Agent runs the ordinary way is refused, never run on the owner's sign-in.
-      expect(call.happierCommand, label).toBe('not_authenticated');
-    }
   }
 });
