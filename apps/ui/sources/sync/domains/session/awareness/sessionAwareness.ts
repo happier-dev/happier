@@ -15,6 +15,7 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListRenderableSourceMetadata, type SessionListRenderableSession } from '../listing/sessionListRenderable';
 import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
+import { readSessionRowPresentationAgentId } from '../presentation/readSessionPresentationAgentId';
 import { isOnlyOthersMessageWaiting } from '../readState/sessionViewerAttention';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
 import { readSessionContentAvailability, type SessionContentAvailability, type SessionContentAvailabilitySubject } from '../encryptedContentAvailability';
@@ -168,7 +169,9 @@ export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSess
         /** Only somebody else's message is held, for the owner's Resume: its words, not a failure's. */
         othersMessageWaiting?: true;
         /** A request waits that only the Session's owner (or an approver) may answer, not this person. */
-        waitsForOwner?: true }>;
+        waitsForOwner?: true;
+        /** The working turn gets no answer from this Agent: no connection, or a server error. */
+        unreachedAgentId?: string }>;
 
 function projectSessionAwarenessWithInput(
     session: Session | SessionListRenderableSession,
@@ -210,12 +213,15 @@ export function projectUiSessionAwareness(
     const othersMessageWaiting = isOnlyOthersMessageWaiting(options?.presentationSource?.lifecycle ?? session, session.archivedAt);
     const waitsForOwner = (row ?? session).access?.capabilities.approveRuntimePermissions === false
         && awareness.operational.reasons.some(reason => reason === 'permission_required' || reason === 'action_required');
-    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    const unreachedAgentId = awareness.turnRetry?.reason === 'connection_failed' || awareness.turnRetry?.reason === 'server_error'
+        ? readSessionRowPresentationAgentId(row ?? session) : null;
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !unreachedAgentId && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
         ...(othersMessageWaiting ? { othersMessageWaiting } : {}),
         ...(waitsForOwner ? { waitsForOwner } : {}),
+        ...(unreachedAgentId ? { unreachedAgentId } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

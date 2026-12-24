@@ -38,6 +38,7 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
         pull_requests: [{ pr_url: prUrl, pr_state: 'open' }],
     };
     let statusDetail = 'finished';
+    let failure: 'connection' | Readonly<{ status: number; headers: Record<string, string> }> | null = null;
     const calls: Array<Readonly<{ path: string; method: string; body: unknown }>> = [];
     const submissions: string[] = [];
     const historyCursors: (string | null)[] = [];
@@ -51,6 +52,8 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
             expect(request.redirect).toBe('error');
             expect(request.headers).toHaveProperty('authorization', 'Bearer fixture');
             let value: unknown;
+            if (failure === 'connection') throw new TypeError('fetch failed');
+            if (failure) return { ...failure, body: new Uint8Array(), finalUrl: request.url };
             if (request.method === 'POST' && path === base) {
                 if (typeof body?.prompt === 'string') submissions.push(body.prompt);
                 if (outcome === 'ambiguous') throw new Error('Connection lost after request body');
@@ -103,6 +106,7 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
     return {
         runtime, context, request, signal, sessionId, orgId, base, calls, submissions, historyCursors,
         setStatusDetail(value: string) { statusDetail = value; },
+        setFailure(value: typeof failure) { failure = value; },
     };
 }
 
@@ -199,4 +203,36 @@ it('settles a stalled Devin history page without requesting a third page', async
     } finally {
         await session.dispose();
     }
+});
+
+it('says once that Devin can\'t be reached, passes on how long Devin asks to wait, and clears both with the next answer', async () => {
+    const { runtime, context, request, signal, sessionId, setStatusDetail, setFailure } = await createSessionFixture();
+    const session = await runtime.sessions!.open({ ...request, kind: 'resume', providerSessionId: sessionId }, context);
+    const progress: unknown[] = [];
+    session.watch(event => { if (event.kind === 'turn-progress') progress.push({ turnId: event.turnId, retry: event.retry }); });
+    setStatusDetail('working');
+    await session.send(followUp);
+    const read = () => session.readCloudTranscript!({ after: 'next/cursor', signal });
+
+    setFailure('connection');
+    expect(await read()).toMatchObject({ status: 'unavailable' });
+    expect(await read()).not.toHaveProperty('retryAfterMs');
+    setFailure({ status: 503, headers: {} });
+    expect(await read()).not.toHaveProperty('retryAfterMs');
+    setFailure({ status: 429, headers: { 'retry-after': '90' } });
+    expect(await read()).toMatchObject({ status: 'unavailable', retryAfterMs: 90_000 });
+    setFailure({ status: 429, headers: {} });
+    expect(await read()).toMatchObject({ status: 'unavailable', retryAfterMs: null });
+    setFailure(null);
+    // Nothing new is in this answer.
+    expect(await read()).toMatchObject({ status: 'replay', events: [] });
+    await read();
+    expect(progress).toEqual([
+        { turnId: 'follow-up', retry: { attempt: 1, reason: 'connection_failed' } },
+        { turnId: 'follow-up', retry: { attempt: 1, reason: 'server_error' } },
+        { turnId: 'follow-up', retry: { attempt: 1, reason: 'rate_limited' } },
+        { turnId: 'follow-up', retry: undefined },
+    ]);
+    // A look when no turn runs has nothing to say about a turn.
+    await session.dispose();
 });

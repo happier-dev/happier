@@ -102,6 +102,8 @@ export function createHomeCloudPublisherHost(params: Pick<RegistrationOptions,
             // not settle the Turn. Only the vendor event can publish that terminal state.
             if (stop) await publisher.opened.recordStopHold(stop);
             await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+            // The vendor's end no longer comes here, so nothing else would take back "Can't reach".
+            await publisher.opened.publishTurnProgress(null);
             await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
             const closed = await release(publisher, requester.requestId, 'session_closed');
             if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };

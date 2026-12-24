@@ -61,6 +61,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         publisher: authority,
         agentId: identity.agentId,
         publishProviderSessionId: metadataPublication.publishProviderSessionId,
+        publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
         reopensRetainedSession: prepared.providerSessionId !== undefined,
         provider: identity.agentId,
         signal,
@@ -115,6 +116,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             return {
                 runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
                 recordStopHold: metadataPublication.recordStopHold,
+                publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
                 async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
                     const observe = openedRuntime.observeCloudTranscript;

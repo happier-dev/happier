@@ -172,6 +172,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             client.read(sessionId, signal),
                             client.readMessages(sessionId, after ?? undefined, signal),
                         ]);
+                        turn.readingAnswered();
                         const history = page.messages.slice();
                         let cursor = page.nextCursor ?? after;
                         let hasMore = page.hasMore;
@@ -223,7 +224,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             ...(terminalTurn ? { terminalTurn } : {}),
                         };
                     } catch (error) {
-                        return { status: 'unavailable', diagnostic: providerFailure(error) };
+                        return turn.readingFailed(error, providerFailure(error), observedTurn?.id, signal);
                     }
                 },
             };

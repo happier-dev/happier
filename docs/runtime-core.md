@@ -714,7 +714,9 @@ Repeated evidence does not republish unchanged phase state. Matching foreground
 output or ordinary progress clears it, as do terminal evidence and Stop; a native
 turn-id observation alone is not recovery. This is visibility, not a retry budget
 or a new turn-settlement authority. Agents without a concrete retry signal do not
-manufacture one. The existing activity/phase presenter owns visible copy.
+manufacture one. The existing activity/phase presenter owns visible copy: “Can’t
+reach” with the Agent's name for `connection_failed` and `server_error`, “Trying
+again” for the rest.
 
 ACP Agents can supply retry evidence through a Session update or the current
 turn's extension context. FX reports live recovery through

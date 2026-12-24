@@ -10142,6 +10142,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `Последний ход не удался: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `Обновлено в ${time}`,
     tryingAgain: 'Пробуем снова',
+    cantReachAgent: ({ agent }: { agent: string }) => `Не удаётся связаться с ${agent}`,
     waitingForStartupLock: 'Ожидание завершения запуска другого сеанса на этой Машине…',
     queuedInput: "Ввод в очереди",
     unread: "Непрочитано",

@@ -4633,6 +4633,7 @@ export const ja: TranslationStructure = {
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `前回のターンは失敗しました: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新 ${time}`,
     tryingAgain: '再試行中',
+    cantReachAgent: ({ agent }: { agent: string }) => `${agent} に接続できません`,
     waitingForStartupLock: 'このマシンで別のセッションの起動が完了するのを待っています…',
     queuedInput: "入力待ち",
     unread: "未読",

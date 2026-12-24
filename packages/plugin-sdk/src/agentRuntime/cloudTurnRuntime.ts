@@ -1,7 +1,8 @@
 import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
-import { PluginError } from '../errors.js';
+import { parseRetryAfterHeader } from '../cloud/quotaTiming.js';
+import { isPluginError, PluginError } from '../errors.js';
 import type { AgentSessionInputFilesService } from './context.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import type {
@@ -43,6 +44,16 @@ function haveSameOptionValues(
     && Object.entries(updated).every(([id, option]) => option.value === (opened[id]?.value ?? null));
 }
 
+/** What a failed vendor call says about calling again; undefined when the vendor did answer it. */
+function readCloudVendorFailure(error: unknown) {
+  if (!isPluginError(error)) return { reason: 'connection_failed' } as const;
+  const { status, retryAfter } = (error.data.details ?? {}) as Readonly<{ status?: unknown; retryAfter?: unknown }>;
+  if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
+  const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
+  if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
+  return { reason: 'server_error', ...(retryAfterMs === null ? {} : { retryAfterMs }) } as const;
+}
+
 export function createCloudTurnRuntime(
   request: AgentSessionOpenRequest,
   contextSignal: AbortSignal,
@@ -81,6 +92,29 @@ export function createCloudTurnRuntime(
   function reject(input: AgentSessionSendRequest, diagnostic: PluginDiagnosticData) {
     publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
     return { status: 'rejected' as const, diagnostic, retryable: false };
+  }
+
+  /** The running Turn and why its last reading didn't get through; a change is told once, not with every reading. */
+  let unreached: Readonly<{ turnId: string; reason: 'connection_failed' | 'rate_limited' | 'server_error' }> | null = null;
+
+  function readingAnswered() {
+    if (!unreached) return;
+    const { turnId } = unreached;
+    unreached = null;
+    emit({ kind: 'turn-progress', turnId });
+  }
+
+  /** Vendor HTTP errors carry `details: { status, retryAfter }`; anything that isn't a PluginError never reached the vendor. */
+  function readingFailed(error: unknown, diagnostic: PluginDiagnosticData, turnId: string | undefined, signal: AbortSignal) {
+    const failure = signal.aborted ? undefined : readCloudVendorFailure(error);
+    if (!failure) {
+      if (!signal.aborted) readingAnswered();
+    } else if (turnId !== undefined && (unreached?.turnId !== turnId || unreached.reason !== failure.reason)) {
+      unreached = { turnId, reason: failure.reason };
+      emit({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: failure.reason } });
+    }
+    return { status: 'unavailable' as const, diagnostic,
+      ...(failure && 'retryAfterMs' in failure ? { retryAfterMs: failure.retryAfterMs } : {}) };
   }
 
   function readTurnRefusal(input: AgentSessionSendRequest, signal: AbortSignal, invalidInput: PluginDiagnosticData): PluginDiagnosticData | undefined {
@@ -161,5 +195,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, readTurnRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, readingAnswered, readingFailed, readTurnRefusal, readFixedConfigurationRefusal };
 }

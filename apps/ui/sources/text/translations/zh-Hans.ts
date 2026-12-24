@@ -4082,6 +4082,7 @@ export const zhHans: TranslationStructure = {
     lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一轮失败：${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新于 ${time}`,
     tryingAgain: '正在重试',
+    cantReachAgent: ({ agent }: { agent: string }) => `无法连接到 ${agent}`,
     waitingForStartupLock: '正在等待此机器上的另一个会话完成启动…',
     queuedInput: "排队中的输入",
     unread: "未读",

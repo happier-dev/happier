@@ -118,7 +118,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         authorization, Accept: 'application/json', ...(payload ? { 'Content-Type': 'application/json' } : {}),
       }, ...(payload ? { body: new TextEncoder().encode(JSON.stringify(payload)) } : {}) }, { signal });
     if (response.status !== (payload ? 202 : 200)) {
-      throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.` });
+      throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.`,
+        details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null } });
     }
     try { return JSON.parse(new TextDecoder().decode(response.body)); }
     catch { return invalidResponse(); }
@@ -129,6 +130,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     ...cloudTurn.runtime,
     // Factory's own polling example: docs.factory.com/droid-exec/execute-api.
     cloudTranscriptReadingIntervalMs: 5_000,
+    // Factory documents 100 requests a minute and a reading takes three.
+    cloudTranscriptReadingSpacingMs: 1_800,
     async send(input, options) {
       const signal = signalFor(options?.signal);
       const reject = (diagnostic: PluginDiagnosticData) => cloudTurn.reject(input, diagnostic);
@@ -208,6 +211,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         // History errors take precedence when both reads fail.
         void pendingElicitations?.catch(() => {});
         const { messages, nextCursor } = readMessages(await pendingMessages);
+        cloudTurn.readingAnswered();
         const events: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>[] = [];
         const append = (messageId: string, text: string) => {
           events.push(stamp({ kind: 'transcript-message-committed', messageId, role: 'assistant', text } as const));
@@ -249,7 +253,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };
       } catch (error) {
-        return { status: 'unavailable', diagnostic: issue(isPluginError(error) ? error.code : 'factory_cloud_unreachable', 'Factory history is unavailable.') };
+        return cloudTurn.readingFailed(error,
+          issue(!isPluginError(error) ? 'factory_cloud_unreachable'
+            : error.code === 'factory_cloud_http_401' ? 'credential_unavailable' : error.code, 'Factory history is unavailable.'),
+          turn && !turn.terminalTurn ? turn.turnId : undefined, signal);
       }
     },
   };

@@ -10,12 +10,14 @@ export { prepareCloudTranscriptProjection };
 
 export function createCloudTranscriptObservation(input: CloudTranscriptProjection & Readonly<{
     readCloudTranscript: NonNullable<AgentSessionRuntime['readCloudTranscript']>;
+    accountKey?: string;
     lifetime: AbortSignal;
     observeTerminalTurn: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>) => void;
 }>) {
     return observeCloudTranscript({
         ...prepareCloudTranscriptProjection(input),
         readCloudTranscript: input.readCloudTranscript,
+        accountKey: input.accountKey,
         lifetime: input.lifetime,
         observeTerminalTurn: input.observeTerminalTurn,
     });

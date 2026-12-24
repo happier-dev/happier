@@ -968,13 +968,20 @@ export interface AgentSessionRuntime extends Disposable {
         /** Exact active Host Turn outcome, published by the host after durable transcript replay. */
         terminalTurn?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>;
       }>
-    | Readonly<{ status: 'unavailable' | 'unsupported'; diagnostic: PluginDiagnosticData }>
+    | Readonly<{
+        status: 'unavailable' | 'unsupported';
+        diagnostic: PluginDiagnosticData;
+        /** The vendor asked to wait: its Retry-After, or null when it limited the account without one. Holds every Session on that account. */
+        retryAfterMs?: number | null;
+      }>
   >;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.
    * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.
    */
   readonly cloudTranscriptReadingIntervalMs?: number;
+  /** The least time between two readings on one account. Set only where the vendor documents a number of requests a minute. */
+  readonly cloudTranscriptReadingSpacingMs?: number;
   connectedServiceApplicationSettled?(request: Readonly<{
     serviceId: string;
     groupId: string;

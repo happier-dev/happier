@@ -1679,6 +1679,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const cloudTranscript = directFacets?.createCloudTranscriptProjection && session.readCloudTranscript
         ? createCloudTranscriptObservation({
             ...directFacets.createCloudTranscriptProjection(),
+            accountKey: JSON.stringify([directFacets.context.agent.id, directFacets.connectedAccounts.map(selection => selection.account)]),
             lifetime: controls.signal,
             readCloudTranscript: session.readCloudTranscript.bind(session),
             observeTerminalTurn: (event) => {
@@ -1694,7 +1695,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         followedCloudTurn = { turnId, controller };
         void cloudTranscript.followTurn(intervalMs, controller.signal, () => {
             host.logger.warn('[NativeAgentSession] reading a running cloud Turn failed', { code: 'cloud_turn_reading_failed' });
-        });
+        }, session.cloudTranscriptReadingSpacingMs);
     };
     const observeCloudTranscript: NativeSessionOperations['observeCloudTranscript'] =
         !directFacets?.createCloudTranscriptProjection ? undefined

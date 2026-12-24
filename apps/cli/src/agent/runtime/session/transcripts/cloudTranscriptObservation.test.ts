@@ -131,3 +131,62 @@ it('reads a running Turn by itself, less often while nothing new comes, until th
         vi.useRealTimers();
     }
 });
+
+/** Sessions of one process, each following its own Turn on the same vendor account. */
+function followOnOneAccount(count: number, spacingMs: number | undefined, answer: (session: number) => { retryAfterMs: number | null } | null) {
+    const startedAt = Date.now();
+    const readings: Array<{ session: number; atSeconds: number }> = [];
+    const turn = new AbortController();
+    const accountKey = `account-${Math.random()}`;
+    const looks = Array.from({ length: count }, (_, session) => {
+        const { observe, followTurn } = createCloudTranscriptObservation({
+            session: { sessionId: `session-${session}`, enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true, committedSequence: 1 }) },
+            provider: 'declarative-cloud', accountKey, lifetime: turn.signal, observeTerminalTurn: () => {},
+            readCloudTranscript: async () => {
+                readings.push({ session, atSeconds: (Date.now() - startedAt) / 1000 });
+                const limited = answer(session);
+                return limited ? { status: 'unavailable', diagnostic: { code: 'vendor_limit', severity: 'error' }, ...limited }
+                    : { status: 'replay', nextCursor: null, events: [{ kind: 'transcript-message-committed', role: 'assistant', sequence: 1,
+                        sessionId: `session-${session}`, messageId: `news-${readings.length}`, text: 'news', emittedAtMs: 1 }] };
+            },
+        });
+        void followTurn(5_000, turn.signal, () => {}, spacingMs);
+        return observe;
+    });
+    return { readings, looks, stop: () => turn.abort() };
+}
+
+it('keeps twenty Sessions on one vendor account under the vendor\'s documented number a minute', async () => {
+    vi.useFakeTimers();
+    try {
+        const { readings, stop } = followOnOneAccount(20, 1_800, () => null);
+        await vi.advanceTimersByTimeAsync(300_000);
+        stop();
+        for (let from = 0; from < 300; from += 1) {
+            expect(readings.filter(({ atSeconds }) => atSeconds >= from && atSeconds < from + 60).length).toBeLessThanOrEqual(34);
+        }
+        // Everybody gets a turn: the first round is through after 5 s and nineteen gaps.
+        expect(new Set(readings.filter(({ atSeconds }) => atSeconds <= 5 + 19 * 1.8 + 0.1).map(({ session }) => session)).size).toBe(20);
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it('holds every Session on one vendor account for as long as the vendor asks, also when somebody looks', async () => {
+    vi.useFakeTimers();
+    try {
+        let limited = true;
+        const { readings, looks, stop } = followOnOneAccount(3, undefined, session => limited && session === 0 ? { retryAfterMs: 120_000 } : null);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(readings.splice(0)).toHaveLength(1);
+        limited = false;
+        await expect(looks[1]!()).resolves.toEqual({ status: 'unavailable', code: 'vendor_limit' });
+        await vi.advanceTimersByTimeAsync(119_000);
+        expect(readings).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(new Set(readings.splice(0).map(({ session }) => session)).size).toBe(3);
+        stop();
+    } finally {
+        vi.useRealTimers();
+    }
+});

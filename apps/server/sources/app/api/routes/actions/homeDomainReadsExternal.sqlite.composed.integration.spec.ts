@@ -335,6 +335,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
         const devinReplies: string[] = [];
+        let devinAnswers = true;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const headers = { authorization: `Bearer ${token}` };
@@ -374,6 +375,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return agent === 'devin' ? Response.json({ ...devin, ...devinState })
                     : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
+            if (!devinAnswers) return new Response(null, { status: 503 });
             if ((startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
             if ((startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
                 items: devinReplies.map((message, index) => ({ event_id: `late-${index}`, source: 'devin', message,
@@ -497,12 +499,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const send = async (message: string) => expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, headers)).json())
                 .toMatchObject({ execution: { ok: true } });
             const uncertain = { deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' };
-            const refresh = async () => {
+            const refresh = async (observed: object = { status: 'observed' }) => {
                 const result = vi.fn();
                 await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
                     method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
                 }, result);
-                expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
             if (sendThrows) {
@@ -568,7 +570,23 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await send('fifth prompt');
                 await vi.waitFor(() => expect(texts().at(-1)).toBe('fifth prompt'), { timeout: 30_000 });
                 await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsAfterEnd), { timeout: 30_000 });
+                // While Devin can't be reached the turn says so, until Devin answers again, also without anything new.
+                const readProgress = async () => (JSON.parse((await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { metadata: true } })).metadata) as
+                    { sessionTurnProgressV1?: unknown }).sessionTurnProgressV1;
+                const noAnswer = { status: 'unavailable', code: 'devin_rest_request_rejected' };
+                devinAnswers = false;
+                await refresh(noAnswer);
+                await vi.waitFor(async () => expect(await readProgress()).toMatchObject({ phase: 'retrying', reason: 'server_error' }), { timeout: 10_000 });
+                expect((await readTurns()).at(-1)).toBe('in_progress');
+                devinAnswers = true;
+                await refresh();
+                await vi.waitFor(async () => expect(await readProgress()).toBeUndefined(), { timeout: 10_000 });
+                devinAnswers = false;
+                await refresh(noAnswer);
+                await vi.waitFor(async () => expect(await readProgress()).toBeDefined(), { timeout: 10_000 });
                 expect((await stop()).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                await vi.waitFor(async () => expect(await readProgress()).toBeUndefined(), { timeout: 10_000 });
+                devinAnswers = true;
                 const readsAfterStop = reads();
                 await new Promise(resolve => setTimeout(resolve, 21_000));
                 expect(reads()).toBe(readsAfterStop);

@@ -495,6 +495,19 @@ News, or a person opening or refreshing the Session, starts the pace anew.
 Reading ends with the turn or the Session. Without a usable sign-in it waits for
 a person's next look. A vendor that streams doesn't set the interval.
 
+When a vendor limits an account, `readCloudTranscript` returns `retryAfterMs`:
+the vendor's `Retry-After`, or null without one. Every Session on that Connected
+Account in the same process then waits, a person's look included. Without a
+number the wait is the reading Session's next gap. Only where a vendor documents
+requests a minute does the runtime also set `cloudTranscriptReadingSpacingMs`,
+which spreads the account's readings (Factory: 100 requests a minute, three per
+reading, so 1.8 s). Devin documents none.
+
+While a reading gets no answer, `createCloudTurnRuntime` reports it once per
+reason through the ordinary `turn-progress` retry, and clears it with the next
+answer, also one without news. The turn stays open and Stop keeps working. The
+Home publishes that state as `sessionTurnProgressV1`, like a computer does.
+
 When a Home-run Session has answered and no message waits, the Home commits the
 `ready` event, which also sends the notice. No computer does that for it.
 

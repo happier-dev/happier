@@ -585,6 +585,16 @@ describe('getSessionStatus', () => {
             sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 3, reason: 'connection_failed' } } as Session['metadata'] }), nowMs);
         expect(retrying).toMatchObject({ state: 'thinking', statusText: 'status.tryingAgain', detailText: 'status.retryingAttempt',
             turnRetry: { attempt: 3, reason: 'connection_failed' } });
+        // Whose answer is missing: the Agent by its name. An Agent that asks to wait was reached, so it keeps the plain words.
+        const waitingForDevin = (reason: string) => getSessionStatus(createBaseSession({ thinking: true, thinkingAt: nowMs, metadata: { path: '/workspace', host: 'dev',
+            flavor: 'devin', sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 1, reason } } as Session['metadata'] }), nowMs);
+        for (const reason of ['connection_failed', 'server_error']) {
+            const unreached = waitingForDevin(reason);
+            expect(unreached.statusText).toBe('status.cantReachAgent');
+            expect(unreached.awareness.unreachedAgentId).toBe('devin');
+            expect(presentSessionAwarenessV1(unreached.awareness).statusText).toBe(unreached.statusText);
+        }
+        expect(waitingForDevin('rate_limited').statusText).toBe('status.tryingAgain');
         expect(presentSessionAwarenessV1(retrying.awareness).statusText).toBe(retrying.statusText);
         expect(shouldShowAbortButtonForSessionState(retrying.state)).toBe(true);
         // The fact describes the working turn only; an idle Session never shows a stale retry.

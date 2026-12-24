@@ -4503,6 +4503,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一輪失敗：${reason}`,
         updatedAtTime: ({ time }: { time: string }) => `更新於 ${time}`,
         tryingAgain: '正在重試',
+        cantReachAgent: ({ agent }: { agent: string }) => `無法連線到 ${agent}`,
         waitingForStartupLock: '正在等待此機器上的另一個工作階段完成啟動…',
         queuedInput: "佇列中的輸入",
         unread: "未讀",

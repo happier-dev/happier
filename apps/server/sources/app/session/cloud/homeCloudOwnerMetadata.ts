@@ -12,6 +12,7 @@ import {
     SESSION_METADATA_LAYOUT_VERSION_V1,
     StoredSessionSharedMetadataV1Schema,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -80,14 +81,14 @@ type HomeCloudAgentState = Record<string, unknown> & { capabilities?: object | n
 async function commitHomeCloudMetadata(
     publisher: HomeSessionPublisherAuthority,
     current: OwnerMetadataTuple,
-    next: Readonly<{ ownerEnvelope: OwnerMetadataTuple['ownerEnvelope']; agentState: OwnerMetadataTuple['agentState'] }>,
+    next: Pick<OwnerMetadataTuple, 'ownerEnvelope' | 'agentState'> & Partial<Pick<OwnerMetadataTuple, 'sharedMetadata'>>,
 ): Promise<void> {
     const { sessionId } = publisher;
     const committed = await updateAdmittedSessionMetadataEnvelopeTuple({
         mode: 'owner', actorUserId: publisher.accountId, sessionId,
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: next.ownerEnvelope,
-        sharedMetadata: current.sharedMetadata, agentState: next.agentState,
+        sharedMetadata: next.sharedMetadata ?? current.sharedMetadata, agentState: next.agentState,
     }, { publishCurrentView: true }, undefined, { homePublisher: publisher });
     if (!committed.ok) throw new PluginError({ code: committed.error, effectAttempted: false });
     if (committed.recipientCursors.length === 0) return;
@@ -161,6 +162,18 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
                     agentState: current.agentState,
                 });
             });
+        },
+        /** Presentation only: what the running Turn waits for, beside the state a computer publishes for its own Turns. */
+        publishTurnProgressBestEffort(progress: SessionTurnProgressV1 | null): Promise<void> {
+            return update(async current => {
+                const { sessionTurnProgressV1: published, ...shared } = JSON.parse(current.sharedMetadata.ciphertext) as Record<string, unknown>;
+                if (!progress && published === undefined) return;
+                await commitHomeCloudMetadata(publisher, current, {
+                    ownerEnvelope: current.ownerEnvelope, agentState: current.agentState,
+                    sharedMetadata: { ...current.sharedMetadata,
+                        ciphertext: JSON.stringify(progress ? { ...shared, sessionTurnProgressV1: progress } : shared) },
+                });
+            }).catch(reportPublicationFailure);
         },
         updateAgentStateBestEffort(updater: (state: HomeCloudAgentState) => HomeCloudAgentState) {
             void update(async current => {

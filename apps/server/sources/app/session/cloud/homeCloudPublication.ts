@@ -6,6 +6,7 @@ import { createSessionTurnLifecycle, type SessionTurnLifecycleParams } from '@ha
 import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { BundledAgentId } from '@happier-dev/agents';
+import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 
 import { writeRuntimeTranscriptObservation } from '@/app/session/messages/runtimeTranscriptObservation';
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -24,6 +25,7 @@ export function createHomeCloudPublication(params: Readonly<{
     agentId: BundledAgentId;
     provider: TranscriptProvider;
     publishProviderSessionId(providerSessionId: string): Promise<void>;
+    publishTurnProgress(progress: SessionTurnProgressV1 | null): Promise<void>;
     reopensRetainedSession: boolean;
     signal: AbortSignal;
     protectProviderContent(value: unknown): unknown;
@@ -76,6 +78,7 @@ export function createHomeCloudPublication(params: Readonly<{
                     return inputId ? { turnId, inputId } : null;
                 },
                 readCurrentTurnInput: () => runtime.readCurrentTurnAuthorityInput?.() ?? null,
+                onTurnProgressChanged: ({ progress }) => { void params.publishTurnProgress(progress); },
             });
             const unsubscribe = runtime.subscribeRuntimeEvents(event => {
                 if (signal.aborted || event.sessionId !== publisher.sessionId) return;
