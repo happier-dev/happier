@@ -18,7 +18,9 @@ import {
   DAEMON_SERVICE_MANAGED_BY_ENV_KEY,
   DAEMON_SERVICE_AUTOSTART_ENV_KEY,
   DAEMON_SERVICE_BUNDLE_ID_ENV_KEY,
+  EXTRA_CA_CERTIFICATES_ENV_KEY,
   parseDaemonServiceBundleId,
+  readRequestedExtraCaCertificatesPath,
   type DaemonServiceAutostartMode,
   type DaemonServiceManagedBy,
   type DaemonServiceMode,
@@ -182,7 +184,8 @@ export function readInstalledDaemonServiceInstallOptions(params: Readonly<{
   platform: 'darwin' | 'linux' | 'win32';
   path: string;
   processEnv?: NodeJS.ProcessEnv;
-}>): Readonly<{ bundleId: string | null; autostart: DaemonServiceAutostartMode | undefined; firstPartyInstallHome?: string }> {
+}>): Readonly<{ bundleId: string | null; autostart: DaemonServiceAutostartMode | undefined;
+  firstPartyInstallHome?: string; extraCaCertificatesPath?: string }> {
   const definition = readInstalledDaemonServiceDefinition(params);
   const recorded = definition ? readParsedServiceEnvValue(definition, DAEMON_SERVICE_AUTOSTART_ENV_KEY) : null;
   const mode: DaemonServiceAutostartMode | null = !definition
@@ -192,6 +195,9 @@ export function readInstalledDaemonServiceInstallOptions(params: Readonly<{
       : (recorded === 'at-login' || recorded === 'on-demand' ? recorded : null);
   const firstPartyInstallHome = params.processEnv?.[FIRST_PARTY_INSTALL_HOME_ENV_KEY]?.trim()
     || (definition ? readParsedServiceEnvValue(definition, FIRST_PARTY_INSTALL_HOME_ENV_KEY) : null);
+  const requestedCaPath = readRequestedExtraCaCertificatesPath(params.processEnv ?? {});
+  const extraCaCertificatesPath = requestedCaPath !== undefined ? requestedCaPath
+    : definition ? readParsedServiceEnvValue(definition, EXTRA_CA_CERTIFICATES_ENV_KEY) : null;
   let bundleId: string | null = null;
   if (definition) {
     try {
@@ -204,6 +210,7 @@ export function readInstalledDaemonServiceInstallOptions(params: Readonly<{
     bundleId,
     autostart: mode && (recorded || mode === 'on-demand') ? mode : undefined,
     ...(firstPartyInstallHome ? { firstPartyInstallHome } : {}),
+    ...(extraCaCertificatesPath ? { extraCaCertificatesPath } : {}),
   };
 }
 

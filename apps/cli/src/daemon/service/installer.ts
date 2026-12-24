@@ -29,6 +29,7 @@ import {
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
 import {
+  readRequestedExtraCaCertificatesPath,
   planDaemonServiceInstall,
   planDaemonServiceUninstall,
   resolveDaemonServiceLaunchdLabel,
@@ -150,6 +151,7 @@ export function readDaemonServicePreservedInstallOptions(params: Readonly<{
   irohRelayConfig: IrohRelayEnvConfig;
   homeCarrierEligibility?: HomeApplicationCarrierEligibility;
   firstPartyInstallHome?: string;
+  extraCaCertificatesPath?: string;
   enablement?: DaemonServiceInstallEnablement;
   preserveRunningWhenDisabled?: boolean;
 }> {
@@ -176,6 +178,7 @@ export async function previewDaemonServiceInstall(options: Readonly<{
   userHomeDir?: string;
   happierHomeDir?: string;
   firstPartyInstallHome?: string;
+  extraCaCertificatesPath?: string;
   mode?: DaemonServiceMode;
   systemUser?: string;
   channel?: PublicReleaseRingId;
@@ -271,6 +274,9 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     ?? installedOptions?.homeCarrierEligibility;
   const firstPartyInstallHome = process.env[FIRST_PARTY_INSTALL_HOME_ENV_KEY]?.trim()
     || options.firstPartyInstallHome || installedOptions?.firstPartyInstallHome;
+  const requestedCaPath = readRequestedExtraCaCertificatesPath(process.env);
+  const extraCaCertificatesPath = requestedCaPath === undefined
+    ? options.extraCaCertificatesPath ?? installedOptions?.extraCaCertificatesPath : requestedCaPath ?? undefined;
   const runtimeTarget = await resolveDaemonServiceInstallRuntimeTarget({
     currentExecPath: process.execPath,
     explicitNodePath,
@@ -309,6 +315,7 @@ export async function previewDaemonServiceInstall(options: Readonly<{
     irohRelayConfig,
     homeCarrierEligibility,
     firstPartyInstallHome,
+    extraCaCertificatesPath,
     managedBy,
     bundleId,
     autostart: modeOptions.autostart,
@@ -368,6 +375,7 @@ export async function installDaemonService(options: Readonly<{
   userHomeDir?: string;
   happierHomeDir?: string;
   firstPartyInstallHome?: string;
+  extraCaCertificatesPath?: string;
   mode?: DaemonServiceMode;
   systemUser?: string;
   channel?: PublicReleaseRingId;

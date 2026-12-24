@@ -1379,7 +1379,8 @@ WebSocket clients using Node's defaults share those roots and keep Node's
 certificate and hostname verification. The bundled runtime reads the Linux
 OpenSSL trust store, macOS keychains, or Windows certificate stores. The
 default roots also retain certificates supplied through `NODE_EXTRA_CA_CERTS`
-at process launch. Externally supplied Node runtimes need
+at process launch. The daemon service definition carries that path from the
+installing shell and keeps it on repair and update (`daemon/service/plan.ts`). Externally supplied Node runtimes need
 `tls.setDefaultCACertificates` for this behavior.
 
 Checkout Stack entrypoints use the same authored workspace resolver. In current

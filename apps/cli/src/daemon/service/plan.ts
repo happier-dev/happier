@@ -1,4 +1,4 @@
-import { basename, join, win32 as win32Path } from 'node:path';
+import { basename, join, win32 as win32Path, resolve } from 'node:path';
 
 import { withDaemonAllocatorEnvironment } from '../runtime/daemonAllocatorEnvironment';
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
@@ -29,8 +29,15 @@ export type DaemonServiceMode = 'user' | 'system';
 export type DaemonServiceTargetMode = 'pinned' | 'default-following';
 /** Login-start preference; manual service start/stop remains independent. */
 export type DaemonServiceAutostartMode = 'at-login' | 'on-demand';
+export const EXTRA_CA_CERTIFICATES_ENV_KEY = 'NODE_EXTRA_CA_CERTS';
 export const DAEMON_SERVICE_AUTOSTART_ENV_KEY = 'HAPPIER_DAEMON_SERVICE_AUTOSTART';
 export const DAEMON_SERVICE_BUNDLE_ID_ENV_KEY = 'HAPPIER_DAEMON_SERVICE_BUNDLE_ID';
+
+/** The private CA file named in this shell, for a service that starts without it. Null means named empty: the service drops it. */
+export function readRequestedExtraCaCertificatesPath(processEnv: NodeJS.ProcessEnv): string | null | undefined {
+  const requested = processEnv[EXTRA_CA_CERTIFICATES_ENV_KEY]?.trim();
+  return requested ? resolve(requested) : requested === undefined ? undefined : null;
+}
 
 export function parseDaemonServiceBundleId(raw: string | null | undefined): string | null {
   const value = String(raw ?? '').trim();
@@ -324,6 +331,8 @@ export function planDaemonServiceInstall(params: Readonly<{
   userHomeDir: string;
   happierHomeDir: string;
   firstPartyInstallHome?: string;
+  /** Private CA file this service trusts in addition to the operating system's; Node reads it when the process starts. */
+  extraCaCertificatesPath?: string;
   serverUrl: string;
   webappUrl: string;
   publicServerUrl: string;
@@ -385,6 +394,7 @@ export function planDaemonServiceInstall(params: Readonly<{
     ...(params.homeCarrierEligibility
       ? { [HOME_CARRIER_POLICY_ENV_KEY]: params.homeCarrierEligibility }
       : {}),
+    ...(params.extraCaCertificatesPath ? { [EXTRA_CA_CERTIFICATES_ENV_KEY]: params.extraCaCertificatesPath } : {}),
     ...(params.managedBy ? { [DAEMON_SERVICE_MANAGED_BY_ENV_KEY]: params.managedBy } : {}),
     // An explicit preference makes trigger-only changes visible to definition convergence.
     // Omitted legacy/terminal defaults keep their existing serialization.

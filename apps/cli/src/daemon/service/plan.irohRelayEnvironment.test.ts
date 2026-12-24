@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { readInstalledDaemonServiceEnvValue, readInstalledDaemonServiceInstallOptions } from './discoverInstalledDaemonServiceEntries';
 import { planDaemonServiceInstall, type DaemonServicePlatform } from './plan';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
@@ -51,6 +52,31 @@ describe('daemon service carrier environment', () => {
         processEnv: { HAPPIER_HOME_CARRIER_POLICY: 'automatic' },
         installedService: { platform: 'linux', path: installedPath },
       })).toBe('automatic');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['darwin', 'linux', 'win32'] as const)('keeps the private CA file that this install was started with in the %s service', (platform) => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'happier-daemon-ca-service-'));
+    try {
+      const path = join(tempDir, 'service');
+      const install = (processEnv: NodeJS.ProcessEnv) => {
+        const plan = planDaemonServiceInstall({
+          platform, mode: 'user', channel: 'stable', targetMode: 'default-following', instanceId: 'default',
+          userHomeDir: '/home/test', happierHomeDir: '/home/test/.happier', serverUrl: 'https://home.example.test',
+          webappUrl: 'https://home.example.test', publicServerUrl: 'https://home.example.test', nodePath: '/usr/bin/happier', entryPath: '',
+          ...readInstalledDaemonServiceInstallOptions({ platform, path, processEnv }),
+        });
+        writeFileSync(path, plan.files[0]?.content ?? '', 'utf8');
+        return readInstalledDaemonServiceEnvValue({ platform, path, key: 'NODE_EXTRA_CA_CERTS' });
+      };
+      expect(install({})).toBeNull();
+      expect(install({ NODE_EXTRA_CA_CERTS: '/etc/company ca/root.pem' })).toBe('/etc/company ca/root.pem');
+      // A repair or update from a shell without the value keeps it; an empty value removes it.
+      expect(install({})).toBe('/etc/company ca/root.pem');
+      expect(install({ NODE_EXTRA_CA_CERTS: 'certs/root.pem' })).toBe(resolve('certs/root.pem'));
+      expect(install({ NODE_EXTRA_CA_CERTS: '' })).toBeNull();
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

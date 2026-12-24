@@ -9,6 +9,7 @@ type PreservedServiceInstallOptions = Readonly<{
   autostart?: DaemonServiceAutostartMode;
   bundleId?: string | null;
   managedBy?: DaemonServiceManagedBy | null;
+  extraCaCertificatesPath?: string;
   enablement?: DaemonServiceInstallEnablement;
   preserveRunningWhenDisabled?: boolean;
 }>;

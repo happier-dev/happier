@@ -63,7 +63,7 @@ it.each([false, true])('preserves the prior login trigger, bundle attribution an
       ...runtime, channel: 'preview', targetMode: 'default-following', instanceId: 'default',
       serverUrl: 'https://company.test', webappUrl: 'https://company.test', publicServerUrl: 'https://company.test',
       nodePath: process.execPath, entryPath: '/opt/happier/index.mjs',
-      autostart: 'on-demand', bundleId: 'dev.happier.preview', managedBy: 'desktop',
+      autostart: 'on-demand', bundleId: 'dev.happier.preview', managedBy: 'desktop', extraCaCertificatesPath: '/etc/company/root.pem',
     });
     const canonical = prior.files[0]!;
     const legacyPath = join(home, '.config', 'systemd', 'user', 'happier-daemon.preview.default.service');
@@ -84,7 +84,7 @@ it.each([false, true])('preserves the prior login trigger, bundle attribution an
     else await repair;
 
     expect(readInstalledDaemonServiceInstallOptions({ platform: 'linux', path: canonical.path }))
-      .toEqual({ autostart: 'on-demand', bundleId: 'dev.happier.preview' });
+      .toEqual({ autostart: 'on-demand', bundleId: 'dev.happier.preview', extraCaCertificatesPath: '/etc/company/root.pem' });
     expect(readInstalledDaemonServiceManagedBy({ platform: 'linux', path: canonical.path })).toBe('desktop');
     expect(await readFile(canonical.path, 'utf8')).toContain('HAPPIER_DAEMON_SERVICE_AUTOSTART=on-demand');
     expect(boundary.commands.some(({ command, args }) => command === 'systemctl' && args.includes('enable'))).toBe(false);
@@ -134,7 +134,7 @@ it.each(['linux', 'darwin', 'win32'] as const)('preserves actual OS disablement 
         await chmod(join(bin, command), 0o755);
       }
       vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
-      const prior = planDaemonServiceInstall({ ...runtime, channel: 'preview', targetMode: 'default-following', instanceId: 'default', serverUrl: 'https://company.test', publicServerUrl: 'https://company.test', webappUrl: 'https://company.test', nodePath: process.execPath, entryPath: '/opt/happier/index.mjs', autostart: 'at-login', bundleId: 'dev.happier.preview', managedBy: 'desktop' });
+      const prior = planDaemonServiceInstall({ ...runtime, channel: 'preview', targetMode: 'default-following', instanceId: 'default', serverUrl: 'https://company.test', publicServerUrl: 'https://company.test', webappUrl: 'https://company.test', nodePath: process.execPath, entryPath: '/opt/happier/index.mjs', autostart: 'at-login', bundleId: 'dev.happier.preview', managedBy: 'desktop', extraCaCertificatesPath: '/etc/company/root.pem' });
       const canonical = prior.files[0]!;
       const stem = platform === 'darwin' ? 'com.happier.cli.daemon' : 'happier-daemon';
       const legacyPath = canonical.path.replace(`${stem}.default`, `${stem}.preview.default`);
@@ -147,7 +147,7 @@ it.each(['linux', 'darwin', 'win32'] as const)('preserves actual OS disablement 
       const repair = applyBackgroundServiceRepairPlan(plan, runtime);
       if (rollback) await expect(repair).rejects.toThrow('replacement definition write failed');
       else await repair;
-      expect(readInstalledDaemonServiceInstallOptions({ platform, path: canonical.path })).toEqual({ autostart: 'at-login', bundleId: 'dev.happier.preview' });
+      expect(readInstalledDaemonServiceInstallOptions({ platform, path: canonical.path })).toEqual({ autostart: 'at-login', bundleId: 'dev.happier.preview', extraCaCertificatesPath: '/etc/company/root.pem' });
       expect(readInstalledDaemonServiceManagedBy({ platform, path: canonical.path })).toBe('desktop');
       const commands = boundary.commands.map(({ command, args }) => [command, ...args].join(' '));
       const enables = platform === 'linux' ? /systemctl .*\benable\b/u : platform === 'darwin' ? /launchctl enable\b/u : /Enable-ScheduledTask/u;

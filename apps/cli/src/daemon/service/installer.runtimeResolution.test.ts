@@ -237,6 +237,18 @@ describe('installDaemonService runtime resolution', () => {
     }
   });
 
+  it('projects the private CA file of this shell into the install plan', async () => {
+    vi.stubEnv('NODE_EXTRA_CA_CERTS', '/etc/company/root.pem');
+    try {
+      const { previewDaemonServiceInstall } = await import('./installer');
+      await previewDaemonServiceInstall({ platform: 'linux', uid: 123, userHomeDir: '/home/test', happierHomeDir: '/home/test/.happier',
+        channel: 'stable', targetMode: 'default-following', instanceId: 'default' });
+      expect(planDaemonServiceInstallMock).toHaveBeenCalledWith(expect.objectContaining({ extraCaCertificatesPath: '/etc/company/root.pem' }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects an invalid Iroh relay combination before planning an install', async () => {
     const previousPolicy = process.env.HAPPIER_IROH_RELAY_POLICY;
     const previousUrls = process.env.HAPPIER_IROH_RELAY_URLS;
