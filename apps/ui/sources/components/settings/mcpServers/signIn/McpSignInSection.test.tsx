@@ -209,7 +209,8 @@ describe('MCP signing display lifecycle', () => {
     const tree = await renderScreen(<SigningLifecycle />, { wrapper: props =>
       <PluginSurfaceFocusEligibilityProvider active={presented}>{props.children}</PluginSurfaceFocusEligibilityProvider> });
     await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:not-connected:action')?.props.disabled).toBeFalsy());
-    vi.useFakeTimers();
+    // The clock the page can keep running. The simulated browser parses its document in immediate steps of its own.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     vi.setSystemTime(expiresAtMs - 60_000);
     const census = installTimerCensus(stack => stack.includes('McpSignInSection.tsx:') ? 'signing-display'
       : stack.includes('useMcpServerSignIn.ts:') ? 'authorization-deadline' : null);
