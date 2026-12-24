@@ -1,11 +1,13 @@
 import { isMachineGuardRestorationWayBackV1, type MachineGuardActivityRowV1, type MachineGuardActivityWayBackV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 
+import { GuardKeepReasonV1Schema } from '@happier-dev/protocol/machines/guard/guardViewV1';
+
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { describeMachineTerminalLabel } from '@/components/machines/terminal/machineTerminalTitle';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { t } from '@/text';
 
-import { formatGuardClock, formatGuardDuration, guardLevelWord } from '../guardPresentation';
+import { formatGuardClock, formatGuardDuration, guardKeepReasonLabel, guardLevelWord } from '../guardPresentation';
 
 /**
  * One Activity receipt in words (lab `rg` G7, `RS.evt`): its icon, title, the bold figure (memory
@@ -81,11 +83,27 @@ const ICONS: Readonly<Record<MachineGuardActivityRowV1['kind'], IconName>> = {
     closed_terminal: 'terminal', housekeeping: 'archive', start_failed: 'x-circle', undone: 'arrow-arc-left',
 };
 
+/** The machine's own codes for what it didn't stop ("activity_changed", or one per process); never shown as they are. */
+function noteCodes(entry: MachineGuardActivityRowV1): readonly string[] {
+    return entry.note ? entry.note.split(', ') : [];
+}
+
+/** Why Guard left it running on purpose; null when the stop itself failed or the reason isn't known here. */
+function leftRunningReason(entry: MachineGuardActivityRowV1): string | null {
+    const [code, ...others] = new Set(noteCodes(entry));
+    if (entry.kind !== 'stop_failed' || others.length > 0) return null;
+    if (code === 'activity_changed') return t('machineGuard.activity.because.activity_changed');
+    const kept = GuardKeepReasonV1Schema.safeParse(code);
+    return kept.success && kept.data !== 'stop_failed'
+        ? t('machineGuard.activity.because.left_running', { reason: guardKeepReasonLabel(kept.data) }) : null;
+}
+
 function reason(entry: MachineGuardActivityRowV1): string | null {
     if (entry.undoneAt !== undefined) return t('machineGuard.activity.undoneAt', { time: formatGuardClock(entry.undoneAt) });
     if (entry.kind === 'start_failed') return null;
     const parts: string[] = [];
-    if (entry.note) parts.push(entry.note);
+    if (entry.kind === 'stop_failed') parts.push(leftRunningReason(entry) ?? t('machineGuard.activity.because.stop_failed'));
+    else if (entry.kind === 'system_oom_kill' && entry.subject?.kind === 'session') parts.push(t('machineGuard.activity.because.system_oom_kill'));
     else if (entry.kind === 'kept_running') parts.push(t('machineGuard.activity.because.kept_running'));
     else if (entry.rule === 'memory_guard' && entry.trigger) {
         parts.push(t('machineGuard.activity.trigger', { level: guardLevelWord(entry.trigger.level), duration: formatGuardDuration(entry.at - entry.trigger.sinceMs) }));
@@ -97,6 +115,8 @@ function reason(entry: MachineGuardActivityRowV1): string | null {
         || entry.rule === 'approved_proposal' || entry.rule === 'idle_terminals') {
         parts.push(t(`machineGuard.activity.because.${entry.rule}`));
     }
+    const skipped = entry.kind === 'stopped_left_behind' ? noteCodes(entry).length : 0;
+    if (skipped > 0) parts.push(t('machineProcesses.results.skipped', { count: skipped, reason: guardKeepReasonLabel('stop_failed') }));
     if (entry.outcome === 'did_not_help') parts.push(t('machineGuard.activity.didNotHelp'));
     return parts.length > 0 ? parts.join(' · ') : null;
 }
@@ -129,8 +149,8 @@ export function describeGuardActivityRow(entry: MachineGuardActivityRowV1, machi
             reasonKey: `machineGuard.activity.startFailure.${entry.failure.reason}`,
             nextStepKey: entry.nextStep ? `machineGuard.activity.nextStep.${entry.nextStep}` : null,
         } : null,
-        // An undone receipt has no way back left to take.
-        wayBack: undone ? [] : entry.wayBack ?? [],
+        // An undone receipt has no way back left to take, and what was left running never stopped.
+        wayBack: undone || leftRunningReason(entry) !== null ? [] : entry.wayBack ?? [],
     };
 }
 

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { MachineGuardActivityRowV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
+import { GuardKeepReasonV1Schema } from '@happier-dev/protocol/machines/guard/guardViewV1';
 
 import { describeGuardActivityRow, groupGuardActivityByDay, summarizeGuardActivity } from './guardActivityPresentation';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { guardLevelWord } from '../guardPresentation';
+import { guardKeepReasonLabel, guardLevelWord } from '../guardPresentation';
 import { t } from '@/text';
 
 describe('Guard Activity presentation data', () => {
@@ -67,6 +68,29 @@ describe('Guard Activity presentation data', () => {
         expect(ceiling('ceiling_reached')).toBe(t('machineGuard.activity.because.ceiling'));
         expect(ceiling('ceiling_near')).toBe(t('machineGuard.activity.because.ceiling_near'));
         expect(ceiling('ceiling_near')).not.toBe(ceiling('ceiling_reached'));
+    });
+    it('says why a stop did not happen in words, for every reason the machine can send, and never shows the reason itself', () => {
+        const describe = (kind: 'stop_failed' | 'stopped_left_behind' | 'stopped_session' | 'system_oom_kill', note: string) => describeGuardActivityRow(MachineGuardActivityRowV1Schema.parse({
+            v: 1, id: 'receipt', at: 1000, kind, rule: kind === 'stopped_left_behind' ? 'left_behind' : kind === 'system_oom_kill' ? 'system' : 'idle_sessions',
+            subject: kind === 'stopped_left_behind' ? { kind: 'processes', count: 2 } : { kind: 'session', sessionId: 'session', title: 'Build' },
+            outcome: kind === 'stop_failed' ? 'failed' : 'done', attribution: { kind: 'unknown' }, note,
+            wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 'session' } }],
+        }));
+        const stopFailed = (note: string) => describe('stop_failed', note);
+        // Left running on purpose: it never stopped, so there is nothing to resume.
+        expect(stopFailed('activity_changed')).toMatchObject({ reason: t('machineGuard.activity.because.activity_changed'), wayBack: [] });
+        for (const code of GuardKeepReasonV1Schema.options.filter(option => option !== 'stop_failed')) {
+            expect(stopFailed(code)).toMatchObject({ reason: t('machineGuard.activity.because.left_running', { reason: guardKeepReasonLabel(code) }), wayBack: [] });
+        }
+        expect(stopFailed('identity_changed, identity_changed').reason).toBe(stopFailed('identity_changed').reason);
+        // Any other reason, also one a newer machine sends, reads as one plain sentence and keeps its way back.
+        for (const code of ['native_stop_failed', 'stop_marker_unavailable', 'identity_changed, gone_before', 'reason_of_a_newer_machine']) {
+            expect(stopFailed(code)).toMatchObject({ reason: t('machineGuard.activity.because.stop_failed'), wayBack: [{ label: 'resume' }] });
+        }
+        expect(describe('stopped_left_behind', 'not_confirmed, reason_of_a_newer_machine').reason).toBe([t('machineGuard.activity.because.left_behind'),
+            t('machineProcesses.results.skipped', { count: 2, reason: guardKeepReasonLabel('stop_failed') })].join(' · '));
+        expect(describe('stopped_session', 'Memory measurement unavailable').reason).toBe(t('machineGuard.activity.because.idle_sessions'));
+        expect(describe('system_oom_kill', 'This Session ran out of memory.').reason).toBe(t('machineGuard.activity.because.system_oom_kill'));
     });
     it.each(['too_many_open_files', 'no_ptys', 'process_limit', 'out_of_memory', 'other'] as const)(
         'preserves the typed %s start failure and next step without diagnostic prose', failureReason => {

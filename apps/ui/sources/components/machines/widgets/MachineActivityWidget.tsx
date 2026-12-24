@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
-import { isGuardRestoration } from '@/components/machines/guard/activity/guardActivityPresentation';
+import { describeGuardActivityRow, isGuardRestoration } from '@/components/machines/guard/activity/guardActivityPresentation';
 import { MachineActivityRow } from '@/components/machines/guard/activity/MachineActivityRow';
 import { useGuardWayBack } from '@/components/machines/guard/activity/useGuardWayBack';
 import { readGuardActivityFreshness } from '@/components/machines/guard/useGuardFreshness';
@@ -301,8 +301,7 @@ function ActivityContent(
   ).length;
   const undoable = receipts.filter(
     (receipt) =>
-      receipt.entry.undoneAt === undefined &&
-      (receipt.entry.wayBack ?? []).some(isGuardRestoration),
+      describeGuardActivityRow(receipt.entry).wayBack.some(isGuardRestoration),
   ).length;
   const week = t('machines.widgets.body.activity.week', {
     count: receipts.length,
