@@ -7,6 +7,7 @@ import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionId } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -169,6 +170,47 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(result).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
     expect(credentialReads).toBe(0);
   });
+  describe('an API token continues a Run that already exists', () => {
+    // What the Session host receives for a token's call once Home has verified its signed root.
+    const root = (actionId: ActionId, grant: ApiTokenGrantV1) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'token-root', binding: {
+      accountId: 'alice', principalId: 'alice', credentialId: 'pat', grant, custodianAccountId: 'alice',
+      serverIdentityId: 'srv_resume_home', machineId: 'machine', installationId: 'installation', actionId,
+      requestId: randomUUID(), requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } } });
+    const signed = (actionId: ActionId, limits: Partial<ApiTokenGrantV1>) => {
+      const grant = { ...API_TOKEN_FULL_GRANT_V1, ...limits };
+      return buildActionExecutorContextForRpc({ serverId: 'home', callerAuthority: 'account_automation',
+        callerInputConstraints: { models: grant.models, permissionModes: grant.permissionModes },
+        callerInputAuthorization: root(actionId, grant),
+        machineAdmission: { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' } });
+    };
+    const readOnly = { permissionModes: ['read-only'] } satisfies Partial<ApiTokenGrantV1>;
+    const send = { message: 'Continue', localInputId: 'token-input', resume: true };
+    const ways = [
+      { actionId: 'execution.run.send', input: send },
+      { actionId: 'execution.run.send', input: { ...send, resume: false } },
+      { actionId: 'execution.run.ensure', input: { resume: true } },
+      { actionId: 'execution.run.ensure_or_start', input: { resume: true } },
+      { actionId: 'execution.run.action', input: { actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Continue' } } },
+    ] satisfies ReadonlyArray<{ actionId: ActionId; input: Record<string, unknown> }>;
+    beforeEach(async () => {
+      await retainExecutionRunState({ ...retained('alice-writes', 'alice', 'long_lived'), permissionMode: 'workspace_write' });
+    });
+
+    it.each(ways)('refuses a read-only token $actionId $input.actionId on a Run that may write', async ({ actionId, input }) => {
+      const result = await call(actionId, { runId: 'alice-writes', ...input }, signed(actionId, readOnly));
+      expect(result).toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+      expect(launches).toEqual([]);
+    });
+
+    it.each(ways.slice(2, 4).concat(ways[0]!))('continues with $actionId when the token allows what the Run may do', async ({ actionId, input }) => {
+      await call(actionId, { runId: 'alice-writes', ...input }, signed(actionId, {}));
+      expect(launches.map(launch => launch.runId)).toEqual(['alice-writes']);
+      await call(actionId, { runId: 'alice-long_lived', ...input }, signed(actionId, readOnly));
+      expect(launches.map(launch => launch.runId)).toEqual(['alice-writes', 'alice-long_lived']);
+    });
+  });
+
   it('continues a guest\'s Workflow step after a restart with the sign-in that Workflow holds, and only that person\'s', async () => {
     const home = await createProjectSessionRuntimeFixture({ accountId: 'bob', serverId: 'home',
       homeServerIdentityId: 'srv_resume_home', serverUrl: 'https://home.test',

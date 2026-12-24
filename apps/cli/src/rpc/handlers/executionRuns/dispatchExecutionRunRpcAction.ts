@@ -9,6 +9,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -133,14 +134,31 @@ function executionRunSetupFailure(error: unknown, providerFallback?: string): Ex
   };
 }
 
-/** Caller input to a Voice run belongs to the present user, not its opener. */
+type ExistingRun = NonNullable<ReturnType<ExecutionRunHostBridgeContract['get']>>;
+type ExecutionRunCallerLimits = Parameters<typeof refuseExecutionRunStartOutsideCallerGrantV1>[1];
+
+/** A caller may continue an existing Run only when its limits would also let it start that Run. */
+function refuseExecutionRunOutsideCallerLimits(
+  run: Pick<ExistingRun, 'backendTarget' | 'intent' | 'intentInput' | 'launch' | 'permissionMode'>,
+  caller: ExecutionRunCallerLimits | undefined,
+): ExecutionRunRpcFailure | null {
+  const { modelId, modelSelection, teamCredentialModel, runnerAgentTarget } = run.launch ?? {};
+  const refusal = refuseExecutionRunStartOutsideCallerGrantV1({ intent: run.intent, intentInput: run.intentInput,
+    backendTarget: run.backendTarget, runnerAgentTarget, modelId, modelSelection, teamCredentialModel,
+    permissionMode: run.permissionMode }, caller ?? {});
+  // The refusal names a Start, and its details say that no Run was created. This Run exists.
+  return refusal && { ok: false, errorCode: refusal.errorCode, error: refusal.error };
+}
+
+/** A caller's own turn: Voice belongs to the present user, not its opener, and any Run to a caller whose limits cover it. */
 export function admitExecutionRunCallerTurn(
-  run: Pick<NonNullable<ReturnType<ExecutionRunHostBridgeContract['get']>>, 'intent'>,
+  run: Parameters<typeof refuseExecutionRunOutsideCallerLimits>[0],
   authority: ActionExecutorContext['authority'],
+  caller: ExecutionRunCallerLimits | undefined,
 ): ExecutionRunRpcFailure | null {
   return run.intent === 'voice_agent' && authority !== 'present_user'
     ? { ok: false, errorCode: 'execution_run_not_allowed', error: 'Voice turns require present-user authority' }
-    : null;
+    : refuseExecutionRunOutsideCallerLimits(run, caller);
 }
 /**
  * Grants the Team visibility a Session-owned Run's selected resource requires,
@@ -1040,7 +1058,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
         }
       }
-      const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority);
+      const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
       const permissionRequestStore = readPermissionRequestStore(actionOptions?.permissionRequestStore);
       if (actionOptions?.permissionRequestStore !== undefined && !permissionRequestStore) {
@@ -1096,6 +1114,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunEnsureRequestSchema.parse(request);
       const admittedRun = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!admittedRun) return executionRunNotFound();
+      const refusal = refuseExecutionRunOutsideCallerLimits(admittedRun, actionOptions?.runtimeAccountContext);
+      if (refusal) return refusal;
       const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
       const ensured = await params.manager.ensure(parsed.runId, {
         admittedRun,
@@ -1126,6 +1146,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (runId) {
         const admittedRun = await params.manager.getForRequest(runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
         if (!admittedRun) return executionRunNotFound();
+        const refusal = refuseExecutionRunOutsideCallerLimits(admittedRun, actionOptions?.runtimeAccountContext);
+        if (refusal) return refusal;
         const projectLaunchContext = readProjectLaunchContext(actionOptions?.runtimeAccountContext);
         const ensured = await params.manager.ensure(runId, {
           admittedRun,
@@ -1160,7 +1182,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const parsed = ExecutionRunTurnStreamStartRequestSchema.parse(request);
       const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
       if (!run) return executionRunNotFound();
-      const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority);
+      const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);
       if (refusal) return refusal;
       const started = await params.manager.startTurnStream(parsed.runId, {
         message: parsed.message,
@@ -1265,7 +1287,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       // Triage may outlive its Run, but never reaches a Run attached to another Session.
       if (!runState && (parsed.actionId !== 'review.triage'
         || (sessionId !== null && params.manager.hasAttachedRun(parsed.runId)))) return executionRunNotFound();
-      const refusal = runState ? admitExecutionRunCallerTurn(runState, opts?.authority) : null;
+      // Only a Review's next Run takes over this Run's model and access. Other actions name their own.
+      const refusal = runState ? admitExecutionRunCallerTurn(runState, opts?.authority,
+        isReviewRunStartActionIdV1(parsed.actionId) ? opts?.runtimeAccountContext : undefined) : null;
       if (refusal) return refusal;
       if (isRuntimeActionIdV1(parsed.actionId)) {
         if (sessionId === null) {

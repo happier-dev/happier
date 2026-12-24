@@ -381,7 +381,7 @@ export function registerExecutionRunRpcHandlers(
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
       const { admitExecutionRunCallerTurn, readRpcRunRequestedBy } = await import('./dispatchExecutionRunRpcAction');
-      const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority);
+      const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority, rpcContext);
       if (refusal) return refusal;
       const started = await manager.startTurnStream(parsed.data.runId, {
         requestedBy: readRpcRunRequestedBy(ctx, rpcContext),
@@ -413,7 +413,7 @@ export function registerExecutionRunRpcHandlers(
         return { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' };
       }
       const { admitExecutionRunCallerTurn } = await import('./dispatchExecutionRunRpcAction');
-      const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority);
+      const refusal = admitExecutionRunCallerTurn(run, rpcContext?.callerAuthority, rpcContext);
       if (refusal) return refusal;
       if (!manager.commitUserTranscript) {
         return { ok: false, error: 'Transcript commit unavailable', errorCode: 'execution_run_not_allowed' };

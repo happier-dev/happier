@@ -4416,10 +4416,13 @@ describe('installed Account Review custody for another Account Run on this Machi
     const newRound = { runId: run!.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true } };
     await expect(runner.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound)).rejects.toMatchObject({
       message: 'Invalid RPC caller input authorization' });
-    const acting = createEncryptedRpcTestClientBase({ scopePrefix: sessionId, manager: runner.manager, registerHandlers: () => {},
+    const actingAs = (grant: typeof token.grant) => createEncryptedRpcTestClientBase({ scopePrefix: sessionId, manager: runner.manager, registerHandlers: () => {},
       callerAuthority: 'account_automation', authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
-      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, actionId: 'execution.run.action' } }) });
-    await expect(acting.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound)).resolves.toMatchObject({
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, grant, actionId: 'execution.run.action' } }) });
+    // A token that may not start this Review's kind of Run can't continue it either.
+    await expect(actingAs({ ...token.grant, permissionModes: ['default'] }).call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound))
+      .resolves.toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+    await expect(actingAs(token.grant).call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound)).resolves.toMatchObject({
       ok: false, errorCode: 'review_comment_permission_denied' });
     expect(comments).toHaveLength(1);
     expect(reviews.get(reviewId!)?.body.rounds).toHaveLength(1);
