@@ -1415,6 +1415,24 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('keeps the folder a Project was published from', async () => {
+    const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-initial-folder.test', accountId: 'alice',
+      serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime',
+        installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" definitionKind="folder"
+        initialMachineId="runtime" initialFolder={{ machineId: 'runtime', path: '/Users/tester/src/web' }}
+        phone={false} actions={createDeploymentActions(account.accountLifetime, 'source-app')}
+        onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+      await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.draft.folder'), node => node !== null);
+      expect(screen.getTextContent()).toContain('src/web');
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
   it('starts on the Machine a Deploy an app here door names, not the first one that answers', async () => {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://draft-door-machine.test', accountId: 'alice',
       serverIdentityId: `srv_${'q'.repeat(32)}`, currentAccount: true });

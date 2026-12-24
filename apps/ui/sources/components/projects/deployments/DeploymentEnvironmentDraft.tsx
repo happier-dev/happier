@@ -936,7 +936,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A retention choice belongs to the Machine it was made for.
     React.useEffect(() => {
       setRetention('alwaysOn');
-      setFolderSelection(null);
     }, [chosen?.id]);
     // A prepared run carries the exact operands it was prepared from; any edit makes it stale.
     React.useEffect(() => {
