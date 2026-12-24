@@ -26,7 +26,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createWithheldRequesterAccountSettings, readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -1846,9 +1846,12 @@ async function prepareRequesterAccountActionContextWithCustody(
     let phase = 'requester_http_projection';
     try {
       // Only the person's own App renews the choices their Sessions here follow, never an Agent, a Workflow or a program.
+      // While none are known here, as after a restart, any of the person's requests brings them.
       const actionChoices = encoded?.invocation?.requesterPolicy?.actionChoices;
-      if (actionChoices && input.requesterSessionCustodyServerId && 'authentication' in binding && binding.authentication.kind === 'account'
-        && !binding.sessionActionOrigin && !binding.workflowActionOrigin && binding.accountId !== binding.custodianAccountId) {
+      const renews = 'authentication' in binding && binding.authentication.kind === 'account'
+        && !binding.sessionActionOrigin && !binding.workflowActionOrigin;
+      if (actionChoices && input.requesterSessionCustodyServerId && binding.accountId !== binding.custodianAccountId
+        && (renews || !readRequesterActionChoices(binding.accountId))) {
         const { retainRequesterActionChoices } = await import('./requesterSessionCredentials');
         await retainRequesterActionChoices({ happyHomeDir: configuration.happyHomeDir, choices: actionChoices,
           attribution: { serverId: input.requesterSessionCustodyServerId, accountId: binding.accountId,

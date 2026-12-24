@@ -2399,9 +2399,13 @@ computer). An Ask the person set for one computer or environment names its id. A
 person's next request to that Machine, such as a start, a Resume or an Allow.
 Until then the Agent goes on under the choices sent last, also while the person
 is away. The Machine keeps the newest version with each Session's protected
-record, so it survives a restart. It takes them only from a request made with
-the person's own Account sign-in, never from an Agent, a Workflow or a terminal's
-own sign-in. While no choices have arrived, the Agent can use only safe Actions
+record, so it survives a restart. Once it knows
+them, it takes newer ones only from a request made with the person's own Account
+sign-in, not from an Agent, a Workflow or a terminal's own sign-in. While it
+knows none, as after a restart, any request in the person's name brings them,
+so a first start from a terminal, an Agent or a Workflow follows them too. The
+sending computer reads them from the person's saved Settings; an Agent can't put
+its own into a call. While no choices have arrived, the Agent can use only safe Actions
 that only read, and ask its person a question. The person who owns that Machine
 can see which Actions are Off or on Ask.
 

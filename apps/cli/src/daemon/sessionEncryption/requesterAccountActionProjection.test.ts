@@ -1829,10 +1829,14 @@ describe('admitted requester Action projection', () => {
     } finally { rmSync(happyHomeDir, { recursive: true, force: true }); await prepared.dispose(); }
   });
 
-  it.each([['their App', 'follows'], ['a terminal', 'keeps'], ['an Agent', 'keeps']] as const)(
-    "an encrypted guest's Sessions take newer Off and Ask choices from a request by %s: %s", async (sender, outcome) => {
-      const { readRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
-      const guest = `guest-of-${sender.replace(/ /g, '-')}`;
+  it.each([
+    ['their App', 'older ones', 3], ['a terminal', 'older ones', 2], ['an Agent', 'older ones', 2], ['a Workflow', 'older ones', 2],
+    ['their App', 'none', 3], ['a terminal', 'none', 3], ['an Agent', 'none', 3], ['a Workflow', 'none', 3],
+  ] as const)(
+    "takes an encrypted guest's Off and Ask choices from a request by %s while it knows %s: version %i counts", async (sender, known, counts) => {
+      const { readRequesterActionChoices, rememberRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+      const guest = `guest-of-${sender}-knowing-${known}`.replace(/ /g, '-');
+      if (known !== 'none') rememberRequesterActionChoices(guest, { settings: { v: 1, actions: {} }, settingsVersion: 2 });
       const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
       vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
         publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
@@ -1854,6 +1858,7 @@ describe('admitted requester Action projection', () => {
         ...(sender === 'an Agent' ? { sessionActionOrigin: { v: 1, sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'read',
           caller: { kind: 'session', sessionId: 'elsewhere', starterDepth: 0, turnDepth: 0 } },
           sessionActionSource: { machineId: 'guest-machine', installationId: 'guest-installation' } } : {}),
+        ...(sender === 'a Workflow' ? { workflowActionOrigin: { runId: 'guest-run', requestId: 'read' } } : {}),
       } });
       const purpose = { kind: 'external_action' } as const;
       const choices = { settings: { v: 1 as const, actions: { 'session.message.send': { enabled: false } } }, settingsVersion: 3 };
@@ -1872,7 +1877,7 @@ describe('admitted requester Action projection', () => {
       // The request itself is admitted either way; only its sender decides whether the choices are kept.
       if (!prepared) throw new Error('The request was not admitted');
       await prepared.dispose();
-      expect(readRequesterActionChoices(guest)?.settingsVersion).toBe(outcome === 'follows' ? 3 : undefined);
+      expect(readRequesterActionChoices(guest)?.settingsVersion).toBe(counts);
     });
 
   it('admits a foreign-requester finite wake once and keeps it on local custody and cancel afterwards', async () => {

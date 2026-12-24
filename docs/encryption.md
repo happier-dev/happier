@@ -87,6 +87,10 @@ details; this list is the overview.
   the name of a person you chose, within the access you gave them.
   On a computer added as Restricted, the Home alone says which of the people you
   chose starts something there.
+- **What your Agents may do on somebody else's computer arrives on the Home's
+  word, like the start itself.** With an encrypted Account your own device sends
+  your Action choices there. A dishonest Home could loosen them on that
+  computer, never on your own computers.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.

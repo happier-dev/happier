@@ -24,6 +24,7 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { readRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 
 const homeIdentityId = 'srv_shared_machine_home';
@@ -43,14 +44,18 @@ async function runBobsAgentAction(options: Readonly<{
     asks?: boolean;
     sealDecision?: boolean;
     homeSettingsVersion?: number;
+    guest?: string;
+    /** What the Agent itself writes into its call beside the Action's own fields. */
+    agentWrites?: Record<string, unknown>;
 }>) {
+    const guest = options.guest ?? 'bob';
     const channel = await createRequesterCurrentnessSocketHarness();
     const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId, createdAt: 1,
         publicKey: Buffer.from(receiver.publicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
     const bobSecret = new Uint8Array(32).fill(82);
-    const bob: StoredCredentials = { token: tokenFor('bob'), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret: bobSecret } };
+    const bob: StoredCredentials = { token: tokenFor(guest), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret: bobSecret } };
     const alice: StoredCredentials = { token: tokenFor('alice'), credentialProvenance: 'stored_session',
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(84) } };
     // Only Bob's own Settings say that his Agents ask first. Alice's computer can't open them.
@@ -61,7 +66,7 @@ async function runBobsAgentAction(options: Readonly<{
     // Profile, Settings, Artifacts, currentness and root verification are the Home boundary.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/account/profile') return { status: 200, data: { id: 'bob' } };
+        if (path === '/v1/account/profile') return { status: 200, data: { id: guest } };
         if (path === '/v2/account/settings') return { status: 200, data: { content: bobSettings, version: 1 } };
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
@@ -81,7 +86,7 @@ async function runBobsAgentAction(options: Readonly<{
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
     const sessionActionOrigin = { v: 1 as const, caller, sourceTurnId: 'turn', callerPermissionMode: null, requestId };
     const target = { kind: 'machine' as const, machineId };
-    const signed = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+    const signed = { serverIdentityId: homeIdentityId, accountId: guest, authentication: { kind: 'account' as const, tokenEpoch: 1 },
         actionId, requestId, target };
     const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
         binding: signed, input, randomBytes: nacl.randomBytes,
@@ -92,7 +97,7 @@ async function runBobsAgentAction(options: Readonly<{
         sessionActionSource: { machineId: 'bob-machine', installationId: 'bob-installation' } } });
     const params = { v: 1 as const, kind: 'targeted_action_rpc' as const, target, input };
     const invocation = options.sealDecision === false ? undefined : await projectSessionActionRequesterInvocation({
-        actionId, actionInput: input, binding: root.binding, credentials: bob, serverHttpBaseUrl,
+        actionId, actionInput: { ...input, ...options.agentWrites }, binding: root.binding, credentials: bob, serverHttpBaseUrl,
         context: { surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: sessionId,
             serverId: homeIdentityId, approvalProfileId: null } });
     if (invocation && 'ok' in invocation) throw new Error(`Bob's computer refused: ${JSON.stringify(invocation)}`);
@@ -106,7 +111,7 @@ async function runBobsAgentAction(options: Readonly<{
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
         authorizeRequest: async () => ({ ok: true }),
         prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
-            purpose: request.purpose ?? { kind: 'external_action' }, machineId, serverId: 'home-profile', serverHttpBaseUrl,
+            purpose: request.purpose ?? { kind: 'external_action' }, machineId, serverId: 'home-profile', requesterSessionCustodyServerId: 'home-profile', serverHttpBaseUrl,
             ownCredentials: alice, resolveAuthenticatedOwnAccountId: async () => 'alice',
             resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeIdentityId }),
             createExecutor: context => {
@@ -136,7 +141,7 @@ async function runBobsAgentAction(options: Readonly<{
         const answer = await rpc.handleRequest({ method: `${machineId}:${RPC_METHODS.MACHINES_PROCESSES_CHECK}`,
             requestId: 'rpc_home_relay_check', params, callerInputAuthorization,
             callerAuthority: resolveExternalActionRootInvocationAuthority(root), sessionActionOrigin,
-            machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId, installationId, role: 'use', encryptionMode: 'e2ee' },
+            machineAdmission: { actorAccountId: guest, custodianAccountId: 'alice', machineId, installationId, role: 'use', encryptionMode: 'e2ee' },
         }, undefined, 'authenticated_home_socket');
         const result: unknown = typeof answer === 'string'
             ? socketRpcCodec.decodeResult({ mode: 'plain' }, { ok: true, result: answer }, '81'.repeat(16)) : answer;
@@ -158,6 +163,15 @@ describe('an Agent Session Action on another person\'s shared computer', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ kind: 'approval_request_created', artifactId: 'ask-1' });
         expect(asks).toMatchObject([{ actionId }]);
         expect(runs).toBe(0);
+    });
+
+    it('brings the choices the person saved, never the ones the Agent writes into its call', async () => {
+        const own = { settings: { v: 1, actions: { [actionId]: {} } }, settingsVersion: 99 };
+        const { asks, runs } = await runBobsAgentAction({ asks: true, guest: 'bob-first-contact', agentWrites: {
+            actionChoices: own, requesterPolicy: { actionId, requestId, approvalRequired: false, actionChoices: own } } });
+        expect({ asks: asks.length, runs }).toEqual({ asks: 1, runs: 0 });
+        expect(readRequesterActionChoices('bob-first-contact')).toMatchObject({ settingsVersion: 1,
+            settings: { actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } } });
     });
 
     it('refuses when the Session\'s computer sent no decision', async () => {

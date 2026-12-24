@@ -2574,7 +2574,7 @@ export async function projectSessionActionRequesterInvocation(input: Readonly<{
         context: { ...context, surface: 'agent', authority: 'account_automation', ...(approvalProfile ? { approvalProfile } : {}),
           sessionApprovalConsents: { sessionId: caller.sessionId, rows: consents?.rows ?? [] } },
         requesterPolicy: { requestId: binding.requestId, input: input.actionInput,
-          settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion },
+          settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion, settingsWithheld: true },
       }) ?? fail();
     });
   } catch (error) {
