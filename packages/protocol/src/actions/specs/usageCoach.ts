@@ -9,12 +9,12 @@ import { UsageCoachApplyInputSchema, UsageCoachApplyResultSchema, UsageCoachUndo
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 export { USAGE_COACH_ACTION_IDS, type UsageCoachActionId } from '../../usage/usageActionIdsV1.js';
-const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'client',
+const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'client',
     placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { commands: [], acceptsServerId: true },
     inputHints: { fields: [{ path: 'query', title: 'Usage query', widget: 'json', required: true, inputType: { hostType: 'usageQuery' } },
         { path: 'evidenceKey', title: 'Finding evidence', widget: 'text', required: true }] },
-} satisfies Pick<PreNormalizedActionSpec, 'approvalPolicy' | 'approval' | 'safety' | 'sideEffectClass' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli' | 'inputHints'>;
+} satisfies Pick<PreNormalizedActionSpec, 'approvalPolicy' | 'approval' | 'safety' | 'sideEffectClass' | 'changesAccount' | 'requiredAuthority' | 'executionPlacement' | 'placements' | 'surfaces' | 'cli' | 'inputHints'>;
 
 const identity = lazyZodSchema(() => z.string().check(z.minLength(1)));
 /** The admitted reference plus what the recorded remedy changes, in the terms the owning Action's review uses. */

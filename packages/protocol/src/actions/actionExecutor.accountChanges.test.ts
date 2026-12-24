@@ -70,7 +70,9 @@ describe('Actions that change what belongs to the executing Account', () => {
       // A saved trigger's Workflow, message or post belongs to the owner, also when it runs early.
       'workflow.trigger.run_now',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
-      'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
+      'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create',
+      // The App refuses these for another person; without this answer they would be asked to approve first.
+      'usage.coach.apply', 'usage.coach.undo', 'usage.coach.dismiss', 'usage.coach.snooze']));
   });
 
   const overlay = { v: 1, bindings: { API_KEY: { ref: 'secret' } } };
