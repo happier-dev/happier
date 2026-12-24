@@ -154,10 +154,13 @@ export function projectScmHostingRepositoryAddressV1(
 ): ScmHostingRepositoryResolveAddressResponseV1 {
   if (!provider) return { success: true, kind: 'unknown' };
   if (!provider.nameWithOwner) return { success: true, kind: 'unsupported' };
+  // Text such as deployment plus name can identify a repository without being an address Git can clone.
+  const webUrl = provider.repositoryWebUrl;
+  const cloneUrl = webUrl && !remote.url.toLowerCase().startsWith(webUrl.toLowerCase()) ? webUrl : remote.url;
   const selector = ScmCredentialFreeRepositorySelectorV1Schema.safeParse({
     provider: { id: provider.id, kind: provider.kind, displayName: provider.displayName, baseUrl: provider.baseUrl },
     repository: { nameWithOwner: provider.nameWithOwner,
-      ...(remote.protocol === 'ssh' ? { sshUrl: remote.url } : { cloneUrl: remote.url }),
+      ...(remote.protocol === 'ssh' ? { sshUrl: remote.url } : { cloneUrl }),
       ...(provider.repositoryWebUrl ? { webUrl: provider.repositoryWebUrl } : {}),
     }, protocol: remote.protocol,
   });

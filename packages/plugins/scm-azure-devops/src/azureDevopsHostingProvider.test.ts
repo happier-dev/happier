@@ -210,6 +210,23 @@ describe('bundled Azure DevOps SCM hosting provider plugin', () => {
     });
   });
 
+  // Happier writes a repository as its deployment followed by its name; that text is offered back as an address.
+  it.each([
+    ['https://dev.azure.com/acme/acme/Shop/web', 'https://dev.azure.com/acme', 'acme/Shop/web', 'https://dev.azure.com/acme/Shop/_git/web'],
+    ['https://acme.visualstudio.com/acme/Shop/web', 'https://acme.visualstudio.com', 'acme/Shop/web', 'https://acme.visualstudio.com/Shop/_git/web'],
+    ['https://azure.example.test:8443/tfs/Main/Main/Shop/web', 'https://azure.example.test:8443/tfs/Main', 'Main/Shop/web', 'https://azure.example.test:8443/tfs/Main/Shop/_git/web'],
+  ])('reads the address Happier itself writes for a repository: %s', async (remoteUrl, baseUrl, nameWithOwner, repositoryWebUrl) => {
+    const { azureDevopsHostingProviderAdapter } = await import('./detection/adapter.js');
+    expect(azureDevopsHostingProviderAdapter.detectRemote({ remoteName: null, remoteUrl,
+      connectedAccountBases: ['https://azure.example.test:8443/tfs/Main'] })).toMatchObject({ baseUrl, nameWithOwner, repositoryWebUrl });
+  });
+
+  it('leaves a repository on a server nobody connected to the other services', async () => {
+    const { azureDevopsHostingProviderAdapter } = await import('./detection/adapter.js');
+    expect(azureDevopsHostingProviderAdapter.detectRemote({ remoteName: null, remoteUrl: 'https://git.example.test/group/group/team/web',
+      connectedAccountBases: ['https://azure.example.test:8443/tfs/Main'] })).toBeNull();
+  });
+
   it('builds encoded compare URLs and treats malformed Azure-like remotes as unknown', async () => {
     const mod = await import('./detection/adapter.js').catch(() => null);
     expect(mod).not.toBeNull();

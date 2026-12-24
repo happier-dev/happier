@@ -22,6 +22,7 @@ export const AZURE_DEVOPS_URL_SAFETY = Object.freeze({
 export type ScmHostingProviderDetectionInput = Readonly<{
   remoteName: string | null;
   remoteUrl: string;
+  connectedAccountBases?: readonly string[];
 }>;
 
 export type ScmHostingProviderCompareUrlInput = Readonly<{
@@ -162,6 +163,32 @@ function readAzureRemoteProject(
   return null;
 }
 
+/**
+ * Happier writes a repository as its deployment followed by `organization/project/repository`, and that text comes back
+ * as an address. A server's is read only below a connected collection: elsewhere it could be another service's group path.
+ */
+function readHappierProject(
+  host: string,
+  port: number | null,
+  path: string,
+  connectedAccountBases: readonly string[],
+): AzureRemoteProject | null {
+  const segments = path.split('/').filter(Boolean);
+  const services = host === 'dev.azure.com' && segments[0] ? [`https://${host}/${encodeURIComponent(segments[0])}`]
+    : readVisualStudioOrganization(host) ? [`https://${host}`] : [];
+  for (const base of [...services, ...connectedAccountBases]) {
+    const context = readAzureDevopsProviderBaseContext(base);
+    if (!context || context.webOrigin !== `https://${host}${port === null ? '' : `:${port}`}`) continue;
+    const baseSegments = decodeURIComponent(new URL(context.baseUrl).pathname).split('/').filter(Boolean);
+    const [organization, project, repository, ...rest] = segments.slice(baseSegments.length);
+    if (!project || !repository || rest.length > 0 || project === '_git' || repository === '_git'
+      || organization?.toLowerCase() !== context.organization.toLowerCase()
+      || baseSegments.some((segment, index) => segment.toLowerCase() !== segments[index]?.toLowerCase())) continue;
+    return { organization: context.organization, project, repository, baseUrl: context.baseUrl, webOrigin: context.webOrigin };
+  }
+  return null;
+}
+
 function buildNameWithOwner(project: AzureRemoteProject): string {
   return `${project.organization}/${project.project}/${project.repository}`;
 }
@@ -249,7 +276,8 @@ export const azureDevopsHostingProviderAdapter: AzureDevopsScmHostingProviderAda
     if (!parsed) return null;
     const scheme = parsed.syntax === 'scp' ? ('scp:' as const) : parsed.protocol;
     const port = parsed.syntax === 'scp' ? null : parsed.port;
-    const project = readAzureRemoteProject(scheme, parsed.host, parsed.path, port);
+    const project = readAzureRemoteProject(scheme, parsed.host, parsed.path, port)
+      ?? (scheme === 'https:' ? readHappierProject(parsed.host, port, parsed.path, input.connectedAccountBases ?? []) : null);
     if (!project) return null;
     return {
       id: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID,

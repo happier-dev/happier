@@ -18,6 +18,17 @@ function readProtocolSchema<TValue = unknown>(name: string, entrypoint: object =
 }
 
 describe('SCM repository clone protocol contracts', () => {
+  it('keeps an address Git can clone when the text named the repository another way', () => {
+    const provider = { id: 'azure', kind: 'azure-devops' as const, displayName: 'Azure DevOps', baseUrl: 'https://dev.azure.com/acme',
+      nameWithOwner: 'acme/Shop/web', repositoryWebUrl: 'https://dev.azure.com/acme/Shop/_git/web' };
+    const cloneUrl = (url: string) => {
+      const resolved = scm.projectScmHostingRepositoryAddressV1({ kind: 'remote', url, protocol: 'https' }, provider);
+      return resolved.kind === 'resolved' ? resolved.selector.repository.cloneUrl : resolved.kind;
+    };
+    expect(cloneUrl('https://dev.azure.com/acme/acme/Shop/web')).toBe('https://dev.azure.com/acme/Shop/_git/web');
+    expect(cloneUrl('https://dev.azure.com/acme/Shop/_git/web.git')).toBe('https://dev.azure.com/acme/Shop/_git/web.git');
+  });
+
   it('admits an exact commit or use-time latest stable on main for a fresh clone', () => {
     const request = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'octocat/Hello-World' }, destinationParentPath: '/parent',
