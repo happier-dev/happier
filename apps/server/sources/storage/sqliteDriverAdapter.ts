@@ -5,6 +5,7 @@ import {
     DriverAdapterError,
     type ArgType,
     type ColumnType,
+    type ConnectionInfo,
     type IsolationLevel,
     type MappedError,
     type SqlDriverAdapter,
@@ -564,6 +565,12 @@ class SqliteTransaction implements Transaction {
     }
 }
 
+/**
+ * What the SQLite in Node and in Bun accepts in one statement (its own default since 3.32). Without
+ * it Prisma assumes 999, and somebody in about a hundred Teams could not open a filtered list.
+ */
+const SQLITE_MAX_BIND_VALUES = 32_766;
+
 class SqliteDriverAdapter implements SqlDriverAdapter {
     readonly provider = "sqlite";
     readonly adapterName = ADAPTER_NAME;
@@ -590,6 +597,10 @@ class SqliteDriverAdapter implements SqlDriverAdapter {
         // so a transaction never fails mid-way upgrading a read lock.
         const { connection, release } = await this.pool.beginTransaction();
         return new SqliteTransaction(connection, release);
+    }
+
+    getConnectionInfo(): ConnectionInfo {
+        return { maxBindValues: SQLITE_MAX_BIND_VALUES, supportsRelationJoins: false };
     }
 
     dispose(): Promise<void> {

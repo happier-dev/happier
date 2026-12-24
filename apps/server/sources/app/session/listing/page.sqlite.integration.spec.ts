@@ -711,6 +711,28 @@ describe("Session listing predicate composition (SQLite)", () => {
         await verifySparseSessionListing("sqlite");
     }, 180_000);
 
+    it("lists pinned Sessions for somebody who filters by more than a hundred Teams", async () => {
+        const [viewer, owner] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" } })));
+        const teams = Array.from({ length: 200 }, () => ({ id: randomUUID(), name: randomUUID() }));
+        await db.team.createMany({ data: teams });
+        await db.teamMembership.createMany({ data: teams.map(team => ({
+            teamId: team.id, accountId: viewer!.id, role: "member" as const, sessionAccessStartsAt: null })) });
+        const create = () => db.session.create({ data: { accountId: owner!.id, tag: randomUUID(),
+            metadata: '{"v":1}', metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}', encryptionMode: "plain" } });
+        const [shared, hidden] = [await create(), await create()];
+        await db.sessionGrant.create({ data: { principalKind: "team", sessionId: shared.id, teamId: teams.at(-1)!.id,
+            accessLevel: "view", effectiveAt: new Date(0) } });
+        await db.sessionPin.createMany({ data: [shared, hidden].map(session => ({
+            accountId: viewer!.id, sessionId: session.id, sortKey: "a", pinnedAt: new Date(1_000), listPinned: true })) });
+        const page = await listSessionsForAccount({ userId: viewer!.id, authentication, rowRepresentabilityWhere: {},
+            timing: createV2SessionListServerTiming({}),
+            source: { kind: "query", query: { v: 1, storage: "active", includeInactive: true, scope: "all_accessible",
+                attention: "any", audiences: { include: teams.map(team => ({ kind: "team" as const, teamId: team.id })), exclude: [] },
+                tagIds: { include: [], exclude: [] }, limit: 50 } } });
+        expect(page?.sessions.map(session => session.id)).toEqual([shared.id]);
+    });
+
     it("counts the private viewer frontier instead of the retired shared cursor", async () => {
         const { owner, shared } = await fixture();
         await db.session.update({ where: { id: shared.id }, data: { seq: 9 } });
@@ -908,7 +930,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             anchorSessionId: sessionId, anchorV1: { kind: "session", sessionId },
             creationLocalId: randomUUID(), creationEqualityEvidenceV1: { kind: "plainDigest", digest: "d" },
             createdByAccountId: owner.id, titleContent: { t: "plain", v: { v: 1, title: "Rollout" } },
-            accountGrants: { create: { accountId: viewer.id, createdByAccountId: owner.id, accessLevel: "view" } },
+            grants: { create: { principalKind: "account", accountId: viewer.id, createdByAccountId: owner.id, accessLevel: "view" } },
             messageSeq: 1, lastMessageAt: new Date(4_000),
         } });
         const post = async (discussion: { id: string }) => {
