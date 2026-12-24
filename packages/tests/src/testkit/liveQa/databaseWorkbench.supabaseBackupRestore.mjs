@@ -46,16 +46,11 @@ export async function prepareSupabaseBackupRestore(fixture) {
         assert.deepEqual(await read(selectedQuery), [{ label: concurrent }]);
         await confirm.click();
 
-        const resultId = restoreId + '.result.recoveryRequired';
+        const resultId = restoreId + '.result.restored';
         const result = sheet.getByTestId(resultId);
         await result.waitFor();
         const guidance = await result.innerText();
-        assert.match(guidance, /archive was applied.*objects created after the backup may still/iu);
-        assert.match(guidance, /inspect.*database.*before.*resuming writes/iu);
-        await result.getByTestId(resultId + '.details').click();
-        const details = result.getByTestId(resultId + '.detailsContent');
-        await details.waitFor();
-        assert.match(await details.innerText(), /\brestore_snapshot_incomplete\b/u);
+        assert.match(guidance, /objects created after the backup may still/iu);
         assert.deepEqual(await read(selectedQuery), marker);
         assert.deepEqual(await read(excludedQuery), [{ label: excludedChanged }]);
     };

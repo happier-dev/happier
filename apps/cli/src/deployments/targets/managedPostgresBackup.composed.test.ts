@@ -482,8 +482,8 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 operationAcceptance: { actionId: 'deployments.backups.restore', operationId: 'op-confirm-1', accept() {} },
             });
             expect(confirmed).toMatchObject({
-                kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
-                evidence: { code: 'restore_snapshot_incomplete',
+                kind: 'restored', verified: true, nextAction: 'none',
+                evidence: { destination: { adapter: 'managed-postgres-v1' },
                     source: expect.objectContaining({ producerChecksumSha256: dumpChecksum, ...archiveScope }),
                     safetyBackup: { manifests: [{ schemaVersion: postgresScope ? 2 : 1,
                         snapshot: { snapshotId: safetySnapshotId }, ...archiveScope }] } },
@@ -493,9 +493,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 const retained = await listRestoreNotices();
                 expect(retained).toHaveLength(1);
                 expect(retained[0]).toMatchObject({ artifact: { artifactId: opened.artifact.artifactId },
-                    notice: { healthPhase: 'open', resolved: false,
-                        body: expect.stringContaining('Operation: op-confirm-1. Outcome: failed.') } });
-                expect(retained[0]?.notice.recoveryChoices).toBeUndefined();
+                    notice: { healthPhase: 'recovered' } });
             });
             expect(pgCalls.filter(call => call.tool === 'pg_dump').map(call => call.argv)).toEqual([dumpArgs, dumpArgs, dumpArgs]);
             expect(storedDumps.get(safetySnapshotId)).toEqual(latePayload);
@@ -561,6 +559,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(await offered()).toMatchObject({ ['1'.repeat(64)]: 'confirm-failed' });
 
             failPgRestore = false;
+            // Applied, but some access could not be given back.
             expect(await restoreCopy('op-confirm-1', 'back')).toMatchObject({ kind: 'recoveryRequired', nextAction: 'inspectManagedDatabase',
                 evidence: { code: 'restore_snapshot_incomplete', accessNotRestored } });
             expect(databasePayload).toEqual(latePayload);

@@ -1474,7 +1474,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "Aquest enllaç permet que les persones i els agents autoritzats despleguin la branca revisada des d’aquest entorn. El servei privat desa el testimoni.",
       grantPinUnavailable: "A aquesta app li falta la clau del servei privat per a aquest Home.",
     },
-    detachLead: ({ name, platform }) => `Desvincula ${name} de Happier i deixa’l a ${platform}.`,
+    detachLead: ({ name, platform }) => `Happier deixa de gestionar ${name}; continua funcionant a ${platform} i encara hi pot generar costos.`,
     detachBody: ({ platform }) => `La càrrega continua executant-se a ${platform}, amb les seves dades i costos. Per aturar-la o eliminar-la, fes-ho a ${platform}.`,
     removalTitle: ({ resource }) => `Desvincula o elimina ${resource}`,
     removalLead: ({ resource, platform }) => `${resource} s’executa a ${platform}. Mantén-lo allà o elimina’l a ${platform}.`,

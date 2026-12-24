@@ -1489,10 +1489,12 @@ describe('Environment → Database → Workbench', () => {
       await screen.pressByTestIdAsync(`${page}.remove`);
       // The removal owner picks the start: a project Happier created starts on Delete, a linked one on Unlink.
       await waitForHomeGovernance(async () => { await act(async () => {});
-        expect(screen.findByTestId(`project-deployments.disposition.choice:${starts}`)?.props.accessibilityState).toMatchObject({ selected: true }); });
+        if (starts === 'detach') expect(screen.findByTestId('project-deployments.disposition.confirm')).not.toBeNull();
+        else expect(screen.findByTestId(`project-deployments.disposition.choice:${starts}`)?.props.accessibilityState).toMatchObject({ selected: true }); });
       if (starts === 'detach') {
-        // A project Happier only linked is never Happier's to delete.
+        // A project Happier only linked is never Happier's to delete, so there is nothing to choose.
         expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
+        expect(screen.findByTestId('project-deployments.disposition.choice:detach')).toBeNull();
         expect(screen.findByTestId('project-deployments.disposition.resourceConfirmation')).toBeNull();
         expect(removals).toEqual([]);
         // Unlinked, the database is no longer this Environment's: its page leaves.

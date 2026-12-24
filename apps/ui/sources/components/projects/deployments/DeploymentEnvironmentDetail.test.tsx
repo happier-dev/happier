@@ -2238,14 +2238,17 @@ describe('Project deployments page', () => {
         phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} disposition={actions} />
       </ModalProvider>);
       await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
       await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
       await waitForContent(screen, 'project-deployments.disposition.confirm');
-      // Happier cannot stop a provider's workload from here: Stop and remove is unavailable, Detach is the start.
+      // Happier cannot stop a provider's workload from here: unlinking is all there is, so nothing is chosen or listed.
       expect(screen.findByTestId('project-deployments.disposition.choice:remove')).toBeNull();
-      expect(screen.findByTestId('project-deployments.disposition.choice:detach')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.disposition.choice:detach')).toBeNull();
+      expect(screen.findByTestId('project-deployments.disposition.fact.stops')).toBeNull();
+      expect(screen.findByTestId('project-deployments.disposition.fact.costs')).toBeNull();
       expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);
       // The confirm names the kept choice: Unlink keeps the project running on vercel, nothing is deleted.
-      expect(screen.getTextContent()).toMatch(/leave it on vercel/);
+      expect(screen.getTextContent()).toMatch(/keeps running on vercel.*cost/);
       expect(screen.getTextContent()).not.toMatch(/Delete at vercel|Stop and remove/i);
       // The sheet's own sentences (ui-44), not the Settings page behind it.
       expect(screen.getTextContent()).not.toMatch(/recorded on a machine|Unlink a machine|services on a machine|cor4b-prod on a machine/i);
@@ -2321,8 +2324,7 @@ describe('Project deployments page', () => {
       if (recovery) {
         await waitForContent(screen, 'project-deployments.disposition.confirm');
         expect(onOpened).toHaveBeenCalledOnce();
-        expect(screen.findByTestId('project-deployments.disposition.choice:detach')?.props.accessibilityState)
-          .toMatchObject({ selected: true });
+        expect(screen.findByTestId('project-deployments.disposition.choice:detach')).toBeNull();
         expect(unlink).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('project-deployments.disposition.confirm');
         expect(unlink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

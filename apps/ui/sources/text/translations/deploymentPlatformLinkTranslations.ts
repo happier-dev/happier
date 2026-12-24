@@ -187,7 +187,7 @@ export const deploymentPlatformLinkTranslations = {
       storageFailed: "This device couldn’t save the latest enrollment package.",
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
     },
-    detachLead: ({ name, platform }) => `Unlink ${name} from Happier and leave it on ${platform}.`,
+    detachLead: ({ name, platform }) => `Happier stops managing ${name}; it keeps running on ${platform} and can still cost money there.`,
     detachBody: ({ platform }) => `The workload keeps running on ${platform}, with its data and ongoing costs. To stop or delete it, do so in ${platform}.`,
     removalTitle: ({ resource }) => `Unlink or delete ${resource}`,
     removalLead: ({ resource, platform }) => `${resource} runs on ${platform}. Keep it there, or delete it at ${platform}.`,

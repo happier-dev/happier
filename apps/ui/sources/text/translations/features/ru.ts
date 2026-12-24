@@ -1474,7 +1474,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "Эта связь позволяет людям и агентам с правами развёртывать проверенную ветку из этого окружения. Токен хранится в закрытом сервисе.",
       grantPinUnavailable: "У этого приложения нет ключа закрытого сервиса для этого Home.",
     },
-    detachLead: ({ name, platform }) => `Отсоедините ${name} от Happier, оставив его в ${platform}.`,
+    detachLead: ({ name, platform }) => `Happier больше не управляет ${name}; работа в ${platform} продолжается, и там по-прежнему могут возникать расходы.`,
     detachBody: ({ platform }) => `Сервис продолжает работать в ${platform}, сохраняя данные и расходы. Чтобы остановить или удалить его, сделайте это в ${platform}.`,
     removalTitle: ({ resource }) => `Отвязать или удалить ${resource}`,
     removalLead: ({ resource, platform }) => `${resource} работает в ${platform}. Оставьте его там или удалите в ${platform}.`,

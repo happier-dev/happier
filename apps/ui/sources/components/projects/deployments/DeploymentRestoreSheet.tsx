@@ -523,7 +523,7 @@ function DeploymentRestoreSheet(
     const fallbackReason = freshRestore
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
-      : t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
+      : guidance.reason ?? t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
     const replacedCopy = restored && isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
     const earlierCopies = restored && isRecord(evidence?.earlierCopies) ? evidence.earlierCopies : null;
     const earlierFailure = ActionFailureCauseV1Schema.safeParse(earlierCopies?.failureCause);

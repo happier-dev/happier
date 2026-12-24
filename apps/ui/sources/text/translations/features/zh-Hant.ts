@@ -1474,7 +1474,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "此連結允許有權限的人員和代理程式從此環境部署已審核的分支。權杖由私密服務保存。",
       grantPinUnavailable: "此應用程式缺少用於此 Home 的私密服務金鑰。",
     },
-    detachLead: ({ name, platform }) => `將 ${name} 與 Happier 分離，並保留在 ${platform} 上。`,
+    detachLead: ({ name, platform }) => `Happier 將不再管理 ${name}；它會繼續在 ${platform} 上執行，並可能繼續產生費用。`,
     detachBody: ({ platform }) => `工作負載會繼續在 ${platform} 上執行，保留資料並持續產生費用。若要停止或刪除它，請在 ${platform} 中操作。`,
     removalTitle: ({ resource }) => `取消連結或刪除 ${resource}`,
     removalLead: ({ resource, platform }) => `${resource} 在 ${platform} 上執行。保留它，或在 ${platform} 上刪除。`,

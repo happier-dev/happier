@@ -337,10 +337,12 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
   });
 
   it.each([
-    ['restore_snapshot_incomplete', undefined],
+    ['restored', undefined],
+    ['restore_failed', undefined],
+    ['outcome_unknown', undefined],
     ['restore_snapshot_incomplete', 'TABLE public.orders: its row policies are now those of the backup'],
     ['outcome_unknown', 'GRANT SELECT ON TABLE public.orders TO shop_app: 42704'],
-  ])('shows what a managed restore ended with (%s) and that access may differ (%s)', async (code, changedAccess) => {
+  ])('shows what a managed restore ended with (%s) and names access only when it differs or is unknown (%s)', async (code, changedAccess) => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
     const environmentId = 'managed-environment';
@@ -359,9 +361,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       async restore(input) {
         if (input.mode === 'confirm') {
           return restoreOutputSchema.parse({
-            kind: 'recoveryRequired', verified: false,
-            nextAction: code === 'outcome_unknown' ? 'checkServiceHealth' : 'inspectManagedDatabase',
-            evidence: { code, destination: { adapter: 'managed-postgres-v1' },
+            ...(code === 'restored' ? { kind: 'restored', verified: true, nextAction: 'none' }
+              : { kind: 'recoveryRequired', verified: false,
+                nextAction: code === 'restore_snapshot_incomplete' ? 'inspectManagedDatabase' : 'checkServiceHealth' }),
+            evidence: { ...(code === 'restored' ? {} : { code }), destination: { adapter: 'managed-postgres-v1' },
               safetyBackup: { kind: 'verified', manifests: [manifest(environmentId, safetyId, snapshotTime)] },
               ...(changedAccess ? { accessNotRestored: [changedAccess] } : {}) },
           });
@@ -386,11 +389,16 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.getTextContent()).toMatch(/pause.*writ/i);
     expect(screen.getTextContent()).toMatch(/auth, extensions[^0-9]*3 project objects/i);
     await screen.pressByTestIdAsync('project-deployments.restore.confirm');
-    expect(screen.findByTestId('project-deployments.restore.result.recoveryRequired')).not.toBeNull();
+    expect(screen.findByTestId(`project-deployments.restore.result.${code === 'restored' ? 'restored' : 'recoveryRequired'}`)).not.toBeNull();
     const text = screen.getTextContent();
-    expect(text).toMatch(/some logins.*different access/i);
+    const loginsMayDiffer = changedAccess !== undefined || code === 'outcome_unknown';
+    expect(/some logins.*different access/i.test(text)).toBe(loginsMayDiffer);
+    if (code === 'restored') {
+      expect(text).toMatch(/objects created after the backup may still/i);
+      expect(text).not.toMatch(/needs review|inspect|resuming writes/i);
+    }
     if (code === 'restore_snapshot_incomplete') {
-      expect(text).toMatch(/archive was applied.*objects.*may still/i);
+      expect(text).toMatch(/objects created after the backup may still/i);
       expect(text).toMatch(/inspect.*database.*before.*writ/i);
       expect(text).toMatch(/safety backup.*retained/i);
       expect(text.match(/•/g)).toHaveLength(3);

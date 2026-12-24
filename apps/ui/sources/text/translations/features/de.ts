@@ -1469,7 +1469,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "Mit dieser Verknüpfung können berechtigte Personen und Agenten den geprüften Branch aus diesem Environment bereitstellen. Der private Broker bewahrt das Token auf.",
       grantPinUnavailable: "Dieser App fehlt der Schlüssel des privaten Brokers für dieses Home.",
     },
-    detachLead: ({ name, platform }) => `${name} von Happier trennen und auf ${platform} belassen.`,
+    detachLead: ({ name, platform }) => `Happier verwaltet ${name} nicht mehr; es läuft auf ${platform} weiter und kann dort weiterhin Geld kosten.`,
     detachBody: ({ platform }) => `Die Anwendung läuft auf ${platform} weiter, mit ihren Daten und laufenden Kosten. Stoppe oder lösche sie direkt in ${platform}.`,
     removalTitle: ({ resource }) => `${resource} trennen oder löschen`,
     removalLead: ({ resource, platform }) => `${resource} läuft auf ${platform}. Behalte es dort oder lösche es auf ${platform}.`,

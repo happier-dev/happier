@@ -592,10 +592,11 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                         || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
                 });
                 steps.record('start', 'skipped');
-                // In-place pg_restore cleans only objects named in the archive.
-                // The verified stream and successful import cannot establish snapshot state.
+                // In-place pg_restore cleans only objects named in the archive; objects created after it stay.
                 steps.record('health', 'skipped');
-                return { ...result('recoveryRequired', 'inspectManagedDatabase', 'restore_snapshot_incomplete'), ...changedAccess };
+                return changedAccess.accessNotRestored?.length
+                    ? { ...result('recoveryRequired', 'inspectManagedDatabase', 'restore_snapshot_incomplete'), ...changedAccess }
+                    : result('restored', 'none');
             } catch (error) {
                 steps.failRunning();
                 return restoreAttempted

@@ -283,8 +283,10 @@ function DeploymentDispositionSheet(
     ...(choice === 'remove' ? [{ key: 'linked-data-costs', label: t('projects.deployments.factCosts'),
       value: t('projects.deployments.factCostsValue', { machine: props.linkedData }) }] : []),
   ] : [];
+  // Unlinking a provider's resource leaves it as it is there; the lead or its tile says so in one sentence.
+  const providerUnlink = Boolean(target && props.provider && choice === 'detach');
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = [
-    ...(resource
+    ...(providerUnlink ? [] : resource
       // A provider resource's tile already says where it keeps running or what the provider deletes.
       ? choice === 'detach'
         ? [
@@ -407,7 +409,7 @@ function DeploymentDispositionSheet(
         {keepsOnly ? <Text testID="project-deployments.disposition.fact.keeps">
           {` ${t('projects.deployments.deleteKeepsSentence')}`}</Text> : null}
       </Text>
-      {props.running || props.hasRetainedAssociations ? (
+      {(props.running || props.hasRetainedAssociations) && (props.canRemove || !providerUnlink) ? (
         <SelectionTiles<Choice>
           testIdPrefix="project-deployments.disposition.choice"
           accessibilityLabel={confirmTitle}

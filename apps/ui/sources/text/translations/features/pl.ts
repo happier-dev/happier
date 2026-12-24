@@ -1466,7 +1466,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "To połączenie pozwala uprawnionym osobom i agentom wdrażać sprawdzoną gałąź z tego środowiska. Token przechowuje prywatna usługa.",
       grantPinUnavailable: "Tej aplikacji brakuje klucza prywatnej usługi dla tego Home.",
     },
-    detachLead: ({ name, platform }) => `Odłącz ${name} od Happier i pozostaw na ${platform}.`,
+    detachLead: ({ name, platform }) => `Happier przestaje zarządzać ${name}; usługa nadal działa na ${platform} i może tam dalej generować koszty.`,
     detachBody: ({ platform }) => `Usługa nadal działa na ${platform}, zachowując dane i generując koszty. Zatrzymaj ją lub usuń bezpośrednio w ${platform}.`,
     removalTitle: ({ resource }) => `Odłącz lub usuń ${resource}`,
     removalLead: ({ resource, platform }) => `${resource} działa na ${platform}. Zostaw go tam lub usuń na ${platform}.`,

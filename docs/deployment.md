@@ -5143,9 +5143,10 @@ database. If the safety backup fails, Confirm reports the typed failure before
 replacement. Pause applications that write to the database before confirming.
 The managed provider's writers are outside the controller's lifecycle.
 The native import replaces objects listed in the archive. After a successful
-import, Confirm returns `recoveryRequired` with `restore_snapshot_incomplete`
-because objects created after the snapshot can still be present. Inspect the
-linked database and use the retained safety backup if recovery is needed.
+import, Confirm returns `restored`; objects created after the snapshot can still
+be present. When some login access differs from before the restore, it returns
+`recoveryRequired` with `restore_snapshot_incomplete` and names the differences
+in `accessNotRestored`.
 
 A preparation's safety backup is itself a restore point: Inventory and Restore
 read it from the retained preparation, with that preparation's operation as its

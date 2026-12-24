@@ -1463,7 +1463,7 @@ const deploymentPlatformLinkTranslations = {
       grantConsent: "このリンクにより、権限のあるユーザーとエージェントが、確認済みのブランチをこの環境からデプロイできます。トークンはプライベートサービスに保存されます。",
       grantPinUnavailable: "このアプリには、この Home 用のプライベートサービスのキーがありません。",
     },
-    detachLead: ({ name, platform }) => `${name} を Happier から切り離し、${platform} に残します。`,
+    detachLead: ({ name, platform }) => `Happier は ${name} の管理をやめます。${platform} では引き続き稼働し、費用が発生することがあります。`,
     detachBody: ({ platform }) => `ワークロードはデータと継続的な費用を伴い、${platform} で稼働し続けます。停止または削除するには ${platform} で操作してください。`,
     removalTitle: ({ resource }) => `${resource} の連携解除または削除`,
     removalLead: ({ resource, platform }) => `${resource} は ${platform} で稼働しています。そのまま残すか、${platform} で削除します。`,

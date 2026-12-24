@@ -879,9 +879,7 @@ certificate identity unverified.
 3. Choose a restore point and check the backup. Pause applications that write
    to the named database before choosing **Replace data**. Happier takes a
    safety backup before replacing data. The import replaces objects in the
-   archive and can leave objects created after the backup. Happier reports that
-   the snapshot restore is incomplete. Check the database against the snapshot
-   before resuming writes. Logins keep the access they had just before the
+   archive and can leave objects created after the backup. Logins keep the access they had just before the
    restore to schemas, tables, views, sequences and functions the backup
    contains. A table that has row level security now but not in the backup
    stays closed, because its logins would otherwise see every row. Row policies

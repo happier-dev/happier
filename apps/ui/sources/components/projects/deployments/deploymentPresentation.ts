@@ -230,15 +230,16 @@ export function presentDeploymentRestoreReceiptGuidance(
     points.push(t('projects.deployments.receipt.restoreSafetyBackupRetained'));
   }
   const details = Array.isArray(evidence?.accessNotRestored) ? evidence.accessNotRestored.map(String) : [];
-  // Restored tables carry the backup's row policies, and a lost answer can hide what else changed.
-  if (result.kind === 'restored' ? details.length > 0
-    : result.kind === 'recoveryRequired' && isRecord(evidence?.destination) && evidence.destination.adapter === 'managed-postgres-v1') {
+  const managed = isRecord(evidence?.destination) && evidence.destination.adapter === 'managed-postgres-v1';
+  // Said when a difference was found, or when a lost answer can hide one.
+  if (details.length > 0 || (managed && result.kind === 'recoveryRequired' && code === 'outcome_unknown')) {
     points.push(t('projects.deployments.receipt.restoreAccessNotReturned'));
   }
   return {
     details,
     title: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteTitle') : undefined,
-    reason: snapshotIncomplete ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
+    // A managed database is restored in place: only what the backup holds is replaced.
+    reason: snapshotIncomplete || (managed && result.kind === 'restored') ? t('projects.deployments.receipt.restoreSnapshotIncompleteReason') : undefined,
     points: points.length > 0 ? points.map(point => [point]) : undefined,
   };
 }
