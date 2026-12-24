@@ -362,6 +362,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       requesterChannel = await createRequesterCurrentnessSocketHarness();
       const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: requesterCredentials },
         provenRequest: { request: null }, existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+          // The Account this computer is signed in to decides whose computer it is.
+          installedCredentials: credentials,
           happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
         context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
           machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: requesterMode },
