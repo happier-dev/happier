@@ -260,6 +260,8 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
+import { captureProcessBirthWitness } from '../processIdentity';
+import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import * as sessionRunnerRespawnModule from '../processSupervision/sessionRunnerRespawn';
 import { resolveSessionRunnerRestartEligibility } from '../sessionRunnerRuntime/resolveRestartEligibility';
 import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
@@ -6788,6 +6790,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 requestConnectedServiceSessionRestartSignalMock
                     .mock.calls.at(-1)?.[0];
             expect(idlePromptSignalRequest).toBeDefined();
+            await installTrackedRunnerProcfsBoundary(
+                idlePromptCutoverTracked,
+                () => trackedSessionsByKey.has(idlePromptCutoverTracked.trackingKey),
+            );
             expect(
                 await idlePromptSignalRequest?.shouldSignal?.(),
             ).toBe(true);
@@ -7233,6 +7239,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 .not.toHaveBeenCalled();
             const profileFetchesBeforeLookup =
                 fetchAccountProfile.mock.calls.length;
+            // The Session's own runner takes the value into its transcript scope before it is served.
+            const runnerBirth = await captureProcessBirthWitness(process.pid);
+            const transcriptSecrets: string[] = [];
+            onTestFinished(await registerLocalSessionRpcTarget({
+                sessionId: 'session-request-auth-reattach',
+                credentialToken: 'runner-session-token',
+                handleRequest: async () => ({}),
+                cancelRequest: () => {},
+                readTrustedCaller: async () => runnerBirth,
+                registerTranscriptSecrets: values => { transcriptSecrets.push(...values); },
+            }));
             const replacementRequestAuthLease =
                 await controlInput?.connectedAccountRequestAuth
                     ?.lookupRequestAuth({
@@ -7240,8 +7257,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         purpose,
                     });
             expect(replacementRequestAuthLease).toMatchObject({
-                accessToken: 'rotated-daemon-access-token',
-                requiredHeaders: {
+                headers: {
+                    authorization: 'Bearer rotated-daemon-access-token',
                     'chatgpt-account-id': 'account-primary',
                 },
                 credentialContext: {
@@ -7251,6 +7268,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     credentialRevision,
                 },
             });
+            expect(transcriptSecrets).toContain('rotated-daemon-access-token');
             // Current H only declares `authorization`; the account-id header
             // therefore discriminates the retained-G request-auth use. The
             // current Account selection still narrows it to `primary` above.
@@ -12359,13 +12377,13 @@ describe('startDaemonSessionControlRuntime', () => {
         const processKill = vi.spyOn(process, 'kill')
             .mockImplementation(((targetPid: number, signal?: number | NodeJS.Signals) => {
                 if (
-                    targetPid === revokedPid
+                    targetPid === revokedRunner.pid
                     && signal === 'SIGTERM'
                 ) {
                     trackedSessionsByKey.delete(revokedTracked.trackingKey);
                     return true;
                 }
-                if (targetPid === revokedPid && signal === 0) {
+                if (targetPid === revokedRunner.pid && signal === 0) {
                     if (trackedSessionsByKey.has(revokedTracked.trackingKey)) {
                         return true;
                     }
@@ -12430,7 +12448,7 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             await vi.waitFor(() => {
                 expect(processKill).toHaveBeenCalledWith(
-                    revokedPid,
+                    revokedRunner.pid,
                     'SIGTERM',
                 );
                 expect(trackedSessionsByKey.has(revokedTracked.trackingKey))
