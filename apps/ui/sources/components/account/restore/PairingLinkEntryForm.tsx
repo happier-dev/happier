@@ -37,6 +37,8 @@ export type PairingLinkEntryFormProps = Readonly<{
     description?: string;
     placeholder?: string;
     submitLabel?: string;
+    /** What a refused link is told; defaults to the device pairing answer. */
+    refusedLinkMessage?: string;
     backLabel?: string;
 }>;
 
@@ -99,13 +101,13 @@ export const PairingLinkEntryForm = React.memo(function PairingLinkEntryForm(pro
                 setLink('');
                 return;
             }
-            setError(t('modals.invalidAuthUrl'));
+            setError(props.refusedLinkMessage ?? t('modals.invalidAuthUrl'));
             inputRef.current?.focus();
         } finally {
             submittingRef.current = false;
             setIsSubmitting(false);
         }
-    }, [props.onSubmit]);
+    }, [props.onSubmit, props.refusedLinkMessage]);
     const submit = React.useCallback(() => submitLink(link), [link, submitLink]);
 
     const description = props.description ?? t('connect.pairingLinkSecurityWarning');

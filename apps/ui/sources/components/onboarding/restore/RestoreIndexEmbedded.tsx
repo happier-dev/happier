@@ -18,6 +18,7 @@ import {
     RestoreScanComputerQrView,
     type RestoreScanComputerQrViewProps,
 } from '@/components/account/restore/RestoreScanComputerQrView';
+import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { useOpenRequesterApprovalRoute } from '@/components/account/restore/useOpenRequesterApprovalRoute';
 
@@ -200,7 +201,9 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     embedded
                     fieldLabel={t('connect.enterUrlManually')}
                     placeholder={t('connect.terminalUrlPlaceholder')}
-                    onSubmit={submitPastedPairingLink}
+                    // A link the terminal did not finish is answered here, in the words of the page a full one opens.
+                    refusedLinkMessage={`${t('terminal.invalidConnectionLink')}. ${t('terminal.incompleteLinkBody')}`}
+                    onSubmit={async (link) => classifyPairingLink(link).kind !== 'unknown' && submitPastedPairingLink(link)}
                     onBack={backSlot ? undefined : onBack}
                 />
             </View>

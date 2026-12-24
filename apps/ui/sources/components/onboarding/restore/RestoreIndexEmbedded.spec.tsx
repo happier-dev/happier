@@ -213,6 +213,20 @@ describe('RestoreIndexEmbedded', () => {
         }
     });
 
+    it.each(['happier://terminal?v4=cut-short', 'not a link'])('answers an incomplete terminal link (%s) at its field and keeps the step', async (link) => {
+        lastScanProps = null;
+        const screen = await renderScreen(
+            <RestoreIndexEmbedded entryIntent="enter_home" initialView="qr" reverseTargetProfileId="home-b" onBack={vi.fn()} />,
+        );
+        await act(async () => lastQrProps.onOpenTerminalLink());
+        const input = screen.findAllByTestId('restore-pairing-link-input').find((node) => typeof node.props.onChangeText === 'function');
+        await act(async () => input?.props.onChangeText(link));
+
+        expect(lastScanProps).toBeNull();
+        expect(screen.getTextContent()).toContain(t('terminal.incompleteLinkBody'));
+        expect(screen.findByTestId('restore-pairing-link-submit')).toBeTruthy();
+    });
+
     it('hands a pasted link to the embedded scanner instead of routing away', async () => {
         lastScanProps = null;
         let tree!: renderer.ReactTestRenderer;
