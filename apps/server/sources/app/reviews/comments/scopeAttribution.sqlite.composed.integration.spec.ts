@@ -1469,8 +1469,14 @@ it('persists a mounted gutter comment through a cold PR read while keeping Viewe
                         expect((await readMarks(otherToken)).status).toBe(404);
                         await fixture.dispose(); standardCleanup();
                         const otherBoundary = createHomeHubArtifactHttpBoundary(other.id);
+                        const { createRootLayoutFeaturesResponse } = await import('../../../../../ui/sources/dev/testkit/fixtures/featureFixtures');
                         const otherConnection = await restoreServerAccountForTest({ serverUrl: origin, serverIdentityId, accountId: other.id, credentials: { token: otherToken },
-                            request: (url, init) => new URL(String(url)).pathname.startsWith('/v1/kv') ? fetch(url, init) : otherBoundary.request(url, init) });
+                            request: async (url, init) => {
+                                const { pathname } = new URL(String(url));
+                                // The App asks who the Home is before it sends the other person's sign-in.
+                                if (pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                                return pathname.startsWith('/v1/kv') ? fetch(url, init) : otherBoundary.request(url, init);
+                            } });
                         const otherMarks = await renderHook(() => useScmReviewedMarks({ comparison, host: null, serverId: otherConnection.serverId }), {
                             wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials: otherConnection.credentials }, children),
                         });
@@ -1672,7 +1678,7 @@ it('repairs an HTTP-refused Review relationship from the mounted Task draft with
                     contributionId: PLUGIN_MANIFEST.contributes.ui.views[0]!.id, surfaceId: 'task-repair',
                     placement: 'browserSurface', platform: 'web', accountLifetime: null, interactionEnabled: true, daemonInteractionEnabled: false });
                 const controls = createPluginSurfaceActionControls({ pluginId: PLUGIN_MANIFEST.id, surfaceId: 'task-repair',
-                    signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+                    signal: lifetime.signal, isCurrent: () => true, isPageFromOwnComputer: () => true, captureCurrentBinding: () => () => true,
                     hostAction: { execute: async (_actionId, raw) => {
                         const request = PluginUiExecuteActionRequestV1Schema.parse(raw);
                         const action = typeof request.action === 'string' ? request.action : request.action.localId;
