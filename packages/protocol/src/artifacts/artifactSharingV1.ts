@@ -40,7 +40,7 @@ import { isWave2CommunityArtifactKindV1, type RegistryKindV1, type Wave2Communit
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
-import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
+import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 
 export { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 
@@ -92,7 +92,7 @@ export async function readArtifactAudienceFactsV1(params: Readonly<{
 }
 
 type ArtifactReadRosterFactsV1 = Pick<ArtifactAccessGrantsListResponseV1, 'access' | 'writtenByOthers' | 'inheritedAudienceAccess'>
-  & Readonly<{ grants: readonly Pick<ArtifactAccessGrantsListResponseV1['grants'][number], 'accessLevel'>[] }>;
+  & Readonly<{ grants: readonly Readonly<{ accessLevel: ResourceContributedAccessLevelV1 }>[] }>;
 
 /** Batch reads and explicit roster reads use the same sharing policy. */
 export function projectArtifactReadAudienceV1(access: ArtifactCallerAccessV1, roster?: ArtifactReadRosterFactsV1,
