@@ -153,35 +153,27 @@ it.each([
 
 it('lists both Account Projects from one census when the Store scope opens cold', async () => {
     const projectScope: PluginProjectScopeV1 = { kind: 'only', projectKeys: ['previous-project'] };
-    const { pluginId, scope, attempts, readIntent } = await restorePluginIntent(projectScope);
-    const censusPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
-    await waitForHomeGovernance(() => expect(storage.getState().projectAccountRows).toMatchObject({
-        status: 'ready', coverage: 'complete',
-    }));
-    const sync = getSyncSingleton();
-    const reads = () => account.home.requestsFor(censusPath);
-    const token = reads().at(-1)?.token;
-    if (!token) throw new Error('Expected an authenticated Account census');
-    // Use the real scope retirement so subsequent reads see a cold census.
-    sync.reconfigureAuthoringMemoryForAccountMode({ token }, 'plain');
-    const beforeOpen = reads().length;
-    const response = createDeferred<void>();
-    account.home.answer(account.serverId, `POST ${censusPath}`, { respondAfter: response.promise,
-        body: createPlainProjectAccountRowListFixture({ workspaceRefs: ['alpha', 'beta'].map(projectKey => ({
-            id: `workspace-${projectKey}`, serverId: scope.serverId, machineId: 'machine-alpha',
-            rootPath: `/${projectKey}`, label: projectKey, projectKey, createdAtMs: 1,
-        })) }),
-    });
+    // The person signs in inside this browser: its storage holds the credential the page reads.
     const browser = await installBrowserRuntimeForTests({ url: 'https://store-scope.test/' });
     const portal = installReactDomPortalBoundaryForTests();
+    const response = createDeferred<void>();
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
+        const { pluginId, scope, attempts, readIntent } = await restorePluginIntent(projectScope);
+        const censusPath = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+        const reads = () => account.home.requestsFor(censusPath);
+        account.home.answer(account.serverId, `POST ${censusPath}`, { respondAfter: response.promise,
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: ['alpha', 'beta'].map(projectKey => ({
+                id: `workspace-${projectKey}`, serverId: scope.serverId, machineId: 'machine-alpha',
+                rootPath: `/${projectKey}`, label: projectKey, projectKey, createdAtMs: 1,
+            })) }),
+        });
         const mounted = await renderScreen(<PluginProjectScopeItem pluginId={pluginId} testID="projectScope" />);
         screen = mounted;
         const menu = () => mounted.findAllByType(DropdownMenu)[0]!.props;
-        expect(reads()).toHaveLength(beforeOpen);
+        expect(reads()).toHaveLength(0);
         await act(async () => { menu().onOpenChange(true); });
-        await waitForHomeGovernance(() => expect(reads()).toHaveLength(beforeOpen + 1));
+        await waitForHomeGovernance(() => expect(reads()).toHaveLength(1));
         expect(menu().items).toEqual(expect.arrayContaining([expect.objectContaining({ loading: true })]));
         await act(async () => { menu().onOpenChange(false); });
         await act(async () => { menu().onOpenChange(true); });
@@ -193,10 +185,11 @@ it('lists both Account Projects from one census when the Store scope opens cold'
         await act(async () => { menu().onOpenChange(false); });
         expect(attempts).toHaveLength(0);
         expect(readIntent().projectScope).toEqual(projectScope);
-        expect(reads()).toHaveLength(beforeOpen + 1);
+        expect(reads()).toHaveLength(1);
     } finally {
         response.resolve();
         await screen?.unmount();
+        await account.reset();
         portal.restore();
         browser.restore();
     }

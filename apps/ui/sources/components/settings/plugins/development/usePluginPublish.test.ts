@@ -4,6 +4,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { z } from 'zod';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -16,9 +18,6 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture, createDeferred, createActionExecutorBoundaryFixture, renderHook, renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ForgeReleaseActionInputSchemasV1, ForgeReleaseActionResultSchemasV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { createForgeReleaseV1Fixture } from '@happier-dev/triage-protocol/releases/testing/v1';
@@ -46,8 +45,6 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const daemonReply = vi.fn<(request: SocketRpcRequestPayload) => unknown>();
-const daemonRequests = installSessionActionRpcBoundary(request => daemonReply(request));
 const { usePluginPublish, githubPublicationTargetId } = await import('./usePluginPublish');
 const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -84,7 +81,6 @@ function answer(actionId: typeof ids[number], result: unknown) {
     return receipts;
 }
 beforeEach(async () => {
-    daemonRequests.length = 0; daemonReply.mockReset();
     await homes.reset(); await loadSyncSingletonForTests();
     resetSessionDraftRepositoryForTests(); await prepareSessionDraftPersistenceStorage(); push.mockReset();
     serverId = await homes.addHome({ name: 'Publisher', serverUrl: 'https://publisher.test', serverIdentityId: 'srv_publisher',
@@ -98,13 +94,14 @@ beforeEach(async () => {
     homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: Object.fromEntries(ids.map(id => [id, ['ui']])) },
     } } } });
-    for (const actionId of ids) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
+    for (const actionId of [...ids, ACTION_INVOKE_ACTION_ID_V1] as const) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-test-invocation', binding: {
             accountId: 'publisher-owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_publisher',
             machineId: 'publisher-machine', installationId: 'publisher-installation', custodianAccountId: 'publisher-owner',
             accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+            ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? { contributedActionId: 'happier.scm.forge.github/actions/github/releases/list' } : {}),
         } }) };
     } });
     answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile] });
@@ -707,38 +704,40 @@ describe('mounted plugin publisher', () => {
                 actionsById: { 'happier.scm.forge.github/github/releases/list': action } } : null);
         const first = createForgeReleaseV1Fixture({ repository, releaseId: '1', tagName: 'v1', draft: false });
         const second = createForgeReleaseV1Fixture({ repository, releaseId: '2', tagName: 'v2', draft: false });
-        daemonReply.mockImplementation(request => {
-            if (request.method === `publisher-machine:${RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ}`) return {
-                ok: true, inputSchema: ForgeReleaseActionInputSchemasV1.listReleases.jsonSchema,
-                outputSchema: ForgeReleaseActionResultSchemasV1.listReleases.jsonSchema,
-            };
-            if (request.method !== `publisher-machine:${RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE}`) return undefined;
-            const payload = request.params;
-            if (!payload || typeof payload !== 'object' || !('input' in payload)) throw new Error('Expected contributed release input');
-            const input = ForgeReleaseActionInputSchemasV1.listReleases.parse(payload.input);
-            expect(input.repository).toEqual(repository);
-            return { ok: true, result: ForgeReleaseActionResultSchemasV1.listReleases.parse({ kind: 'value', value: {
-                rows: [input.cursor ? second : first], omittedRowCount: input.cursor ? 0 : 1,
-                projectionTruncated: !input.cursor, continuation: input.cursor ? null : 'next-releases',
-                incomplete: input.cursor ? null : 'pagination',
-            } }) };
-        });
+        // The chosen computer runs the contributed Action through the Account's signed request.
+        const invokePath = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
+        const readInvocation = (body: unknown) => {
+            const carried = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
+            return ExternalActionRequestEnvelopeV1Schema.parse(carried.success ? carried.data.envelope : body);
+        };
+        homes.answer(serverId, invokePath, { select: body => {
+            const envelope = readInvocation(body);
+            const input = ForgeReleaseActionInputSchemasV1.listReleases.parse(z.object({ input: z.unknown() }).parse(envelope.input).input);
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: envelope.requestId,
+                execution: { ok: true, result: ForgeReleaseActionResultSchemasV1.listReleases.parse({ kind: 'value', value: {
+                    rows: [input.cursor ? second : first], omittedRowCount: input.cursor ? 0 : 1,
+                    projectionTruncated: !input.cursor, continuation: input.cursor ? null : 'next-releases',
+                    incomplete: input.cursor ? null : 'pagination',
+                } }) } }) };
+        } });
         try {
             const hook = await mount();
             answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
                 github: { status: 'ready', repository } });
             await act(async () => { await hook.getCurrent().inspect(undefined, true); });
-            expect(daemonRequests).toHaveLength(0);
+            expect(homes.requestsFor(invokePath)).toHaveLength(0);
             await act(async () => { await hook.getCurrent().readGithubHistory(); });
             expect(hook.getCurrent().githubHistory).toMatchObject({ kind: 'ready', rows: [first],
                 continuation: 'next-releases', canLoadMore: true, omittedRowCount: 1, projectionTruncated: true, incomplete: 'pagination' });
             await act(async () => { await hook.getCurrent().readGithubHistory('next-releases'); });
             expect(hook.getCurrent().githubHistory).toMatchObject({ kind: 'ready', rows: [first, second],
                 continuation: null, canLoadMore: false, omittedRowCount: 1, projectionTruncated: true });
-            const executions = daemonRequests.filter(request => request.method.endsWith(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE));
-            expect(executions.map(request => request.params)).toEqual([
-                expect.objectContaining({ input: { repository }, executionSurface: 'ui', expectedContributorOccurrenceId: 'publisher-releases-current' }),
-                expect.objectContaining({ input: { repository, cursor: 'next-releases' }, executionSurface: 'ui', expectedContributorOccurrenceId: 'publisher-releases-current' }),
+            const invoked = homes.requestsFor(invokePath).map(request => readInvocation(request.input));
+            const releases = { pluginId: 'happier.scm.forge.github', localId: 'github/releases/list' };
+            expect(invoked.map(envelope => envelope.target)).toEqual(Array(2).fill({ kind: 'machine', machineId: 'publisher-machine' }));
+            expect(invoked.map(envelope => envelope.input)).toEqual([
+                { action: releases, input: { repository }, expectedContributorOccurrenceId: 'publisher-releases-current' },
+                { action: releases, input: { repository, cursor: 'next-releases' }, expectedContributorOccurrenceId: 'publisher-releases-current' },
             ]);
         } finally { unpublish(); }
     });
