@@ -692,6 +692,7 @@ export async function executeSpawnSessionRequest(
         // The relay reads the current runner pid across wrapper-to-runner promotion.
         let trackedRunner: TrackedSession | null = null;
         const hasHostedLaunchResourceCustody = () => trackedRunner?.hostedSession !== undefined;
+        const runnerReported = () => trackedRunner?.happySessionMetadataFromLocalWebhook !== undefined;
         const rollbackManagedAllocation = async () => {
             if (!managedDirectoryOwner || !managedAllocation?.created) return;
             try { await managedDirectoryOwner.rollbackFreshSpawn({ ...managedAllocation,
@@ -2563,12 +2564,15 @@ export async function executeSpawnSessionRequest(
         });
         try {
             const result = await executeLaunch();
-            // Only this creator's fresh, unlaunched row belongs to this settlement.
+            // Only this creator's fresh row whose runner never started, or ended without
+            // ever reporting, belongs to this settlement. A timeout proves no exit.
             // Host-seeded births settle at their creator; resumed/running Sessions
             // keep their existing runner lifecycle.
             const committed = committedBirth as Pick<CommittedDaemonLaunchSession, 'sessionId' | 'created' | 'starting'> | null;
             if (!committed || result.type !== 'error') return result;
-            if (committed.created && !childLaunchSubmitted && !retainResourcesForUntrackedHostedChild) {
+            const runnerEndedUnreported = result.errorDetail?.kind === 'launch_error'
+                && result.errorDetail.childExit !== undefined && !runnerReported();
+            if (committed.created && (!childLaunchSubmitted || runnerEndedUnreported) && !retainResourcesForUntrackedHostedChild) {
                 await committed.starting?.settle(committed.sessionId);
                 await settleCommittedSessionLaunchFailure({ token: params.credentials.token,
                     sessionId: committed.sessionId, failure: result }).catch(() => {
@@ -2579,7 +2583,9 @@ export async function executeSpawnSessionRequest(
                 if (!waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
                     && (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable)) {
                     await archiveSessionOnceInactive({ token: params.credentials.token,
-                        sessionId: committed.sessionId }).catch(() => {
+                        sessionId: committed.sessionId,
+                        // An automatic restart may already serve this Session; never wait to archive that one.
+                        ...(runnerEndedUnreported ? { timeoutMs: 0 } : {}) }).catch(() => {
                         logger.warn('[DAEMON RUN] Could not archive the unstarted Session', { sessionId: committed.sessionId });
                     });
                 }

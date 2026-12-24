@@ -1862,16 +1862,20 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it.each([{ created: true, uncertain: false }, { created: false, uncertain: false }, { created: true, uncertain: true },
     { created: true, uncertain: false, signedOut: 'Crew member' as const }, { created: true, uncertain: false, signedOut: 'own start' as const },
-  ])('retires only its newly created Session for a definite pre-runner refusal (created: $created, uncertain: $uncertain, signed out: $signedOut)', async ({ created, uncertain, signedOut }) => {
+    { created: true, uncertain: false, runner: 'exits' as const }, { created: false, uncertain: false, runner: 'exits' as const },
+    { created: true, uncertain: false, runner: 'reports, then exits' as const }, { created: true, uncertain: false, runner: 'stays silent' as const },
+  ])('retires only its newly created Session that no runner ever served (created: $created, uncertain: $uncertain, signed out: $signedOut, runner: $runner)', async ({ created, uncertain, signedOut, runner }) => {
+    const settles = created && !uncertain && (!runner || runner === 'exits');
     const sourceRoot = join(storage.home, 'source-bundle');
     const sourceEntrypoint = join(sourceRoot, 'apps/cli/src/index.mjs');
     const markerPath = join(storage.home, 'installed-dependencies');
     await mkdir(join(sourceRoot, 'apps/cli/src'), { recursive: true });
-    await writeFile(sourceEntrypoint, uncertain || signedOut ? '// Valid source entrypoint fixture.' : 'import "./removed-dependency.mjs";');
+    await writeFile(sourceEntrypoint, runner === 'exits' ? 'process.exit(1);' : runner ? 'setInterval(() => {}, 1_000);'
+      : uncertain || signedOut ? '// Valid source entrypoint fixture.' : 'import "./removed-dependency.mjs";');
     await writeFile(markerPath, JSON.stringify({ identity: 'after-refresh' }));
     await writeFile(join(sourceRoot, 'source-bundle.json'), JSON.stringify({
       identity: 'refused-spawn-source-fixture', entrypoint: sourceEntrypoint,
-      dependencyPublication: { identity: uncertain || signedOut ? 'after-refresh' : 'before-refresh', generation: null, writerActive: false,
+      dependencyPublication: { identity: uncertain || signedOut || runner ? 'after-refresh' : 'before-refresh', generation: null, writerActive: false,
         markerPath, generationPath: join(storage.home, 'dependency-generation') },
     }));
     const sourceEnv = {
@@ -1882,6 +1886,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       HAPPIER_CLI_SUBPROCESS_DIST_ENTRYPOINT: undefined,
       HAPPIER_CLI_SUBPROCESS_DAEMON_DIST_CLOSURE_FINGERPRINT: undefined,
       HAPPIER_MANAGED_NODE_BIN: process.execPath,
+      ...(runner === 'stays silent' ? { HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS: '1000' } : {}),
     };
     const env = createEnvKeyScope(Object.keys(sourceEnv));
     const sessionId = 'crefusedsource000000000001';
@@ -1954,12 +1959,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
       }
       const input = params('alpha', async () => true);
+      const onChildExited = createOnChildExited({
+        trackedSessionsByKey: input.trackedSessionsByKey, spawnResourceCleanupByKey: input.spawnResourceCleanupByKey,
+        sessionAttachCleanupByKey: input.sessionAttachCleanupByKey, getApiMachineForSessions: () => null,
+      });
       const codex = signedOut ? await writeExecutableShim({ dir: storage.home, fileName: 'codex',
         contents: process.platform === 'win32' ? '@echo off\r\nexit /b 1\r\n' : '#!/bin/sh\nexit 1\n' }) : undefined;
-      const result = await executeSpawnSessionRequest({ ...input, processEnv: { ...process.env,
+      const pending = executeSpawnSessionRequest({ ...input, ...(runner ? { onChildExited,
+        deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile }) } : {}), processEnv: { ...process.env,
         ...(codex ? { OPENAI_API_KEY: '', CODEX_API_KEY: '', CODEX_HOME: storage.home, HAPPIER_CODEX_PATH: codex } : {}),
         ...(uncertain ? { PATH: `${storage.home}${delimiter}${process.env.PATH ?? ''}` } : {}) },
         options: { ...input.options, approvalProfileId: 'builtin:read-propose',
+          ...(runner ? { spawnNonce: 'runner-never-reports', terminal: { mode: 'plain' as const } } : {}),
           ...(uncertain ? {
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
             connectedServices: { v: 2 as const, bindingsByServiceId: {} },
@@ -1969,7 +1980,25 @@ describe('Custom ACP fresh daemon launch composition', () => {
           ...(signedOut ? { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } : {}),
           ...(signedOut === 'Crew member' ? { initialSessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '',
             startedCrewRow: { rowId: 'writer', title: 'Writer', job: 'Write' } } } : {}) } });
-      if (uncertain) {
+      const tracked = runner && runner !== 'exits' ? await vi.waitFor(() => {
+        const [record] = input.trackedSessionsByKey.values();
+        expect(record, 'the start must track its runner').toBeDefined();
+        return record!;
+      }, { timeout: 15_000 }) : undefined;
+      if (tracked && runner === 'reports, then exits') {
+        // What the runner's own report leaves on its record.
+        tracked.happySessionMetadataFromLocalWebhook = { path: storage.home, host: 'fixture', homeDir: storage.home,
+          happyHomeDir: storage.home, happyLibDir: storage.home, happyToolsDir: storage.home };
+        await tracked.acceptedSpawnMarkerGate;
+        process.kill(tracked.pid, 'SIGKILL');
+      }
+      const result = await pending;
+      if (tracked && runner === 'stays silent') await vi.waitFor(() => expect(() => process.kill(tracked.pid, 0)).toThrow());
+      if (runner) {
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'error',
+          errorCode: runner === 'stays silent' ? 'SESSION_WEBHOOK_TIMEOUT' : 'CHILD_EXITED_BEFORE_WEBHOOK' });
+        expect(mutations.map(mutation => mutation.action)).toEqual(settles ? ['begin', 'fail'] : []);
+      } else if (uncertain) {
         expect(storage.uncertainTmuxCommands?.some(args => args.includes('new-window') || args.includes('new-session')), JSON.stringify(result)).toBe(true);
         expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED' });
         expect(mutations).toEqual([]);
@@ -1984,15 +2013,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       expect(row, JSON.stringify(result)).toBeDefined();
       // A Crew member waits on its row until its Agent is signed in.
-      expect(row?.archivedAt).toBe(created && !uncertain && signedOut !== 'Crew member' ? 123 : null);
-      expect(input.trackedSessionsByKey.size).toBe(0);
+      expect(row?.archivedAt).toBe(settles && signedOut !== 'Crew member' ? 123 : null);
+      if (runner !== 'stays silent') expect(input.trackedSessionsByKey.size).toBe(0);
       expect(input.spawnWebhookTimeoutByKey.size).toBe(0);
       const persisted = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row?.ownerMetadata);
       if (persisted.t !== 'plain') throw new Error('Expected persisted Plain Account owner metadata');
-      expect(persisted.v.runtime).toMatchObject(created && !uncertain
+      if (!runner || settles) expect(persisted.v.runtime).toMatchObject(settles
         ? { lifecycleState: 'stopped', lifecycleStateSince: expect.any(Number) }
         : { lifecycleState: 'starting', lifecycleStateSince: committedStartingAt });
-      if (created && !uncertain) expect(persisted.v.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(committedStartingAt!);
+      if (settles) expect(persisted.v.runtime?.lifecycleStateSince).toBeGreaterThanOrEqual(committedStartingAt!);
     } finally {
       storage.uncertainTmuxCommands = null;
       env.restore(); reads.mockRestore(); writes.mockRestore(); metadataWrites.mockRestore();
