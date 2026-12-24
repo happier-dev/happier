@@ -156,9 +156,12 @@ describe('recorded durable workflow frontier', () => {
     if (lifecycle === 'cancel_requested') await f.seed.commitFact({ key: root!.key, lifecycle });
     const callsAt = f.boundary.calls.length;
     expect(await store.readControl()).toBe(lifecycle === 'cancel_requested' ? 'cancel_requested' : 'running');
-    // get already contains the exact root row from this same authoritative
-    // snapshot. Fetching it again adds a request at every effect admission.
-    expect(f.boundary.calls.slice(callsAt).map(call => call.operation)).toEqual(['get']);
+    // The control answer names the root's current state; its row is read once, only when that state changed.
+    expect(f.boundary.calls.slice(callsAt).map(call => call.operation)).toEqual(lifecycle === 'cancel_requested' ? ['get', 'invocations.get'] : ['get']);
+    // Every effect admission asks again. An unchanged root costs one request.
+    const againAt = f.boundary.calls.length;
+    expect(await store.readControl()).toBe(lifecycle === 'cancel_requested' ? 'cancel_requested' : 'running');
+    expect(f.boundary.calls.slice(againAt).map(call => call.operation)).toEqual(['get']);
   });
 
   it.each(['omitted', 'wrong_row'] as const)('keeps root control authoritative when the snapshot projection is %s', async projection => {
@@ -436,14 +439,22 @@ describe('recorded durable workflow frontier', () => {
     const originalOpen = workflowStoredContent.openWorkflowProgressStoredEnvelopeV1;
     // Observe the real codec without substituting any validation or opening
     // behavior. Snapshot-embedded roots open without a detail acquisition.
+    const count = (envelope: unknown) => {
+      if (!activeMetrics) return;
+      activeMetrics.openedEnvelopes++;
+      activeMetrics.openedEnvelopeBytes += Buffer.byteLength(JSON.stringify(envelope));
+    };
     const openObserver = vi.spyOn(workflowStoredContent, 'openWorkflowProgressStoredEnvelopeV1').mockImplementation(params => {
-      if (activeMetrics) {
-        activeMetrics.openedEnvelopes++;
-        activeMetrics.openedEnvelopeBytes += Buffer.byteLength(JSON.stringify(params.envelope));
-      }
+      count(params.envelope);
       return originalOpen(params);
     });
-    onTestFinished(() => openObserver.mockRestore());
+    // The snapshot opener calls its module's own row opener, which the observer above doesn't see.
+    const originalSnapshotOpen = workflowStoredContent.openWorkflowProgressSnapshotV1;
+    const snapshotObserver = vi.spyOn(workflowStoredContent, 'openWorkflowProgressSnapshotV1').mockImplementation(params => {
+      count(params.envelope);
+      return originalSnapshotOpen(params);
+    });
+    onTestFinished(() => { openObserver.mockRestore(); snapshotObserver.mockRestore(); });
     const admission = measure();
     activeMetrics = admission.metrics;
     let held = await f.run(await f.load(admission.storage));

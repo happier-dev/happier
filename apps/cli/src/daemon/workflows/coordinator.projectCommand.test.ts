@@ -1,4 +1,6 @@
 import axios, { AxiosHeaders } from 'axios';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import tweetnacl from 'tweetnacl';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -81,10 +83,12 @@ describe('finite Project command Workflow completion', () => {
       nativeIo: { resolveTool: async () => null } } satisfies ProjectSetupPreparationInput;
     let trustRevision = 1;
     let trustContent: ProjectTrustContentV1;
-    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)
+      ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) : { mode: 'plain', updatedAt: 1 } }));
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       const reply = (data: unknown) => ({ status: 200, data, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
       if (request.url === `${preparation.requester.serverHttpBaseUrl}/v1/account/encryption`) return reply({ mode: 'plain', updatedAt: 1 });
+      if (request.url === `${preparation.requester.serverHttpBaseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`) return reply(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
       if (request.url === `${preparation.requester.serverHttpBaseUrl}/v1/projects/execution/config/read`) return reply({
         status: 'present', revision: 1, content: { t: 'plain', v: {
           enabled: false, unavailable: 'ask', allowAdHoc: false, scriptOverrides: {}, services: {},
@@ -232,9 +236,10 @@ describe('finite Project command Workflow completion', () => {
     const runInput = { runId: 'run', definition, inputs: {}, executionTarget: { kind: 'session' as const },
       authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } };
     if (failedPhase === 'consent') {
-      expect(await executor.execute('projects.script.run', { workspace: { serverId: 'home', machineId,
+      const blocker = await executor.execute('projects.script.run', { workspace: { serverId: 'home', machineId,
         workspaceId: workspace.id, rootPath: root }, selection: { kind: 'named', name: 'check' } },
-      { ...context, actionRequestId: 'blocker' })).toMatchObject({ ok: true, result: { operation: { operationId: 'blocker' } } });
+      { ...context, actionRequestId: 'blocker' });
+      expect(blocker, JSON.stringify(blocker)).toMatchObject({ ok: true, result: { operation: { operationId: 'blocker' } } });
       await expect.poll(() => processes.length).toBe(1);
       processes[0]!.exit(0);
       await expect.poll(() => processes.length).toBe(2);
@@ -289,10 +294,11 @@ describe('finite Project command Workflow completion', () => {
       expect(downstream).toBe(true);
       return;
     }
+    // The first case also loads the setup and terminal modules, which takes longer than the poll's one second.
     await expect.poll(() => processes.length || {
       invocation: store.list().find(row => row.blockId === 'script'),
       finiteResponse: lastFiniteResponse,
-    }).toBe(1);
+    }, { timeout: 10_000 }).toBe(1);
     await expect.poll(() => store.list().find(row => row.blockId === 'script')?.execution)
       .toMatchObject({ kind: 'action', awaitedOperations: [{ serverId: 'home', machineId, operationId: 'finite' }] });
     expect(downstream).toBe(false);

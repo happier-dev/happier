@@ -175,7 +175,7 @@ describe('Workflow production Discussion context', () => {
   it.each([
     { status: 403, code: 'discussion_read_denied' },
     { status: 404, code: 'discussion_not_found' },
-  ])('parks a refused Action context binding without replaying its pending intent ($code)', async ({ status, code }) => {
+  ])('parks a refused Action context binding without recording or starting the Action ($code)', async ({ status, code }) => {
     const state = await fixture('e2ee');
     const test = await contextCoordinatorFixture(createProductionWorkflowDiscussionContextReader({
       credentials: state.credentials, serverId: discussion.serverId, serverHttpBaseUrl, origin }),
@@ -187,8 +187,8 @@ describe('Workflow production Discussion context', () => {
     expect(await test.coordinator.run(test.run)).toEqual({ state: 'interrupted', reason: code });
     expect(test.store.readByLogicalInvocation('root')).toMatchObject({ lifecycle: 'needs_attention',
       reason: code, failureCause: { errorCode: code } });
-    expect(test.store.list().find(row => row.blockId === 'answer')).toMatchObject({ lifecycle: 'pending', attempt: 0 });
-    expect(test.store.list().find(row => row.blockId === 'answer')?.execution).toBeUndefined();
+    // An Action's row is first written with its admission, which this refusal never reached.
+    expect(test.store.list().find(row => row.blockId === 'answer')).toBeUndefined();
     expect(test.executeStep).not.toHaveBeenCalled();
   });
 

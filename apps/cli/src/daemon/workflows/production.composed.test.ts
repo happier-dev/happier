@@ -5758,8 +5758,10 @@ describe('production workflow coordinator', () => {
     const unavailable = async () => { throw new Error('Unexpected Artifact operation'); };
     const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '',
       resolveMaterializer: async target => await productionMaterializationHost({ runId, workDepth: 0, directory: target.directory }),
-      artifactStore: { read: unavailable, list: unavailable, update: unavailable,
-      delete: unavailable, create: async input => { stored.push(input); } } });
+      artifactStore: { read: unavailable, list: unavailable, update: unavailable, delete: unavailable,
+        // Home answers a save with the row it stored.
+        create: async input => { stored.push(input); return { acknowledged: { artifactId: input.artifactId, header: input.header,
+          body: input.body, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' as const, ownerAccountId: accountId } }; } } });
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } };
     const created = await definitions.create({ definitionId: runId, metadata: { title: 'Answer comments' },
       definition: { version: 1, inputs: [], defaults: { agentTarget, approvalProfileId: chosen },

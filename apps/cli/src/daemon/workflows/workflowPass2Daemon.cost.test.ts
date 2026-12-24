@@ -98,6 +98,7 @@ describe('Workflows Pass 2 CLI/Daemon Cost Contracts', () => {
                 id: environment.projectSourceId,
                 revision: 1,
                 name: 'app',
+                owner: { kind: 'account', accountId: 'account-owner' },
                 audience: [],
                 createdByAccountId: 'account-owner',
                 repository: {
