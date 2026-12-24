@@ -1,3 +1,4 @@
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
@@ -198,7 +199,7 @@ function PluginDetailCurrentContent(props: Readonly<{
             {installed ? (
                 <PluginSetupSection
                     pluginId={props.pluginId}
-                    title={props.projection?.title ?? installed.title ?? props.pluginId}
+                    title={resolveInstalledPluginText(props.pluginId, 'displayName', props.projection?.title) ?? installed.title ?? props.pluginId}
                     host={host}
                     projection={state.pluginProjectionV2}
                     machineId={state.executionMachineId}
@@ -366,7 +367,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             ? props.pluginId
             : null;
     }, [accountAvailability, accountSettingsDeclaration, installed, projection, props.pluginId]);
-    const headerTitle = projection?.title
+    const headerTitle = resolveInstalledPluginText(props.pluginId, 'displayName', projection?.title)
         ?? installed?.title
         ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
 

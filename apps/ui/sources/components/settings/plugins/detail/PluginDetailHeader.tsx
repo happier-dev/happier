@@ -14,6 +14,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { PageHeaderMenu, PageHeaderStateSwitch, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { t } from '@/text';
 
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
@@ -148,8 +149,8 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
     menuActions?: readonly PageHeaderMenuAction[];
 }>) {
     const styles = stylesheet;
-    const title = props.projection?.title ?? props.installed?.title ?? props.pluginId;
-    const description = props.projection?.description ?? props.installed?.description ?? undefined;
+    const title = resolveInstalledPluginText(props.pluginId, 'displayName', props.projection?.title) ?? props.installed?.title ?? props.pluginId;
+    const description = resolveInstalledPluginText(props.pluginId, 'description', props.projection?.description) ?? props.installed?.description ?? undefined;
     const meta = props.installed
         ? resolvePluginDetailFacts(props.installed, props.projection)
         : props.projection?.version ? [{ key: 'version', text: props.projection.version }] : undefined;
