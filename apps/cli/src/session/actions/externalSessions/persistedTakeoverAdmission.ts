@@ -1244,7 +1244,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
     }
   };
 
-  return Object.freeze({
+  const owner: ExternalSessionPersistedTakeoverAdmissionOwner = Object.freeze({
     async reconcileAuthority(record, context) {
       if (!isAuthorityReconciliationRecord(record)) {
         throw new Error(
@@ -1541,6 +1541,20 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             );
           }
         }
+        if (response.kind === 'error' && response.errorCode === 'invalid_state') {
+          // The server admits against the exact metadata version read above. A rename
+          // or progress note saved in between refuses it without any effect, so read
+          // again; an unchanged version is a real refusal.
+          const latest = await loadCanonicalTarget(
+            authorityRecord as ExternalSessionPersistedTakeoverImportRecord,
+            input.context,
+          );
+          if (readNonnegativeInteger(
+            latest.rawSession as Readonly<Record<string, unknown>>, 'metadataVersion',
+          ) !== authority.metadataVersion) {
+            return await owner.admit(input);
+          }
+        }
         if (
           response.kind !== 'takeover_admitted'
           || response.mode !== 'persisted'
@@ -1765,4 +1779,5 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       return await readAfterRuntimeBindingFailure(input, failureCause);
     },
   });
+  return owner;
 }

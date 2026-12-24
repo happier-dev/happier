@@ -385,6 +385,47 @@ describe('strict persisted takeover /session-started admission', () => {
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });
 
+  it.each([
+    { change: 'a rename saved during admission', savedVersion: 8, admitted: true },
+    { change: 'no other write', savedVersion: 7, admitted: false },
+  ])('after a refused metadata version and $change, admitted is $admitted', async ({ savedVersion, admitted }) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-admission-renamed-'));
+    const waiter = createPersistedTakeoverAdmissionWaiter();
+    const record = admittingRecord();
+    waiter.register(persistedAdmissionWaiterCorrelation({ operationId: record.operationId, attemptId: 'attempt-1' }));
+    let metadataVersion = 7;
+    const sent: ExternalSessionOperationSocketCommandV1[] = [];
+    const owner = createExternalSessionPersistedTakeoverAdmissionOwner({
+      activeServerDir, admissionWaiter: waiter, isFollowSuspended: () => true,
+      suspendFollow: async () => undefined, resolveSpawnOptions: async () => resolvedSpawn(),
+      loadCurrent: async () => currentSource({ metadataVersion }),
+      loadCanonicalTarget: async () => currentSource({ metadataVersion }).linked,
+      sendHistoricalCommand: async (command) => {
+        sent.push(command);
+        // The person renames the Session after the daemon read it and before the server compares.
+        if (sent.length === 1) {
+          metadataVersion = savedVersion;
+          return { v: 1, kind: 'error', errorCode: 'invalid_state', message: 'Changed.' };
+        }
+        return { v: 1, kind: 'takeover_admitted', mode: 'persisted',
+          claim: command.claim, revision: command.expectedRevision, attemptId: 'attempt-1' };
+      },
+    });
+    try {
+      await writeExternalSessionOperationRecord(activeServerDir, record);
+      const admission = owner.admit(persistedAdmissionCorrelation({
+        sessionId: 'session-1', operationId: record.operationId, attemptId: 'attempt-1',
+      }));
+      if (admitted) {
+        await admission;
+        expect(sent.map(command => 'expectedSessionMetadataVersion' in command && command.expectedSessionMetadataVersion)).toEqual([7, 8]);
+      } else {
+        await expect(admission).rejects.toThrow('persisted_takeover_admission_invalid_state');
+        expect(sent).toHaveLength(1);
+      }
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
+
   it('abandons runtime_bound completion when the reporting request ends before a delayed durable write', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-runtime-bound-abandoned-'));
     const waiter = createPersistedTakeoverAdmissionWaiter();
