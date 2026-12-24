@@ -27,13 +27,13 @@ export function remoteMcpTestRequest(
         return { ...http, headers: requestHeaders, payload };
     }
     const meta = payload.params?._meta;
-    const name = payload.params?.name;
+    const name = payload.params?.name ?? payload.params?.uri;
     return {
         ...http,
         headers: {
             ...requestHeaders,
             "mcp-method": payload.method,
-            ...(payload.method === "tools/call" && typeof name === "string" ? { "mcp-name": name } : {}),
+            ...(typeof name === "string" ? { "mcp-name": name } : {}),
         },
         payload: {
             ...payload,

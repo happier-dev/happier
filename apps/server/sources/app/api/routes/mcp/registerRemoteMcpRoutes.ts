@@ -3,7 +3,8 @@ import { Readable } from "node:stream";
 
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { toWebRequest } from "@modelcontextprotocol/node";
-import { createMcpHandler, ProtocolError, ProtocolErrorCode, Server } from "@modelcontextprotocol/server";
+import { createMcpHandler, McpServer, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { memorySkillFiles, SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import * as privacyKit from "privacy-kit";
 import { z } from "zod/mini";
@@ -65,6 +66,7 @@ import {
     resolveRemoteMcpPublicBaseUrl,
     type RegisterRemoteMcpOAuthRoutesDependencies,
 } from "./registerRemoteMcpOAuthRoutes";
+import { REMOTE_MCP_SESSIONS_SKILL_MARKDOWN, REMOTE_MCP_SESSIONS_SKILL_NAME } from "./remoteMcpSessionsSkill";
 import {
     compactRemoteMcpInputSchema,
     createRemoteMcpToolsListCatalog,
@@ -699,9 +701,15 @@ export function registerRemoteMcpRoutes(
     // Bind the SDK's per-request instance to the authenticated Fastify
     // request. The key is the in-process HTTP exchange, never a client ID.
     const requestContext = new WeakMap<Request, FastifyRequest>();
-    const mcp = createMcpHandler(({ requestInfo }) => {
+    let skills: Promise<SkillCatalog> | undefined;
+    const mcp = createMcpHandler(async ({ requestInfo }) => {
         const request = requestInfo && requestContext.get(requestInfo);
-        const server = new Server(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
+        const mcpServer = new McpServer(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });
+        skills ??= SkillCatalog.load(memorySkillFiles({
+            [`${REMOTE_MCP_SESSIONS_SKILL_NAME}/SKILL.md`]: REMOTE_MCP_SESSIONS_SKILL_MARKDOWN,
+        }), { strict: true });
+        (await skills).attach(mcpServer);
+        const { server } = mcpServer;
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
             const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(
                 !request || request.apiTokenPrincipal !== undefined,
@@ -743,7 +751,7 @@ export function registerRemoteMcpRoutes(
                 signal: mcpReq.signal,
             });
         });
-        return server;
+        return mcpServer;
     }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     app.addHook("preClose", () => mcp.close());
 

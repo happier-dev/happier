@@ -1,0 +1,74 @@
+import { createHash } from "node:crypto";
+import Fastify from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { findActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
+import { MCP_PROTOCOL_VERSION_2025_11_25 } from "@happier-dev/protocol/mcp/protocol2026V1";
+
+import type { Fastify as AppFastify } from "@/app/api/types";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
+
+const SKILL_URI = "skill://happier-sessions/SKILL.md";
+let app: AppFastify;
+
+beforeEach(async () => {
+    const instance = Fastify({ logger: false });
+    enableSchemaValidation(instance);
+    app = instance.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    app.decorate("authenticate", async (request) => {
+        Object.assign(request, { userId: "acct_skill", authTokenKind: "account", authAuthority: "present_user" });
+    });
+    registerRemoteMcpRoutes(app);
+    await app.ready();
+});
+afterEach(() => app.close());
+
+async function call(method: string, params?: Record<string, unknown>, headers?: Record<string, string>) {
+    const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", ...(headers ? { headers } : {}),
+        payload: { jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) } }));
+    expect(response.statusCode, response.body).toBe(200);
+    return (readRemoteMcpTestResponse(response) as { result: Record<string, any> }).result;
+}
+
+describe("the Sessions Skill on the Home MCP address", () => {
+    it("lets a connected assistant find, load and verify the Skill", async () => {
+        expect((await call("server/discover")).capabilities).toMatchObject({
+            tools: {}, resources: {}, extensions: { "io.modelcontextprotocol/skills": {} },
+        });
+        const { skills } = await call("skills/list");
+        expect(skills).toHaveLength(1);
+        expect(skills[0]).toMatchObject({ uri: SKILL_URI, frontmatter: { name: "happier-sessions" } });
+        expect((await call("skills/get", { uri: SKILL_URI })).skill).toEqual(skills[0]);
+
+        const { contents: [file] } = await call("resources/read", { uri: SKILL_URI });
+        expect(skills[0].resources).toEqual([{ uri: SKILL_URI, size: Buffer.byteLength(file.text),
+            digest: `sha256:${createHash("sha256").update(file.text).digest("hex")}` }]);
+    });
+
+    it("names only Actions that this address offers", async () => {
+        const { contents: [file] } = await call("resources/read", { uri: SKILL_URI });
+        const { tools } = await call("tools/list");
+        const offered = new Set(tools.map((tool: { name: string }) => tool.name));
+        const named = [...file.text.matchAll(/`([a-z]+(?:[._][a-z]+)+)`/gu)].map((match: RegExpMatchArray) => match[1]!);
+        const actions = named.filter((name) => name.includes("."));
+        expect(actions.length).toBeGreaterThan(8);
+        for (const action of actions) {
+            const names = Object.values(findActionSpec(action)?.bindings ?? {});
+            expect(names.some((name) => offered.has(name)), action).toBe(true);
+        }
+        for (const tool of named.filter((name) => /^(?:action|session)_/u.test(name) && name !== "action_outcome_unknown")) {
+            expect(offered.has(tool), tool).toBe(true);
+        }
+    });
+
+    it("keeps answering clients of the earlier protocol version", async () => {
+        const headers = { "mcp-protocol-version": MCP_PROTOCOL_VERSION_2025_11_25 };
+        const initialized = await call("initialize", { protocolVersion: MCP_PROTOCOL_VERSION_2025_11_25,
+            clientInfo: { name: "earlier", version: "1" }, capabilities: {} }, headers);
+        expect(initialized.capabilities.tools).toBeDefined();
+        expect((await call("tools/list", { limit: 1 }, headers)).tools).toHaveLength(1);
+    });
+});

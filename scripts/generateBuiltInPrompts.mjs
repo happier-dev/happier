@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -115,6 +115,44 @@ export function findBuiltInPrompt(token: string): BuiltInPrompt | null {
 `;
 }
 
+const SESSION_CONTROL_SKILL = '.agents/skills/happier-session-control';
+const SESSION_CONTROL_FILES = Object.freeze(['SKILL.md', 'references/working-with-sessions.md', 'references/mcp-tools.md']);
+
+/**
+ * The Session guidance has one source, the repository Skill. The OpenClaw plugin is installed by copying its folder,
+ * so it needs the files themselves. A connected assistant has only Happier's MCP tools: Home serves it a Skill without the
+ * commands.
+ */
+export async function renderSessionControlSkillFiles(root = repoRoot) {
+  const [skill, working, tools] = await Promise.all(SESSION_CONTROL_FILES.map(
+    (file) => readFile(path.join(root, SESSION_CONTROL_SKILL, file), 'utf8'),
+  ));
+  const served = `---
+name: happier-sessions
+description: Work with the person's coding Agents through Happier. Use it to find, start, message, wait for or check a Session, to see what an Agent did or is waiting for, or to pass on the person's answer to its question.
+---
+
+# Happier Sessions
+
+${working.trim()}
+
+${tools.trim()}
+`;
+  return [
+    ...[skill, working, tools].map((content, index) => ({
+      path: `openclaw/happier-session-control/skills/happier-session-control/${SESSION_CONTROL_FILES[index]}`, content,
+    })),
+    {
+      path: 'apps/server/sources/app/api/routes/mcp/remoteMcpSessionsSkill.ts',
+      content: `// AUTO-GENERATED from ${SESSION_CONTROL_SKILL}/references.
+// Regenerate with: node scripts/generateBuiltInPrompts.mjs
+export const REMOTE_MCP_SESSIONS_SKILL_NAME = "happier-sessions";
+export const REMOTE_MCP_SESSIONS_SKILL_MARKDOWN: string = ${JSON.stringify(served)};
+`,
+    },
+  ];
+}
+
 async function main() {
   const checkOnly = process.argv.slice(2).includes('--check');
   const paths = resolveBuiltInPromptsPaths();
@@ -133,19 +171,22 @@ async function main() {
     diagnoseReportingMarkdown,
   });
 
-  if (checkOnly) {
-    const current = await readFile(paths.outputPath, 'utf8').catch(() => null);
-    if (current !== expected) {
-      console.error(
-        'Built-in prompts are stale. Run: node scripts/generateBuiltInPrompts.mjs',
-      );
+  const files = [
+    { path: path.relative(repoRoot, paths.outputPath), content: expected },
+    ...await renderSessionControlSkillFiles(),
+  ];
+  for (const file of files) {
+    const target = path.join(repoRoot, file.path);
+    if (await readFile(target, 'utf8').catch(() => null) === file.content) continue;
+    if (checkOnly) {
+      console.error(`${file.path} is stale. Run: node scripts/generateBuiltInPrompts.mjs`);
       process.exitCode = 1;
+      continue;
     }
-    return;
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, file.content);
+    console.log(`Generated ${file.path}`);
   }
-
-  await writeFile(paths.outputPath, expected);
-  console.log(`Generated ${path.relative(repoRoot, paths.outputPath)}`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {

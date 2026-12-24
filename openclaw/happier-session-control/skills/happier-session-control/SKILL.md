@@ -1,6 +1,6 @@
 ---
 name: happier-session-control
-description: Manage Happier sessions (list/status/send/wait/history/stop + execution runs) via the happier CLI JSON contract.
+description: Manage Happier sessions and execution runs through the CLI JSON contract, and create independent Happier diagnosis sessions with explicit ownership, safe options, and fire-and-forget presentation semantics.
 metadata: {"openclaw":{"requires":{"bins":["happier"]},"homepage":"https://github.com/happier-dev/happier"}}
 ---
 
@@ -35,6 +35,24 @@ Common error codes to handle:
 - `session_id_ambiguous`: pick deterministically from `error.candidates` (prefer exact id; otherwise ask the user).
 - `session_not_found`: call `happier session list --json` and retry.
 - `unsupported`: feature disabled by server policy or backend doesn’t support the requested intent.
+
+## How to work with Sessions
+
+Read [working-with-sessions.md](references/working-with-sessions.md) first: finding the right Session, writing the message, waiting and questions. When Happier's MCP tools are available, use them as [mcp-tools.md](references/mcp-tools.md) describes; the commands below do the same from a shell. If neither supports what you need, report that instead of silently choosing another way.
+
+## Independent session delegation
+
+Use an independent Happier session only when the user asks for new sessions or when an invoking workflow explicitly selects that topology. Native subagents remain the owner for in-session delegation.
+
+When an independent session owns a complete work bundle:
+
+- give it a descriptive `title` and `tag`, the intended repository `path`, and only user-selected or safely resolved machine/profile/backend/model options;
+- permission modes are backend-applied policy, not a universal security sandbox; do not overclaim enforcement;
+- treat a successful accepted spawn as the triage lane's completion for that bundle;
+- return the new session id/title and allocation to the user, then stop by default, and let the spawned session present its diagnosis directly to the user;
+- do not instruct the spawned session to create further independent sessions unless the user explicitly requested recursive orchestration.
+
+Wait for the session or read its transcript only when the user asks the parent to supervise, consolidate, or continue after the child.
 
 ## Auth Commands (JSON)
 
@@ -195,4 +213,3 @@ Set a one-off custom server as active:
 ```bash
 happier server set --server-url https://example.com --webapp-url https://example.com --json
 ```
-

@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   renderBuiltInPromptsSource,
+  renderSessionControlSkillFiles,
   resolveBuiltInPromptsPaths,
 } from './generateBuiltInPrompts.mjs';
 
@@ -29,4 +30,10 @@ test('the built-in Happier diagnose prompt is generated from the canonical skill
       diagnoseReportingMarkdown: reportingMarkdown,
     }),
   );
+});
+
+test('the Session guidance in the OpenClaw plugin and on the Home MCP address comes from the repository skill', async () => {
+  for (const file of await renderSessionControlSkillFiles()) {
+    assert.equal(await readFile(new URL(`../${file.path}`, import.meta.url), 'utf8'), file.content, file.path);
+  }
 });
