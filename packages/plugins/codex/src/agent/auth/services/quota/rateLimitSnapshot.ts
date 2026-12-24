@@ -70,6 +70,9 @@ export function unwrapCodexRateLimitSnapshot(rawSnapshot: unknown): unknown {
   return rawSnapshot;
 }
 
+const SESSION_WINDOW_MS = 5 * 60 * 60_000;
+const WEEKLY_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
 function buildMeter(input: Readonly<{
   meterId: string;
   raw: unknown;
@@ -94,8 +97,8 @@ function buildMeter(input: Readonly<{
     : used !== null && limit !== null && limit > 0
       ? Math.max(0, Math.min(100, ((limit - used) / limit) * 100))
       : null;
-  const knownWindowId = windowDurationMs === 5 * 60 * 60_000 ? 'five_hour'
-    : windowDurationMs === 7 * 24 * 60 * 60_000 ? 'seven_day' : null;
+  const knownWindowId = windowDurationMs === SESSION_WINDOW_MS ? 'five_hour'
+    : windowDurationMs === WEEKLY_WINDOW_MS ? 'seven_day' : null;
   const baseLabel = knownWindowId
     ? resolveConnectedServiceQuotaMeterLabel(knownWindowId)
     : input.windowLabel;
@@ -162,10 +165,26 @@ function readNamedRateLimitMetadata(entry: Record<string, unknown>): Readonly<{
 /** Turns name the ordinary limit; the usage endpoint and older app-servers send the same limit unnamed. */
 const CODEX_ORDINARY_LIMIT_ID = 'codex';
 
-const CODEX_WINDOWS = [
-  { window: 'primary', label: 'Primary', ordinary: { id: 'session', label: 'Session' } },
-  { window: 'secondary', label: 'Secondary', ordinary: { id: 'weekly', label: 'Weekly' } },
-] as const;
+const ORDINARY_SESSION = { id: 'session', label: 'Session' } as const;
+const ORDINARY_WEEKLY = { id: 'weekly', label: 'Weekly' } as const;
+
+function readAllowanceWindow(allowance: CodexRateLimitAllowance, window: 'primary' | 'secondary'): unknown {
+  return allowance.source[window] ?? allowance.source[`${window}_window`] ?? allowance.source[`${window}Window`];
+}
+
+/**
+ * Names the ordinary limit's windows by their reported length: a plan with only a weekly window sends
+ * it as primary. Windows of no or another length go by position, and the two never share a name.
+ */
+function nameOrdinaryWindows(primary: unknown, secondary: unknown) {
+  const durationMs = (raw: unknown) => isRecord(raw) ? readWindowDurationMs(raw) : null;
+  const primaryMs = durationMs(primary);
+  const swapped = primaryMs === WEEKLY_WINDOW_MS
+    || (primaryMs !== SESSION_WINDOW_MS && durationMs(secondary) === SESSION_WINDOW_MS);
+  return swapped
+    ? { primary: ORDINARY_WEEKLY, secondary: ORDINARY_SESSION }
+    : { primary: ORDINARY_SESSION, secondary: ORDINARY_WEEKLY };
+}
 
 type CodexRateLimitAllowance = Readonly<{
   /** Null for the ordinary limit, however the provider sent it. */
@@ -338,14 +357,14 @@ export function mapCodexRateLimitSnapshotToUsageMeters(
   options: Readonly<{ source?: AgentAccountUsageMeter['source'] }> = {},
 ): readonly AgentAccountUsageMeter[] {
   const allowanceMeters = collectCodexRateLimitAllowances(rawSnapshot).flatMap((allowance) => {
-    const windows = CODEX_WINDOWS.flatMap(({ window, label, ordinary }) => {
+    const raw = { primary: readAllowanceWindow(allowance, 'primary'), secondary: readAllowanceWindow(allowance, 'secondary') };
+    const ordinary = nameOrdinaryWindows(raw.primary, raw.secondary);
+    const windows = (['primary', 'secondary'] as const).flatMap((window) => {
       const meter = buildMeter({
         ...(allowance.providerLimitId
-          ? { meterId: `${allowance.providerLimitId}:${window}`, providerLimitId: allowance.providerLimitId, windowLabel: label, scope: window }
-          : { meterId: ordinary.id, providerLimitId: ordinary.id, windowLabel: ordinary.label, scope: ordinary.id }),
-        raw: allowance.source[window]
-          ?? allowance.source[`${window}_window`]
-          ?? allowance.source[`${window}Window`],
+          ? { meterId: `${allowance.providerLimitId}:${window}`, providerLimitId: allowance.providerLimitId, windowLabel: window === 'primary' ? 'Primary' : 'Secondary', scope: window }
+          : { meterId: ordinary[window].id, providerLimitId: ordinary[window].id, windowLabel: ordinary[window].label, scope: ordinary[window].id }),
+        raw: raw[window],
         providerLimitLabel: allowance.label ?? allowance.providerLimitId,
         modelId: allowance.modelId,
         ...(options.source ? { source: options.source } : {}),

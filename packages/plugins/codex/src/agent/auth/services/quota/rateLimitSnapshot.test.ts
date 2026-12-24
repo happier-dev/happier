@@ -44,10 +44,12 @@ function mapCodexRateLimitSnapshotToUsageSnapshot(params: Readonly<{
 
 describe('Codex public runtime usage snapshots', () => {
   it.each([
-    ['both windows', { used_percent: 12, limit_window_seconds: 18_000 }, { used_percent: 100, limit_window_seconds: 604_800 }],
-    ['a weekly window sent as primary', { used_percent: 100, limit_window_seconds: 604_800 }, null],
-    ['windows without a duration', { used_percent: 12 }, { used_percent: 25 }],
-  ])('gives the ordinary limit one identity from a turn and from a refresh (%s)', (_name, primary, secondary) => {
+    ['both windows', { used_percent: 12, limit_window_seconds: 18_000 }, { used_percent: 100, limit_window_seconds: 604_800 }, ['session', 'weekly']],
+    ['a weekly window sent as primary', { used_percent: 100, limit_window_seconds: 604_800 }, null, ['weekly']],
+    ['a weekly window beside one of another length', { used_percent: 100, limit_window_seconds: 604_800 }, { used_percent: 5, limit_window_seconds: 2_592_000 }, ['weekly', 'session']],
+    ['two windows of the same length', { used_percent: 100, limit_window_seconds: 18_000 }, { used_percent: 5, limit_window_seconds: 18_000 }, ['session', 'weekly']],
+    ['windows without a duration', { used_percent: 12 }, { used_percent: 25 }, ['session', 'weekly']],
+  ])('gives the ordinary limit one identity from a turn and from a refresh (%s)', (_name, primary, secondary, ids) => {
     const individualLimit = { limit: '100', used: '40', resets_at: 1_800_000_000 };
     const identity = (meter: Readonly<{ label: string; scope?: string; providerLimitId?: string | null }>, id: string) =>
       ({ id, label: meter.label, scope: meter.scope, providerLimitId: meter.providerLimitId });
@@ -64,7 +66,7 @@ describe('Codex public runtime usage snapshots', () => {
     const byId = (left: { id: string }, right: { id: string }) => left.id.localeCompare(right.id);
     expect([...turn].sort(byId)).toEqual([...refresh].sort(byId));
     expect(turn.map(meter => [meter.id, meter.providerLimitId])).toEqual([
-      ['session', 'session'], ...(secondary ? [['weekly', 'weekly']] : []), ['spend', 'spend'],
+      ...ids.map(id => [id, id]), ['spend', 'spend'],
       ['codex_spark:primary', 'codex_spark'],
     ]);
   });

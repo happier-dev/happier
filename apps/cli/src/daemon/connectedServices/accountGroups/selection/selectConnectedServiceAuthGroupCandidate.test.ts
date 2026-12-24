@@ -1683,13 +1683,18 @@ describe('PORT-PS-AB selector admission', () => {
   });
 });
 
-it.each(['codex', undefined])('leaves an account whose selected weekly limit a reading named %s shows used up', (limitId) => {
+it.each([
+  { limitId: 'codex', weeklyOnly: false },
+  { limitId: undefined, weeklyOnly: false },
+  { limitId: 'codex', weeklyOnly: true },
+])('leaves an account whose selected weekly limit is used up (limit $limitId, weekly-only plan $weeklyOnly)', ({ limitId, weeklyOnly }) => {
   const reading = (weeklyUsedPercent: number) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
     capturedAtMs: 900, staleAfterMs: 60_000,
     meters: mapCodexRateLimitSnapshotToUsageMeters({ rateLimits: {
       ...(limitId ? { limitId } : {}),
-      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_000 },
-      secondary: { usedPercent: weeklyUsedPercent, windowDurationMins: 10_080, resetsAt: 1_800_000_000 },
+      [weeklyOnly ? 'secondary' : 'primary']: weeklyOnly ? null
+        : { usedPercent: 10, windowDurationMins: 300, resetsAt: 1_800_000_000 },
+      [weeklyOnly ? 'primary' : 'secondary']: { usedPercent: weeklyUsedPercent, windowDurationMins: 10_080, resetsAt: 1_800_000_000 },
     } }),
   });
   const selection = selectConnectedServiceAuthGroupCandidate({
