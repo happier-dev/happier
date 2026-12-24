@@ -156,21 +156,34 @@ type InventoryRowFacts = Readonly<{
     demand: readonly unknown[];
 }>;
 type LiveHomeRows = Readonly<{
+    header: LiveHomeHeader;
+    /** The last output a summarizing consumer received, and the summary it was built for. */
+    readSummarized: () => Readonly<{ summary: readonly unknown[]; output: LiveHomeSnapshot }> | null;
     read: (nowMs: number, changed?: ReadonlySet<Machine>, replacement?: PresenceInventoryReplacement<Machine>) => LiveHomeSnapshot;
 }>;
+
+function isSameLiveHomeHeader(left: LiveHomeHeader, right: LiveHomeHeader): boolean {
+    return left.accountId === right.accountId && left.profileId === right.profileId
+        && left.serverIdentityId === right.serverIdentityId && left.serverName === right.serverName
+        && left.observation === right.observation && left.settled === right.settled
+        && left.inventoryStatus === right.inventoryStatus;
+}
 
 function createLiveHomeRows(
     header: LiveHomeHeader, machines: readonly Machine[], scopedRows: readonly Machine[] | null,
     scope: ServerAccountScope | null, readWarmDisplay: (id: string) => MachineDisplayRenderable | undefined,
-    mounted: boolean, includeExecutionRows: boolean, demand?: MachineInventoryFactsDemand,
+    mounted: boolean, includeExecutionRows: boolean, demand?: MachineInventoryFactsDemand, previousRows?: LiveHomeRows,
 ): LiveHomeRows {
     const scoped = scopedRows === machines ? null : new Set(scopedRows);
     const select = typeof demand === 'function' ? demand : demand?.select;
     const summarize = typeof demand === 'function' ? undefined : demand?.summarize;
     const displayOrder = machines.map((row, index) => ({ id: row.id, index }))
         .sort((left, right) => compareCodeUnits(left.id, right.id)).map(row => row.index);
+    // A full read of the same Home keeps the summary: only a changed summary is a new output for its consumer.
+    const retained = summarize && previousRows && isSameLiveHomeHeader(previousRows.header, header) ? previousRows.readSummarized() : null;
     let output: LiveHomeSnapshot;
-    let summary: readonly unknown[] | undefined;
+    if (retained) output = retained.output;
+    let summary: readonly unknown[] | undefined = retained?.summary;
     let previousFacts: readonly InventoryRowFacts[] | undefined;
     const project = createOrderedPresenceProjection<InventoryRowFacts>(() => machines, [],
         (row, previous, nowMs, resolveScopeId, changed) => {
@@ -191,7 +204,7 @@ function createLiveHomeRows(
                 && previous.availability === availability && previous.executionRow === executionRow && !select
                 ? previous : { id: machine.id, scopedMember, display, executionRow, eligible, pending, availability, demand: demanded };
         });
-    return { read(nowMs, changed, replacement) {
+    return { header, readSummarized: () => summary ? { summary, output } : null, read(nowMs, changed, replacement) {
         const facts = project(nowMs, changed, undefined, replacement);
         if (facts === previousFacts) return output;
         previousFacts = facts;
@@ -216,8 +229,9 @@ export function createMachineInventorySnapshotReader(readInputs: () => Inventory
     let snapshots: readonly ServerMachineInventorySnapshotV1[] = [];
     return (nowMs: number, changed?: ReadonlySet<Machine>, _inputs?: readonly unknown[], replacement?: PresenceInventoryReplacement<Machine>) => {
         if (!changed) {
+            const previousHomes = new Map(homes);
             homes.clear();
-            snapshots = resolveAllProfileMachineInventorySnapshots({ ...readInputs(), nowMs }, homes, demand);
+            snapshots = resolveAllProfileMachineInventorySnapshots({ ...readInputs(), nowMs }, homes, demand, previousHomes);
             return snapshots;
         }
         if (!homes.size) return snapshots;
@@ -236,7 +250,8 @@ export function createMachineInventorySnapshotReader(readInputs: () => Inventory
 }
 
 export function resolveAllProfileMachineInventorySnapshots(params: InventoryParams,
-    liveHomes?: Map<string, LiveHomeRows>, demand?: MachineInventoryFactsDemand): readonly ServerMachineInventorySnapshotV1[] {
+    liveHomes?: Map<string, LiveHomeRows>, demand?: MachineInventoryFactsDemand,
+    previousHomes?: ReadonlyMap<string, LiveHomeRows>): readonly ServerMachineInventorySnapshotV1[] {
     // Profile correspondence is immutable during this synchronous projection;
     // presence, content readiness and request failures below remain live facts.
     const resolveScopeId = captureServerProfileScopeResolver();
@@ -304,7 +319,7 @@ export function resolveAllProfileMachineInventorySnapshots(params: InventoryPara
                 inventoryStatus: raw.inventoryStatus,
                 ...(raw.settled ? { settled: true as const } : {}),
             }, raw.machines, resolveScopedMachineInventoryForContent(inventoryInputs, resolveScopeId),
-            accountScope, readWarmDisplay, liveHomes !== undefined, params.includeExecutionRows === true, demand);
+            accountScope, readWarmDisplay, liveHomes !== undefined, params.includeExecutionRows === true, demand, previousHomes?.get(profile.id));
             liveHomes?.set(profile.id, rows);
             snapshots.push(rows.read(params.nowMs ?? Date.now()));
             continue;

@@ -10,7 +10,7 @@ import { useAgentSignInTargets } from '../defaults/useAgentSignInTargets';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { renderHook, renderScreen } from '@/dev/testkit';
+import { measureMountedCollections, renderHook, renderScreen } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -47,6 +47,9 @@ import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedA
 installConnectedServicesCommonModuleMocks({ searchParams: { view: 'all' } });
 // Gateway summaries use the real translation owner, independent of the screen fixture's key labels.
 const { t } = await vi.importActual<typeof import('@/text')>('@/text');
+// The renderer has no viewport measurements. Render the rows supplied to the platform recycler.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Machine RPC is a genuine boundary; selection, projections and row activation stay real.
@@ -70,6 +73,13 @@ const gateway = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
 const mutations: ConnectedAccountCatalogRowMutationV1[] = [];
 const providerRowHomes: string[] = [];
 let savedConnections: readonly ProviderConnectionV1[] = [gateway];
+/** A gateway serves only while its Account grant and a Machine grant are on. */
+let gatewayGrants: Pick<ProviderConnectionsCatalogV1, 'accountGrants' | 'machineGrants'> = { accountGrants: [], machineGrants: [] };
+const servingGrants: typeof gatewayGrants = {
+    accountGrants: [{ v: 1, connectionId: gateway.id, connectionSecurityFingerprint: 'reviewed-security', confirmedAt: 1 }],
+    machineGrants: [{ v: 1, connectionId: gateway.id, machineId: 'hub-a', endpointSetFingerprint: 'reviewed-endpoints',
+        connectionSecurityFingerprint: 'reviewed-security', confirmedAt: 1 }],
+};
 let rowStatus: 'absent' | 'present' | 'deleted' = 'absent';
 let content: ConnectedAccountCatalogRowMutationV1['content'] | null = null;
 let beforeNextPurposeRead: (() => Promise<void>) | undefined;
@@ -82,7 +92,7 @@ let qualifiedAccountsAvailable = false;
 beforeEach(() => {
     connectedServicesModuleState.searchParams = { view: 'all' };
     providerRowHomes.length = 0;
-    savedConnections = [gateway]; providerCatalog = null; providerRevision = 1; catalogReadGate = null;
+    savedConnections = [gateway]; gatewayGrants = { accountGrants: [], machineGrants: [] }; providerCatalog = null; providerRevision = 1; catalogReadGate = null;
     rowStatus = 'absent'; content = null; mutations.length = 0; machineRpc.mockReset();
     beforeNextPurposeRead = undefined;
     purposeReads = 0;
@@ -116,7 +126,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) { providerRowHomes.push(new URL(String(url)).origin); await catalogReadGate; }
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: providerRevision,
-            content: { t: 'plain', v: providerCatalog ?? { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: savedConnections } } });
+            content: { t: 'plain', v: providerCatalog ?? { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ...gatewayGrants, connections: savedConnections } } });
         if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
             if (init?.method === 'POST') {
                 const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
@@ -440,6 +450,8 @@ describe('Connected Services index purpose source admission', () => {
         primeServerFeaturesSnapshot({ serverId: runtime.serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
             capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } },
         }) } });
+        // A first visit moves older settings into this row once; this Account's row already exists.
+        rowStatus = 'present'; content = { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } };
         const Wrapper = createIndexWrapper(null);
         const column = (visible: boolean) => <PluginSurfaceFocusEligibilityProvider active={visible} presentationActive={visible}>
             <MountedFilterActionColumn />
@@ -573,6 +585,7 @@ describe('Connected Services index purpose source admission', () => {
     });
 
     it('names held gateway services and only Agents whose exact saved default selects that gateway', async () => {
+        gatewayGrants = servingGrants;
         savedConnections = [ProviderConnectionV1Schema.parse({ ...gateway, purposeBindingDefaults: {
             'openai-upstream': { kind: 'account', account: { service, accountId: 'work' } },
         } })];
@@ -609,6 +622,7 @@ describe('Connected Services index purpose source admission', () => {
         } });
         machineRpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
             ? { protocolVersion: 1, projection } : { error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' });
+        gatewayGrants = servingGrants;
         savedConnections = [ProviderConnectionV1Schema.parse({ ...gateway, purposeBindingDefaults: {
             'openai-upstream': { kind: 'account', account: { service, accountId: 'work' } },
         } })];
@@ -683,6 +697,8 @@ describe('Connected Services index purpose source admission', () => {
         await act(async () => { storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
             connectedServicesV2: [{ serviceId: 'openai-codex', profiles: [{ profileId: 'initial', status: 'connected', kind: 'oauth' }] }],
         })); });
+        // Account cards are drawn once the Collection measured its width.
+        await measureMountedCollections(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:initial')).not.toBeNull());
         await act(async () => {});
         const readPresentedModel = () => screen.tree.root.findAll(node => typeof node.props.renderAccount === 'function'
@@ -865,7 +881,7 @@ describe('Connected Services index purpose source admission', () => {
         const hook = await mount('cached', null, false, true);
         try {
             await vi.waitFor(() => expect(hook.getCurrent().gateways).toEqual([expect.objectContaining({ connectionId: gateway.id })]));
-            await act(async () => { beginProviderCatalogLoad({ serverId: runtime.serverId, accountId: 'account-a' }); });
+            await act(async () => { beginProviderCatalogLoad({ serverId: runtime.serverId, accountId: 'account-a' }, true); });
             expect(hook.getCurrent().gateways).toEqual([expect.objectContaining({ connectionId: gateway.id })]);
             expect(hook.getCurrent().addGateway).toBeNull();
         } finally { await hook.unmount(); }
@@ -875,7 +891,7 @@ describe('Connected Services index purpose source admission', () => {
         const hook = await mount('cached', null, false, true);
         try {
             await vi.waitFor(() => expect(hook.getCurrent().addGateway).toEqual(expect.any(Function)));
-            await act(async () => { beginProviderCatalogLoad({ serverId: runtime.serverId, accountId: 'account-a' }); });
+            await act(async () => { beginProviderCatalogLoad({ serverId: runtime.serverId, accountId: 'account-a' }, true); });
             expect(hook.getCurrent().gateways).toEqual([]);
             expect(hook.getCurrent().addGateway).toBeNull();
         } finally { await hook.unmount(); }
