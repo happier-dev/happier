@@ -423,8 +423,6 @@ function createAccountSecurityActionSpecs() {
       const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
       return [
         value.grant === undefined ? 'Full API-eligible access.' : 'Access is defined by the reviewed grant.',
-        ...((value.deployment?.deployApproval ?? value.grant?.deployApproval ?? (value.deployment ? 'automatic' : 'ask')) === 'automatic'
-          ? ['Deploys without asking again.'] : []),
         value.expiresAt ? `Expires ${value.expiresAt}.` : 'No expiry.',
         `Encryption access: ${value.encryption ? 'yes' : 'no'}.`,
         `Unattended Team access: ${value.authorizeUnattendedTeamAccess === true ? 'yes' : 'no'}.`,
