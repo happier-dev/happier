@@ -26,6 +26,7 @@ import { createHostedSshServers } from './hostedServerSsh.testkit';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
 import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
+import { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets';
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -558,6 +559,113 @@ it.each([
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
 
+/** The guest's own words when it can't reach the Home: the answer never came, or it was somebody else's certificate. */
+const guestCannotSignIn = (category: string) => ({ status: 1, stdout: `${JSON.stringify({ v: 1, ok: false, kind: 'auth_enroll_remote', error: {
+    code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', category, carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' } } })}\n` });
+
+it.each([
+    { category: 'deadline_elapsed', errorCode: 'home_not_guest_reachable' },
+    { category: 'tls_error', errorCode: 'machine_registration_unconfirmed' },
+])('ends a Run whose server never comes online with $errorCode, turns the server off and uses it for the next Run', async ({ category, errorCode }) => {
+    // The Home makes the server ten minutes ago: longer than a silent computer gets, much shorter than its idle time.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, onError, startWorker, runState, computers, placed } = await openServerJourney('hetzner', { retention: { kind: 'unused', afterMs: 5 * 60 * 60_000, effect: 'stop' } });
+    const power = () => [...web.servers.values()].map(server => server.power);
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn(category) : undefined;
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(() => { expect(onError.mock.calls.length).toBeGreaterThan(1); }, { timeout: 20_000 });
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        const signedIn = await computers();
+        expect(signedIn).toMatchObject([{ enrolledMachineId: expect.any(String), desired: 'start' }]);
+        expect(power()).toEqual(['on']);
+        // It signed in just now, however long the provider needed before: it gets its whole time from here.
+        await db.managedMachine.update({ where: { id: signedIn[0]!.id }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
+        onError.mockClear();
+        await vi.waitFor(() => { expect(onError.mock.calls.length).toBeGreaterThan(1); }, { timeout: 20_000 });
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        // The database keeps its own clock for the day a computer signed in.
+        await db.machine.update({ where: { id: signedIn[0]!.enrolledMachineId! }, data: { lastActiveAt: new Date() } });
+        vi.useRealTimers();
+        await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode }); }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect(power()).toEqual(['off']); }, { timeout: 20_000 });
+        await vi.waitFor(async () => { expect(await computers()).toMatchObject([{ desired: 'stop', observation: { power: 'stopped' } }]); }, { timeout: 20_000 });
+
+        // The next schedule tries the same server again, and gets the whole time for it.
+        ssh.state.onCommand = undefined;
+        const next = await preset.admitRun();
+        worker.wake();
+        expect(await placed(next.id)).toBe((await computers())[0]!.enrolledMachineId);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('goes on with a Run whose server came online although its setup never answered', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, onError, startWorker, runState, computers, placed } = await openServerJourney('hetzner', { retention: { kind: 'unused', afterMs: 5 * 60 * 60_000, effect: 'stop' } });
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<{ status: number }>();
+    ssh.state.onCommand = step => { if (step === 'service') { asked.resolve(); return answer.promise; } };
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await asked.promise;
+        const machineId = (await computers())[0]!.enrolledMachineId!;
+        await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), daemonStateVersion: 1 } });
+        vi.useRealTimers();
+        answer.resolve({ status: 1 });
+        await vi.waitFor(() => { expect(onError).toHaveBeenCalled(); }, { timeout: 20_000 });
+        await worker.settled();
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        await db.machine.update({ where: { id: machineId }, data: { lastActiveAt: new Date() } });
+        emitHostedPresetWake({ kind: 'machine', machineId });
+        expect(await placed(run.id)).toBe(machineId);
+        expect(web.creates()).toBe(1);
+    } finally { answer.resolve({ status: 1 }); await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each(['only deletes computers', 'is paid by credits'])('keeps the Run and its silent server when the provider %s', async provider => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, onError, startWorker, runState, computers, placed } = await openServerJourney('hetzner', { retention: { kind: 'unused', afterMs: 5 * 60 * 60_000, effect: 'stop' } });
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn('tls_error') : undefined;
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(() => { expect(onError).toHaveBeenCalled(); }, { timeout: 20_000 });
+        const { id, enrolledMachineId, launch } = (await computers())[0]!;
+        if (provider === 'only deletes computers') {
+            const target = hostedMachineProvisionerTargets['happier.machine.hetzner/hetzner']!;
+            const loaded = await target.load();
+            const { manifest } = loaded.PLUGIN;
+            const declared = vi.spyOn(target, 'load').mockResolvedValue({ ...loaded, PLUGIN: { ...loaded.PLUGIN, manifest: { ...manifest, contributes: { ...manifest.contributes,
+                machineProvisioners: manifest.contributes.machineProvisioners!.map(item => ({ ...item, retention: { supportedIntents: ['delete'] } })) } } } });
+            onTestFinished(() => { declared.mockRestore(); });
+        } else {
+            const paid = JSON.parse(JSON.stringify(launch));
+            paid.content.v.funding = { kind: 'home' };
+            await db.managedMachine.update({ where: { id }, data: { launch: paid } });
+        }
+        await db.machine.update({ where: { id: enrolledMachineId! }, data: { lastActiveAt: new Date() } });
+        vi.useRealTimers();
+        onError.mockClear();
+        await vi.waitFor(() => { expect(onError.mock.calls.length).toBeGreaterThan(1); }, { timeout: 20_000 });
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        expect(await computers()).toMatchObject([{ desired: 'start' }]);
+        expect([...web.servers.values()].map(server => server.power)).toEqual(['on']);
+        await db.managedMachine.update({ where: { id }, data: { launch: launch! } });
+        ssh.state.onCommand = undefined;
+        expect(await placed(run.id)).toBe(enrolledMachineId);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
 /** A person presses for a computer in their App. Only the provider and the SSH programs are stand-ins. */
 async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>) {
     const journey = opened ?? await openServerJourney('hetzner');
@@ -759,6 +867,93 @@ it.each(['cancel', 'delete'] as const)('removes the server and never hands out t
         expect(web.creates()).toBe(1);
     } finally { go(); await worker.stop(); await ssh.close(); }
 }, 90_000);
+
+it.each([
+    { when: 'it never signs in', failing: 'enroll-remote', errorCode: 'machine_registration_unconfirmed', minutes: 10 },
+    // Its setup went through, so nothing fails: the time it may have nothing to do is what ends it.
+    { when: 'it never reports after its setup', failing: 'service', errorCode: 'provider_unavailable', minutes: 60 },
+])('tells the person who pressed why the computer did not come and turns it off when $when', async ({ failing, errorCode, minutes }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - minutes * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, startWorker, press, computers, shown, agentStart } = await openPress(await openServerJourney('hetzner', { retention: { kind: 'unused', afterMs: 30 * 60_000, effect: 'stop' } }));
+    ssh.state.onCommand = step => step !== failing ? undefined : failing === 'service' ? { status: 0, stdout: '{"ok":true}\n' } : guestCannotSignIn('tls_error');
+    const worker = startWorker();
+    try {
+        await press();
+        await vi.waitFor(() => { expect(ssh.steps).toContain(failing); }, { timeout: 20_000 });
+        const { id, enrolledMachineId } = (await computers())[0]!;
+        expect((await shown(id)).machine.homeCreation).toEqual({ pending: true });
+        // The database keeps its own clock for the day a computer signed in.
+        await db.machine.update({ where: { id: enrolledMachineId! }, data: { lastActiveAt: new Date() } });
+        vi.useRealTimers();
+        // The Home's next look at this computer, for which its timer still counts by the other clock.
+        emitHostedPresetWake({ kind: 'machine', machineId: enrolledMachineId! });
+        await vi.waitFor(async () => { expect((await shown(id)).machine.homeCreation).toEqual({ errorCode }); }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect([...web.servers.values()].map(server => server.power)).toEqual(['off']); }, { timeout: 20_000 });
+        expect(JSON.stringify(await computers())).not.toContain(agentStart.initialInput.text);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each(['a scheduled Run', 'a Run started by hand'])('lets the next Run started by hand finish the one allowed computer that %s could not set up', async first => {
+    const tenMinutesAgo = () => { vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 }); };
+    tenMinutesAgo();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, startWorker, runState, press, computers, shown, joined, placed } = await openPress();
+    await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+    const byHand = () => press({ start: false, reuse: true });
+    const errorCode = 'machine_registration_unconfirmed';
+    const power = () => [...web.servers.values()].map(server => server.power);
+    /** The time a silent computer gets passes; the server goes off. */
+    const givesUp = async (settled: () => Promise<void>) => {
+        const tries = ssh.steps.filter(step => step === 'enroll-remote').length;
+        await vi.waitFor(() => { expect(ssh.steps.filter(step => step === 'enroll-remote').length).toBeGreaterThan(tries); }, { timeout: 20_000 });
+        await db.machine.updateMany({ where: { id: (await computers())[0]!.enrolledMachineId! }, data: { lastActiveAt: new Date() } });
+        vi.useRealTimers();
+        await vi.waitFor(settled, { timeout: 20_000 });
+        await vi.waitFor(async () => { expect(await computers()).toMatchObject([{ desired: 'stop', observation: { power: 'stopped' } }]); }, { timeout: 20_000 });
+        expect(power()).toEqual(['off']);
+    };
+    const handStartFailed = async () => { expect((await shown((await computers())[0]!.id)).machine.homeCreation).toEqual({ errorCode }); };
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn('tls_error') : undefined;
+    const worker = startWorker();
+    try {
+        if (first === 'a scheduled Run') {
+            const run = await preset.admitRun();
+            worker.wake();
+            await givesUp(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode }); });
+        } else {
+            expect((await byHand()).status).toBe(200);
+            await givesUp(handStartFailed);
+        }
+        const { id, enrolledMachineId } = (await computers())[0]!;
+
+        // It fails again: the person hears the same reason, and it is off again.
+        tenMinutesAgo();
+        const again = await byHand();
+        expect(again).toMatchObject({ status: 200, body: { machine: { id, homeCreation: { pending: true } } } });
+        expect(await press({ start: false, reuse: true, requestId: again.requestId })).toMatchObject({ status: 200, body: { machine: { id } } });
+        await givesUp(handStartFailed);
+
+        ssh.state.onCommand = undefined;
+        const last = await byHand();
+        expect(last).toMatchObject({ status: 200, body: { machine: { id, homeCreation: { pending: true } } } });
+        const guest = await joined(id);
+        expect(guest.machineId).toBe(enrolledMachineId);
+        expect((await guest.ask({ requestId: last.requestId })).status).toBe(200);
+        expect((await shown(id)).machine).not.toHaveProperty('homeCreation');
+        expect(power()).toEqual(['on']);
+        expect(web.creates()).toBe(1);
+
+        // It is an ordinary computer of the preset now.
+        await worker.settled();
+        await db.machine.update({ where: { id: guest.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+        const scheduled = await preset.admitRun();
+        worker.wake();
+        expect(await placed(scheduled.id)).toBe(guest.machineId);
+        expect(await computers()).toHaveLength(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
 
 it('says why a computer cannot be made, removes the server and forgets the Start', async () => {
     const { web, ssh, startWorker, press, computers, shown, agentStart } = await openPress();

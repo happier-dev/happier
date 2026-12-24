@@ -73,7 +73,7 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
             if (name === 'enroll-remote') return await enroll(stdin);
             if (name !== 'daemon' || !registered) throw new Error(`Unexpected guest command: ${command}`);
             const { machineId } = registered;
-            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), daemonStateVersion: 1 } });
             emitHostedPresetWake({ kind: 'machine', machineId });
             return JSON.stringify({ ok: true });
         },

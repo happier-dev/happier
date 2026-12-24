@@ -37,7 +37,7 @@ import {
 import { requireMachinePoolPresetPlaceInTx } from '../pools/machinePoolPresetMembers';
 import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
-import { findReusableHostedPresetMachineCandidateInTx } from './hostedPresetController';
+import { findAndClaimStoppedHostedPresetMachineInTx, findReusableHostedPresetMachineCandidateInTx } from './hostedPresetController';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
@@ -321,6 +321,16 @@ Promise<ManagedAcquireAdmissionResult> {
                         requesterAccountId: params.requesterAccountId, presetId: preset.id, runId: request.requestId });
                     const row = free && await tx.managedMachine.findUniqueOrThrow({ where: { id: free.managedId } });
                     // One paid by credits comes back only with a hold a scheduled Run takes; nobody could wake it here.
+                    if (row && canHomeStartManagedMachine(row) && free.neverReported) {
+                        // Its setup never ended, so the Home takes it up again for this request.
+                        const claimed = await findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId: review.homeId, requesterAccountId: params.requesterAccountId,
+                            presetId: preset.id, runId: request.requestId, selection: { ...free.selection, eligible: free.selection.eligible.slice(0, 1) },
+                            press: { ...admittedInputIdentity(preset.revision), requestEnvelopeDigest: params.requestEnvelopeDigest, homeCreation } });
+                        if (!claimed) throw new ManagedMachineError('request_conflict');
+                        afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: request.requestId }));
+                        const taken = await tx.managedMachine.findUniqueOrThrow({ where: { id: claimed.managedId } });
+                        return { machine: projectManagedMachineOpaque(taken), presetContent: readManagedOpaquePresetContent(taken), replayed: false };
+                    }
                     if (row && canHomeStartManagedMachine(row)) {
                         return { machine: projectManagedMachineOpaque(row), presetContent: readManagedOpaquePresetContent(row), replayed: true };
                     }

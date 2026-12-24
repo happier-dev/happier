@@ -16,6 +16,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
@@ -81,8 +82,14 @@ function createE2bWeb() {
             if (action === 'pause') { sandbox.state = 'paused'; return new Response(null, { status: 204 }); }
             if (action === 'timeout') return new Response(null, { status: 204 });
             if (action === 'connect') {
+                // Its daemon goes on where it was paused.
+                const machineId = sandbox.state === 'paused' ? sandbox.guest.registration()?.machineId : undefined;
                 sandbox.state = 'running';
                 state.planEndsAt = undefined;
+                if (machineId) {
+                    await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+                    emitHostedPresetWake({ kind: 'machine', machineId });
+                }
                 await state.onConnected?.();
                 return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' });
             }

@@ -61,7 +61,8 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         unsupported: false,
         /** The provider runs it, but nothing ever answers at its address. */
         unreachable: false,
-        onCommand: undefined as undefined | ((step: string) => Promise<void> | void),
+        /** What it answers instead, or nothing when the command goes ahead. */
+        onCommand: undefined as undefined | ((step: string) => Promise<SshAnswer | void> | SshAnswer | void),
     };
     const steps: string[] = [];
     const commands: string[] = [];
@@ -77,7 +78,8 @@ export async function createHostedSshServers(homeId: string, find: (address: str
             ?? (/service.*install/.test(command) ? 'service' : command.includes('mktemp -d') ? 'stage' : command.includes('id -u happier\'') ? 'uid' : 'other');
         steps.push(step);
         commands.push(command);
-        await state.onCommand?.(step);
+        const answered = await state.onCommand?.(step);
+        if (answered) return answered;
         const guest = guestOf(id);
         if (step === 'useradd') return state.unsupported ? { status: 1, stdout: 'dedicated_identity_unsupported\n' } : { status: 0 };
         if (step === 'os-release') return { status: 0, stdout: 'debian\n' };

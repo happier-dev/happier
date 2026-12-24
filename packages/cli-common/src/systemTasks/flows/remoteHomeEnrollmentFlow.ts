@@ -226,7 +226,9 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), plain ? 'hostedPlain' : 'restrictedBootstrap') : null;
   if (!result || result.homeServerIdentityId !== expected.homeId || result.machineId !== expected.machineId
     || result.encryptionType !== 'tokenOnly') {
-    throw new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
+    const unreachable = delivered.status === 0 ? null
+      : projectGuestHomeReachabilityFailure(params.homeTargetInput, readGuestCliFailureOutput(delivered.stdout, delivered.stderr));
+    throw unreachable ?? new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
   }
   return result;
 }

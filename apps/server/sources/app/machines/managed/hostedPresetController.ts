@@ -231,13 +231,19 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
 
+/** The computer signed in, but its Happier never told this Home anything. */
+export const NEVER_REPORTED_MACHINE = { daemonStateVersion: 0, active: false } as const;
+export function isNeverReportedMachine(machine: Readonly<{ daemonStateVersion: number; active: boolean }>): boolean {
+    return machine.daemonStateVersion === NEVER_REPORTED_MACHINE.daemonStateVersion && !machine.active;
+}
+
 /** Computers a person's own press waits for, until their Happier has reported once. */
 function pendingHomeCreationWhere(homeId: string) {
     return {
         homeId, controllerMachineId: null, controllerInstallationId: null, presetId: { not: null },
         creationState: 'active', desired: 'start', archivedAt: null,
         admittedInput: jsonPathEquals(['homeCreation', 'pending'], true),
-        OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: { daemonStateVersion: 0, active: false, signInId: { not: null } } } }],
+        OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: { ...NEVER_REPORTED_MACHINE, signInId: { not: null } } } }],
     } satisfies Prisma.ManagedMachineWhereInput;
 }
 
@@ -1022,6 +1028,8 @@ export type HostedReusableMachineCandidate = Readonly<{
     managedId: string;
     enrolledMachineId: string;
     installationId: string;
+    /** Its setup never ended: only a start of the Home finishes it. */
+    neverReported: boolean;
     fundingSource: SandboxCredentialSource;
     funding?: ManagedMachinePresetContentV1['funding'];
     launch?: ManagedMachinePresetContentV1['launch'];
@@ -1107,7 +1115,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             updatedAt: true,
             observation: true,
             enrolledMachineId: true,
-            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true } },
+            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true, daemonStateVersion: true } },
         },
     });
     if (candidates.length === 0) return null;
@@ -1125,8 +1133,9 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
     }
     const eligible = candidates.filter(candidate => {
         const admitted = readManagedAdmissionState(candidate.admittedInput);
-        // One a person made by hand is theirs, also while it has nothing to do.
-        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation) return false;
+        // One a person made by hand is theirs, also while it has nothing to do. One made for a Run that never came online is the Preset's.
+        const failedForRun = admitted.homeCreation?.errorCode && admitted.computeInput && 'reuse' in admitted.computeInput;
+        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && (admitted.submittedEffect?.intent === 'stop'
@@ -1163,6 +1172,7 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
         managedId: candidate.id,
         enrolledMachineId: candidate.enrolledMachineId,
         installationId: candidate.enrolledMachine.installationId,
+        neverReported: isNeverReportedMachine(candidate.enrolledMachine),
         fundingSource: selection.fundingSource,
         ...(selection.hostedPresetFacts?.funding ? { funding: selection.hostedPresetFacts.funding } : {}),
         ...(selection.hostedPresetFacts?.launch ? { launch: selection.hostedPresetFacts.launch } : {}),
@@ -1185,6 +1195,8 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     managedId?: string;
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
     selection?: HostedReusableMachineCandidate['selection'];
+    /** A person asks for it instead of a scheduled Run: their request, which the Home keeps like that of a computer it makes for them. */
+    press?: Prisma.JsonObject;
     now?: Date;
 }>): Promise<Readonly<{
     managedId: string;
@@ -1242,6 +1254,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         const {
             currentAdmission: _clearedAdmission,
             submittedEffect: _clearedEffect,
+            homeCreation: _failedCreation,
             ...retainedAdmitted
         } = readManagedAdmissionState(candidate.admittedInput);
         // Preserve `retainedAdmitted.hostedLifecycle` (including `deleteAt`) until the wake
@@ -1252,7 +1265,11 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             continuation: null,
             enrollmentAccountId: input.requesterAccountId,
             requestEnvelopeDigest,
+            ...input.press,
         };
+        // One that never came online may still be going off: its new start counts from here, not from the one that failed.
+        const seenOn = candidate.desired === 'start' || isNeverReportedMachine(candidate.enrolledMachine)
+            && (candidate.observation as { power?: unknown } | null)?.power === 'running';
         const claimed = await tx.managedMachine.updateMany({
             where: {
                 id: candidate.id,
@@ -1270,7 +1287,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
                 admittedActionRequestId: input.runId,
                 admittedInput: nextAdmittedInput,
                 // Seen on just now: how long it had nothing to do before this Run says nothing about it any more.
-                ...(candidate.desired === 'start' ? { observation: { ...(candidate.observation as Prisma.JsonObject | null),
+                ...(seenOn ? { observation: { ...(candidate.observation as Prisma.JsonObject | null),
                     observedAt: Date.now(), availability: 'present', power: 'running' } } : {}),
                 intentRevision: { increment: 1 },
             },

@@ -45,6 +45,8 @@ export function projectGuestHomeReachabilityFailure(target: HomeTargetInput, obs
     || observed.guestAuthCategory === 'cancelled') return null;
   const carrier = observed.carrierFailure;
   const unreachable = observed.guestAuthCategory === 'network_error' && (!carrier || carrier.attemptedCarrier === 'https')
+    // A firewall that drops the connection answers nothing at all.
+    || observed.guestAuthCategory === 'deadline_elapsed' && carrier?.attemptedCarrier === 'https'
     || carrier?.attemptedCarrier === 'https' && (carrier.reason === 'home_unreachable' || carrier.reason === 'transport_timeout');
   if (!unreachable) return null;
   const homeOrigin = target.kind === 'descriptor' ? resolveDescriptorApplicationOrigin(target.descriptor)

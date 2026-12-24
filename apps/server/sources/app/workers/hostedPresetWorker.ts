@@ -76,6 +76,8 @@ import {
     openHostedPresetSandboxEscrowInTx,
     readHostedPresetAutomationRunJobsInTx,
     readHostedPresetReadyPlacementInTx,
+    isNeverReportedMachine,
+    NEVER_REPORTED_MACHINE,
     readPendingHomeCreationsInTx,
     type HostedPresetControllerJobCapability,
     type HostedReadyPlacementV1,
@@ -170,7 +172,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 admittedInput: true, observation: true,
                 presetId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, desiredWhen: true, intentRevision: true,
-                enrolledMachine: { select: { active: true, lastActiveAt: true,
+                enrolledMachine: { select: { active: true, lastActiveAt: true, daemonStateVersion: true,
                     managedActivityKind: true, managedActivityIdleSince: true,
                     automationClaimedRuns: { where: { replyHandoffState: 'ready' },
                         select: { replyHandoffState: true } } } } },
@@ -459,14 +461,16 @@ async function startHostedMachineAndCommit(row: Parameters<typeof runHostedLifec
 
 /** A Start that was refused leaves the computer stopped instead of trying again and again. */
 async function withdrawHostedStart(row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>): Promise<boolean> {
-    return await inTx(async tx => {
-        const changed = await tx.managedMachine.updateMany({
-            where: { id: row.id, desired: 'start', intentRevision: row.intentRevision, archivedAt: null },
-            data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
-        });
-        if (changed.count === 1) await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
-        return changed.count === 1;
+    return await inTx(tx => withdrawHostedStartInTx(tx, row));
+}
+
+async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>): Promise<boolean> {
+    const changed = await tx.managedMachine.updateMany({
+        where: { id: row.id, desired: 'start', intentRevision: row.intentRevision, archivedAt: null },
+        data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
     });
+    if (changed.count === 1) await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+    return changed.count === 1;
 }
 
 /** What this computer's provider declares about stopping and keeping it. */
@@ -477,6 +481,11 @@ async function readDeclaredHostedRetention(row: Pick<StoredManagedMachine, 'laun
     if (!key) return undefined;
     const { localId, load } = hostedMachineProvisionerTargets[key]!;
     return (await load()).PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId)?.retention;
+}
+
+/** Some providers can only delete a computer, so ending its start leaves it to the time the preset gives it. */
+async function canStopHostedMachine(row: Pick<StoredManagedMachine, 'launch'>): Promise<boolean> {
+    return resolveMachineRetentionNativeIntentV1('stop', (await readDeclaredHostedRetention(row))?.supportedIntents ?? []) !== null;
 }
 
 /** When a stopped computer has to run for a moment because its provider would delete its files before the Home does. */
@@ -615,7 +624,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const machine = row.enrolledMachine;
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
-                if (startingRunIds.has(row.admittedActionRequestId)) continue;
+                if (startingRunIds.has(row.admittedActionRequestId)
+                    || (!isFunded && row.desired === 'start' && admission.homeCreation?.pending && isNeverReportedMachine(machine) && isManagedMachineObservedAsleep(row))) continue;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
@@ -760,17 +770,22 @@ async function runHostedLifecycleSweep(input: Readonly<{
             }>,
         ): Promise<void> => {
             const failQueuedRunInTx = async (tx: Tx, now: Date, refusalCode?: string) => {
-                if (stopOptions.queuedRunErrorCode) await failAutomationRunWithoutContentInTx({
+                const errorCode = refusalCode ?? stopOptions.queuedRunErrorCode;
+                if (!stopOptions.queuedRunErrorCode || !errorCode) return;
+                await failAutomationRunWithoutContentInTx({
                     tx,
                     // The Run this stop was decided for; one that took the computer meanwhile starts it again.
                     runId: row.admittedActionRequestId,
                     accountId: row.custodianAccountId,
                     previousState: 'queued',
-                    errorCode: refusalCode ?? stopOptions.queuedRunErrorCode,
+                    errorCode,
                     settleWorkflowCustody: true,
                     where: { claimedByMachineId: null, assignments: { none: {} } },
                     now,
                 });
+                // Nobody is left to do what a person pressed for either. One that reported before gets it when it is started again.
+                if (row.enrolledMachine && isNeverReportedMachine(row.enrolledMachine)
+                    && readManagedAdmissionState(row.admittedInput).homeCreation?.pending) await settleManagedHomeCreationInTx(tx, row.id, errorCode);
             };
             if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
             try {
@@ -1275,16 +1290,38 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
-    /** The sweep only sees signed-in computers. One that was made and never got that far gets the same time, and its Run knows the cause. */
-    async function neverConnected(managedId: string): Promise<boolean> {
-        const row = await db.managedMachine.findFirst({ where: { id: managedId, allocation: 'bound', enrolledMachineId: null, archivedAt: null } });
-        if (!row) return false;
+    /**
+     * The computer this start is still waiting for, if the Home never heard from it. Once Happier is on it, it only gets the time
+     * after which any computer counts as offline: the start that keeps failing knows the cause, and the sweep would only know that it is silent.
+     * One its provider can't turn off keeps its start: ended here, it would stay on while the next Run makes another one.
+     */
+    async function readNeverConnected(managedId: string, requestId: string): Promise<Readonly<{ row: StoredManagedMachine; overdue: boolean }> | null> {
+        const row = await db.managedMachine.findFirst({ where: { id: managedId, admittedActionRequestId: requestId, allocation: 'bound', archivedAt: null,
+            OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: NEVER_REPORTED_MACHINE } }] },
+            include: { enrolledMachine: { select: { lastActiveAt: true } } } }).catch((error: unknown) => { onError(error); return null; });
+        // Credits end by their own rules.
+        if (!row || (row.enrolledMachineId && (isFundedHostedMachine(row) || !await canStopHostedMachine(row)))) return null;
+        // One that is still off has not been started yet, so its time has not begun.
+        if (row.enrolledMachineId && isManagedMachineObservedAsleep(row)) return { row, overdue: false };
         const kept = RetentionV1Schema.parse(row.retention);
-        // Keeping it until deleted is a promise about a computer someone uses. Nobody ever got this one.
-        const retention = kept.kind === 'until-delete' ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'delete' } as const : kept;
-        return decideHostedMachineLifecycle({ now: Date.now(), startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
-            hearingSince, active: false, lastActiveAt: null, activity: null, retention,
-            presenceTimeoutMs: resolvePresenceTimeoutConfig().machineTimeoutMs }).kind !== 'retain';
+        const retention = row.enrolledMachineId ? { kind: 'unused', afterMs: 0, effect: 'stop' } as const
+            // Keeping it until deleted is a promise about a computer someone uses. Nobody ever got this one.
+            : kept.kind === 'until-delete' ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'delete' } as const : kept;
+        return { row, overdue: decideHostedMachineLifecycle({ now: Date.now(), startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
+            hearingSince, active: false, lastActiveAt: row.enrolledMachine?.lastActiveAt.getTime() ?? null, activity: null, retention,
+            presenceTimeoutMs: resolvePresenceTimeoutConfig().machineTimeoutMs }).kind !== 'retain' };
+    }
+
+    /** Settles a start that failed. The computer nobody heard from has nothing left to wait for, so the sweep turns it off. */
+    async function settleFailedStart(unheard: StoredManagedMachine | undefined, settleInTx: (tx: Tx) => Promise<boolean>): Promise<boolean> {
+        const machineId = unheard?.enrolledMachineId;
+        const settled = await inTx(async tx => {
+            if (!await settleInTx(tx)) return false;
+            if (machineId) await withdrawHostedStartInTx(tx, unheard);
+            return true;
+        });
+        if (settled && machineId) wake({ kind: 'machine', machineId });
+        return settled;
     }
 
     async function settleUnassignedRunRefusal(input: Readonly<{
@@ -1548,6 +1585,11 @@ export function startHostedPresetWorker(options: Readonly<{
         } finally { await close?.(); }
     }
 
+    async function startClaimedMachine(input: Parameters<typeof wakeStoppedHostedMachine>[0]): Promise<void> {
+        await wakeStoppedHostedMachine(input);
+        await inTx(tx => commitRestoredHostedMachineInTx(tx, { managedId: input.managedId, startedAt: clockNow() }));
+    }
+
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
@@ -1740,12 +1782,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
                     throw new SandboxCreditError('lease_unavailable');
                 }
-                await wakeStoppedHostedMachine({
-                    homeId,
-                    managedId: admitted.machine.id,
-                    enrolledMachineId: admitted.machine.enrolledMachineId,
-                    signal,
-                }).catch(async (error: unknown) => {
+                await startClaimedMachine({ homeId, managedId: admitted.machine.id, enrolledMachineId: admitted.machine.enrolledMachineId, signal }).catch(async (error: unknown) => {
                     if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine);
                     throw error;
                 });
@@ -1788,16 +1825,17 @@ export function startHostedPresetWorker(options: Readonly<{
             if (await settleIfGone(error)) return await processJob(homeId, candidate, signal);
             // Still being deleted at the provider: the Run was let go already and looks again after that.
             let errorCode = error instanceof HostedMachineGoneError ? undefined : readHostedCreationRefusalCode(error);
-            if (!errorCode && managedId && await neverConnected(managedId).catch(onError)) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
+            const unheard = managedId ? await readNeverConnected(managedId, candidate.runId) : null;
+            if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
             if (errorCode) {
                 try {
-                    const failed = await inTx(tx => failAutomationRunWithoutContentInTx({
+                    const failed = await settleFailedStart(unheard?.row, async tx => (await failAutomationRunWithoutContentInTx({
                         tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
                         previousState: 'queued', errorCode, settleWorkflowCustody: true,
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
                         now: new Date(),
-                    }));
-                    if (failed.changed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
+                    })).changed);
+                    if (failed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
                         signal: controller.signal, fetch: options.fetch ?? fetch,
                         destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError)) {
                         retryPending = true;
@@ -1816,9 +1854,10 @@ export function startHostedPresetWorker(options: Readonly<{
         const { id: managedId, custodianAccountId: requesterAccountId, admittedActionRequestId: requestId } = row;
         try {
             const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId, requestId, presetId: row.presetId! }));
-            // It was stopped before its setup was done.
-            if (isHomeProvidedMachine(row) && row.enrolledMachineId && isManagedMachineObservedAsleep(row)) {
-                await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+            // A setup that failed or was stopped before turned it off.
+            if (row.enrolledMachineId && isManagedMachineObservedAsleep(row)) {
+                if (isHomeProvidedMachine(row)) await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+                else await startClaimedMachine({ homeId, managedId, enrolledMachineId: row.enrolledMachineId, signal });
             }
             await makeHostedComputer({ job, managed: projectManagedMachine(row), presetContent: readManagedOpaquePresetContent(row),
                 resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
@@ -1826,12 +1865,14 @@ export function startHostedPresetWorker(options: Readonly<{
             if (signal.aborted) return;
             onError(error);
             let errorCode = readHostedCreationRefusalCode(error);
-            if (!errorCode && await neverConnected(managedId).catch(onError)) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
+            const unheard = await readNeverConnected(managedId, requestId);
+            if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
             if (errorCode) try {
                 const reason = errorCode;
-                await inTx(async tx => {
+                await settleFailedStart(unheard?.row, async tx => {
                     await assertHomeCreationPendingInTx(tx, homeId, managedId);
                     await settleManagedHomeCreationInTx(tx, managedId, reason);
+                    return true;
                 });
                 if (!await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch,
                     destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError)) return;
