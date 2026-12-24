@@ -7,8 +7,11 @@ import { formatQualifiedPluginActionId} from '@happier-dev/protocol/plugins/acti
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
 
@@ -38,11 +41,28 @@ const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = aw
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { parseToken } = await import('@/utils/auth/parseToken');
 const { createAccountTokenForTests, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { useSessionRowActionMenu } = await import('@/components/sessions/shell/row/actionMenu/useSessionRowActionMenu');
 const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
 const { createListExtensionSource, createAccountSessionRowActionSource } = await import('../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/list-extension-source');
 afterAll(async () => { await network.dispose(); });
+
+type PluginInvocationContext = Parameters<Parameters<typeof createExternalActionAccountHttpBoundary>[0]['execute']>[1];
+
+/** The Home relays a person's plugin Action, sealed to the Machine's installation key; the receiving daemon runs `execute`. */
+async function servePluginActionRelay(params: Readonly<{ serverUrl: string; serverIdentityId: string; accountId: string; machineId: string;
+    execute: (input: ReturnType<typeof ActionInvokeInputSchema.parse>, context: PluginInvocationContext) => unknown }>) {
+    const relay = await createExternalActionAccountHttpBoundary({ serverUrl: params.serverUrl, serverIdentityId: params.serverIdentityId,
+        accountId: params.accountId, machineId: params.machineId, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
+        execute: (input, context) => params.execute(ActionInvokeInputSchema.parse(input), context) });
+    return (input: unknown, init?: RequestInit) => relay.handle(new URL(String(input)), init);
+}
+
+function readRequestAccount(headers: Headers): string | null {
+    const token = headers.get('authorization')?.replace(/^Bearer /, '');
+    return token ? parseToken(token) : null;
+}
 
 function readyResponse(generation: number) {
     return { protocolVersion: 1 as const, projection: { v: 2 as const, generation, familiesById: {} } };
@@ -393,13 +413,13 @@ describe('useDaemonMergedProjectionInputs', () => {
 
     async function answerRowSession(session: ReturnType<typeof createSessionFixture>, options?: Readonly<{
         withoutMachines?: boolean;
-        answerExtra?: (url: string, init?: RequestInit) => Promise<Response> | null;
+        answerExtra?: (url: string, init?: RequestInit) => Promise<Response | null> | null;
     }>) {
         const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
         network.setHttpResponder(async (url, init) => {
             const path = new URL(String(url)).pathname;
-            const extra = options?.answerExtra?.(String(url), init);
+            const extra = await options?.answerExtra?.(String(url), init);
             if (extra) return extra;
             if (options?.withoutMachines && path === '/v1/machines') return Response.json([]);
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -475,7 +495,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         const actionId = `${authored.manifest.id}/${declared.id}`;
         // captureBoundMachineRpcContent now reuses Sync's admitted mode;
         // match the Plain row produced by fetchAndApplyMachines.
-        const machine = createMachineFixture({ storageMode: 'plain' });
+        const machine = createAnsweredMachineFixture({ storageMode: 'plain' });
         const serverIdentityId = await adoptRowActionHome();
         const executionOrigin = { serverIdentityId, sourceRef: { pluginId: authored.manifest.id, machineId: machine.id,
             sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'release-source', installSource: 'localPath' as const } } };
@@ -504,14 +524,14 @@ describe('useDaemonMergedProjectionInputs', () => {
             }
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) return { ok: true,
                 result: { ok: true, inputSchema: declared.inputSchema ?? {} } };
-            if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                executed.push(request.payload);
-                return { ok: true, result: { ok: true, result: { inspected: true, sessionId: session.id } } };
-            }
             return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
         });
         const target = createSessionActionTarget({ session, serverId, currentUserId: 'account-a', isConnected: true });
-        await answerRowSession(session);
+        await answerRowSession(session, { answerExtra: await servePluginActionRelay({ serverUrl: 'https://projection-hook.example.test',
+            serverIdentityId, accountId: 'account-a', machineId: machine.id, execute: ({ action, input }, context) => {
+                executed.push({ machineId: context.target.machineId, action, input, invocation: context.invocation });
+                return { inspected: true, sessionId: session.id };
+            } }) });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const targetPreview = await createDefaultActionExecutor().previewSessionTargets({ selector: 'self', of: session.id }, {
             surface: 'ui', serverId, expectedAccountId: 'account-a', defaultSessionId: session.id,
@@ -614,8 +634,8 @@ describe('useDaemonMergedProjectionInputs', () => {
                 await act(async () => { retire.call(form); });
             }
             await vi.waitFor(() => expect(executed).toHaveLength(1));
-            expect(executed).toMatchObject([{ machineId: machine.id, qualifiedActionId: actionId,
-                input: { sessionId: session.id }, sessionId: session.id, executionSurface: 'ui' }]);
+            expect(executed).toMatchObject([{ machineId: machine.id, action: { pluginId: authored.manifest.id, localId: declared.id },
+                input: { sessionId: session.id }, invocation: { surface: 'ui', defaultSessionId: session.id } }]);
             await act(async () => { unregisterProjection?.(); unregisterProjection = undefined; });
             await act(async () => hook.getCurrent().setOpen(false));
             await selectPublishedAction(actionId);
@@ -706,14 +726,13 @@ describe('useDaemonMergedProjectionInputs', () => {
         const { storage, useEndpointStatus, useMachineCliDetectionTarget } = await import('@/sync/domains/state/storage');
         const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
         const { usePluginUiProjectionCurrentness } = await import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness');
-        const { parseToken } = await import('@/utils/auth/parseToken');
         const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
         const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
         const { readCachedDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         await prepareWarmCacheEncryptionKey();
         storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
-        const machine = createMachineFixture({ id: 'shared-machine', active: true, activeAt: 0 });
+        const machine = createAnsweredMachineFixture({ id: 'shared-machine', active: true, activeAt: 0, storageMode: 'plain' });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         storage.getState().applyMachines([machine], true, { sourceServerId: homeB.id });
         await waitForHomeGovernance(() => expect(storage.getState().endpointStatus).toBe('online'));
@@ -846,13 +865,12 @@ describe('useDaemonMergedProjectionInputs', () => {
         const { storage, useEndpointStatus } = await import('@/sync/domains/state/storage');
         const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
         const { usePluginUiProjectionCurrentness } = await import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness');
-        const { parseToken } = await import('@/utils/auth/parseToken');
         const { isMachineOnline } = await import('@/utils/sessions/machineUtils');
         const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
         await prepareWarmCacheEncryptionKey();
         storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
-        const machineA = createMachineFixture({ id: 'focused-machine-a', active: true, activeAt: 0 });
-        const machineB = createMachineFixture({ id: 'background-only-machine-b', active: true, activeAt: 0 });
+        const machineA = createAnsweredMachineFixture({ id: 'focused-machine-a', active: true, activeAt: 0, storageMode: 'plain' });
+        const machineB = createAnsweredMachineFixture({ id: 'background-only-machine-b', active: true, activeAt: 0, storageMode: 'plain' });
         storage.getState().applyMachines([machineA], true, { sourceServerId: serverId });
         storage.getState().applyMachines([machineB], true, { sourceServerId: homeB.id });
         expect(storage.getState().machines[machineB.id]).toBeUndefined();
@@ -912,23 +930,21 @@ describe('useDaemonMergedProjectionInputs', () => {
     });
 
     it('presents an operation-bearing Browser action for its borrowed nonfocused Home Account', async () => {
-        const homeB = await network.addHome('https://projection-browser-operation-b.example.test', 'account-b');
+        const serverIdentityId = 'srv_projection_browser_operation_b';
+        const homeB = await network.addHome('https://projection-browser-operation-b.example.test', 'account-b', { serverIdentityId });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { executePluginBrowserAction, normalizePluginBrowserProjection } = await import('@/sync/domains/plugins/browser/actions');
         const { createPluginUiProjectedActionResolver, normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
-        const { DaemonPluginStructuredMessageActionExecuteRequestSchema } = await import('@happier-dev/protocol/plugins/actions/daemonInvocationV1');
         const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
         const { qualifyActionOperationSnapshot } = await import('@/sync/domains/actionOperations/qualifiedActionOperation');
         const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
         const { Modal } = await import('@/modal');
         const { randomUUID } = await import('@/platform/randomUUID');
-        const { parseToken } = await import('@/utils/auth/parseToken');
         const { storage } = await import('@/sync/domains/state/storage');
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
         expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, {
-            token: createAccountTokenForTests('account-b'),
+            token: homeB.token,
         })).toBe(true);
         storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
         expect(captureActiveServerAccountScopeLifetime()?.scope).toMatchObject({ serverId, accountId: 'account-a' });
@@ -951,23 +967,20 @@ describe('useDaemonMergedProjectionInputs', () => {
             const uiProjection = normalizePluginUiProjection(raw);
             const action = normalizePluginBrowserProjection(raw).actionsById['browserAction:acme.preview:open-preview'];
             const operationObserved = createDeferred<ReturnType<typeof ActionOperationSnapshotV1Schema.parse>>();
-            network.setRpcAckResponder(async (request) => {
-                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                    return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-                }
-                const payload = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload);
-                const accountId = request.token ? parseToken(request.token) : null;
-                if (!accountId || !payload.requestId) throw new Error('Operation issuance lacked Account/request authority');
-                // The external daemon boundary allocates its operation identity
-                // and echoes the request id actually generated by the real launch.
-                operationObserved.resolve(ActionOperationSnapshotV1Schema.parse({
-                    version: 1, operationId: randomUUID(), revision: 1,
-                    actionId: payload.qualifiedActionId, requestId: payload.requestId,
-                    state: 'running', scope: { accountId, machineId: request.targetId, sessionId: payload.sessionId },
-                    title: 'Open preview', createdAt: 1, startedAt: 2, cancellation: 'unsupported',
-                }));
-                return { ok: true, result: { ok: true, result: { preview: 'opened' } } };
-            });
+            network.setHttpResponder(await servePluginActionRelay({ serverUrl: homeB.serverUrl, serverIdentityId,
+                accountId: 'account-b', machineId: 'shared-machine', execute: ({ action: contributed }, context) => {
+                    const accountId = readRequestAccount(context.requestHeaders);
+                    if (!accountId || !context.requestId) throw new Error('Operation issuance lacked Account/request authority');
+                    // The external daemon boundary allocates its operation identity
+                    // and echoes the request id actually generated by the real launch.
+                    operationObserved.resolve(ActionOperationSnapshotV1Schema.parse({
+                        version: 1, operationId: randomUUID(), revision: 1,
+                        actionId: formatQualifiedPluginActionId(contributed), requestId: context.requestId,
+                        state: 'running', scope: { accountId, machineId: context.target.machineId, sessionId: 'browser-session' },
+                        title: 'Open preview', createdAt: 1, startedAt: 2, cancellation: 'unsupported',
+                    }));
+                    return { preview: 'opened' };
+                } }));
             expect(await executePluginBrowserAction({
                 action, machineId: 'shared-machine', serverId: homeB.id, accountLifetime: lifetimeB,
                 sessionId: 'browser-session', input: {}, pluginUiProjection: uiProjection,
@@ -987,19 +1000,21 @@ describe('useDaemonMergedProjectionInputs', () => {
     });
 
     it('does not issue a Home Browser action after its real credential lifetime retires and preserves an already-issued acknowledgement', async () => {
-        const homeB = await network.addHome('https://projection-browser-action-home-b.example.test', 'account-b');
+        const serverIdentityId = 'srv_projection_browser_action_b';
+        const homeB = await network.addHome('https://projection-browser-action-home-b.example.test', 'account-b', { serverIdentityId });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { executePluginBrowserAction, normalizePluginBrowserProjection } = await import('@/sync/domains/plugins/browser/actions');
         const { createPluginUiProjectedActionResolver, normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
-        const { parseToken } = await import('@/utils/auth/parseToken');
         const { storage } = await import('@/sync/domains/state/storage');
         // This case needs the real parser, device custody and mutation fanout, not the
         // network harness's shortcut credential getter. Storage uses the canonical OS boundary.
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
-        const credentialsB = { token: createAccountTokenForTests('account-b') };
-        const credentialsC = { token: createAccountTokenForTests('account-c') };
+        const credentialsB = { token: createAccountTokenForTests('account-b', { currentAccount: true }) };
+        const credentialsC = { token: createAccountTokenForTests('account-c', { currentAccount: true }) };
+        const serveHomeB = async (execute: Parameters<typeof servePluginActionRelay>[0]['execute']) => network.setHttpResponder(
+            await servePluginActionRelay({ serverUrl: homeB.serverUrl, serverIdentityId, accountId: 'account-b', machineId: 'shared-machine', execute }));
         expect(await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id }, credentialsB)).toBe(true);
         storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
         const lifetimeA = captureActiveServerAccountScopeLifetime();
@@ -1023,23 +1038,18 @@ describe('useDaemonMergedProjectionInputs', () => {
                 resolveContributedAction: createPluginUiProjectedActionResolver(uiProjection.actionsById),
                 isCurrent: lifetimeB.isCurrent,
             });
-            network.setRpcAckResponder(async (request) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
-                ? { ok: true, result: { ok: true, result: { preview: 'opened' } } }
-                : { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+            const dispatched: Array<string | null> = [];
+            await serveHomeB((_input, { requestHeaders }) => { dispatched.push(readRequestAccount(requestHeaders)); return { preview: 'opened' }; });
             // Establish actual dispatch before probing retirement, so an unrelated transport
             // refusal cannot make an empty issuance record look like correct fencing.
             expect(await execute()).toEqual({ ok: true, result: { preview: 'opened' } });
-            expect(network.requests.filter((request) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)
-                .map((request) => request.token ? parseToken(request.token) : null)).toEqual(['account-b']);
+            expect(dispatched).toEqual(['account-b']);
             const knownIssued = createDeferred<string | null>();
             const knownAcknowledgement = createDeferred<void>();
-            network.setRpcAckResponder(async (request) => {
-                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                    return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-                }
-                knownIssued.resolve(request.token ? parseToken(request.token) : null);
+            await serveHomeB(async (_input, { requestHeaders }) => {
+                knownIssued.resolve(readRequestAccount(requestHeaders));
                 await knownAcknowledgement.promise;
-                return { ok: true, result: { ok: true, result: { preview: 'opened' } } };
+                return { preview: 'opened' };
             });
             const knownPending = execute();
             try {
@@ -1064,15 +1074,12 @@ describe('useDaemonMergedProjectionInputs', () => {
             lifetimeB = successorLifetimeB;
             const mutationCompleted = createDeferred<void>();
             const issued: Array<Readonly<{ accountId: string | null; sourceCurrent: boolean }>> = [];
-            network.setRpcAckResponder(async (request) => {
-                if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
-                    return { ok: false, error: 'Unsupported fixture RPC', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
-                }
-                issued.push({ accountId: request.token ? parseToken(request.token) : null, sourceCurrent: lifetimeB.isCurrent() });
+            await serveHomeB(async (_input, { requestHeaders }) => {
+                issued.push({ accountId: readRequestAccount(requestHeaders), sourceCurrent: lifetimeB.isCurrent() });
                 // An already-issued known ACK stays authoritative even if credentials retire
                 // while that external reply is in flight. No server effect is cancelled here.
                 await mutationCompleted.promise;
-                return { ok: true, result: { ok: true, result: { preview: 'opened' } } };
+                return { preview: 'opened' };
             });
             let outcome: Awaited<ReturnType<typeof executePluginBrowserAction>> | undefined;
             await act(async () => {
@@ -1121,7 +1128,7 @@ describe('useDaemonMergedProjectionInputs', () => {
         const { publishMachineContributionRegistryProjectionRefresh, getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
         const { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         // Pushed rows preserve the Plain mode admitted by fetchAndApplyMachines.
-        const machine = createMachineFixture({ id: 'machine-1', storageMode: 'plain', daemonStateVersion: 1,
+        const machine = createAnsweredMachineFixture({ id: 'machine-1', storageMode: 'plain', daemonStateVersion: 1,
             daemonState: { contributionRegistryProjectionRevision: 1, runtimeId: 'daemon-a' } });
         // Exact admission and the list must report the same daemon facts as
         // the pushed row; the harness default is a legacy row without them.
@@ -1434,7 +1441,7 @@ describe('useDaemonMergedProjectionInputs', () => {
             await hook.rerender();
             expect(daemonDescribe).toHaveBeenCalledTimes(settledReads);
             await act(async () => {
-                storage.getState().applyMachines([createMachineFixture({
+                storage.getState().applyMachines([createAnsweredMachineFixture({
                     id: 'unrelated-machine', daemonStateVersion: 2,
                     daemonState: { contributionRegistryProjectionRevision: 2, runtimeId: 'unrelated-daemon' },
                 })], false, { sourceServerId: serverId });
@@ -1455,7 +1462,6 @@ describe('useDaemonMergedProjectionInputs', () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
-        const { parseToken } = await import('@/utils/auth/parseToken');
         // Keep real device custody, token parsing and credential-mutation fanout.
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockRestore();
         const homeUrl = 'https://projection-hook.example.test';

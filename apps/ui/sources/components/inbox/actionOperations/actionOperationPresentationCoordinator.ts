@@ -1,9 +1,11 @@
 import type { ActionOperationDeclarationV1, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
     actionOperationAddress,
     actionOperationAddressKey,
     actionOperationRequestAddressKey,
+    type ActionOperationRequestAddress,
     normalizeActionOperationServerId,
     type ActionOperationAddress,
     type QualifiedActionOperation,
@@ -30,6 +32,10 @@ export type ActionOperationPresentationRegistration = Readonly<{
 }>;
 
 const MAX_REGISTRATIONS = 100;
+
+/** A launch names the Home by its identity, a push by this device's profile: both are one request. */
+const presentationRequestKey = (address: ActionOperationRequestAddress) => actionOperationRequestAddressKey({ ...address,
+    serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) || address.serverId });
 
 export function createActionOperationPresentationCoordinator(deps: Readonly<{
     openDetail(address: ActionOperationAddress): void;
@@ -63,7 +69,7 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
         if (!operation) return null;
         if (!normalizeActionOperationServerId(operation.serverId)) return null;
         const requestId = operation.snapshot.requestId;
-        return requestId ? actionOperationRequestAddressKey({
+        return requestId ? presentationRequestKey({
             serverId: operation.serverId,
             accountId: operation.snapshot.scope.accountId,
             requestId,
@@ -95,7 +101,7 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
 
     return Object.freeze({
         register(registration: ActionOperationPresentationRegistration): void {
-            const requestKey = actionOperationRequestAddressKey(registration);
+            const requestKey = presentationRequestKey(registration);
             registrationsByRequestKey.delete(requestKey);
             registrationsByRequestKey.set(requestKey, registration);
             retainBounded();
@@ -149,7 +155,7 @@ export function createActionOperationPresentationCoordinator(deps: Readonly<{
             request: Readonly<{ serverId: string | null; accountId: string; requestId: string }>,
             operation?: QualifiedActionOperation,
         ): void {
-            const requestKey = actionOperationRequestAddressKey(request);
+            const requestKey = presentationRequestKey(request);
             const exactOperation = requestKeyForOperation(operation) === requestKey
                 ? operation
                 : latestOperationByRequestKey.get(requestKey);
