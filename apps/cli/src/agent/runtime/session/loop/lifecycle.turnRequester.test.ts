@@ -16,11 +16,11 @@ afterEach(() => vi.unstubAllEnvs());
 
 /** Runs the turns, fails the last one, and answers what the row that closes it says about its person. */
 async function readFailedTurnRequester(steps: readonly Step[], requiresDurableTurnCompletionMarker: boolean,
-  homeKnownFrom: 'the start' | 'the last turn' = 'the start'): Promise<unknown> {
+  homeKnown: 'throughout' | 'only when the row is written' | 'only before the turn fails' = 'throughout'): Promise<unknown> {
   const base = createLifecycleParams({ policyAgentId: 'codex' });
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
-  Object.assign(base.session, { requiresDurableTurnCompletionMarker, getServerIdentityId: () => homeKnown ? 'srv_turn_requester' : undefined });
-  let homeKnown = homeKnownFrom === 'the start';
+  Object.assign(base.session, { requiresDurableTurnCompletionMarker, getServerIdentityId: () => homeConnected ? 'srv_turn_requester' : undefined });
+  let homeConnected = homeKnown !== 'only when the row is written';
   let emit: RuntimeTurnMessageHandler = () => {};
   let admission: Readonly<Record<string, unknown>> | null = null;
   let sequence = 0;
@@ -41,7 +41,7 @@ async function readFailedTurnRequester(steps: readonly Step[], requiresDurableTu
           await turns.sendTurnPrompt('', { localId, turnId, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) });
           publish({ kind: 'input-accepted', inputIds: [localId], delivery: { kind: 'newTurn', turnId } });
         }
-        if (index === steps.length - 1) homeKnown = true;
+        if (index === steps.length - 1) homeConnected = homeKnown !== 'only before the turn fails';
         publish(index === steps.length - 1
           ? { kind: 'turn-failed', turnId, diagnostic: { code: 'usage_limit', severity: 'error', message: 'Usage limit reached' } }
           : { kind: 'turn-complete', turnId });
@@ -72,16 +72,16 @@ it.each([true, false])('records whom a failed turn worked for (closing row owned
   expect(await readFailedTurnRequester([{ turnId: 'joined', inputs: [guest, null] }], durable)).toEqual(nobodyKnownIn('joined'));
 });
 
-it.each(['the start', 'the last turn'] as const)('does not claim a turn taken over from a crashed process for the Session\u2019s own Account (Home known from %s)', async homeKnownFrom => {
+it.each(['throughout', 'only when the row is written', 'only before the turn fails'] as const)('does not claim a turn taken over from a crashed process for the Session\u2019s own Account (Home known %s)', async homeKnown => {
   const takeOver = (turnId: string) => {
     vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', turnId);
     createSessionHolderAdoptedTurnReader()();
   };
   takeOver('taken-over');
-  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }], true, homeKnownFrom)).toEqual(nobodyKnownIn('taken-over'));
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }], true, homeKnown)).toEqual(nobodyKnownIn('taken-over'));
   // What the Agent goes on with afterwards may still be the same person's; the next message is somebody's again.
   takeOver('taken-over');
-  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'goes-on' }], true, homeKnownFrom)).toEqual(nobodyKnownIn('goes-on'));
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'goes-on' }], true, homeKnown)).toEqual(nobodyKnownIn('goes-on'));
   takeOver('taken-over');
-  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'own-message', inputs: [owner] }], true, homeKnownFrom)).toEqual(owner);
+  expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'own-message', inputs: [owner] }], true, homeKnown)).toEqual(owner);
 });

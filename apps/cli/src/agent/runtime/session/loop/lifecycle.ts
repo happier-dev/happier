@@ -389,6 +389,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let latestOtherPerson: ActionRequestAttributionV1 | null = null;
   /** Only the crashed process knew who asked for the turn this one took over. */
   let tookOverTurn = false;
+  /** Its Home's identity, kept once seen: a Session that lost its connection no longer reports it. */
+  let takenOverHomeId: string | null | undefined;
   // Names nobody and no message, so whoever reads it can't settle on a person.
   const withoutKnownPerson = (attribution: ActionRequestAttributionV1, turnId: string): ActionRequestAttributionV1 =>
     ({ ...attribution, requestRef: turnId, requester: null, origin: null });
@@ -481,10 +483,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     /** Started without a message after a crash, so nobody here knows whose work it is. */
     requesterLost?: true;
   }>();
-  /** Home's identity can arrive after the turn started, so a lost requester is written down only here. */
+  /** Home's identity can arrive after the turn started, so a lost requester is named only here. */
   const readClosingRowRequester = (turnId: string): ActionRequestAttributionV1 | undefined => {
     const state = runtimeTranscriptStateByTurnId.get(turnId);
-    const serverId = state?.requesterLost && !state.hasAcceptedInput ? params.session.getServerIdentityId() : null;
+    const serverId = state?.requesterLost && !state.hasAcceptedInput
+      ? takenOverHomeId ??= params.session.getServerIdentityId() : null;
     return serverId ? { requestRef: turnId, requester: null, persona: { serverId, sessionId: params.session.sessionId }, origin: null }
       : state?.actionRequestAttributionV1;
   };
@@ -960,6 +963,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const startSeq = params.session.getLastObservedMessageSeq?.();
       if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
     }
+    if (tookOverTurn) takenOverHomeId ??= params.session.getServerIdentityId();
     if (message.kind === 'input-accepted') {
       const event = message;
       const state = readTurnTranscriptState(event.delivery.turnId);
