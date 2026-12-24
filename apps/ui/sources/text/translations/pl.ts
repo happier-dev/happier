@@ -21916,7 +21916,7 @@ settingsSession: {
         backupStatusUnavailable: "Happier nie potrafi jeszcze pokazać, czy kopie się wykonały",
       restoreTitle: "Przywróć kopię zapasową",
       restoreLead: ({ name }: { name: string }) => `Zastępuje dane ${name} tą kopią. Happier ją sprawdza i najpierw zapisuje bieżące dane; nic nie zostanie zastąpione, dopóki nie potwierdzisz.`,
-      restoreReadyLead: ({ name }: { name: string }) => `Kopia jest poprawna, a bieżące dane są zapisane. Zastąpienia danych ${name} nie można tu cofnąć; powrót umożliwia kopia bezpieczeństwa.`,
+      restoreReadyLead: ({ name }: { name: string }) => `Kopia jest poprawna, a bieżące dane są zapisane. Aby później to cofnąć, przywróć kopię bezpieczeństwa ${name}.`,
       restoreReadyLeadManaged: "Wstrzymaj aplikacje zapisujące dane w tej bazie. Happier utworzy kopię bezpieczeństwa przed zastąpieniem danych.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `Kopia jest poprawna. Baza danych ${name} nie ma jeszcze danych, więc nie było czego zapisywać.`,
       restoreBackup: "Kopia",

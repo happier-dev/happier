@@ -22191,7 +22191,7 @@ settingsSession: {
         backupStatusUnavailable: "O Happier ainda não consegue mostrar se os backups rodaram",
       restoreTitle: "Restaurar um backup",
       restoreLead: ({ name }: { name: string }) => `Substitui os dados de ${name} por este backup. O Happier verifica-o e guarda primeiro os dados atuais; nada é substituído até confirmares.`,
-      restoreReadyLead: ({ name }: { name: string }) => `O backup é válido e os dados atuais estão guardados. Substituir os dados de ${name} não pode ser desfeito aqui; o backup de segurança é a forma de voltar atrás.`,
+      restoreReadyLead: ({ name }: { name: string }) => `O backup é válido e os dados atuais estão guardados. Para desfazer mais tarde, restaure o backup de segurança de ${name}.`,
       restoreReadyLeadManaged: "Pause os aplicativos que gravam neste banco de dados. O Happier cria uma cópia de segurança antes de substituir os dados.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `O backup é válido. A base de dados de ${name} ainda não tem dados, por isso não havia nada a guardar.`,
       restoreBackup: "Backup",

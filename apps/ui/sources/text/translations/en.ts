@@ -24597,7 +24597,7 @@ const enProjects = {
       backupStatusUnavailable: "Past backup runs aren’t available here.",
       restoreTitle: "Restore a backup",
       restoreLead: ({ name }: { name: string }) => `Replace ${name}’s data with this backup. Happier checks it and saves the current data first; nothing is replaced until you confirm.`,
-      restoreReadyLead: ({ name }: { name: string }) => `The backup checks out and the current data is saved. Replacing ${name}’s data can’t be undone here; the safety backup is how you go back.`,
+      restoreReadyLead: ({ name }: { name: string }) => `The backup checks out and the current data is saved. To undo this later, restore the safety backup of ${name}.`,
       restoreReadyLeadManaged: "Pause apps that write to this database. Happier takes a safety backup before replacing its data.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `The backup checks out. ${name}’s database holds no data yet, so there was nothing to save first.`,
       restoreBackup: "Backup",

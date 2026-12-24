@@ -22089,7 +22089,7 @@ settingsSession: {
         backupStatusUnavailable: "Happier aún no puede mostrar si las copias se ejecutaron",
       restoreTitle: "Restaurar una copia de seguridad",
       restoreLead: ({ name }: { name: string }) => `Sustituye los datos de ${name} por esta copia. Happier la comprueba y guarda antes los datos actuales; no se sustituye nada hasta que confirmes.`,
-      restoreReadyLead: ({ name }: { name: string }) => `La copia es válida y los datos actuales están guardados. Sustituir los datos de ${name} no se puede deshacer aquí; la copia de seguridad previa es la forma de volver.`,
+      restoreReadyLead: ({ name }: { name: string }) => `La copia es válida y los datos actuales están guardados. Para deshacerlo más tarde, restaura la copia de seguridad previa de ${name}.`,
       restoreReadyLeadManaged: "Pausa las aplicaciones que escriben en esta base de datos. Happier crea una copia de seguridad antes de reemplazar los datos.",
       restoreReadyLeadEmpty: ({ name }: { name: string }) => `La copia es válida. La base de datos de ${name} aún no tiene datos, así que no había nada que guardar.`,
       restoreBackup: "Copia",
