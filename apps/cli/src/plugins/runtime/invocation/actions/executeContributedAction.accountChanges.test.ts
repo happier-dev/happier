@@ -106,10 +106,11 @@ describe('a plugin that signs in at a hosting service', () => {
     const reads = async (context: ActionExecutorContext, input: JsonValue) => JSON.stringify((await runAtHost('safe', context, input, true)).result)
       .includes('permission_denied') ? 'refused' : 'read';
     for (const input of [named('acme/fern'), { provider: provider('Acme/Fern'), reference: { number: 7 } }]) expect(await reads(guest, input)).toBe('read');
-    for (const input of [{}, named('acme/private'), { provider: provider('acme/private') }, { instance: { id: 'all' } },
+    const elsewhere: JsonValue[] = [{}, named('acme/private'), { provider: provider('acme/private') }, { instance: { id: 'all' } },
       { provider: provider('acme/fern'), owner: 'acme', repositoryName: 'private' }, { provider: provider('acme/fern'), repository: { nameWithOwner: 'acme/private' } },
       { provider: provider('acme/fern'), reference: { url: 'https://github.com/acme/private/pull/7' } },
-      { provider: provider('acme/fern'), defaultRepositoryName: 'fern' }]) {
+      { provider: provider('acme/fern'), defaultRepositoryName: 'fern' }];
+    for (const input of elsewhere) {
       expect(await runAtHost('safe', guest, input, true), JSON.stringify(input)).toMatchObject(refusal);
     }
     expect(await runAtHost('safe', turnOf('guest'), named('acme/fern'), true)).toMatchObject(refusal);

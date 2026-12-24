@@ -760,6 +760,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       && external.authorization.binding.requestId === operation.requestId
       && sameStrictJsonValue(external.authorization.binding.sessionActionOrigin, sessionActionOrigin)
       ? external.authorization.binding.sessionActionSource : undefined;
+    const sessionFolder = admitted.sessionOwnerMetadata?.machineId === params.machineId ? admitted.sessionOwnerMetadata?.path : undefined;
     const readsUsageAppCalls = isUsageAppCallsReadParentActionIdV1(operation.actionId);
     const runsManagedUpdates = isManagedUpdatesParentActionIdV1(operation.actionId);
     const executionContext: RpcActionExecutorContext = {
@@ -769,8 +770,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           sessionId === authority.sessionId && requestId === operation.requestId
             ? readSessionMemoryEnabledV1(admitted.sessionOwnerMetadata) : undefined }
         : {}),
-      ...(admitted.sessionOwnerMetadata?.path && admitted.sessionOwnerMetadata.machineId === params.machineId ? {
-        readSessionRepository: async () => (await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: admitted.sessionOwnerMetadata!.path,
+      ...(typeof sessionFolder === 'string' && sessionFolder ? {
+        readSessionRepository: async () => (await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: sessionFolder,
           includeRepositoryIdentity: true, ...(authority.signal ? { signal: authority.signal } : {}) }))?.repositoryIdentity ?? null,
       } : {}),
       ...(sessionAccountCatalogRead ? { readSessionAccountCatalog: async () => {

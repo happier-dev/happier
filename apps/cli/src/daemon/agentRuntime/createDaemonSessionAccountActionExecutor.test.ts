@@ -676,7 +676,7 @@ describe('daemon Session Account authority', () => {
             denied.push(await publisher(wrongMarker, options));
             return publisher(request, options);
           } } : {}) }) });
-        return { execute: (id, args, context) => real.execute(id, args, { ...context,
+        return { prepare: real.prepare, execute: (id, args, context) => real.execute(id, args, { ...context,
           runtimeAccountId: 'owner', serverIdentityId: 'srv_home', defaultSessionMachineId: 'machine-1',
           actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: reviewed ? {} : { [actionId]: ['agent'] } }) }) };
       },
@@ -716,7 +716,7 @@ describe('daemon Session Account authority', () => {
         publications.push([request.toolCallId, witness]);
         return { v: 1, ok: false, error: 'discussion_not_found' };
       },
-      createExecutor: (_depth, _current, publisher) => ({ execute: async id => {
+      createExecutor: (_depth, _current, publisher) => ({ prepare: async () => { throw new Error('This test prepares nothing'); }, execute: async id => {
         if (id === 'action.spec.get') return { ok: true, result: { actionSpec: ActionDefinitionV1Schema.parse({
           id: 'happier.design/actions/proposals/create', title: 'Propose a Design edit', description: null, safety: 'danger',
           executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
@@ -743,7 +743,7 @@ describe('daemon Session Account authority', () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord({}, 'token') } });
     const contexts: Array<Parameters<ReturnType<typeof createActionExecutor>['execute']>[2]> = [];
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission('token'), serverId: 'alice-home', serverHttpBaseUrl: 'https://alice-home.test', token: 'token', machineId,
-      createExecutor: () => ({ execute: async (id, _input, context) => {
+      createExecutor: () => ({ prepare: async () => { throw new Error('This test prepares nothing'); }, execute: async (id, _input, context) => {
         if (id === 'action.spec.get') return { ok: true, result: { actionSpec: ActionDefinitionV1Schema.parse({
           id: 'acme.hosting/actions/pulls', title: 'Pull requests', description: null, safety: 'safe',
           executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
