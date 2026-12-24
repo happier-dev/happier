@@ -2513,6 +2513,8 @@
 | `./exec/protocol-clients` | `createJsonRpcApplicationError` | value | any |
 | `./exec/protocol-clients` | `createJsonStreamCommandClient` | value | daemon |
 | `./exec/protocol-clients` | `readJsonRpcApplicationRejection` | value | any |
+| `./fs` | `ArrivingFileContent` | type | any |
+| `./fs` | `ArrivingFileState` | type | any |
 | `./fs` | `CONNECTED_ACCOUNT_NATIVE_HOME_STATE_FILES` | value | daemon |
 | `./fs` | `ConnectedAccountNativeHomeState` | type | daemon |
 | `./fs` | `ConnectedServiceNativeHome` | type | daemon |
@@ -2534,6 +2536,7 @@
 | `./fs` | `createHappierTempDir` | value | daemon |
 | `./fs` | `createSecureTempDirectorySync` | value | daemon |
 | `./fs` | `expandHomePath` | value | daemon |
+| `./fs` | `inspectArrivingFile` | value | any |
 | `./fs` | `isCanonicalAbsolutePathInsideRoot` | value | daemon |
 | `./fs` | `isWindowsAbsolutePath` | value | daemon |
 | `./fs` | `joinNativePath` | value | daemon |
@@ -2542,6 +2545,7 @@
 | `./fs` | `listConnectedServiceNativeHomes` | value | daemon |
 | `./fs` | `openSqliteDatabaseSync` | value | daemon |
 | `./fs` | `parseConnectedAccountNativeHomeState` | value | daemon |
+| `./fs` | `placeArrivingFile` | value | any |
 | `./fs` | `readConnectedAccountNativeHomeState` | value | daemon |
 | `./fs` | `removeHappierTempDirAsync` | value | daemon |
 | `./fs` | `resolveConfiguredNativeHomePath` | value | daemon |
@@ -5224,6 +5228,7 @@
 | `./webhooks` | `PluginWebhookActionResultSchema` | value | any |
 | `./webhooks` | `PluginWebhookContribution` | type | any |
 | `./webhooks` | `PluginWebhookConversationOriginV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookDiscordRequestV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointBindingV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointBindingV1ProtocolSchema` | value | any |
 | `./webhooks` | `PluginWebhookEndpointIdV1` | type | any |

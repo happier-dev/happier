@@ -1637,6 +1637,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.homeAppFailedTitle'
     | 'plugins.channels.surface.homeAppFinishing'
     | 'plugins.channels.surface.homeAppNeedsAlwaysOn'
+    | 'plugins.channels.surface.homeAppPlaceChannel'
+    | 'plugins.channels.surface.homeAppPlaceChannelDescription'
+    | 'plugins.channels.surface.homeAppPlaceConflict'
+    | 'plugins.channels.surface.homeAppPlaceDescription'
+    | 'plugins.channels.surface.homeAppPlaceDirect'
+    | 'plugins.channels.surface.homeAppPlaceDirectDescription'
+    | 'plugins.channels.surface.homeAppPlaceLink'
+    | 'plugins.channels.surface.homeAppPlaceLinkHelp'
+    | 'plugins.channels.surface.homeAppPlaceLinkInvalid'
+    | 'plugins.channels.surface.homeAppPlaceNote'
+    | 'plugins.channels.surface.homeAppPlaceSheetTitle'
+    | 'plugins.channels.surface.homeAppPlaceTitle'
     | 'plugins.channels.surface.hour'
     | 'plugins.channels.surface.hours'
     | 'plugins.channels.surface.ingressAttentionActionsUnavailable'
@@ -8295,6 +8307,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.homeAppFailedTitle",
   "plugins.channels.surface.homeAppFinishing",
   "plugins.channels.surface.homeAppNeedsAlwaysOn",
+  "plugins.channels.surface.homeAppPlaceChannel",
+  "plugins.channels.surface.homeAppPlaceChannelDescription",
+  "plugins.channels.surface.homeAppPlaceConflict",
+  "plugins.channels.surface.homeAppPlaceDescription",
+  "plugins.channels.surface.homeAppPlaceDirect",
+  "plugins.channels.surface.homeAppPlaceDirectDescription",
+  "plugins.channels.surface.homeAppPlaceLink",
+  "plugins.channels.surface.homeAppPlaceLinkHelp",
+  "plugins.channels.surface.homeAppPlaceLinkInvalid",
+  "plugins.channels.surface.homeAppPlaceNote",
+  "plugins.channels.surface.homeAppPlaceSheetTitle",
+  "plugins.channels.surface.homeAppPlaceTitle",
   "plugins.channels.surface.hour",
   "plugins.channels.surface.hours",
   "plugins.channels.surface.ingressAttentionActionsUnavailable",

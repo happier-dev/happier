@@ -66,8 +66,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         action: 'createContribution';
         savedSecretId: null | string;
-        enable: boolean;
         contributionKey: string;
+        enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
@@ -163,7 +163,6 @@ export type ProvidersActionInputById = {
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
-        sourceConnectionId?: string | undefined;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -171,6 +170,7 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         teamCredentialResources?: ActionDtoShape_1b5232b40a154f98;
+        sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         refreshPolicy?: 'current_only' | undefined;
         forceRefresh?: undefined;
@@ -258,8 +258,8 @@ export type ProvidersActionInputById = {
         modelId: null | string;
         agentTargetKey: string;
         compatibilityFingerprint: string;
-        catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
+        catalogSourceKey?: string | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.models.load": {

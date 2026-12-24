@@ -1305,7 +1305,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
     "key": "plugin.analyticsViews.description"
   },
   "displayName": {
-    "fallback": "Analytics Views",
+    "fallback": "Data Views",
     "key": "plugin.analyticsViews.name"
   }
 }),
