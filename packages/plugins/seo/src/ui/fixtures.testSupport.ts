@@ -252,6 +252,8 @@ export const AUDIT: SeoAuditRead = {
   },
   llms: null,
   detailPruned: false,
+  graphCoverage: { status: 'observed', unobservedTargets: 0 },
+  analysis: { status: 'done', edgeEvidenceComplete: true, pages: [] },
   findings: [
     finding('noindex', 'Critical', ['/pricing']),
     finding('http_error', 'Critical', ['/docs/webhooks', '/docs/legacy-api']),
