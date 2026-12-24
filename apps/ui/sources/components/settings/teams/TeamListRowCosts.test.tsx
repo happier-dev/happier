@@ -114,9 +114,9 @@ describe('Team mounted-row costs', () => {
                 .toEqual(['team-members-rail-row:member-0', 'team-members-rail-row:member-1']);
             const beforeMove = rowProps(screen, prefix);
             await screen.update(<TeamMembersCollectionRail address={{ ...address }} selectedMembershipId="member-2" />);
-            // Only the old/new open rows and the old open row's preceding divider change.
+            // Only the old and new open rows change; rail rows draw no divider that a neighbour would have to update.
             expect([...rowProps(screen, prefix)].filter(([id, props]) => props !== beforeMove.get(id)).map(([id]) => id))
-                .toEqual(['team-members-rail-row:member-0', 'team-members-rail-row:member-1', 'team-members-rail-row:member-2']);
+                .toEqual(['team-members-rail-row:member-1', 'team-members-rail-row:member-2']);
         }
         await screen.pressByTestIdAsync(`${prefix}member-1`);
         expect(surface === 'rail' ? router.spies.replace : router.spies.push).toHaveBeenCalledWith(expect.stringContaining('member-1'));

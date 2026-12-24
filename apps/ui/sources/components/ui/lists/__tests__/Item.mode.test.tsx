@@ -212,7 +212,13 @@ describe('Item mode prop', () => {
 
         const titleNode = findTextNode(screen, 'OpenAI Realtime');
         const detailNode = findTextNode(screen, 'The provider credential could not be checked.');
-        expect(flattenTestStyle(titleNode?.parent?.parent?.props.style)).toMatchObject({ minWidth: 0 });
+        // The label column is the nearest container that holds both the title and its description.
+        const subtitleNode = findTextNode(screen, 'Use a saved API key or an explicitly selected OpenAI account.');
+        const subtitleAncestors = new Set<unknown>();
+        for (let node = subtitleNode?.parent; node; node = node.parent) subtitleAncestors.add(node);
+        let labelColumn = titleNode?.parent;
+        while (labelColumn && !subtitleAncestors.has(labelColumn)) labelColumn = labelColumn.parent;
+        expect(flattenTestStyle(labelColumn?.props.style)).toMatchObject({ flex: 1, minWidth: 0 });
         expect(flattenTestStyle(detailNode?.parent?.parent?.props.style)).toMatchObject({ maxWidth: '50%' });
         expect(flattenTestStyle(detailNode?.props.style)).toMatchObject({ flexShrink: 1 });
     });
