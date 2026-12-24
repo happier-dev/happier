@@ -37,6 +37,7 @@ import {
     type ActionSettingsEntryStatusTarget,
 } from './resolveActionSettingsEntryStatusSummary';
 import { Icon } from '@/components/ui/icons/Icon';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { ApprovalProfilesSection } from './ApprovalProfilesSection';
 import { useActionSettingsNarrowLayout } from './useActionSettingsNarrowLayout';
@@ -163,6 +164,7 @@ const ActionSettingsRowAccessory = React.memo(function ActionSettingsRowAccessor
     enabled: boolean;
     testIDPrefix: string;
     onEnabledChange: (enabled: boolean) => void;
+    onOpen: () => void;
     /** Whether the row says its keys: an Account row of an Action the keyboard can run. */
     showsShortcut: boolean;
     narrowLayout: boolean;
@@ -182,14 +184,19 @@ const ActionSettingsRowAccessory = React.memo(function ActionSettingsRowAccessor
                 onValueChange={props.onEnabledChange}
             />
             {props.narrowLayout ? null : (
-                <View
+                // The switch keeps this end outside the row's press target, so the arrow opens the Action itself, for a
+                // pointer only: the row is the one button the keyboard and assistive technology meet.
+                <HappierPressable
                     testID={`${props.testIDPrefix}:configure`}
                     style={styles.actionConfigureIcon}
-                    accessibilityRole="image"
+                    accessible={false}
                     accessibilityLabel={t('settingsActions.configureActionAccessibilityLabel')}
+                    tabIndex={-1}
+                    preserveFocusOnPress
+                    onPress={props.onOpen}
                 >
                     <Icon name="caret-right" size={16} color={theme.colors.text.secondary} />
-                </View>
+                </HappierPressable>
             )}
         </View>
     );
@@ -290,8 +297,8 @@ const AccountActionsList = React.memo(function AccountActionsList(props: Readonl
     }, [availability, contributedActions, kept, language, pluginTitles]);
     const renderControl = React.useCallback((item: ActionPickerItem) => {
         const row = entriesById.get(item.id);
-        return row ? <AccountActionControl row={row} narrowLayout={narrowLayout} onEnabledChange={onEnabledChange} /> : null;
-    }, [entriesById, narrowLayout, onEnabledChange]);
+        return row ? <AccountActionControl row={row} narrowLayout={narrowLayout} onEnabledChange={onEnabledChange} onOpen={props.onOpen} /> : null;
+    }, [entriesById, narrowLayout, onEnabledChange, props.onOpen]);
     const renderStatus = React.useCallback((id: string) => {
         const row = entriesById.get(id);
         return row ? <AccountActionStatus row={row} /> : null;
@@ -323,12 +330,14 @@ const AccountActionControl = React.memo(function AccountActionControl(props: Rea
     row: AccountActionRow;
     narrowLayout: boolean;
     onEnabledChange: (actionId: ActionSettingsActionId, enabled: boolean) => void;
+    onOpen: (actionId: ActionSettingsActionId) => void;
 }>) {
-    const { row, onEnabledChange } = props;
+    const { row, onEnabledChange, onOpen } = props;
     const { actionId, title } = row;
     const enabled = useSettingsSelector(settings => settings.actionsSettingsV1.actions[actionId]?.enabled !== false,
         ['actionsSettingsV1'], 'accountActionControl');
     const onToggle = React.useCallback((enabled: boolean) => onEnabledChange(actionId, enabled), [actionId, onEnabledChange]);
+    const open = React.useCallback(() => onOpen(actionId), [actionId, onOpen]);
     return (
         <ActionSettingsRowAccessory
             actionId={actionId}
@@ -336,6 +345,7 @@ const AccountActionControl = React.memo(function AccountActionControl(props: Rea
             enabled={enabled}
             testIDPrefix={`settings-actions:action:${actionId}`}
             onEnabledChange={onToggle}
+            onOpen={open}
             showsShortcut={!parseQualifiedPluginResourcePolicyId(actionId)}
             narrowLayout={props.narrowLayout}
         />

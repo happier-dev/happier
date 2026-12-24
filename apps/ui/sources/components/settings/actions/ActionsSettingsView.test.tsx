@@ -386,6 +386,12 @@ describe('ActionsSettingsView on the Account: the shared Action list', () => {
     }
   });
 
+  it('opens the Action from the arrow at the end of its row', async () => {
+    const screen = await renderScreen(<ActionsSettingsView />);
+    await screen.pressByTestIdAsync('settings-actions:action:review.start:configure');
+    expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/review.start');
+  });
+
   it('shows a row\'s keys only when the Action has some and offers no shortcut control on the row', async () => {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { getKeyboardCommand } = await import('@/keyboard/commands');
