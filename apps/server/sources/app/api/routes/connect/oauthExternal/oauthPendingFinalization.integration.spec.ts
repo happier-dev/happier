@@ -41,6 +41,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.homeGovernancePolicy.deleteMany();
         await db.accountIdentity.deleteMany();
         await db.teamMembership.deleteMany();
+        await db.teamExternalGroupBinding.deleteMany();
         await db.teamIdentityConnection.deleteMany();
         await db.identityProviderInstance.deleteMany();
         await db.team.deleteMany();
@@ -626,5 +627,64 @@ describe("OAuth pending finalization mutation boundary", () => {
         ]);
         expect(await db.account.count()).toBe(1);
         expect(await db.accountIdentity.findFirst({ where: { accountId: account.id, provider: provider.id } })).toMatchObject({ providerUserId: "team-subject" });
+    });
+
+    it("refreshes a member's mapped Groups when their company sign-in has to continue with their key", async () => {
+        const { account, pending } = await fixture("keyed");
+        harness!.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
+        const team = await db.team.create({ data: { name: "Linked Team", admissionMode: "invite_only" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member", status: "active" } });
+        const provider = await db.identityProviderInstance.create({ data: {
+            kind: "oidc", ownerTeamId: team.id, displayName: "Team SSO", enabled: true, firstEnabledAt: new Date(),
+            config: { v: 1, kind: "oidc", issuer: "https://id.example.test", clientId: "client", clientAuthenticationMethod: "client_secret_post", scopes: "openid", httpTimeoutSeconds: 30,
+                claims: { login: "preferred_username", email: "email", groups: "groups" },
+                allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                fetchUserInfo: false, storeRefreshToken: false, ui: { buttonColor: null, iconHint: null } },
+        } });
+        await db.identityProviderInstance.update({ where: { id: provider.id }, data: {
+            encryptedSecrets: encryptString(["storage", "identity_provider_instance", provider.id, "oidc", "secrets", "v1"], JSON.stringify({ v: 1, kind: "oidc", clientSecret: "secret" })),
+        } });
+        const connection = await db.teamIdentityConnection.create({ data: {
+            teamId: team.id, providerInstanceId: provider.id, enabled: true, firstEnabledAt: new Date(),
+            externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        } });
+        await db.homeGovernancePolicy.create({ data: {
+            id: "home",
+            teamProviderPolicy: { v: 1, allowedTeamProviderKinds: ["oidc"], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] },
+        } });
+        const joined = await db.teamGroup.create({ data: { teamId: team.id, name: "Developers" } });
+        await db.teamExternalGroupBinding.create({ data: {
+            teamId: team.id, teamGroupId: joined.id, teamIdentityConnectionId: connection.id, externalGroupId: "engineering", bindingMode: "native_target",
+        } });
+        await db.accountIdentity.create({ data: { accountId: account.id, provider: provider.id, providerUserId: "team-subject" } });
+        const runtime = await resolveOAuthRuntimeById(process.env, provider.id, { kind: "team", teamId: team.id });
+        const prefix = ["auth", "external", provider.id, "pending_v2", pending];
+        const signInWithGroups = async (groups: readonly string[]) => {
+            await db.repeatKey.update({ where: { key: pending }, data: { value: JSON.stringify({
+                flow: "auth", v: 2, provider: provider.id, proofHash: createHash("sha256").update("test-proof", "utf8").digest("hex"),
+                securityBinding: { provider: runtime!.reference, purpose: "team_admission", connection: { id: connection.id, revision: connection.revision }, admission: null },
+                profileEnc: privacyKit.encodeBase64(encryptString([...prefix, "profile"], JSON.stringify({ sub: "team-subject", preferred_username: "octocat", groups }))),
+            }) } });
+            const response = await apps[0].inject({ method: "POST", url: `/v1/auth/external/${provider.id}/finalize`, payload: {
+                pending, proof: "test-proof",
+                ...await signExternalOAuthFinalize({ providerId: provider.id, pending, signingKeyPair: tweetnacl.sign.keyPair() }),
+            } });
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "provider-already-linked", provider: provider.id });
+            return await db.teamGroupMembership.count({ where: { teamGroupId: joined.id, teamMembership: { accountId: account.id } } });
+        };
+
+        await expect(signInWithGroups(["engineering"])).resolves.toBe(1);
+        await expect(signInWithGroups([])).resolves.toBe(0);
+
+        const membership = { teamId_accountId: { teamId: team.id, accountId: account.id } };
+        await db.teamMembership.update({ where: membership, data: { status: "suspended" } });
+        await expect(signInWithGroups(["engineering"])).resolves.toBe(0);
+        expect(await db.teamMembership.findUnique({ where: membership })).toMatchObject({ status: "suspended" });
+        await db.teamMembership.delete({ where: membership });
+        await expect(signInWithGroups(["engineering"])).resolves.toBe(0);
+        expect(await db.teamMembership.count({ where: { accountId: account.id } })).toBe(0);
+        expect(await db.account.count()).toBe(1);
     });
 });

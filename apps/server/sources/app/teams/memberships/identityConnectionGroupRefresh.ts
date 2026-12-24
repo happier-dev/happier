@@ -87,7 +87,7 @@ export async function prepareIdentityConnectionGroupRefresh(input: Readonly<{
                 where: {
                     teamId_accountId: { teamId: input.teamId, accountId: input.accountId },
                 },
-                select: { sessionAccessStartsAt: true },
+                select: { sessionAccessStartsAt: true, status: true },
             });
             if (!membership) return;
             const historyAccess = sessionHistoryAccessOf(membership.sessionAccessStartsAt);
@@ -105,12 +105,13 @@ export async function prepareIdentityConnectionGroupRefresh(input: Readonly<{
             }, async (sessionAccessImpacts) => {
                 await applyExternalGroupContributionsBatchInTx(tx, {
                     teamId: input.teamId,
+                    // A suspended member can lose a Group here, never gain one.
                     items: currentBindings.map((binding) => ({
                         groupId: binding.teamGroupId,
                         accountId: input.accountId,
                         externalGroupBindingId: binding.id,
-                        desired: activeExternalGroupIds.has(binding.externalGroupId) ? "present" : "absent",
-                    })),
+                        desired: activeExternalGroupIds.has(binding.externalGroupId) ? "present" as const : "absent" as const,
+                    })).filter(item => membership.status === "active" || item.desired === "absent"),
                     historyAccess,
                     sessionAccessImpacts,
                 });

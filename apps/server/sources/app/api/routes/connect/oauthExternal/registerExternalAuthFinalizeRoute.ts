@@ -51,6 +51,7 @@ import {
     prepareSameServiceHomeEntry,
 } from "@/app/accountDirectory/accountDirectoryService";
 import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
+import { refreshLinkedTeamIdentity } from "./refreshLinkedTeamIdentity";
 import {
     isTeamOwnedConnectionAdmission,
     requireCurrentOAuthPendingRuntime,
@@ -412,6 +413,12 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             throw new TeamOAuthAdmissionAbort("team_authentication_unavailable");
         }
         if (alreadyLinked && !resetRequested) {
+            if (await refreshLinkedTeamIdentity({
+                accountId: alreadyLinked.accountId, bindingInput, profile: pendingProfile, accessToken, refreshToken,
+            }) === "not-eligible") {
+                await deleteOAuthPendingBestEffort(pendingKey);
+                return reply.code(403).send({ error: "not-eligible" });
+            }
             return reply.code(409).send({ error: PROVIDER_ALREADY_LINKED_ERROR, provider: providerId });
         }
 

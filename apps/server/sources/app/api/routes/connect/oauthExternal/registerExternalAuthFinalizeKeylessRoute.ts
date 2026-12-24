@@ -33,6 +33,7 @@ import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protoco
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
+import { refreshLinkedTeamIdentity } from "./refreshLinkedTeamIdentity";
 import {
     isTeamOwnedConnectionAdmission,
     requireCurrentOAuthPendingRuntime,
@@ -279,7 +280,11 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 || currentness?.currentness.encryptionMode
                     === "e2ee";
             if (requiresRestore && !isAccountDirectory) {
+                const refreshed = await refreshLinkedTeamIdentity({
+                    accountId: identity.accountId, bindingInput, profile: pendingProfile, accessToken, refreshToken,
+                });
                 await db.repeatKey.deleteMany({ where: { key: pendingKey } });
+                if (refreshed === "not-eligible") return reply.code(403).send({ error: "not-eligible" });
                 return reply.code(409).send({ error: "restore-required" });
             }
             let preparedIdentityConnection: Awaited<ReturnType<typeof prepareExternalIdentityConnection>>;
