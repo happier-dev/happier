@@ -8,6 +8,7 @@ import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCa
 
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowCoordinatorResult } from '@/daemon/workflows/coordinator';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { logger } from '@/ui/logger';
@@ -39,6 +40,8 @@ function updateKindForResult(
       : 'completed';
   }
   if (result.state === 'cancelled' || result.state === 'waiting_for_review' || result.state === 'skipped') return null;
+  // The person who declined knows how the Run ended.
+  if (result.state === 'failed' && isActionApprovalDeclinedErrorCode(result.reason)) return null;
   return result.state;
 }
 

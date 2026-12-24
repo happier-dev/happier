@@ -4279,7 +4279,8 @@ describe("workflowRunService (integration)", () => {
             .resolves.toEqual(rejoinedBefore);
     });
 
-    it.each(["succeeded", "failed"] as const)("settles exact recovery-shaped %s custody without replaying Automation terminal effects", async (state) => {
+    it.each(["succeeded", "failed", "declined"] as const)("settles exact recovery-shaped %s custody without replaying Automation terminal effects", async (ending) => {
+        const state = ending === "declined" ? "failed" : ending;
         const seeded = await seed();
         const automation = await db.automation.create({ data: {
             accountId: seeded.accountId,
@@ -4327,6 +4328,7 @@ describe("workflowRunService (integration)", () => {
             parentAttempt: 1,
             expectedRevision: 1,
             state,
+            ...(ending === "declined" ? { errorCode: "approval_rejected" } : {}),
             checkpointEnvelope: checkpoint,
             custodyState: "pending",
             invocationTransitions: [{ id: rootId, expectedLifecycle: "pending", lifecycle: "completed" }],
@@ -4337,7 +4339,10 @@ describe("workflowRunService (integration)", () => {
         });
         expect(terminalBeforeSettlement.revision).toBe(2);
         expect(terminalBeforeSettlement.finishedAt).toBeInstanceOf(Date);
-        if (state === "failed") {
+        // The person who declined knows how the Run ended.
+        if (ending === "declined") expect((await getWorkflowRun({ accountId: seeded.accountId, runId })).run)
+            .toMatchObject({ failureUnseen: false, attentionRequired: false });
+        if (ending === "failed") {
             const { app, headers } = await createReviewStorageApp(seeded.accountId);
             try {
                 const opened = await getWorkflowRun({ accountId: seeded.accountId, runId });

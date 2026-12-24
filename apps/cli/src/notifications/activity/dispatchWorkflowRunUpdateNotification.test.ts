@@ -60,14 +60,18 @@ describe('createWorkflowRunCommittedNotificationHandler', () => {
     }));
   });
 
-  it.each(['cancelled', 'waiting_for_review', 'skipped'] as const)('does not emit a workflow update for %s settlement', async (state) => {
+  it.each([
+    { state: 'cancelled' }, { state: 'waiting_for_review' }, { state: 'skipped' },
+    // The person who declined knows how the Run ended.
+    { state: 'failed', reason: 'approval_rejected' },
+  ] as const)('does not emit a workflow update for $state settlement', async (result) => {
     const dispatch = vi.fn();
     const handler = createWorkflowRunCommittedNotificationHandler({
       getSettingsSnapshot: () => ({ settings: null, settingsSecretsReadKeys: [] }),
       dispatch,
     });
 
-    await handler({ run: { id: 'run-1' }, result: { state } });
+    await handler({ run: { id: 'run-1' }, result });
 
     expect(dispatch).not.toHaveBeenCalled();
   });

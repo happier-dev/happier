@@ -20,6 +20,7 @@ import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 export {
@@ -4161,6 +4162,9 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             : params.state === "failed" || params.state === "interrupted" || params.state === "skipped"
                 ? params.errorCode
                 : previous.state === "interrupted" ? null : undefined;
+        const finished = !transitionsToTerminal ? {} : { finishedAt: now,
+            // Only this Account answers its Run's questions, so the person who declined has seen this ending.
+            ...(params.state === "failed" && isActionApprovalDeclinedErrorCode(errorCode) ? { attentionSeenFailureAt: now } : {}) };
         const updated = await tx.automationRun.updateMany({
             where: {
                 id: params.runId,
@@ -4185,7 +4189,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     revision: { increment: 1 },
                     updatedAt: now,
                     ...(parksForReview ? { workflowCustodyState: "pending", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
-                    ...(transitionsToTerminal ? { finishedAt: now } : {}),
+                    ...finished,
                 },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
@@ -4245,7 +4249,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
                     : {
                         workflowCustodyState: parksForReview ? "pending" as const : custodyState ?? previous.workflowCustodyState,
                         ...(parksForReview ? { claimedByMachineId: null } : {}),
-                        ...(transitionsToTerminal ? { finishedAt: now } : {}),
+                        ...finished,
                     }),
                 revision: previous.revision + 1,
                 updatedAt: now,
