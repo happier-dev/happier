@@ -1670,11 +1670,16 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         const wait = resolveConnectedServiceAuthGroupQuotaProbeWait({ probeResult: quotaRecovery ? undefined : currentProbeResult,
             hasSelectedProfile: Boolean(selected.selected), nowMs: this.deps.nowMs() });
         const diagnostics = buildSwitchDecisionDiagnostics({ decisionTrace: selected.decisionTrace });
+        // A refused sign-in says nothing about usage, and an account without a usage reading can still
+        // finish the person's message. Only the refused account itself has to prove that it works again.
+        const replacedRefusedSignIn = Boolean(selected.selected && input.observedProfileId)
+            && loaded.activeProfileId !== input.observedProfileId
+            && (request.reason === 'auth_expired' || request.reason === 'refresh_failed');
         let result: ConnectedServiceAuthGroupSwitchResult;
-        if (wait || (selected.selected && !quotaRecovery)) {
+        if (!replacedRefusedSignIn && (wait || (selected.selected && !quotaRecovery))) {
             result = { status: 'quota_proof_unavailable', activeProfileId: loaded.activeProfileId, generation: loaded.generation,
                 ...wait, diagnostics };
-        } else if (!loaded.activeProfileId || !quotaRecovery) {
+        } else if (!loaded.activeProfileId || !(quotaRecovery || replacedRefusedSignIn)) {
             result = { status: 'no_eligible_member', generation: loaded.generation, groupExhausted: true,
                 activeProfileId: loaded.activeProfileId, retryAtMs: resolveEarliestRetryAtMs(selected.excluded), excluded: selected.excluded, diagnostics };
         } else {

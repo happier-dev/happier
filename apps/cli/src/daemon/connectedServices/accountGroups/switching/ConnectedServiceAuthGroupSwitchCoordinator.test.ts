@@ -174,6 +174,23 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     }));
   });
 
+  it.each([
+    { what: 'a refused sign-in goes on with the account the pool moved to', reason: 'auth_expired', refused: 'primary', active: 'backup', health: null, status: 'observed_generation' },
+    { what: 'a failed renewal goes on with the account the pool moved to', reason: 'refresh_failed', refused: 'primary', active: 'backup', health: null, status: 'observed_generation' },
+    { what: 'the refused account itself is not taken again', reason: 'auth_expired', refused: 'primary', active: 'primary', health: null, status: 'quota_proof_unavailable' },
+    { what: 'an unnamed refused account proves nothing about the current one', reason: 'auth_expired', refused: null, active: 'backup', health: null, status: 'quota_proof_unavailable' },
+    { what: 'an account that is signed out too is not taken', reason: 'auth_expired', refused: 'primary', active: 'backup', health: 'needs_reauth', status: 'no_eligible_member' },
+  ] as const)('without a usage reading, $what', async ({ reason, refused, active, health, status }) => {
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
+      loadState: async () => ({ ...state(active, 2), memberStatesByProfileId: new Map<string, ConnectedServiceAuthGroupMemberRuntimeState>(
+        health ? [[active, { credentialHealthStatus: health }]] : []) }),
+      commitSwitch: async () => { throw new Error('Observation cannot select'); }, applyGeneration: async () => ({ ok: true }),
+    });
+    await expect(coordinator.observeCurrentGenerationForRecovery({ serviceId: 'openai-codex', groupId: 'main',
+      observedProfileId: refused, failure: { reason } })).resolves.toMatchObject({ status, generation: 2 });
+  });
+
   it('PORT-PS-AB emits default completion attribution for a real switch', async () => {
     const info = vi.spyOn(logger, 'infoFile');
     onTestFinished(() => info.mockRestore());
