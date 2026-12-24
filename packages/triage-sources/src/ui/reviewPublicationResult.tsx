@@ -94,6 +94,14 @@ export function triageReviewPublicationEffect(
   }
 }
 
+/** Everything the press asked for is on the service, and Happier knows it. */
+function publishedCompletely(reading: ReviewPublicationReading): boolean {
+  if (reading.kind !== 'settled' || reading.unrecorded !== undefined) return false;
+  const verdict = verdictOutcomeOf(reading.publication);
+  return reading.publication.entries.every((entry) => entry.outcome.kind === 'published')
+    && (verdict === null || verdict.kind === 'published');
+}
+
 const KEY = 'plugins.triage.publication';
 
 function rejectionTitle(reason: string, forge: string, text: PluginTranslate): string {
@@ -148,9 +156,7 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
     case 'settled': {
       if (reading.unrecorded !== undefined) return <Banner tone="warning" {...reading.unrecorded} />;
       const { publication, failure, note } = reading;
-      const verdict = verdictOutcomeOf(publication);
-      const complete = publication.entries.every((entry) => entry.outcome.kind === 'published')
-        && (verdict === null || verdict.kind === 'published');
+      const complete = publishedCompletely(reading);
       const { mustReload } = triageReviewPublicationEffect(reading);
       return <Banner
         tone={complete ? 'secondary' : 'warning'}
@@ -169,6 +175,9 @@ function ReviewPublicationOutcome({ reading, forgeName, describeFailure }: Reado
   }
 }
 
+/** What a press put on the service, so its place stops offering it. `complete` when nothing it asked for is left. */
+export type TriageReviewPublishedV1 = Readonly<{ commentIds: readonly string[]; verdict: boolean; complete: boolean }>;
+
 export type TriageReviewPublicationActionV1 = Readonly<{
   mustReload: boolean;
   controllerFor: (
@@ -182,11 +191,12 @@ export type TriageReviewPublicationActionV1 = Readonly<{
  * One publishing place: a Publish step with its extra buttons, or one reply. Its controls share one outcome, so an
  * answer that leaves it open whether something was published holds all of them until the entry is opened again.
  */
-export function useTriageReviewPublicationActionV1({ forgeName, readAnswer, describeFailure }: Readonly<{
+export function useTriageReviewPublicationActionV1({ forgeName, readAnswer, describeFailure, onPublished }: Readonly<{
   forgeName: string;
   readAnswer: TriageReviewPublicationReaderV1;
   /** The service's own wording for its failures; the shared source wording otherwise. */
   describeFailure?: (failure: TriageSourceFailureV1) => string;
+  onPublished?: (published: TriageReviewPublishedV1) => void;
 }>): TriageReviewPublicationActionV1 {
   const text = usePluginTranslation();
   const completePostMutation = useTriagePostMutationCompletion();
@@ -211,6 +221,12 @@ export function useTriageReviewPublicationActionV1({ forgeName, readAnswer, desc
         inFlight.current = false;
         setExecution(settled);
         onSettled?.(settled);
+        const answer = read(settled);
+        if (answer.kind === 'settled') onPublished?.({
+          commentIds: answer.publication.entries.flatMap((entry) => entry.outcome.kind === 'published' ? [entry.happierCommentId] : []),
+          verdict: verdictOutcomeOf(answer.publication)?.kind === 'published',
+          complete: publishedCompletely(answer),
+        });
         void completeTriagePostMutationIfNeeded(completePostMutation, settled,
           (value) => triageReviewPublicationEffect(read(value)).mayHaveChanged);
       },

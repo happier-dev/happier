@@ -7,6 +7,7 @@ import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1
 import {
   TriageReviewProposalReadState, TriageReviewPublicationStep, useTriageReviewPublicationActionV1,
   useTriageReviewPublicationFormV1, type TriageReviewPublicationAnswerV1, type TriageReviewPublicationContentV1,
+  type TriageReviewPublishedV1,
 } from '@happier-dev/triage-sources/ui';
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../triage/contribution.js';
@@ -64,13 +65,14 @@ function readPublicationAnswer(value: unknown): TriageReviewPublicationAnswerV1 
 }
 
 /** GitHub words its own rate limit and its refusal of a review on the person's own pull request. */
-function useGithubPublicationAction() {
+function useGithubPublicationAction(onPublished: (published: TriageReviewPublishedV1) => void) {
   const text: PluginTranslate = usePluginTranslation();
   const { locale } = useSurfaceContext();
   return useTriageReviewPublicationActionV1({
     forgeName: 'GitHub',
     readAnswer: readPublicationAnswer,
     describeFailure: (failure) => describeGithubWriteFailure(failure, text, locale, ''),
+    onPublished,
   });
 }
 
@@ -93,9 +95,9 @@ export function SingleProposalPublicationWrite({
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const action = useGithubPublicationAction();
   const { proposals, status: proposalRead } = publicationProposals;
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const action = useGithubPublicationAction(({ complete }) => { if (complete) setSelectedId(null); });
   React.useEffect(() => {
     if (proposalRead !== 'ready') return;
     setSelectedId((selected) => (
@@ -161,9 +163,9 @@ export function PullRequestReviewPublicationWrite({ input, publicationProposals,
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const form = useTriageReviewPublicationFormV1({
-    input, proposals: publicationProposals, open, verdictRequired: true, buildInput: buildReviewInput,
+    input, proposals: publicationProposals, open, onOpenChange, verdictRequired: true, buildInput: buildReviewInput,
   });
-  const action = useGithubPublicationAction();
+  const action = useGithubPublicationAction(form.onPublished);
   const unavailable = githubOperationCapabilityReason(text, capabilities, 'pullRequestSubmitReview');
   return (
     <TriageReviewPublicationStep
@@ -172,7 +174,6 @@ export function PullRequestReviewPublicationWrite({ input, publicationProposals,
       forgeName="GitHub"
       submit={unavailable === null ? { action: SUBMIT_REVIEW_ACTION }
         : { unavailable: <UnavailableOperationWrite title={form.publishTitle} reason={unavailable} variant="primary" /> }}
-      onOpenChange={onOpenChange}
       testID="github-review-publication"
     />
   );

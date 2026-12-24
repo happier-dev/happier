@@ -26,7 +26,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageReviewPublicationActionV1 } from './reviewPublicationResult.js';
+import type { TriageReviewPublicationActionV1, TriageReviewPublishedV1 } from './reviewPublicationResult.js';
 import { useTriageReviewPublicationDraftV1 } from './sourcePanelActions.js';
 
 const KEY = 'plugins.triage.publication';
@@ -76,10 +76,13 @@ export function TriageReviewProposalReadState({ read, onLoadMore = read.loadMore
  * cannot run, and the preview. A service supplies only its input builders (module functions) and whether it always posts a
  * verdict. Checking the plan never runs per summary keystroke, and nothing is read or built while the step is closed.
  */
-export function useTriageReviewPublicationFormV1({ input, proposals: read, open, verdictRequired, buildInput, buildSingleComment }: Readonly<{
+export function useTriageReviewPublicationFormV1({
+  input, proposals: read, open, onOpenChange, verdictRequired, buildInput, buildSingleComment,
+}: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: ReviewCommentProposalReadV1;
   open: boolean;
+  onOpenChange: (open: boolean) => void;
   verdictRequired: boolean;
   buildInput: TriageReviewPublicationInputBuilderV1;
   /** For the services that can also post one checked comment without a review; a module function too. */
@@ -89,7 +92,7 @@ export function useTriageReviewPublicationFormV1({ input, proposals: read, open,
   const { proposals } = read;
   const revision = input.observation.snapshot.reviewRevision;
   const review = input.admittedReview;
-  const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
+  const [selectedIds, setSelectedIds, uncheck] = useReviewPublicationSelection(proposals);
   const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(verdictRequired ? 'comment' : 'none');
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
@@ -188,6 +191,7 @@ export function useTriageReviewPublicationFormV1({ input, proposals: read, open,
 
   return {
     open,
+    onOpenChange,
     read,
     draft,
     blocked,
@@ -208,6 +212,15 @@ export function useTriageReviewPublicationFormV1({ input, proposals: read, open,
         ? null : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(preview) });
       return content === null ? null : build(input, content);
     },
+    /** What is published leaves the draft; when nothing asked for is left, the step ends. */
+    onPublished: ({ commentIds, verdict: verdictPublished, complete }: TriageReviewPublishedV1): void => {
+      uncheck(commentIds);
+      if (verdictPublished) {
+        setVerdict(verdictRequired ? 'comment' : 'none');
+        setSummary('');
+      }
+      if (complete) onOpenChange(false);
+    },
     /** The one checked comment on its own, when the service can post it that way. */
     singleComment,
   };
@@ -218,7 +231,7 @@ export function useTriageReviewPublicationFormV1({ input, proposals: read, open,
  * its sheet replaces them. Keep it mounted either way, so the draft survives.
  */
 export function TriageReviewPublicationStep({
-  form, action, forgeName, submit, onOpenChange, testID, description, blocked: serviceBlocked = null, notices, extraActions, children,
+  form, action, forgeName, submit, testID, description, blocked: serviceBlocked = null, notices, extraActions, children,
 }: Readonly<{
   form: ReturnType<typeof useTriageReviewPublicationFormV1>;
   action: TriageReviewPublicationActionV1;
@@ -226,7 +239,6 @@ export function TriageReviewPublicationStep({
   /** The service's Publish Action, or what stands in its place while the service cannot offer it. */
   submit: Readonly<{ action: PluginUiActionReference; onSettled?: Parameters<TriageReviewPublicationActionV1['controllerFor']>[1] }>
     | Readonly<{ unavailable: React.ReactElement }>;
-  onOpenChange: (open: boolean) => void;
   testID: string;
   description?: string;
   /** A reason only this service has (GitLab's existing drafts). */
@@ -238,9 +250,15 @@ export function TriageReviewPublicationStep({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { proposals } = form.read;
+  const { onOpenChange } = form;
   if (!form.open) {
-    return <ReviewPublicationEntry forgeName={forgeName} proposalCount={proposals.length} selectedCount={form.selected.length}
-      onPress={() => onOpenChange(true)} testID={`${testID}-entry`} />;
+    return (
+      <Stack gap="small">
+        <ReviewPublicationEntry forgeName={forgeName} proposalCount={proposals.length} selectedCount={form.selected.length}
+          onPress={() => onOpenChange(true)} testID={`${testID}-entry`} />
+        {action.outcome}
+      </Stack>
+    );
   }
   const blocked = form.blocked ?? serviceBlocked;
   return (

@@ -15,6 +15,7 @@ import {
   createSurfaceContextFixture,
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   readReviewPublicationVerdictKindsV1,
@@ -58,6 +59,7 @@ function proposal(id: string, severity: 'blocker' | 'nit', title: string) {
   return {
     id,
     body: `${title}.`,
+    bodyVersion: 1,
     serverRevision: 3,
     anchor: { kind: 'line', filePath: 'src/retry.ts', line: 12, side: 'after' },
     snapshot: {
@@ -104,7 +106,7 @@ const WALKTHROUGH_STOPS = [{ title: 'Retry ownership', explanationMarkdown: 'The
 type Forge = 'gitlab' | 'github' | 'bitbucket' | 'azure-devops';
 
 /** The Publish sheet in the Triage detail's Reviews panel, with the real panel registry and mounted Action. */
-async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
+async function mountPublishSheet(forge: Forge, emptyFirstPage = false, answer?: JsonValue) {
   const source = { pluginId: `happier.scm.forge.${forge}`, localId: `${forge}-forge` };
   const input = TriageDetailSurfaceInputV1Schema.parse({
     ...base,
@@ -123,7 +125,7 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
   const publishedInputs: unknown[] = [];
   const actionControls = createPluginUiActionControlTestHost(async ({ input: prepared }) => {
     publishedInputs.push(prepared);
-    return { ok: true, result: { kind: 'rejected', reason: forge === 'azure-devops' ? 'head-advanced' : 'head_advanced' } };
+    return { ok: true, result: answer ?? { kind: 'rejected', reason: forge === 'azure-devops' ? 'head-advanced' : 'head_advanced' } };
   });
 
   function SheetPublication() {
@@ -386,6 +388,45 @@ describe('the Publish sheet draft as agent Actions', () => {
     });
     await expect(sheet.page.getByRole('radio', { name: offersNoVerdict ? 'No verdict' : 'Request changes' }))
       .resolves.toMatchObject({ state: { checked: true } });
+  });
+});
+
+describe('the Publish step after its answer', () => {
+  const published = { kind: 'published', externalRef: 'https://example.test/comment/1' };
+  const settled = (forge: Forge, verdict: JsonValue): JsonValue => ({ kind: 'settled', ...(forge === 'gitlab' ? { preexistingDraftCount: 0 } : {}), publication: {
+    publicationPlanId: 'P'.repeat(43),
+    entries: [{ happierCommentId: 'c1', publicationCorrelationId: 'A'.repeat(43), outcome: published }],
+    verdict: { publicationCorrelationId: 'V'.repeat(43), outcome: verdict },
+  } });
+
+  it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('ends with its result in sight and nothing left to post twice on %s', async (forge) => {
+    const sheet = await mountPublishSheet(forge, false, settled(forge, published));
+    await changeVerdictAndSummary(sheet);
+    await act(async () => { await sheet.invoke({ kind: 'setPublicationSummary', summary: 'Ready to merge.' }); });
+    await act(async () => { await sheet.actionControls.press('Publish 1 comment'); });
+
+    await expect(sheet.page.queryByRole('textbox', { name: 'Review summary' })).resolves.toBeUndefined();
+    expect(document.body.textContent).toContain('Review published');
+    // Every service posts the saved finding the same way, not its raw text.
+    expect(sheet.publishedInputs.at(-1)).toMatchObject({ publicationPlan: { entries: [{
+      body: expect.stringContaining('**Blocker · Timer survives a manual reconnect**'),
+    }] } });
+    await act(async () => { await sheet.page.press(await sheet.page.getByRole('button', { name: 'Publish review' })); });
+    await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' }))
+      .resolves.toMatchObject({ state: { checked: false } });
+    await expect(sheet.page.getByRole('textbox', { name: 'Review summary' })).resolves.toMatchObject({ value: '' });
+  });
+
+  it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('keeps the draft and drops only what was published on %s', async (forge) => {
+    const sheet = await mountPublishSheet(forge, false, settled(forge, { kind: 'failed', code: 'forge/refused' }));
+    await changeVerdictAndSummary(sheet);
+    await act(async () => { await sheet.invoke({ kind: 'setPublicationSummary', summary: 'Ready to merge.' }); });
+    await act(async () => { await sheet.actionControls.press('Publish 1 comment'); });
+
+    await expect(sheet.page.getByRole('textbox', { name: 'Review summary' })).resolves.toMatchObject({ value: 'Ready to merge.' });
+    await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' }))
+      .resolves.toMatchObject({ state: { checked: false } });
+    expect(document.body.textContent).toContain('Review partially published');
   });
 });
 

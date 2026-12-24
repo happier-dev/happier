@@ -30,6 +30,7 @@ export {
 export {
   useTriageReviewPublicationActionV1,
   type TriageReviewPublicationAnswerV1,
+  type TriageReviewPublishedV1,
 } from './ui/reviewPublicationResult.js';
 export { useTriageSourcePanelIntentV1, useTriageSourcePanelPagingV1 } from './ui/sourcePanelActions.js';
 export { useTriagePullRequestPrimaryWriteV1, type TriagePullRequestPrimaryWriteInputV1,

@@ -167,7 +167,7 @@ const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; clear
 /** Keep explicit choices across pages. Clearing the draft leaves later proposals unchecked too. */
 export function useReviewPublicationSelection(
   proposals: readonly ReviewCommentProposalWithBodyV1[],
-): readonly [selectedIds: readonly string[], setSelectedIds: (ids: readonly string[]) => void] {
+): readonly [selectedIds: readonly string[], setSelectedIds: (ids: readonly string[]) => void, uncheck: (ids: readonly string[]) => void] {
   const [selection, setSelection] = useState(INITIAL_SELECTION);
   const selectedIds = useMemo(
     () => proposals.filter((proposal) => selection.choices.get(proposal.id)
@@ -182,7 +182,11 @@ export function useReviewPublicationSelection(
       return { choices, cleared: current.cleared || chosen.size === 0 };
     });
   }, [proposals]);
-  return [selectedIds, setSelectedIds];
+  /** Uncheck what was just published; it says nothing about proposals that arrive later. */
+  const uncheck = useCallback((ids: readonly string[]) => {
+    setSelection((current) => ({ ...current, choices: new Map([...current.choices, ...ids.map((id) => [id, false] as const)]) }));
+  }, []);
+  return [selectedIds, setSelectedIds, uncheck];
 }
 
 /**

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
+import { buildReviewCommentPublicationEntryV1, type ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   Action,
   Form,
@@ -60,16 +60,6 @@ function publicationTargetOf(
   };
 }
 
-function publicationEntries(proposals: readonly ReviewCommentProposalWithBodyV1[]) {
-  return proposals.map((proposal) => ({
-    happierCommentId: proposal.id,
-    expectedServerRevision: proposal.serverRevision,
-    anchor: proposal.anchor,
-    snapshot: proposal.snapshot,
-    body: proposal.body,
-  }));
-}
-
 function mutationTargetOf(input: TriageDetailSurfaceInputV1) {
   return {
     v: 1 as const,
@@ -92,7 +82,7 @@ export function buildAzureSubmitReviewInputV1(
       target: publicationTargetOf(input),
       baseRevision: revision.baseSha,
       headRevision: revision.headSha,
-      entries: publicationEntries(proposals),
+      entries: proposals.map(buildReviewCommentPublicationEntryV1),
       verdict,
     },
   });
@@ -111,7 +101,7 @@ export function buildAzureThreadCommentCreateInputV1(
       target: publicationTargetOf(input),
       baseRevision: revision.baseSha,
       headRevision: revision.headSha,
-      entries: publicationEntries([proposal]),
+      entries: [buildReviewCommentPublicationEntryV1(proposal)],
       verdict: null,
     },
   });
@@ -135,7 +125,7 @@ export function buildAzureThreadReplyInputV1(
       }),
       baseRevision: null,
       headRevision: null,
-      entries: publicationEntries([proposal]),
+      entries: [buildReviewCommentPublicationEntryV1(proposal)],
       verdict: null,
     },
   });
@@ -181,17 +171,18 @@ export function AzureReviewPublicationControls({ input, open, onOpenChange }: Re
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const form = useTriageReviewPublicationFormV1({
-    input, proposals: useProposals(input), open, verdictRequired: false,
+    input, proposals: useProposals(input), open, onOpenChange, verdictRequired: false,
     buildInput: buildPublicationInput, buildSingleComment: buildSingleThreadInput,
   });
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer });
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer, onPublished: form.onPublished,
+  });
   return (
     <TriageReviewPublicationStep
       form={form}
       action={action}
       forgeName="Azure DevOps"
       submit={{ action: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview } }}
-      onOpenChange={onOpenChange}
       testID="azure-devops-review-publication"
       notices={form.verdict === 'none' && needsVerdict(form.selected)
         ? <Text variant="micro" tone="warning" valueKey="plugins.azureDevops.ui.publication.diffLessNeedsVerdict"
@@ -211,8 +202,10 @@ export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
   const text = usePluginTranslation();
   const read = useProposals(input);
   const { proposals } = read;
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setSelectedId(null); },
+  });
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const parent = thread.comments.at(-1);
   const payload = selected === null || parent === undefined

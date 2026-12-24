@@ -220,9 +220,11 @@ export function GitlabMergeRequestPublicationControls({
   const text = usePluginTranslation();
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const form = useTriageReviewPublicationFormV1({
-    input, proposals, open, verdictRequired: false, buildInput: buildPublicationInput,
+    input, proposals, open, onOpenChange, verdictRequired: false, buildInput: buildPublicationInput,
   });
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'GitLab', readAnswer: readPublicationAnswer });
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'GitLab', readAnswer: readPublicationAnswer, onPublished: form.onPublished,
+  });
   // The person accepted these drafts for this exact review; any change to it asks again.
   React.useEffect(() => {
     setAcknowledgement(null);
@@ -234,7 +236,6 @@ export function GitlabMergeRequestPublicationControls({
       action={action}
       forgeName="GitLab"
       submit={{ action: SUBMIT_REVIEW_ACTION, onSettled }}
-      onOpenChange={onOpenChange}
       testID="gitlab-review-publication"
       description={text('plugins.gitlab.ui.publication.description',
         'Publish proposed comments linked to this merge request. GitLab’s unrelated drafts stay pending.')}
@@ -268,8 +269,10 @@ function SingleProposalPublication({ proposals, buildInput, localId, title, sele
   publishTitle: string;
   variant: 'primary' | 'secondary';
 }>): React.ReactElement {
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'GitLab', readAnswer: readPublicationAnswer });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'GitLab', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setSelectedId(null); },
+  });
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const payload = selected === null ? null : buildInput(selected);
   return (

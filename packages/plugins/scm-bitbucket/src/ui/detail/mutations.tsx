@@ -384,17 +384,18 @@ function BitbucketReviewPublicationControls({
 }: Readonly<{ input: TriageDetailSurfaceInputV1; open: boolean; onOpenChange: (open: boolean) => void }>): React.ReactElement {
   const text = usePluginTranslation();
   const form = useTriageReviewPublicationFormV1({
-    input, proposals: useProposals(input), open, verdictRequired: true,
+    input, proposals: useProposals(input), open, onOpenChange, verdictRequired: true,
     buildInput: buildPublicationInput, buildSingleComment: buildPublicationInput,
   });
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'Bitbucket', readAnswer: readPublicationAnswer });
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'Bitbucket', readAnswer: readPublicationAnswer, onPublished: form.onPublished,
+  });
   return (
     <TriageReviewPublicationStep
       form={form}
       action={action}
       forgeName="Bitbucket"
       submit={{ action: SUBMIT_REVIEW_ACTION }}
-      onOpenChange={onOpenChange}
       testID="bitbucket-review-publication"
       extraActions={<Action.Control title={text('plugins.bitbucket.ui.mutations.reviewComment.publish', 'Publish comment')}
         variant="secondary" disabled={form.singleComment === null || action.mustReload} action={CREATE_REVIEW_COMMENT_ACTION}
@@ -414,12 +415,14 @@ export function BitbucketReviewCommentReplyControls({
   const text = usePluginTranslation();
   const read = useProposals(input);
   const { proposals } = read;
-  const action = useTriageReviewPublicationActionV1({ forgeName: 'Bitbucket', readAnswer: readPublicationAnswer });
+  const [proposalId, setProposalId] = React.useState<string | null>(null);
+  const action = useTriageReviewPublicationActionV1({
+    forgeName: 'Bitbucket', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setProposalId(null); },
+  });
   const eligibleComments = React.useMemo(
     () => comments.filter((comment) => !comment.deleted),
     [comments],
   );
-  const [proposalId, setProposalId] = React.useState<string | null>(null);
   const [parentCommentId, setParentCommentId] = React.useState<string | null>(null);
   React.useEffect(() => {
     setProposalId((current) => proposals.some((proposal) => proposal.id === current)
