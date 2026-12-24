@@ -28,7 +28,7 @@ it('reads an installed Widget descriptor for the admitted requester Home', async
     serverHttpBaseUrl: 'https://installed-home.test',
     machineActionDirectTargetTransport: { machineId: 'widget-machine', invoke: async () => ({ protocolVersion: 1, projection: fixture.projection }) } });
   const requester = { savedSecretOperationContext: {}, isCurrent: async () => true };
-  const authorization = { token: 'signed-requester', binding: { serverIdentityId: 'srv_requester', accountId: 'requester' },
+  const authorization = { token: 'signed-requester', binding: { serverIdentityId: 'srv_requester', accountId: 'requester', machineId: 'widget-machine' },
     requesterAccountProjection: { [requesterActionContext]: requester } };
   const read = await deps.widgetCatalog!.readInstalledDescriptor!({
     surface: { serverId: 'srv_requester', accountId: 'requester', owner: { kind: 'workBoard', boardId: 'revenue' } },
@@ -116,6 +116,8 @@ describe('CLI widget Session input scope', () => {
       if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
       if (path.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
       if (path.endsWith('/v2/account/settings')) return { status: 200, data: AccountSettingsV2GetResponseSchema.parse({ content: { t: 'plain', v: {} }, version: 1 }) };
+      // Without a saved layout the default one follows the Account's connected accounts.
+      if (path.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'viewer' } };
       // The Home layout Artifact does not exist yet: a definite absence, not a failure.
       if (path.includes('/v1/artifacts/')) return { status: 404, data: { error: 'not_found' } };
       throw new Error(`Unexpected Home read: ${url}`);
@@ -138,7 +140,9 @@ describe('CLI widget Session input scope', () => {
     expect(resolved, JSON.stringify(resolved)).toEqual({ status: 'ready', input: { session: picked } });
   });
 
-  it.each([true, false])('uses requester authority for Session input admission (requester can read: %s)', async canRead => {
+  it.each([
+    { requester: 'viewer', canRead: true }, { requester: 'viewer', canRead: false }, { requester: 'another-person', canRead: true },
+  ])('uses the signed authority of $requester for Session input admission (can read: $canRead)', async ({ requester, canRead }) => {
     const session = sessionFixture();
     const rootActionId = 'widgets.item.inputs.validate';
     const picked = { serverId: homeIdentity, sessionId };
@@ -186,7 +190,7 @@ describe('CLI widget Session input scope', () => {
     // Home mints this; the CLI only forwards its token, request id and Home identity into the signed headers.
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-minted-authorization', binding: {
       actionId: rootActionId, requestId: 'req-1', serverIdentityId: homeIdentity,
-      accountId: 'requester', accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountId: requester, accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 },
       machineId: 'machine', custodianAccountId: 'viewer', installationId: installation.installationId,
       requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
     } };
@@ -195,6 +199,12 @@ describe('CLI widget Session input scope', () => {
       bindings: instance.bindings,
     }, { surface: 'cli', authority: 'account_automation', serverId: homeIdentity, serverIdentityId: homeIdentity,
       bypassApprovals: true, externalActionExecutionAuthorization: authorization, externalActionTarget: { kind: 'machine', machineId: 'machine' } });
+    if (requester !== 'viewer') {
+      // Another person's signed request is refused before this Account's Home layout or Session is read.
+      expect(result).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+      expect(sessionReadAuthorities).toEqual([]);
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: canRead
       ? { status: 'ready', input: { session: picked } }
       : { status: 'unavailable', fields: [{ path: 'session', reasonCode: 'not_authenticated' }] } });

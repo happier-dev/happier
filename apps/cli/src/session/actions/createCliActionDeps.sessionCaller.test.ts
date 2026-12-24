@@ -269,9 +269,12 @@ describe('daemon Account Action Session caller context', () => {
         { status: 'open', actionArgs: { message: 'after Undo' } },
       ]);
       expect(await deps.readActionApprovalProfileId?.(context)).toBeUndefined();
-      fixture.get.mockRejectedValueOnce(new Error('Session read unavailable'));
-      expect(await deps.readActionApprovalProfileId?.(caller))
-        .toEqual({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+      // Without the Session's profile the Action neither runs nor asks; the executor names the failed read.
+      fixture.get.mockRejectedValue(new Error('Session read unavailable'));
+      expect(await executor.execute('session.message.send', { sessionId: fixture.sessionId, message: 'unknown profile' }, agent))
+        .toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+      expect(sent).toEqual(['after Trust']);
+      expect(approvalArtifacts).toHaveLength(3);
     } finally { patch.mockRestore(); fixture.cleanup(); }
   });
   it('authenticates the retained field basis of a signed Agent Profile proposal', async () => {
@@ -1114,7 +1117,7 @@ describe('daemon Account Action Session caller context', () => {
             readCredentials: async () => fixture.params.credentials, readAdmittedCause: async () => undefined,
             machineAdmissionTransport: admitReturn, signal: deliverySignal.signal });
         },
-        yieldQuestionTurn: async () => true,
+        prepareQuestionTurnYield: () => async () => true,
         getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
           features: {}, capabilities: { accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
             currentProtocolVersion: 4, declarationTransport: 'http-header-and-socket-auth-v1' } },
@@ -1607,8 +1610,11 @@ describe('daemon Account Action Session caller context', () => {
       const request = { actionId, input: actionId === 'roles.get' ? { roleId } : {},
         context: { surface: 'cli', authority: 'present_user' } as const };
       const current = await deps.roleActionExecute?.(request);
-      if (actionId === 'roles.get') expect(current).toMatchObject({ roleId, role });
-      else expect(current).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ roleId, role })]) });
+      // A Role saved with one text reads as its inline Session instruction.
+      const read = { roleId, role: expect.objectContaining({ ...role,
+        instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: role.instructions }] }) };
+      if (actionId === 'roles.get') expect(current).toMatchObject(read);
+      else expect(current).toMatchObject({ items: expect.arrayContaining([expect.objectContaining(read)]) });
       // Retirement below must prevent both discovery and the selected private-body read.
       expect(privateReads).toEqual(actionId === 'roles.get' ? [`/v1/artifacts/${roleId}`] : ['/v1/artifacts', '/v1/artifacts/read']);
       privateReads.length = 0;
