@@ -533,7 +533,10 @@ export function createOpenCodeServerRuntime(params: {
   const partTypeByPartKey = new Map<string, string>();
   const suppressedLivePartKeys = new Set<string>();
   const liveMessageProjectionByKey = new Map<string, 'assistant' | 'user' | 'suppressed'>();
-  const toolCallForwardingByCallKey = new Map<string, { publication: Promise<void>; historyResultQueued?: true }>();
+  const toolCallForwardingByCallKey = new Map<string, {
+    publication: Promise<void>;
+    historyResult?: 'pending' | 'retained';
+  }>();
   const toolResultSentByCallId = new Map<string, 'turn' | 'runtime'>();
   const observedToolPartByCallKey = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
@@ -1467,7 +1470,7 @@ export function createOpenCodeServerRuntime(params: {
     idleWithoutTerminalAssistantTimer = null;
   };
 
-  const resetTurnEventState = () => {
+  const resetTurnEventState = (completed = false) => {
     clearIdleWithoutTerminalAssistantTimer();
     pendingTurnToolForwardingWork = new Set<Promise<void>>();
     turnStreamKey = null;
@@ -1520,7 +1523,12 @@ export function createOpenCodeServerRuntime(params: {
     clearForegroundEntries(partTypeByPartKey);
     clearForegroundEntries(suppressedLivePartKeys);
     clearForegroundEntries(liveMessageProjectionByKey);
-    clearForegroundEntries(toolCallForwardingByCallKey, (key) => nativeTaskChildByCallKey.has(key));
+    clearForegroundEntries(toolCallForwardingByCallKey, (key) => {
+      if (nativeTaskChildByCallKey.has(key)) return true;
+      const forwarding = toolCallForwardingByCallKey.get(key);
+      if (completed && forwarding?.historyResult === 'pending') forwarding.historyResult = 'retained';
+      return forwarding?.historyResult === 'retained';
+    });
     clearForegroundEntries(toolResultSentByCallId, (key) => toolResultSentByCallId.get(key) === 'runtime');
     if (turnControlAbort) {
       try {
@@ -1872,7 +1880,7 @@ export function createOpenCodeServerRuntime(params: {
     turnInFlight = false;
     promptAdmitted = false;
     if (!options?.preserveProviderWork) {
-      resetTurnEventState();
+      resetTurnEventState(true);
       beginFreshTurnChangeCollection();
     }
     syncPendingSteering();
@@ -2558,7 +2566,8 @@ export function createOpenCodeServerRuntime(params: {
           }
           // A live prompt can acquire ownership while the passive HTTP inventory is in flight.
           if (turnPromptActive || sessionId !== projectionSessionId) return;
-          if (owned.child && getActiveNativeChild(owned.remoteSessionId) !== owned.child) continue;
+          // A completed background child still owns the history we already requested for it.
+          if (owned.child && nativeChildByRemoteSessionId.get(owned.remoteSessionId) !== owned.child) continue;
           if (externalHistoryReconciliationPending && !owned.child) {
             const historicalItems = extractOpenCodeTextHistoryItems(raw);
             let baseline;
@@ -3654,11 +3663,13 @@ export function createOpenCodeServerRuntime(params: {
       // Reconciliation can clear foreground work before a pending tool card is published.
       // Queue its result behind the same card publication, without holding the history read.
       const forwarding = callForwarding;
-      if (forwarding.historyResultQueued) return;
-      forwarding.historyResultQueued = true;
+      if (forwarding.historyResult || toolResultSentByCallId.has(callKey)) return;
+      forwarding.historyResult = 'pending';
       void forwarding.publication.then(publishTerminalPart).catch((error) => {
-        delete forwarding.historyResultQueued;
         logger.warnFile('[OpenCodeServer] Failed to publish recovered tool result', { callId, sessionId: part.sessionID, error });
+      }).finally(() => {
+        if (forwarding.historyResult === 'retained' && forwardingIsCurrent()) toolCallForwardingByCallKey.delete(callKey);
+        delete forwarding.historyResult;
       });
       return;
     }

@@ -12542,6 +12542,46 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('imports settled history already requested for a background child that finishes during the read', async () => {
+    const { client, runtime, promptPromise, session } = await beginOpenCodePromptForTest({});
+    const childId = 'child-finishing-during-history';
+    const historyRead = createDeferred();
+    const childHistory = createDeferred<unknown[]>();
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const launch = { sessionID: 'ses_1', assistantMessageID: 'parent-history-race', id: 'launch-history-race' };
+    try {
+      await emit('session.tool.input.started', { ...launch, name: 'subagent' });
+      await emit('session.tool.success', { ...launch, executed: true, metadata: { sessionID: childId, status: 'running' } });
+      await emit('session.execution.started', { sessionID: childId });
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-before-history-race' });
+      await promptPromise;
+      client.sessionMessagesListRaw.mockClear();
+      client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => {
+        if (sessionId !== childId) return [];
+        historyRead.resolve();
+        return await childHistory.promise;
+      });
+      const idle = () => client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await idle();
+      await historyRead.promise;
+      await emit('session.execution.succeeded', { sessionID: childId });
+      childHistory.resolve([{
+        info: { id: 'child-text-during-gap', sessionID: childId, role: 'assistant', finish: 'stop', time: { completed: 1 } },
+        parts: [{ type: 'text', text: 'Recovered background answer' }],
+      }]);
+      await expect.poll(() => getCommittedTranscriptRows(session, { type: 'message', sidechainId: childId })
+        .map(row => row.body.message)).toEqual(['Recovered background answer']);
+      await idle();
+      expect(client.sessionMessagesListRaw.mock.calls.filter(([input]) => input.sessionId === childId)).toHaveLength(1);
+    } finally {
+      childHistory.resolve([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
   it.each(['', ' and a missed suffix'])('recovers only unseen text when a finished child is reused (suffix %j)', async (suffix) => {
     const session = createFakeSession();
     session.sendAgentMessageEphemeral = vi.fn(() => ({ accepted: true, epoch: 1 }));
@@ -13725,6 +13765,53 @@ describe('createOpenCodeServerRuntime', () => {
     expect(toolCallIndex).toBeGreaterThanOrEqual(0);
     expect(toolResultIndex).toBeGreaterThan(toolCallIndex);
     expect(taskCompleteIndex).toBeGreaterThan(toolResultIndex);
+  });
+
+  it('publishes an exact recovered foreground tool after a successful turn outlasts its transcript flush', async () => {
+    const restoreEnv = withEnvForTest({ HAPPIER_OPENCODE_SERVER_IDLE_PENDING_TOOL_FORWARDING_TIMEOUT_MS: '100' });
+    const session = createFakeSession();
+    const flushStarted = createDeferred();
+    const releaseFlush = createDeferred();
+    session.sendAgentMessageCommitted = vi.fn(async () => {
+      flushStarted.resolve();
+      await releaseFlush.promise;
+    });
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session });
+    const emit = (type: string, properties: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: { type, properties } });
+    const part = {
+      id: 'deferred-bash-part', type: 'tool', sessionID: 'ses_1', messageID: 'deferred-bash-message', callID: 'deferred-bash', tool: 'bash',
+    };
+    const input = { command: 'echo ready' };
+    try {
+      await emit('message.part.updated', { part: { id: 'before-deferred-bash', type: 'text', sessionID: 'ses_1' } });
+      await emit('message.part.delta', { sessionID: 'ses_1', messageID: 'text-before-deferred-bash', partID: 'before-deferred-bash', delta: 'Working' });
+      await client.__emitAndWait({ directory: '/tmp', payload: normalizeOpenCodeV2Event('session.tool.called', {
+        sessionID: part.sessionID, assistantMessageID: part.messageID, id: part.callID, name: part.tool, input, executed: true,
+      }) });
+      await flushStarted.promise;
+      client.sessionMessagesListRaw.mockResolvedValue([{
+        info: { id: part.messageID, role: 'assistant', sessionID: 'ses_1', time: { created: 1 } },
+        parts: [{ ...part, state: { status: 'completed', input, output: 'ready' } }],
+      }]);
+      await emit('server.connected', {});
+      await emitTerminalAssistantAndIdle(client, { messageId: 'answer-after-deferred-bash' });
+      await promptPromise;
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ callId: part.callID }));
+      releaseFlush.resolve();
+      await expect.poll(() => {
+        const calls: unknown[][] = session.sendAgentMessage.mock.calls;
+        return calls.map(([, message]) => message).filter((message) =>
+          typeof message === 'object' && message !== null && 'callId' in message && message.callId === part.callID);
+      }).toEqual([
+        expect.objectContaining({ type: 'tool-call', input }),
+        expect.objectContaining({ type: 'tool-result', output: expect.objectContaining({ output: 'ready' }) }),
+      ]);
+    } finally {
+      releaseFlush.resolve();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+      restoreEnv();
+    }
   });
 
   it('does not carry timed-out tool forwarding work into the next turn after idle completion', async () => {
