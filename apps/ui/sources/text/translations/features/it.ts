@@ -24081,7 +24081,7 @@ const it: WorkflowTriggersCopy = {
             deleteMessage: "Le sessioni che lo usano tornano al profilo della loro macchina o alle impostazioni del tuo account.",
             defaultOnTitle: "Predefinito su",
             defaultOnNone: "Nessuna macchina",
-            defaultOnDescription: "Le tue sessioni su queste macchine usano questo profilo, a meno che ne scelgano un altro.",
+            defaultOnDescription: "Le sessioni che avvii su queste macchine usano questo profilo, a meno che tu ne scelga un altro.",
             useAccountSetting: "Usa l’impostazione dell’account",
             actionSetByProfile: "Questo profilo imposta questa azione.",
             actionFollowsAccount: "Segue le impostazioni del tuo account finché non cambi qualcosa qui.",

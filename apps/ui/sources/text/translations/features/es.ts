@@ -24020,7 +24020,7 @@ const es: WorkflowTriggersCopy = {
             deleteMessage: "Las sesiones que lo usan vuelven al perfil de su máquina o a los ajustes de tu cuenta.",
             defaultOnTitle: "Predeterminado en",
             defaultOnNone: "Ninguna máquina",
-            defaultOnDescription: "Tus sesiones en estas máquinas usan este perfil salvo que elijan otro.",
+            defaultOnDescription: "Las sesiones que inicias en estas máquinas usan este perfil salvo que elijas otro.",
             useAccountSetting: "Usar el ajuste de la cuenta",
             actionSetByProfile: "Este perfil define esta acción.",
             actionFollowsAccount: "Sigue los ajustes de tu cuenta hasta que cambies algo aquí.",

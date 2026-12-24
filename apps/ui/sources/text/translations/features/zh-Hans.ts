@@ -23957,7 +23957,7 @@ const zhHans: WorkflowTriggersCopy = {
             deleteMessage: "使用它的会话将回到其机器的配置或你的账户设置。",
             defaultOnTitle: "默认用于",
             defaultOnNone: "没有机器",
-            defaultOnDescription: "你在这些机器上的会话会使用此配置，除非选择了其他配置。",
+            defaultOnDescription: "你在这些机器上启动的会话会使用此配置，除非你选择其他配置。",
             useAccountSetting: "使用账户设置",
             actionSetByProfile: "此操作由此配置设定。",
             actionFollowsAccount: "在你于此处更改之前，遵循你的账户设置。",

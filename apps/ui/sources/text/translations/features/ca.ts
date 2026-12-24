@@ -24098,7 +24098,7 @@ const ca: WorkflowTriggersCopy = {
             deleteMessage: "Les sessions que l’utilitzen tornen al perfil de la seva màquina o a la configuració del teu compte.",
             defaultOnTitle: "Predeterminat a",
             defaultOnNone: "Cap màquina",
-            defaultOnDescription: "Les teves sessions en aquestes màquines utilitzen aquest perfil si no en trien un altre.",
+            defaultOnDescription: "Les sessions que inicies en aquestes màquines utilitzen aquest perfil si no en tries un altre.",
             useAccountSetting: "Utilitza la configuració del compte",
             actionSetByProfile: "Aquest perfil defineix aquesta acció.",
             actionFollowsAccount: "Segueix la configuració del teu compte fins que hi canviïs alguna cosa.",

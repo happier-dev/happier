@@ -23578,7 +23578,7 @@ const de: WorkflowTriggersCopy = {
             deleteMessage: "Sessions, die es nutzen, folgen wieder dem Profil ihres Rechners oder deinen Konto-Einstellungen.",
             defaultOnTitle: "Standard auf",
             defaultOnNone: "Keine Rechner",
-            defaultOnDescription: "Deine Sessions auf diesen Rechnern nutzen dieses Profil, wenn sie kein anderes wählen.",
+            defaultOnDescription: "Sessions, die du auf diesen Rechnern startest, nutzen dieses Profil, wenn du kein anderes wählst.",
             useAccountSetting: "Konto-Einstellung verwenden",
             actionSetByProfile: "Dieses Profil legt diese Aktion fest.",
             actionFollowsAccount: "Folgt deinen Konto-Einstellungen, bis du hier etwas änderst.",

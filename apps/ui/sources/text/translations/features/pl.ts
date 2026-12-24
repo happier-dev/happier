@@ -24109,7 +24109,7 @@ const pl: WorkflowTriggersCopy = {
             deleteMessage: "Sesje, które go używają, wrócą do profilu swojej maszyny lub ustawień konta.",
             defaultOnTitle: "Domyślny na",
             defaultOnNone: "Brak maszyn",
-            defaultOnDescription: "Twoje sesje na tych maszynach używają tego profilu, chyba że wybiorą inny.",
+            defaultOnDescription: "Sesje, które uruchamiasz na tych maszynach, używają tego profilu, chyba że wybierzesz inny.",
             useAccountSetting: "Użyj ustawienia konta",
             actionSetByProfile: "Ten profil ustawia tę akcję.",
             actionFollowsAccount: "Działa według ustawień konta, dopóki czegoś tu nie zmienisz.",

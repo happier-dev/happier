@@ -390,7 +390,7 @@ export const en = {
             deleteMessage: "Sessions using it go back to their Machine's profile or your Account settings.",
             defaultOnTitle: "Default on",
             defaultOnNone: "No Machines",
-            defaultOnDescription: "Your Sessions on these Machines use this profile unless they pick another.",
+            defaultOnDescription: "Sessions you start on these Machines use this profile unless you pick another.",
             useAccountSetting: "Use Account setting",
             actionSetByProfile: "This profile sets this Action.",
             actionFollowsAccount: "Follows your Account settings until you change something here.",

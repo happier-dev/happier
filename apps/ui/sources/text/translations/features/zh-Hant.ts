@@ -23977,7 +23977,7 @@ const zhHant: WorkflowTriggersCopy = {
             deleteMessage: "使用它的工作階段會回到其機器的設定檔或你的帳戶設定。",
             defaultOnTitle: "預設用於",
             defaultOnNone: "沒有機器",
-            defaultOnDescription: "你在這些機器上的工作階段會使用此設定檔，除非選擇了其他設定檔。",
+            defaultOnDescription: "你在這些機器上啟動的工作階段會使用此設定檔，除非你選擇其他設定檔。",
             useAccountSetting: "使用帳戶設定",
             actionSetByProfile: "此操作由此設定檔設定。",
             actionFollowsAccount: "在你於此處變更之前，遵循你的帳戶設定。",

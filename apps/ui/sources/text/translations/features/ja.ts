@@ -24017,7 +24017,7 @@ const ja: WorkflowTriggersCopy = {
             deleteMessage: "これを使うセッションは、マシンのプロファイルまたはアカウント設定に戻ります。",
             defaultOnTitle: "既定のマシン",
             defaultOnNone: "マシンなし",
-            defaultOnDescription: "これらのマシン上のあなたのセッションは、別のものを選ばない限りこのプロファイルを使います。",
+            defaultOnDescription: "これらのマシンであなたが開始するセッションは、別のものを選ばない限りこのプロファイルを使います。",
             useAccountSetting: "アカウント設定を使う",
             actionSetByProfile: "このアクションはこのプロファイルで設定されています。",
             actionFollowsAccount: "ここで変更するまではアカウント設定に従います。",
