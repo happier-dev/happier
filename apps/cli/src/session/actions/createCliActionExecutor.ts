@@ -299,7 +299,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       // The raw comment port spends this executor's Account credentials. Machine
       // placement or requester attribution cannot lend that Account to a guest.
       return { ok: false as const, errorCode: 'review_comment_account_custody_denied',
-        error: 'This action cannot use the installed Account’s Review access from this context.' };
+        error: context?.externalActionCredential
+          ? 'A token or connected assistant can’t use Review comments. Use the Happier app, or the Happier CLI while signed in.'
+          : 'This action cannot use the installed Account’s Review access from this context.' };
     }
     const authorization = context?.externalActionExecutionAuthorization;
     const binding = authorization?.binding;

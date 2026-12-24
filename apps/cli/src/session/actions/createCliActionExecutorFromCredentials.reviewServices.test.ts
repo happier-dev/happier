@@ -375,7 +375,8 @@ it('refuses an API token that answers findings, changes a comment or writes a Re
                     accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } });
             await expect(executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'owner',
                 externalActionExecutionAuthorization, externalActionCredential: { accountId: 'owner', ...credential } }), `${actionId} signed for ${signedActionId}`)
-                .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+                // The answer says what is missing: a sign-in, not another token.
+                .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied', error: expect.stringMatching(/token.*signed in/) });
         }
     }
     expect([...get.mock.calls, ...post.mock.calls]).toEqual([]);
