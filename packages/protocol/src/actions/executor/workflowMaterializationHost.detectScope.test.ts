@@ -235,7 +235,7 @@ describe('createWorkflowMaterializationHostV1 targeted capabilities.detect scope
 describe('Agent choice for a scheduled Role step', () => {
   const agentIds = ['claude', 'codex', 'opencode'] as const;
   type AgentId = typeof agentIds[number];
-  type ManagedAgents = Readonly<{ project?: AgentId; team: AgentId }>;
+  type ManagedAgents = Readonly<{ project?: AgentId; projectModel?: string; team: AgentId }>;
   const target = (id: AgentId) => ({ kind: 'agent' as const, identity: { pluginId: `happier.agent.${id}`, localId: id } });
   const project = { machineId: 'machine-1', directory: '/repo' };
   const definition = WorkflowDefinitionV1Schema.parse({
@@ -260,7 +260,10 @@ describe('Agent choice for a scheduled Role step', () => {
         ],
         readSource: async ({ sourceId }) => sourceId === 'digest-source' ? {
           ok: true, source: { id: sourceId, name: 'Digest', revision: 1, owner: { kind: 'team', teamId: 'digest-team' } },
-          canManage: false, ...(managed.project ? { sessionDefaults: { revision: 1, defaults: { defaultAgentTarget: target(managed.project) } } } : {}),
+          canManage: false, ...(managed.project ? { sessionDefaults: { revision: 1, defaults: { defaultAgentTarget: target(managed.project),
+            ...(managed.projectModel ? { modelByAgentTargetKey: { [buildBackendTargetKeyV2(target(managed.project))]: { v: 1, updatedAt: 1,
+              ref: { agentTargetKey: buildBackendTargetKeyV2(target(managed.project)), providerConnectionId: 'pc_project', modelId: managed.projectModel } } } } : {}),
+          } } } : {}),
         } : { ok: false, error: 'source_access_denied' },
         readTeam: async teamId => teamId === 'digest-team' ? { id: teamId, policy: {
           managedDefaults: { team: { defaultAgentTarget: target(managed.team) }, groups: {} },
@@ -302,6 +305,12 @@ describe('Agent choice for a scheduled Role step', () => {
     expect(await materialize(installed, managed)).toMatchObject({ ok: true, materializedLeaves: [{
       role: { roleId: 'assistant' }, selection: { agentTarget: target(chosen) },
     }] });
+  });
+
+  it('starts the Project default Agent on the model the Project chose for it', async () => {
+    expect(await materialize(['claude', 'codex'], { project: 'codex', projectModel: 'project-model', team: 'opencode' }))
+      .toMatchObject({ ok: true, materializedLeaves: [{ selection: { agentTarget: target('codex'),
+        modelSelection: { ref: { agentTargetKey: buildBackendTargetKeyV2(target('codex')), providerConnectionId: 'pc_project', modelId: 'project-model' } } } }] });
   });
 
   it.each([{ installed: ['codex', 'opencode'] }, { installed: [] }] as const)('refuses an engine-less Role and lists $installed', async ({ installed }) => {

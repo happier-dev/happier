@@ -19,7 +19,7 @@ import { getProfileDefaultBackendTarget } from '../profiles/profileCompatibility
 import { isLaunchProfileV2, type AiLaunchProfile } from '../profiles/read.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
-import { readRoleStartKindRefusalV1, roleEffortToSessionConfigOptionOverridesV1, roleEngineModelFieldsV1 } from '../prompts/roles/roleArtifactV1.js';
+import { readRoleStartKindRefusalV1, roleEffortToSessionConfigOptionOverridesV1, roleEngineModelFieldsV1, type RoleEngineV1 } from '../prompts/roles/roleArtifactV1.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../providers/catalog/reasoningEffort.js';
 import { findAssignedProviderModelCredentialBinding, mergeSessionTeamCredentialBindingIntents, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
@@ -792,7 +792,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const scheduledClaim = input.admission.kind === 'trigger' && triggerCaller?.kind === 'automationRun'
     && triggerCaller.cause.kind === 'trigger' && triggerCaller.cause.triggerKind === 'schedule';
   const useScheduledRoleAgentDefaults = !replay && (scheduledClaim || input.useScheduledRoleAgentDefaults === true);
-  let scheduledRoleAgent: Promise<Readonly<{ target?: AgentExecutionTargetV1; installedAgents?: string[] }>> | undefined;
+  let scheduledRoleAgent: Promise<Readonly<{ engine?: RoleEngineV1; installedAgents?: string[] }>> | undefined;
   const readScheduledRoleAgent = () => scheduledRoleAgent ??= (async () => {
     const managed = await input.effects.readScheduledRoleManagedDefaults?.(input.context.workspaceTarget.project) ?? {};
     const start = prepareSessionStartV1({ composer: {}, account: {}, managed, deferredRouting: true, routingFor: () => undefined });
@@ -801,7 +801,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const completed = start.complete(start.agentTarget
       ? { selectedTarget: { target: start.agentTarget, key: buildBackendTargetKeyV2(start.agentTarget) } }
       : { installedAgentTargets: inventory?.map(({ target }) => target) ?? [] });
-    return completed.ok ? { target: completed.fields.agentTarget } : { installedAgents: inventory?.map(({ title }) => title) };
+    return completed.ok ? { engine: { agentTargetKey: buildBackendTargetKeyV2(completed.fields.agentTarget),
+      ...roleEngineModelFieldsV1(completed.fields.modelSelection?.ref) } } : { installedAgents: inventory?.map(({ title }) => title) };
   })();
   const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {},
     scheduledFreshStart = false): Promise<RoleStepSelection> => {
@@ -811,10 +812,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const role = resolveRoleSelectionV1({ ...authored, roleId });
       if (!role.ok || role.selection.engine) return roleSelection;
       const fallback = await readScheduledRoleAgent();
-      if (!fallback.target) throw new WorkflowStepSelectionErrorV1({ code: 'target_unavailable', reason: 'engine_unavailable',
+      if (!fallback.engine) throw new WorkflowStepSelectionErrorV1({ code: 'target_unavailable', reason: 'engine_unavailable',
         roleId, roleName: role.selection.name,
         ...(fallback.installedAgents === undefined ? {} : { installedAgents: fallback.installedAgents }) });
-      return { ...authored, defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(fallback.target) } };
+      return { ...authored, defaultEngine: fallback.engine };
     }
     if (roleSelection.defaultEngine) return roleSelection;
     const role = resolveRoleSelectionV1({ ...roleSelection, roleId });
