@@ -1,14 +1,12 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as runProvidersParallelScript from '../../scripts/run-providers-parallel.mjs';
 import {
   parseArgs,
-  resolveRetryScenarioIds,
-  parseFailureReportJson,
   filterProviderIdsByScenarioRegistry,
   buildProviderChildEnv,
   mergeTokenLedgersFromPaths,
@@ -108,56 +106,41 @@ describe('providers parallel run script args', () => {
   });
 });
 
-describe('providers parallel retry selection', () => {
-  it('reruns from the failed scenario to the end of the ordered tier list', () => {
-    const retryIds = resolveRetryScenarioIds({
-      orderedScenarioIds: ['a', 'b', 'c', 'd'],
-      failedScenarioId: 'b',
-    });
-    expect(retryIds).toEqual(['b', 'c', 'd']);
-  });
+// Stands in for the package manager, the runner's process boundary. Like the harness it stops at the first failed scenario.
+const CHILD = `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+if (process.argv.includes('providers:run')) {
+  const { CHILD_CALLS, CHILD_ONCE, CHILD_SCENARIOS, HAPPIER_E2E_PROVIDER_SCENARIOS } = process.env;
+  const ids = (HAPPIER_E2E_PROVIDER_SCENARIOS || CHILD_SCENARIOS).split(',');
+  appendFileSync(CHILD_CALLS, ids.join(',') + '\\n');
+  const [, second, ...rest] = CHILD_SCENARIOS.split(',');
+  const failed = ids.find((id) => id === rest.at(-1) || (id === second && !existsSync(CHILD_ONCE)));
+  if (failed === second) writeFileSync(CHILD_ONCE, '');
+  process.exit(failed ? 1 : 0);
+}
+`;
 
-  it('returns null when failed scenario is absent from ordered list', () => {
-    const retryIds = resolveRetryScenarioIds({
-      orderedScenarioIds: ['a', 'b', 'c'],
-      failedScenarioId: 'x',
-    });
-    expect(retryIds).toBeNull();
-  });
-});
+describe('providers parallel retry', () => {
+  afterEach(() => vi.unstubAllEnvs());
 
-describe('providers parallel failure report parsing', () => {
-  it('parses valid report payloads', () => {
-    const parsed = parseFailureReportJson(
-      JSON.stringify({
-        v: 1,
-        providerId: 'kilo',
-        scenarioId: 'read_known_file',
-        error: 'Missing required fixture key: acp/kilo/tool-call/Read',
-        ts: 1770000000000,
-      }),
-    );
+  it('repeats the whole selection, so a scenario the first run never reached still decides', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-providers-retry-'));
+    try {
+      const { tiersByAuthMode } = JSON.parse(await readFile(new URL('../../../plugins/claude/src/agent/e2e/providerScenarios.json', import.meta.url), 'utf8'));
+      const scenarios = tiersByAuthMode.env.extended.join(',');
+      await writeFile(join(dir, 'child.mjs'), CHILD);
+      vi.stubEnv('npm_execpath', join(dir, 'child.mjs'));
+      vi.stubEnv('CHILD_CALLS', join(dir, 'calls'));
+      vi.stubEnv('CHILD_ONCE', join(dir, 'once'));
+      vi.stubEnv('CHILD_SCENARIOS', scenarios);
 
-    expect(parsed).toEqual({
-      v: 1,
-      providerId: 'kilo',
-      scenarioId: 'read_known_file',
-      error: 'Missing required fixture key: acp/kilo/tool-call/Read',
-      ts: 1770000000000,
-    });
-  });
+      const code = await runProvidersParallelScript.main(['node', 'run-providers-parallel.mjs', 'claude', 'extended']);
 
-  it('rejects malformed payloads', () => {
-    expect(parseFailureReportJson('')).toBeNull();
-    expect(parseFailureReportJson('not-json')).toBeNull();
-    expect(
-      parseFailureReportJson(
-        JSON.stringify({
-          providerId: 'kilo',
-          scenarioId: 'read_known_file',
-        }),
-      ),
-    ).toBeNull();
+      const runs = (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n');
+      expect({ code, runs }).toEqual({ code: 1, runs: [scenarios, scenarios] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -170,6 +153,18 @@ describe('providers parallel scenario registry filtering', () => {
     });
 
     expect(filtered).toEqual(['kilo', 'codex']);
+  });
+
+  it('keeps a provider whose scenario is listed for one kind of sign-in only', async () => {
+    await expect(filterProviderIdsByScenarioRegistry({
+      providerIds: ['claude', 'codex'], tier: 'extended', scenarioSelectionRaw: 'agent_sdk_read_known_file',
+    })).resolves.toEqual(['claude']);
+  });
+
+  it('refuses a malformed scenario filter', async () => {
+    await expect(filterProviderIdsByScenarioRegistry({
+      providerIds: ['claude'], tier: 'extended', scenarioSelectionRaw: ',',
+    })).rejects.toThrow(/scenario filter/i);
   });
 
   it('returns the original provider list when no scenario filter is provided', async () => {
@@ -197,8 +192,6 @@ describe('providers parallel child env defaults', () => {
   it('disables preflight CLI dist rebuilds by default to avoid parallel build churn', () => {
     const env = buildProviderChildEnv({
       baseEnv: {},
-      reportPath: '/tmp/failure-report.json',
-      scenarioIds: null,
       tokenLedgerPath: null,
     });
 
@@ -208,23 +201,9 @@ describe('providers parallel child env defaults', () => {
     expect(env.HAPPY_E2E_PROVIDER_SKIP_SERVER_GENERATE).toBe('1');
   });
 
-  it('forwards explicit scenario selection into child env', () => {
-    const env = buildProviderChildEnv({
-      baseEnv: {},
-      reportPath: '/tmp/failure-report.json',
-      scenarioIds: ['read_known_file', 'search_known_token'],
-      tokenLedgerPath: null,
-    });
-
-    expect(env.HAPPIER_E2E_PROVIDER_SCENARIOS).toBe('read_known_file,search_known_token');
-    expect(env.HAPPY_E2E_PROVIDER_SCENARIOS).toBe('read_known_file,search_known_token');
-  });
-
   it('forwards token ledger path into child env when provided', () => {
     const env = buildProviderChildEnv({
       baseEnv: {},
-      reportPath: '/tmp/failure-report.json',
-      scenarioIds: null,
       tokenLedgerPath: '/tmp/provider-token-ledger.qwen.json',
     });
 

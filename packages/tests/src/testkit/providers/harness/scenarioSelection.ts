@@ -1,6 +1,7 @@
 import { resolveProviderAuthOverlay } from './providerAuthOverlay';
 
 import type { ProviderScenario, ProviderUnderTest } from '../types';
+import { parseScenarioSelection } from '../presets/presets.mjs';
 import { scenarioCatalog } from '../scenarios/scenarioCatalog';
 
 export function resolveScenarioById(params: { provider: ProviderUnderTest; id: string; expectedTier?: 'smoke' | 'extended' }): ProviderScenario {
@@ -67,20 +68,11 @@ export function selectScenariosFromRegistry(params: {
 }
 
 export function parseScenarioFilter(): { ids: Set<string> | null; tier: 'smoke' | 'extended' | null } {
-  const rawIds =
-    typeof (process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS) === 'string'
-      ? (process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS)?.trim() ?? ''
-      : '';
-  if (rawIds) {
-    const ids = new Set(rawIds.split(',').map((value) => value.trim()).filter((value) => value.length > 0));
-    return { ids: ids.size ? ids : null, tier: null };
-  }
+  const ids = parseScenarioSelection(process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS);
+  if (ids.length > 0) return { ids: new Set(ids), tier: null };
 
-  const rawTier =
-    typeof (process.env.HAPPIER_E2E_PROVIDER_SCENARIO_TIER ?? process.env.HAPPY_E2E_PROVIDER_SCENARIO_TIER) === 'string'
-      ? (process.env.HAPPIER_E2E_PROVIDER_SCENARIO_TIER ?? process.env.HAPPY_E2E_PROVIDER_SCENARIO_TIER)?.trim() ?? ''
-      : '';
-  if (!rawTier) return { ids: null, tier: null };
-  const tier = rawTier === 'smoke' || rawTier === 'extended' ? rawTier : null;
+  const tier = (process.env.HAPPIER_E2E_PROVIDER_SCENARIO_TIER ?? process.env.HAPPY_E2E_PROVIDER_SCENARIO_TIER ?? '').trim();
+  if (!tier) return { ids: null, tier: null };
+  if (tier !== 'smoke' && tier !== 'extended') throw new Error(`Unknown scenario tier: ${tier}`);
   return { ids: null, tier };
 }

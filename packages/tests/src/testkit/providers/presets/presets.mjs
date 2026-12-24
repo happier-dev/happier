@@ -46,10 +46,12 @@ export function resolveRequestedProviders(env) {
   };
 }
 
+/** `all`, one id, or a comma-separated list; null when any of them is unknown. */
 export function resolveProviderPresetIds(id) {
   if (id === 'all') return [...AGGREGATE_PROVIDER_PRESET_IDS];
-  if (PROVIDER_PRESET_IDS.includes(id)) return [id];
-  return null;
+  if (typeof id !== 'string') return null;
+  const ids = [...new Set(id.split(',').map((value) => value.trim()))];
+  return ids.every((value) => PROVIDER_PRESET_IDS.includes(value)) ? ids : null;
 }
 
 export function parseMaxParallel(raw, fallback = 4) {
@@ -61,12 +63,12 @@ export function parseMaxParallel(raw, fallback = 4) {
   return parsed;
 }
 
+/** Blank or unset is no filter. A malformed one is refused, never widened to every scenario. */
 export function parseScenarioSelection(raw) {
-  if (typeof raw !== 'string') return [];
-  return raw
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean);
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  const ids = raw.split(',').map((value) => value.trim());
+  if (ids.includes('')) throw new Error(`Malformed scenario filter: ${JSON.stringify(raw)}`);
+  return ids;
 }
 
 export function isAcpOnlyScenarioSelection(scenarioIds) {

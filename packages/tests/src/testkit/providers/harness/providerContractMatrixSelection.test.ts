@@ -34,6 +34,20 @@ describe('explicit provider contract matrix selection', () => {
     });
   });
 
+  // The engine is not installed: only a refusal of the filter itself names the filter.
+  it.each([
+    ['HAPPIER_E2E_PROVIDER_SCENARIOS', ','],
+    ['HAPPIER_E2E_PROVIDER_SCENARIOS', 'read_known_file,,search_known_token'],
+    ['HAPPIER_E2E_PROVIDER_SCENARIOS', 'no_such_scenario'],
+    ['HAPPIER_E2E_PROVIDER_SCENARIO_TIER', 'everything'],
+  ])('refuses the malformed filter %s=%s before it prepares or starts anything', async (name, value) => {
+    vi.stubEnv(name, value);
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_CODEBUDDY_BIN', '/not/installed');
+    await expect(runProviderContractMatrix({ providerIds: ['codebuddy'], skipWorkspacePreparation: true }))
+      .resolves.toMatchObject({ ok: false, error: expect.stringMatching(/scenario (filter|id|tier)/i) });
+  });
+
   it('fails when a requested engine cannot run on this machine', async () => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     vi.stubEnv('HAPPIER_E2E_PROVIDER_CODEBUDDY_BIN', '/not/installed');

@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
@@ -92,8 +91,7 @@ function usage(exitCode) {
       '',
       'Notes:',
       '  - Default max parallel: 4',
-      '  - Failures are retried serially once by default (disable with --no-retry-serial)',
-      '  - Serial retry first targets failed scenario tail (failed scenario -> end of tier)',
+      '  - A failed provider repeats its whole selection serially once (disable with --no-retry-serial)',
       '',
       'Examples:',
       '  pnpm providers:run:parallel all extended',
@@ -158,8 +156,10 @@ export async function filterProviderIdsByScenarioRegistry(params) {
       continue;
     }
 
-    const tierIds = parsed?.tiers?.[params.tier];
-    if (!Array.isArray(tierIds)) {
+    // Which kind of sign-in applies is only known in the run, so either list keeps the provider.
+    const tierIds = [parsed.tiers, parsed.tiersByAuthMode?.host, parsed.tiersByAuthMode?.env]
+      .flatMap((tiers) => tiers?.[params.tier] ?? []);
+    if (!Array.isArray(parsed.tiers?.[params.tier])) {
       filtered.push(providerId);
       continue;
     }
@@ -179,49 +179,6 @@ function buildProviderRunArgs(params) {
   return args;
 }
 
-export function parseFailureReportJson(raw) {
-  if (typeof raw !== 'string' || raw.trim().length === 0) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object') return null;
-  const report = parsed;
-  if (report.v !== 1) return null;
-  if (typeof report.providerId !== 'string' || report.providerId.length === 0) return null;
-  if (typeof report.scenarioId !== 'string' || report.scenarioId.length === 0) return null;
-  if (typeof report.error !== 'string' || report.error.length === 0) return null;
-  if (typeof report.ts !== 'number' || !Number.isFinite(report.ts)) return null;
-  return {
-    v: 1,
-    providerId: report.providerId,
-    scenarioId: report.scenarioId,
-    error: report.error,
-    ts: report.ts,
-  };
-}
-
-export function resolveRetryScenarioIds(params) {
-  const failed = typeof params.failedScenarioId === 'string' ? params.failedScenarioId.trim() : '';
-  if (!failed) return null;
-  const ordered = Array.isArray(params.orderedScenarioIds) ? params.orderedScenarioIds : [];
-  const clean = ordered
-    .filter((value) => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
-  const index = clean.indexOf(failed);
-  if (index < 0) return null;
-  return clean.slice(index);
-}
-
-async function readFailureReport(reportPath) {
-  const raw = await readFile(reportPath, 'utf8').catch(() => null);
-  if (!raw) return null;
-  return parseFailureReportJson(raw);
-}
-
 function createRunnerState() {
   return {
     activeChildren: new Set(),
@@ -230,12 +187,9 @@ function createRunnerState() {
 }
 
 export function buildProviderChildEnv(params) {
-  const scenarioSelection = Array.isArray(params.scenarioIds) ? params.scenarioIds.join(',') : '';
   const tokenLedgerPath = typeof params.tokenLedgerPath === 'string' ? params.tokenLedgerPath.trim() : '';
   return {
     ...params.baseEnv,
-    HAPPIER_E2E_PROVIDER_FAILURE_REPORT_PATH: params.reportPath,
-    HAPPY_E2E_PROVIDER_FAILURE_REPORT_PATH: params.reportPath,
     ...(tokenLedgerPath.length > 0
       ? {
           HAPPIER_E2E_PROVIDER_TOKEN_LEDGER_PATH: tokenLedgerPath,
@@ -248,12 +202,6 @@ export function buildProviderChildEnv(params) {
     // Prisma provider generation writes into a shared generated directory. Run it once in parent process.
     HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
     HAPPY_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
-    ...(scenarioSelection.length > 0
-      ? {
-          HAPPIER_E2E_PROVIDER_SCENARIOS: scenarioSelection,
-          HAPPY_E2E_PROVIDER_SCENARIOS: scenarioSelection,
-        }
-      : null),
   };
 }
 
@@ -274,8 +222,6 @@ async function shutdown(state) {
 }
 
 async function runProvider(params, state) {
-  const reportDir = await mkdtemp(join(tmpdir(), 'happier-provider-failure-'));
-  const reportPath = join(reportDir, 'failure-report.json');
   return new Promise((resolveResult) => {
     const startedAt = Date.now();
     const invocation = resolveProviderRunPnpmInvocation(buildProviderRunArgs(params));
@@ -283,8 +229,6 @@ async function runProvider(params, state) {
       stdio: 'inherit',
       env: buildProviderChildEnv({
         baseEnv: process.env,
-        reportPath,
-        scenarioIds: params.scenarioIds ?? null,
         tokenLedgerPath: params.tokenLedgerPath ?? null,
       }),
       detached: process.platform !== 'win32',
@@ -294,24 +238,21 @@ async function runProvider(params, state) {
     });
     state.activeChildren.add(child);
 
-    const finalize = async (code, signal) => {
+    const finalize = (code, signal) => {
       state.activeChildren.delete(child);
-      const failureReport = await readFailureReport(reportPath);
-      await rm(reportDir, { recursive: true, force: true }).catch(() => undefined);
       resolveResult({
         providerId: params.providerId,
         code: code ?? signalExitCode(signal),
         signal: signal ?? null,
         elapsedMs: Date.now() - startedAt,
-        failureReport,
       });
     };
 
     child.on('error', () => {
-      void finalize(1, null);
+      finalize(1, null);
     });
     child.on('exit', (code, signal) => {
-      void finalize(code, signal);
+      finalize(code, signal);
     });
   });
 }
@@ -384,26 +325,6 @@ async function runWithConcurrency(params, state) {
 
   await Promise.all(workers);
   return results;
-}
-
-async function loadOrderedScenarioIdsForRetry(params) {
-  const explicitSelectionRaw = (
-    process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ??
-    process.env.HAPPY_E2E_PROVIDER_SCENARIOS ??
-    ''
-  ).trim();
-  const explicitSelection = parseScenarioSelection(explicitSelectionRaw);
-  if (explicitSelection.length > 0) return explicitSelection;
-
-  const parsed = await loadProviderScenarioRegistry(params.providerId);
-  if (!parsed) return null;
-
-  const list = parsed?.tiers?.[params.tier];
-  if (!Array.isArray(list)) return null;
-  return list
-    .filter((value) => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
 }
 
 function safeSegment(value) {
@@ -516,15 +437,11 @@ export async function main(argv = process.argv) {
   const maxParallel = parseMaxParallel(parsed.maxParallelRaw, 4);
   if (!maxParallel) return usage(2);
 
-  const providerIdsPre = filterProviderIdsForScenarioSelection(
-    resolvedProviderIds,
-    process.env.HAPPIER_E2E_PROVIDER_SCENARIOS,
-  );
+  const scenarioSelectionRaw = process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS ?? '';
   const providerIds = await filterProviderIdsByScenarioRegistry({
-    providerIds: providerIdsPre,
+    providerIds: filterProviderIdsForScenarioSelection(resolvedProviderIds, scenarioSelectionRaw),
     tier: parsed.tier,
-    scenarioSelectionRaw:
-      process.env.HAPPIER_E2E_PROVIDER_SCENARIOS ?? process.env.HAPPY_E2E_PROVIDER_SCENARIOS ?? '',
+    scenarioSelectionRaw,
   });
   if (providerIds.length === 0) return usage(2);
 
@@ -570,52 +487,6 @@ export async function main(argv = process.argv) {
       for (const failed of initialFailures) {
         if (state.shuttingDown) break;
         const providerId = failed.providerId;
-        const failedScenarioId =
-          failed.failureReport && failed.failureReport.providerId === providerId
-            ? failed.failureReport.scenarioId
-            : null;
-
-        let targetedRetrySucceeded = false;
-        if (typeof failedScenarioId === 'string' && failedScenarioId.length > 0) {
-          const orderedScenarioIds = await loadOrderedScenarioIdsForRetry({
-            providerId,
-            tier: parsed.tier,
-          });
-          const tailScenarioIds = resolveRetryScenarioIds({
-            orderedScenarioIds: orderedScenarioIds ?? [],
-            failedScenarioId,
-          });
-          const scenarioIds = tailScenarioIds && tailScenarioIds.length > 0 ? tailScenarioIds : [failedScenarioId];
-          // eslint-disable-next-line no-console
-          console.log(`[providers:parallel] retry start ${providerId} scenarios=${scenarioIds.join(',')}`);
-          const retry = await runProvider(
-            {
-              providerId,
-              tier: parsed.tier,
-              updateBaselines: parsed.updateBaselines,
-              strictKeys: parsed.strictKeys,
-              flakeRetry: parsed.flakeRetry,
-              scenarioIds,
-              tokenLedgerPath: resolve(ledgersDir, `${safeSegment(providerId)}.provider-token-ledger.v1.json`),
-            },
-            state,
-          );
-          // eslint-disable-next-line no-console
-          console.log(
-            `[providers:parallel] retry done ${providerId} code=${retry.code} elapsed=${Math.round(retry.elapsedMs / 1000)}s`,
-          );
-          if (retry.code === 0) {
-            targetedRetrySucceeded = true;
-          } else {
-            // eslint-disable-next-line no-console
-            console.log(
-              `[providers:parallel] targeted retry failed for ${providerId}; falling back to full provider retry`,
-            );
-          }
-        }
-
-        if (targetedRetrySucceeded) continue;
-
         // eslint-disable-next-line no-console
         console.log(`[providers:parallel] retry start ${providerId}`);
         const retry = await runProvider(

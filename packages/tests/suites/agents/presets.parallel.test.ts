@@ -34,8 +34,17 @@ describe('providers: parallel preset helpers', () => {
     expect(preset?.env.HAPPIER_E2E_PROVIDER_PI).toBe('0');
   });
 
+  it('selects exactly the listed providers', () => {
+    expect(resolveProviderPresetIds('codex,claude')).toEqual(['codex', 'claude']);
+    const env = resolveProviderRunPreset('claude,codex', 'smoke')?.env;
+    expect(Object.keys(env ?? {}).filter(name => env?.[name] === '1').sort())
+      .toEqual(['HAPPIER_E2E_PROVIDERS', 'HAPPIER_E2E_PROVIDER_CLAUDE', 'HAPPIER_E2E_PROVIDER_CODEX']);
+  });
+
   it('returns null for unknown preset', () => {
     expect(resolveProviderPresetIds('unknown')).toBeNull();
+    expect(resolveProviderPresetIds('codex,unknown')).toBeNull();
+    expect(resolveProviderPresetIds('codex,')).toBeNull();
   });
 
   it('parses max parallel with defaults and bounds', () => {

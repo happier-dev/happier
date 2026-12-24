@@ -16,7 +16,7 @@ export function resolveProvidersRunTimeoutFallbackMs({ presetId, tier }) {
   // Keep the defaults bounded so smoke runs always terminalize in practical time, while still
   // allowing explicit overrides via HAPPIER_E2E_PROVIDER_RUN_TIMEOUT_MS / HAPPY_E2E_PROVIDER_RUN_TIMEOUT_MS.
   const normalizedTier = tier === 'extended' ? 'extended' : 'smoke';
-  const isAll = presetId === 'all';
+  const isAll = presetId === 'all' || presetId.includes(',');
 
   // The real CLI check spends at most 15 minutes per Agent.
   if (tier === 'check') return isAll ? 2 * 60 * 60 * 1000 : 30 * 60 * 1000;
@@ -91,7 +91,8 @@ function usage(exitCode, message) {
       '',
       `Presets: ${[...PROVIDER_PRESET_IDS, 'all'].join(' | ')}`,
       'Tiers:   smoke | extended | check',
-      'check:   any catalog Agent id, a comma-separated list, or all; the flags do not apply',
+      'Several: a comma-separated list, for example codex,claude',
+      'check:   any catalog Agent id, a list or all; the flags do not apply',
       '',
       'Examples:',
       '  pnpm providers:run codex check',

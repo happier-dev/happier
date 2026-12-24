@@ -83,7 +83,7 @@ import {
   resolveYoloCliArgs,
   resolveYoloForScenario,
 } from './commandArgs';
-import { formatProviderSkipWarning, resetProviderFailureReport, writeProviderFailureReport } from './failureReports';
+import { formatProviderSkipWarning } from './failureReports';
 import { parseScenarioFilter, resolveScenarioById, resolveScenariosForProvider, selectScenariosFromRegistry } from './scenarioSelection';
 import {
   appendProviderTokenTelemetryEntries,
@@ -126,11 +126,7 @@ export {
   resolveYoloForScenario,
 } from './commandArgs';
 
-export {
-  formatProviderSkipWarning,
-  resetProviderFailureReport,
-  writeProviderFailureReport,
-} from './failureReports';
+export { formatProviderSkipWarning } from './failureReports';
 
 export {
   parseScenarioFilter,
@@ -1800,8 +1796,6 @@ export async function runProviderContractMatrix(
     return { ok: true, skipped: { reason: 'providers disabled (set HAPPIER_E2E_PROVIDERS=1)' } };
   }
 
-  await resetProviderFailureReport();
-
   const catalog = await loadProvidersFromCliSpecs();
   const requestedByEnv = resolveRequestedProviders(process.env);
   const requestedProviderIds = options.providerIds ?? [...requestedByEnv.missing, ...requestedByEnv.providerIds];
@@ -1827,6 +1821,19 @@ export async function runProviderContractMatrix(
     };
   }
   const enabledProviders = requestedProviderIds.map((providerId) => providersById.get(providerId)!);
+  let scenariosByProvider: Map<ProviderUnderTest, ProviderScenario[]>;
+  try {
+    const filter = options.scenarioIds ? { ids: options.scenarioIds, tier: null } : parseScenarioFilter();
+    scenariosByProvider = new Map(enabledProviders.map((provider) => [
+      provider,
+      filter.ids
+        ? [...filter.ids].map((id) => resolveScenarioById({ provider, id }))
+        // Without a filter: every scenario of both tiers, in registry order.
+        : (filter.tier ? [filter.tier] : ['smoke', 'extended'] as const).flatMap((tier) => resolveScenariosForProvider({ provider, tier })),
+    ]));
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 
   let server: StartedServer | null = null;
   const skipWarnings: string[] = [];
@@ -1900,26 +1907,9 @@ export async function runProviderContractMatrix(
     const serverDir = run.testDir('server');
     server = await startServerLight({ testDir: serverDir });
 
-    const filter = parseScenarioFilter();
-
     for (const provider of runnableProviders) {
       const providerStartedAt = Date.now();
-      let scenarios: ProviderScenario[];
-
-      if (options.scenarioIds) {
-        scenarios = options.scenarioIds.map((id) => resolveScenarioById({ provider, id }));
-      } else if (filter.ids) {
-        const ids = [...filter.ids];
-        scenarios = ids.map((id) => resolveScenarioById({ provider, id }));
-      } else if (filter.tier) {
-        scenarios = resolveScenariosForProvider({ provider, tier: filter.tier });
-      } else {
-        // No explicit filter: run all scenarios listed in both tiers, preserving registry order.
-        scenarios = [
-          ...resolveScenariosForProvider({ provider, tier: 'smoke' }),
-          ...resolveScenariosForProvider({ provider, tier: 'extended' }),
-        ];
-      }
+      const scenarios = scenariosByProvider.get(provider)!;
 
       if (scenarios.length === 0) {
         skipWarnings.push(formatProviderSkipWarning({ providerId: provider.id, reason: 'no scenarios selected' }));
@@ -1968,11 +1958,6 @@ export async function runProviderContractMatrix(
             providerSkipped = true;
             break;
           }
-          await writeProviderFailureReport({
-            providerId: String(provider.id),
-            scenarioId: scenario.id,
-            error: reason,
-          });
           throw e;
         }
       }

@@ -19,5 +19,6 @@ export function listProviderSpecFiles(rootDir?: string): ProviderSpecFile[];
 export function resolveRequestedProviders(env: Record<string, string | undefined>): { providerIds: string[]; missing: string[] };
 export function resolveProviderPresetIds(id: string): string[] | null;
 export function parseMaxParallel(raw: unknown, fallback?: number): number | null;
+export function parseScenarioSelection(raw: unknown): string[];
 export function filterProviderIdsForScenarioSelection(providerIds: readonly string[], scenarioSelectionRaw: unknown): string[];
 export function resolveProviderRunPreset(id: string, tier: string): ProviderRunPreset | null;

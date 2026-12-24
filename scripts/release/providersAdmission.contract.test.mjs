@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
 
 import { evaluate } from './releaseConditionsTestkit.mjs';
+import { listProviderSpecFiles, resolveProviderPresetIds } from '../../packages/tests/src/testkit/providers/presets/presets.mjs';
 import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 
 const root = new URL('../../', import.meta.url);
@@ -164,4 +167,37 @@ test('canonical actor shell rejects a nonmember without admin rights and admits 
     assert.equal(result.status, expected, `${scenario}: ${result.stderr}`);
     if (scenario === 'outsider') assert.match(result.stderr, /not authorized/);
   }
+});
+
+test('the provider job asks for exactly the Agents whose CLI it installs', () => {
+  const step = (name) => tests.jobs.providers.steps.find((candidate) => candidate.name === name).run;
+  // Only installers, downloads and the package manager are replaced; the job's own shell stays real.
+  const boundary = `
+    npm() { :; }; curl() { :; }; sha256sum() { cat >/dev/null; }; tar() { :; }; mv() { :; }; chmod() { :; }
+    for cli in claude codex opencode; do eval "$cli() { echo installed:$cli; }"; done
+    pnpm() { echo "asked:$5"; }
+  `;
+  const run = (preset, tier) => {
+    const dir = mkdtempSync(join(tmpdir(), 'happier-provider-job-'));
+    try {
+      const env = { PATH: process.env.PATH, HOME: dir, GITHUB_ENV: join(dir, 'env'), GITHUB_PATH: join(dir, 'path'), PRESET: preset, TIER: tier, OPENCODE_SPEC: '1.0.0|0', STRICT_KEYS: 'false', FLAKE_RETRY: 'true', UPDATE_BASELINES: 'false' };
+      writeFileSync(env.GITHUB_ENV, '');
+      const script = `${boundary}\n${step('Install provider CLIs')}\nset -a; . "$GITHUB_ENV"; set +a\n${step('Run provider contract suite')}`;
+      const result = spawnSync('bash', ['-c', script], { encoding: 'utf8', env });
+      assert.equal(result.status, 0, result.stderr);
+      const read = (label) => [...result.stdout.matchAll(new RegExp(`^${label}:(.*)$`, 'gm'))].map((match) => match[1]);
+      return { installed: read('installed'), asked: read('asked')[0] };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const all = run('all', 'smoke');
+  const runnable = listProviderSpecFiles()
+    .map(({ specPath }) => JSON.parse(readFileSync(specPath, 'utf8')))
+    .filter((spec) => spec.requiredBinaries?.every((binary) => all.installed.includes(binary)))
+    .map((spec) => spec.id);
+  assert.deepEqual(resolveProviderPresetIds(all.asked)?.sort(), runnable.sort());
+  assert.deepEqual(run('codex', 'smoke'), { installed: ['codex'], asked: 'codex' });
+  assert.equal(run('all', 'check').asked, 'all');
 });

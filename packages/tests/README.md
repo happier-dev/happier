@@ -445,6 +445,9 @@ Current Codex scope note:
 - Scenario selection:
   - `HAPPIER_E2E_PROVIDER_SCENARIOS=execute_trace_ok,execute_error_exit_2`
   - `HAPPIER_E2E_PROVIDER_SCENARIO_TIER=smoke` (or `extended`)
+  - A malformed filter is refused before anything starts; it never means "all scenarios"
+- `providers:run` and `providers:run:parallel` take one engine, a comma-separated list or `all`. After a failure the
+  parallel command repeats that engine's whole selection once.
 
 Scenario IDs are source-of-truth in provider registries:
 - `packages/plugins/opencode/src/agent/e2e/providerScenarios.json`

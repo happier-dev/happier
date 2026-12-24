@@ -3864,13 +3864,17 @@ jobs:
           need_codex=0
           need_opencode=0
 
+          agents="$PRESET"
+
           case "$PRESET" in
-            all) need_claude=1; need_codex=1; need_opencode=1 ;;
+            # `all` means the Agents whose CLI this step installs, not every Agent of the suite.
+            all) need_claude=1; need_codex=1; need_opencode=1; agents="claude,claude_local,codex,opencode,opencode_server" ;;
             claude) need_claude=1 ;;
             codex) need_codex=1 ;;
             opencode) need_opencode=1 ;;
             *) echo "Unknown providers_preset: $PRESET" >&2; exit 2 ;;
           esac
+          echo "INSTALLED_AGENTS=$agents" >> "$GITHUB_ENV"
 
           if [ "$need_claude" = "1" ]; then
             npm install -g @anthropic-ai/claude-code
@@ -3969,7 +3973,10 @@ jobs:
           if [ "$FLAKE_RETRY" != "true" ]; then flags+=("--no-flake-retry"); fi
           if [ "$UPDATE_BASELINES" = "true" ]; then flags+=("--update-baselines"); fi
 
-          pnpm --filter @happier-dev/tests run providers:run "$PRESET" "$TIER" "${flags[@]}"
+          # The real CLI check reports a missing CLI per Agent itself.
+          agents="$INSTALLED_AGENTS"
+          if [ "$TIER" = "check" ]; then agents="$PRESET"; fi
+          pnpm --filter @happier-dev/tests run providers:run "$agents" "$TIER" "${flags[@]}"
 
       - name: Upload provider artifacts (on failure)
         if: failure()
