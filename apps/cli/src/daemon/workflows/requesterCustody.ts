@@ -28,7 +28,7 @@ import { logger } from '@/utils/logger';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readRequesterCredentialCustodyRecord } from '../sessionEncryption/requesterSessionCustody';
 import { attachOwnMachineAccountKeys } from '../sessionEncryption/ownMachineAccountKeys';
-import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentialContext, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, lendRequesterSessionBootstrap, listRequesterSessionCredentialBindings, prepareRequesterSessionBootstrap, requesterSessionCredentialPath, resolveRequesterSessionCredentialContext, resolveRequesterSessionCredentials, retireRequesterSessionCredentialCustody, type AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 
 type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId: string; installationId: string; scopeId: string;
   accountId?: string; homeServerIdentityId?: string; serverHttpBaseUrl?: string; signal?: AbortSignal }>;
@@ -682,19 +682,9 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });
   if (!bootstrap) { await retained.release(); return null; }
   // The approval ends when its Start is answered. A Run it started keeps this custody until the Run ends.
-  let holds = 0;
-  const retain = () => {
-    holds++;
-    let held = true;
-    return async () => {
-      if (!held) return;
-      held = false;
-      if (--holds > 0) return;
-      try { await bootstrap.cleanupOnFailure(); } finally { await retained.release(); }
-    };
-  };
+  const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
-    requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: Object.freeze({ ...bootstrap.admitted, retain }),
+    requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: lent.bootstrap,
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
-    verifyMachineAdmissionCurrent }, release: retain() };
+    verifyMachineAdmissionCurrent }, release: lent.release };
 }

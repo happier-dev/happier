@@ -507,6 +507,23 @@ type PreparedRequesterSessionBootstrap = Readonly<{
   cleanupOnFailure(): Promise<void>;
 }>;
 
+/** Lends a prepared requester to one finite call. Work that outlives the call holds it until that work ends. */
+export function lendRequesterSessionBootstrap(prepared: PreparedRequesterSessionBootstrap, onReleased?: () => Promise<void>,
+): Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap; release(): Promise<void> }> {
+  let holds = 0;
+  const retain = () => {
+    holds++;
+    let held = true;
+    return async () => {
+      if (!held) return;
+      held = false;
+      if (--holds > 0) return;
+      try { await prepared.cleanupOnFailure(); } finally { await onReleased?.(); }
+    };
+  };
+  return { bootstrap: Object.freeze({ ...prepared.admitted, retain }), release: retain() };
+}
+
 export async function prepareRequesterSessionBootstrap(input: RequesterSessionBootstrapInput): Promise<PreparedRequesterSessionBootstrap | null> {
   return await prepareRequesterSessionBootstrapForAccount(input);
 }

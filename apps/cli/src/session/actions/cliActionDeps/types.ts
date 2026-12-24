@@ -169,6 +169,11 @@ export type MachineActionDirectTargetTransport = Readonly<{
   /** Exact receiving daemon's declared-removal leaf. */
   machineSetupRemove?: NonNullable<ActionExecutorDeps['machineSetupRemove']>;
   machineSetupUpdatesApply?: NonNullable<ActionExecutorDeps['machineSetupUpdatesApply']>;
+  /** This computer's own Account as the requester of a background Run it starts itself. Null when it can't be prepared. */
+  acquireInstalledRequester?: (admission: NonNullable<ActionExecutorContext['machineAdmission']>) => Promise<Readonly<{
+    bootstrap: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
+    release(): Promise<void>;
+  }> | null>;
   /** Same installed requester credential preparer used by SCM RPC and Project Open. */
   prepareRequesterCredentials?: Parameters<typeof import('@/scm/accountScope').runWithScmRequesterCredentials>[0]['prepare'];
   /** Only the installed registered owner consumes an already Home-admitted Project root. */

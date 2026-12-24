@@ -714,7 +714,7 @@ describe('registerExternalActionRpcHandler', () => {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
     expectPreparedRelayResponse(result, { v: 1, actionId: 'session.spawn_new', requestId: 'bob-start',
-      execution: { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', details: { phase: 'target_requester_context' } } });
+      execution: { ok: false, errorCode: 'requester_account_context_unavailable', error: 'Not available on someone else’s computer yet. Nothing was sent.', details: { phase: 'target_requester_context' } } });
     const wrongInstallation = { ...dispatch, executionAuthorization: { ...dispatch.executionAuthorization,
       binding: { ...dispatch.executionAuthorization.binding, installationId: 'replacement' } } };
     const replaced = await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)?.(wrongInstallation, {
@@ -784,7 +784,8 @@ describe('registerExternalActionRpcHandler', () => {
     else currentScope = { ...scope, installationId: 'retired-installation' };
     const refusalCode = fullTeamInstallation ? 'target_not_local' : 'requester_account_context_unavailable';
     expectPreparedRelayResponse(await send(), { v: 1, actionId: 'session.spawn_new', requestId: 'foreign-birth',
-      execution: { ok: false, errorCode: refusalCode, error: refusalCode,
+      execution: { ok: false, errorCode: refusalCode,
+        error: fullTeamInstallation ? refusalCode : 'Not available on someone else’s computer yet. Nothing was sent.',
         details: { phase: fullTeamInstallation ? 'target_installation' : 'target_requester_context' } } });
     expect(sessionSpawnNew).toHaveBeenCalledTimes(1);
   });

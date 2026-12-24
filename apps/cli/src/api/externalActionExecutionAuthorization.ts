@@ -53,6 +53,7 @@ import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, SESSIO
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 export { mintExternalActionExecutionAuthorization, type ExternalActionAuthorizationHttpResult } from './externalActionAuthorizationHttp';
+export const UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE = 'Not available on someone else’s computer yet. Nothing was sent.';
 import axios from '@/api/client/credentialAxios';
 import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -2124,7 +2125,7 @@ async function prepareOriginalAccountAction(
         surface: workflow?.context.surface ?? input.invocation?.surface ?? 'cli' })) {
       return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
         ? 'This Session runs without your sign-in on that Machine. Send it a message to start it again.'
-        : 'Not available on someone else’s computer yet. Nothing was sent.' };
+        : UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE };
     }
     const destinationId = scopedController?.machineId ?? (input.target.kind === 'machine' ? input.target.machineId : machine!.id);
     const custodianAccountId = scopedController?.custodian.accountId ?? access?.custodian.accountId;

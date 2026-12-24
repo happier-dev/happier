@@ -14,6 +14,7 @@ import type {
   PrepareExternalActionRequesterAccountContext,
 } from '@/daemon/externalActions/executeExternalAction';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE } from '@/api/externalActionExecutionAuthorization';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -114,7 +115,7 @@ function refuseTarget(request: ExternalActionDaemonDispatchRequest, phase: Exter
   return response(request, {
     ok: false,
     errorCode,
-    error: errorCode,
+    error: phase === 'target_requester_context' ? UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE : errorCode,
     details: { phase },
   });
 }

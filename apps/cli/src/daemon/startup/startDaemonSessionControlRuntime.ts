@@ -13032,7 +13032,34 @@ export async function startDaemonSessionControlRuntime(
     const coordinator = params.getConnectedServiceQuotasCoordinator('manual_recovery_credit');
     return coordinator ? await coordinator.consumeRecoveryCreditForProfile(input) : quotaRecoveryCreditUnavailable;
   };
+  /** This computer's own signed-in Account, as the requester of work it starts itself. */
+  const prepareInstalledRequester = async (accountId: string, signal?: AbortSignal,
+    machineAdmission?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1['machineAdmission']) => {
+    if (accountId !== externalActionAccountId || isRuntimePublicationQuiescing()) return null;
+    const readSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
+    const source = await captureFreshAgentIsolationAccountSource(readSignal);
+    if (!source || source.hostAccountAgent.accountId !== accountId) return null;
+    const machine = params.getApiMachineForSessions();
+    const runtime = await machine?.resolveInstalledAccountObservationRuntime(readSignal);
+    if (!runtime || runtime.accountId !== accountId || runtime.serverId !== params.serverId
+      || runtime.machineId !== params.machineId || !sameStoredCredentials(runtime.credentials, params.credentials)) return null;
+    const serverId = params.requesterSessionCustodyServerId ?? params.serverId;
+    const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
+    return await prepareRequesterSessionBootstrap({
+      ownRequestEvidence: { kind: 'admitted' },
+      credentials: runtime.credentials,
+      attribution: { accountId, serverId, machineId: params.machineId, installationId: source.hostAccountAgent.installationId },
+      homeServerIdentityId: source.origin.serverIdentityId,
+      boundary: { serverId, serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir },
+      verifyMachineAdmissionCurrent: async currentSignal => !currentSignal?.aborted
+        && !isRuntimePublicationQuiescing() && params.getApiMachineForSessions() === machine
+        && Boolean(await runtime.isCurrent?.()),
+      ...(machineAdmission ? { machineAdmission } : {}),
+      ...(signal ? { signal } : {}),
+    });
+  };
   const externalActionExecutionInput: Parameters<typeof createDaemonExternalActionExecution>[0] = {
+    prepareInstalledRequester,
     restartSessionWithConnectedAccount,
     consumeConnectedServiceRecoveryCredit: async ({ sessionId, request, context }) => {
       const authorization = context.externalActionExecutionAuthorization;
@@ -13093,29 +13120,7 @@ export async function startDaemonSessionControlRuntime(
         await requester?.dispose().catch(() => logger.debug('[DAEMON] Failed to release pool launch requester context'));
       }
     },
-    prepareRequester: async (accountId, signal) => {
-      if (accountId !== externalActionAccountId || isRuntimePublicationQuiescing()) return null;
-      const readSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
-      const source = await captureFreshAgentIsolationAccountSource(readSignal);
-      if (!source || source.hostAccountAgent.accountId !== accountId) return null;
-      const machine = params.getApiMachineForSessions();
-      const runtime = await machine?.resolveInstalledAccountObservationRuntime(readSignal);
-      if (!runtime || runtime.accountId !== accountId || runtime.serverId !== params.serverId
-        || runtime.machineId !== params.machineId || !sameStoredCredentials(runtime.credentials, params.credentials)) return null;
-      const serverId = params.requesterSessionCustodyServerId ?? params.serverId;
-      const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
-      return await prepareRequesterSessionBootstrap({
-        ownRequestEvidence: { kind: 'admitted' },
-        credentials: runtime.credentials,
-        attribution: { accountId, serverId, machineId: params.machineId, installationId: source.hostAccountAgent.installationId },
-        homeServerIdentityId: source.origin.serverIdentityId,
-        boundary: { serverId, serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir },
-        verifyMachineAdmissionCurrent: async currentSignal => !currentSignal?.aborted
-          && !isRuntimePublicationQuiescing() && params.getApiMachineForSessions() === machine
-          && Boolean(await runtime.isCurrent?.()),
-        ...(signal ? { signal } : {}),
-      });
-    },
+    prepareRequester: prepareInstalledRequester,
   };
   let actionExecutorFactory: DaemonExternalActionExecutorFactory | undefined;
   const createExternalActionExecutor: DaemonExternalActionExecutorFactory = (...args) => {

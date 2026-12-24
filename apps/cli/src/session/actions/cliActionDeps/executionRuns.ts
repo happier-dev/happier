@@ -51,7 +51,7 @@ const DETACHED_EXECUTION_RUN_CALLER_LIFECYCLE_METHODS = new Set<string>([
 export async function ensureOrStartThroughStart(start: NonNullable<ActionExecutorDeps['executionRunStart']>,
   ...[sessionId, request, opts]: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>): Promise<unknown> {
   const started = await start(sessionId, request, opts);
-  if (!started || typeof started !== 'object' || !('ok' in started) || started.ok !== true) return started;
+  if (!started || typeof started !== 'object' || 'ok' in started && started.ok !== true) return started;
   return 'data' in started && started.data && typeof started.data === 'object'
     ? { ...started, data: { ...started.data, created: true } } : { ...started, created: true };
 }
@@ -280,6 +280,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
     const direct = params.machineActionDirectTargetTransport;
+    let ownRequester: Awaited<ReturnType<NonNullable<NonNullable<typeof direct>['acquireInstalledRequester']>>> = null;
     if (isStart && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
       try {
         const started = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
@@ -294,6 +295,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           const { externalActionExecutionAuthorization: _root, externalActionCredential: _token, externalActionTarget: _target,
             reviewedChildActionContext: _reviewed, ...own } = opts;
           opts = { ...own, actionCaller: started.context.actionCaller, runtimeAccountContext: started.context };
+          // No Session's sign-in stands behind a background Run, so this computer's own Account is prepared for it.
+          const admission = started.context.machineAdmission;
+          if (sessionId === null && admission) ownRequester = await direct.acquireInstalledRequester?.(admission) ?? null;
         }
       } catch (error) {
         // Home couldn't say whether the token is still valid, so nothing started.
@@ -334,7 +338,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ?? (grant && { models: grant.models, permissionModes: grant.permissionModes });
         result = await direct.invoke(method, withoutInheritedProfile(request, opts), {
           ...(opts?.signal ? { signal: opts.signal } : {}),
-          ...(params.requesterSessionBootstrap
+          ...(ownRequester ? { rpcContext: { requesterSessionBootstrap: ownRequester.bootstrap, callerAuthority: 'account_automation',
+            machineAdmission: opts?.runtimeAccountContext?.machineAdmission,
+            verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } } : params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
             : {}),
           localActionContext: {
@@ -426,6 +432,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       // Start and Send keep the transport's code-only cause under the outer disposition.
       return failure('execution_run_target_unavailable', runCreation, undefined,
         isStart || isSend ? projectActionFailureCauseV1(error, method) : undefined);
+    } finally {
+      // A started Run holds its requester until it ends.
+      await ownRequester?.release().catch(() => undefined);
     }
     // A received refusal is not a lost acknowledgement. Keep it outside the
     // transport uncertainty handler and ahead of any successful Run schema.
@@ -707,6 +716,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     },
     executionRunEnsureOrStart: async (sessionId, request, opts) => {
       if (sessionId === null) {
+        if (!request.runId && params.machineActionDirectTargetTransport) {
+          return await ensureOrStartThroughStart(actionDeps.executionRunStart, sessionId, request.start, opts);
+        }
         return await callDetachedExecutionRunRpc(
           sessionId,
           SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,

@@ -66,7 +66,7 @@ import { createSnapshotActionSettingsProvider } from "@/settings/actionsSettings
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createCommittedInputTypeDeps } from "@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps";
-import { prepareRequesterSessionBootstrap } from "@/daemon/sessionEncryption/requesterSessionCredentials";
+import { lendRequesterSessionBootstrap, prepareRequesterSessionBootstrap } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { readRequesterHomeWithinActionLifetime } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createRequesterConnectedAccountPurposeBindingRuntime } from "@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime";
 import { acquireAuthoritativePluginRuntimeRegistryLease } from "@/plugins/runtime/reload/runtimeLease";
@@ -154,6 +154,7 @@ export function offersAccountPluginRealm(actionId: string, knownExecutionPlaceme
 }
 
 export function createDaemonExternalActionExecution({
+  prepareInstalledRequester,
   readGuestHomeHostIdentity,
   consumeConnectedServiceRecoveryCredit,
   params, requiresPortableSessionSpawnServerIdentity, requesterAccountOperationContext, acquireDaemonPluginRuntimeRegistryLease, shutdownCancellationDomains, isSessionCallerCurrent, externalActionApprovalExecutionOriginCurrentness, externalActionIngressOwner, externalActionContributedApprovalReplay, observeContributedPluginExecution, relayDiscussionAgentPublication, externalActionInstallationIdentity, ownerRemainder, isRuntimePublicationQuiescing, pluginRuntimeController, connectedAccountRequestAuthRegistry, requireConnectedAccountRequestAuthHttpPort, localServicesActionFeatureGate, localServicesRuntimeActionRoutes, localServicesRuntime, externalActionContributedInvoker, externalActionContributedDefinitionLister, externalActionTranscriptFollowLeaseRegistry, resolveTransitionConnectedServiceAdmission, restartSessionWithConnectedAccount,
@@ -168,6 +169,8 @@ export function createDaemonExternalActionExecution({
     }>,
   ) => Promise<unknown>;
   readGuestHomeHostIdentity?: Parameters<typeof createDaemonManagedMachineActionAdapter>[0]['readGuestHomeHostIdentity'];
+  prepareInstalledRequester?: (accountId: string, signal?: AbortSignal, machineAdmission?: NonNullable<ActionExecutorContext['machineAdmission']>) =>
+    ReturnType<typeof prepareRequesterSessionBootstrap>;
   params: Readonly<{
 machineId: string;
 api?: Partial<Pick<import('@/api/api').ApiClient, 'forCredentials'>>;
@@ -1793,6 +1796,11 @@ resolveServerFeaturesSnapshot?: () =>
                 get workflowRunId() { return workflowReplayRequester?.context.executionRunWorkflowRunId ?? undefined; },
                 hasWorkflowApprovalRequester: context => readWorkflowReplayRequester(context) !== undefined,
                 prepareRequesterCredentials: apiMachineForSessions.prepareRequesterCredentials,
+                // The request that asked may end first: its signal never reaches the Run's own requester.
+                acquireInstalledRequester: async admission => {
+                  const prepared = await prepareInstalledRequester?.(admission.actorAccountId, undefined, admission);
+                  return prepared ? lendRequesterSessionBootstrap(prepared) : null;
+                },
                 sessionDelete: async request => {
                   const ingress = resolveRequesterIngress(request.context);
                   if (!ingress) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
