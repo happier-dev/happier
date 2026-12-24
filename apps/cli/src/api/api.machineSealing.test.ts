@@ -1,5 +1,6 @@
 import fastify from 'fastify';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { acquireRequesterAccountEncryptionCurrentness } from './client/accountEncryptionCurrentnessObservation';
@@ -10,7 +11,7 @@ import { encodeBase64, encrypt } from './encryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -27,12 +28,23 @@ import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/
 import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { upgradeOwnMachineContentRoot } from '@/daemon/identity/upgradeMachineContentRoot';
+import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
+import { MachineContentRootUpgradeOperationV1Schema, type MachineContentRootUpgradeSlotV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { computeAccountPqEnrollmentPredecessorInstallationId, createAccountPqEnrollmentSigningInput,
+  createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
+import { readRecipientMachineExecutorKeyPin } from './externalActionExecutionAuthorization';
+import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import { initializeBackendApiContext } from '@/agent/runtime/initializeBackendApiContext';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
-import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey } from '@/persistence';
+import { commitMachineContentRootToCredentials, readStoredCredentialCustodyForServerId, writeCredentialsDataKey, type StoredCredentials } from '@/persistence';
 
 async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   const app = fastify();
@@ -96,6 +108,14 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     return { machine: row, ...((request.body as { rePairSignIn?: unknown }).rePairSignIn === true ? { machineSignInRePair: true } : {}),
       ...(machineReplacement === undefined ? {} : { machineReplacement }) };
   });
+  // The Home only stores what the computer and the person's device send here.
+  const rootUpgrade: { enrollment?: unknown; slot: MachineContentRootUpgradeSlotV1 | null } = { slot: null };
+  app.get('/v1/machines/machine/content-root-upgrade', async () => rootUpgrade);
+  app.post('/v1/machines/machine/content-root-upgrade', async request => {
+    const operation = MachineContentRootUpgradeOperationV1Schema.parse(request.body);
+    if (operation.op === 'request') rootUpgrade.slot = { phase: 'pending', request: operation };
+    return { phase: 'pending' };
+  });
   // An encrypted transition seals to the Account's own signed X-Wing recipient.
   const accountRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
   app.get('/v1/machines/machine/content-key/transition', async () => ({ machine: row, accountRecipient }));
@@ -109,7 +129,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   await holder.read();
   const api = await ApiClient.create({ token, encryption: initialMode === 'plain' ? null : { type: 'legacy', secret } });
   return {
-    api, metadata, channel, serverBaseUrl, accountId, secret, token, homeId,
+    api, metadata, channel, rootUpgrade, serverBaseUrl, accountId, secret, token, homeId,
     xWingPublicKey: Buffer.from(accountRecipient.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'),
     enroll() { enrolled = true; },
     /** Saves the fixture Home as the active profile, so an unscoped transition knows its Home identity. */
@@ -205,6 +225,83 @@ it('uses the admitted local root and its raw pin for fresh Full Machine registra
   const { dataEncryptionKey } = f.registration() as { dataEncryptionKey: string };
   expect(openEncryptedDataKeyEnvelopeV1({ envelope: Buffer.from(dataEncryptionKey, 'base64'),
     purpose: 'machine', contentRoot })).toEqual(machine.encryptionKey);
+});
+
+/** One daemon start, stored by the Home, then the key another computer of the same Account would accept. */
+async function startAndReadPin(f: Awaited<ReturnType<typeof fixture>>, daemon: StoredCredentials, sender: StoredCredentials) {
+  const api = await ApiClient.create(daemon);
+  await f.run(() => api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata, publishInstallationKeySelfBinding: true }));
+  const { installationId, installationPublicKey, installationXWingPublicKey, installationKeySelfBindingV1 } = f.registration() as Record<string, string>;
+  const publicKey = Buffer.from(installationPublicKey!, 'base64url');
+  f.publish({ installationId, installationPublicKey: publicKey.toString('base64'), installationXWingPublicKey,
+    ...(installationKeySelfBindingV1 ? { installationKeySelfBindingV1 } : {}) });
+  const pin = await readRecipientMachineExecutorKeyPin({ credentials: sender, machineId: 'machine', serverHttpBaseUrl: f.serverBaseUrl,
+    readRow: () => f.run(() => readPublishedMachineRow('machine', sender)), readHomeId: () => f.homeId });
+  return { pin, published: { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey) }, installationKeySelfBindingV1 };
+}
+
+it('accepts a 0.2 computer for sign-in hand-over once the person\'s own device gave it the Account key and it started again', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.markUnregistered();
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(f.secret);
+  await writeCredentialsDataKey({ token: f.token, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
+  const stored = async () => {
+    const credentials = await readStoredCredentialCustodyForServerId(configuration.activeServerId);
+    if (!credentials) throw new Error('Expected the stored credential');
+    return credentials;
+  };
+  const sender: StoredCredentials = { token: f.token, encryption: { type: 'legacy', secret: f.secret } };
+  const before = await startAndReadPin(f, await stored(), sender);
+  expect(before.installationKeySelfBindingV1).toBeUndefined();
+  expect(before.pin).toBeNull();
+
+  const identity = await readOrCreateInstallationIdentity();
+  const locator = deriveEd25519KeyPair(f.secret);
+  const signingSeed = deriveAccountSigningSeedV2(f.secret);
+  const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+  const binding = { v: 1 as const, homeId: f.homeId, accountId: f.accountId, ed25519Pk: wire(locator.publicKey),
+    predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId('machine', Buffer.from(identity.publicKey, 'base64url'))],
+    mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(signingSeed)), xWingDraft11Pk: wire(f.xWingPublicKey) };
+  const enrollment = { binding, incumbentSignature: wire(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey)),
+    possessionSignature: wire(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)) };
+  f.rootUpgrade.enrollment = enrollment;
+  const upgrade = async () => upgradeOwnMachineContentRoot({ serverId: configuration.activeServerId, serverHttpBaseUrl: f.serverBaseUrl,
+    homeId: f.homeId, credentials: await stored(), signal: new AbortController().signal, installation: { machineId: 'machine', identity } });
+  await upgrade();
+  const { slot } = f.rootUpgrade;
+  if (slot?.phase !== 'pending') throw new Error('Expected the computer to ask');
+  // What the App does by itself when it is opened with the recovery key.
+  const answer = await preparePendingMachineContentRootDeliveryV1({ homeId: f.homeId, accountId: f.accountId, machineId: 'machine',
+    recoverySecret: f.secret, randomBytes: length => new Uint8Array(randomBytes(length)), state: { enrollment, slot } });
+  if (!answer) throw new Error('Expected the App to answer');
+  f.rootUpgrade.slot = { phase: 'delivered', request: slot.request, sealed: answer.sealed };
+  await upgrade();
+
+  const after = await startAndReadPin(f, await stored(), sender);
+  expect(after.pin).toEqual(after.published);
+});
+
+it('confirms its key again by itself after the recovery key was replaced', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  const account = await createTwiceReplacedRecoveryAccount({ homeId: f.homeId, accountId: f.accountId });
+  const dataKey = randomBytes(32);
+  const signedInWith = (contentRoot: Uint8Array): StoredCredentials => {
+    // The replacement re-wraps the computer's own data key for the new root.
+    f.publish({ metadata: encodeBase64(encrypt(dataKey, 'dataKey', f.metadata)), dataEncryptionKey: encodeBase64(
+      sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine', dataKey, contentRoot, randomBytes })) });
+    return { token: f.token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: account.locator } };
+  };
+  const earlier = signedInWith(deriveAccountContentRootV2(account.middle));
+  const first = await startAndReadPin(f, earlier, earlier);
+  expect(first.pin).toEqual(first.published);
+
+  const current = signedInWith(account.contentRoot);
+  await expect(readRecipientMachineExecutorKeyPin({ credentials: current, machineId: 'machine', serverHttpBaseUrl: f.serverBaseUrl,
+    readRow: () => f.run(() => readPublishedMachineRow('machine', current)), readHomeId: () => f.homeId })).resolves.toBeNull();
+  const restarted = await startAndReadPin(f, current, current);
+  expect(restarted.pin).toEqual(restarted.published);
 });
 
 it('requires re-linking when an enrolled Full Machine has no current root at first registration', async () => {

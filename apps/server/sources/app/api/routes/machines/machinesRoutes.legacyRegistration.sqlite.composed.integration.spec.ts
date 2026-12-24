@@ -1144,10 +1144,15 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             method: "POST", url: "/v1/machines/read-batch", payload: { machineIds: [f.id] },
             headers: { authorization: `Bearer ${bearer}`, accept: projection },
         });
+        // The Home stores the Account's own confirmation of this key without reading it.
+        const selfBinding = sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "machine-installation-key-binding",
+            contentRoot: tweetnacl.randomBytes(32), dataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes });
+        await db.machine.update({ where: { id: f.id }, data: { installationKeySelfBindingV1: new Uint8Array(selfBinding) } });
         const prepared = await selected("application/json;happier-machine-projection=prepared-birth");
         expect(prepared.statusCode, prepared.body).toBe(200);
         expect(prepared.json()).toMatchObject({ results: [{ machineId: f.id, status: "found", machine: {
             installationId: incumbent.installationId, installationXWingPublicKey: recipient,
+            installationKeySelfBindingV1: Buffer.from(selfBinding).toString("base64"),
         } }] });
         const ordinary = await selected("application/json");
         expect(ordinary.statusCode, ordinary.body).toBe(200);

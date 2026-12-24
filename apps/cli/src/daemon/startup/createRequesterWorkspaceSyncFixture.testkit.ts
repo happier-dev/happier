@@ -1,4 +1,5 @@
 import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
@@ -87,6 +88,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { StoredCredentials } from '@/persistence';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64, encrypt } from '@/api/encryption';
@@ -285,6 +287,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetResourceKey.encryptionKey,
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
     metadata: encodeBase64(encrypt(targetResourceKey.encryptionKey, targetResourceKey.encryptionVariant, targetMetadata)) } : null;
+  // A daemon also confirms its installation key with the Account key; an own E2EE
+  // destination receives nothing without that proof.
+  const targetContentRoot = targetResourceMode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(targetCredentials, 'exclude')?.contentRoot : undefined;
+  const targetInstallationKeySelfBinding = targetContentRoot ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+    target: { homeId: installed.homeServerIdentityId, accountId: targetCustodianAccountId, machineId: 'target-parent',
+      installationId: targetInstallation.installationId, installationPublicKey: targetKeys.publicKey },
+    contentRoot: targetContentRoot, randomBytes: tweetnacl.randomBytes }) } : {};
   const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
     material: accountMode === 'e2ee' ? { type: 'legacy', secret } : null, randomBytes: tweetnacl.randomBytes });
   const createRequesterRefRow = (ref: Parameters<typeof createPlainProjectAccountRefRow>[0]) => {
@@ -578,6 +587,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         ...machineBootstrap(true),
         id: 'target-parent', active: true, managedMachineRef: null, installationId: targetInstallation.installationId,
         installationPublicKey: Buffer.from(targetInstallation.publicKey, 'base64url').toString('base64'),
+        ...(requester === (targetCustodianAccountId === 'member-a') ? targetInstallationKeySelfBinding : {}),
         dataEncryptionKey: targetResource ? requester ? targetResource.requesterDataEncryptionKey : targetResource.ownerDataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: targetCustodianAccountId, displayName: 'Target custodian' }, role: 'manage',
           resourceMode: targetResourceMode, accessState: 'ready' }, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,

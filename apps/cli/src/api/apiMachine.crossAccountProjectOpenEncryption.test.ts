@@ -26,6 +26,7 @@ import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsBy
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 
 const { socketIo } = vi.hoisted(() => ({ socketIo: vi.fn() }));
@@ -95,6 +96,8 @@ type ScenarioConfig = Readonly<{
   workspaceActionKind: 'copy_once' | 'create_relationship';
   /** What this computer reads as the source computer's key in that Machine's own content. */
   sourceContentKey?: 'same' | 'another' | 'unreadable';
+  /** Whose the source computer is. Set, it also gives this computer the Account content root. */
+  sourceRow?: 'own_confirmed' | 'own_unconfirmed' | 'another_person';
 }>;
 
 async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: (ctx: Readonly<{
@@ -227,8 +230,21 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
             type: 'dataKey',
             machineKey: custodianEncryptionKey,
             publicKey: tweetnacl.box.keyPair.fromSecretKey(custodianEncryptionKey).publicKey,
+            ...(config.sourceRow ? { contentRoot: new Uint8Array(32).fill(78) } : {}),
           },
     };
+    const { sourceRow = 'another_person' } = config;
+    const sourceOwner = sourceRow === 'another_person' ? requesterAccountId : custodianAccountId;
+    const getSpy = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (String(url) !== `${serverUrl}/v1/machines/${sourceMachineId}`) throw new Error(`Unexpected axios.get in test: ${String(url)}`);
+      return { status: 200, data: { machine: { id: sourceMachineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        storageMode: 'e2ee', installationId: sourceInstallationId, installationPublicKey: Buffer.from(sourceKey.publicKey).toString('base64'),
+        ...(sourceRow === 'own_confirmed' ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+          target: { homeId, accountId: custodianAccountId, machineId: sourceMachineId, installationId: sourceInstallationId, installationPublicKey: sourceKey.publicKey },
+          contentRoot: new Uint8Array(32).fill(78), randomBytes: tweetnacl.randomBytes }) } : {}),
+        access: { custodian: { accountId: sourceOwner, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } };
+    });
+    onTestFinished(() => getSpy.mockRestore());
     const requesterCrypto = resolveCliAccountScopedCryptoMaterial(requesterCredentials);
     if (!requesterCrypto) throw new Error('Requester Account encryption is required');
     const requesterSealMaterial = projectExternalActionAccountMaterialV2(requesterCrypto);
@@ -327,6 +343,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     };
     const client = runWithServerHttpBaseUrl(serverUrl, () =>
       new ApiMachineClient(custodianCredentials.token, machine, undefined, {
+        resolveCurrentServerIdentityId: () => homeId,
         readWorkspaceSyncParentMachine: async (_credentials, machineId) => {
           if (config.sourceContentKey === 'unreadable') return null;
           const key = config.sourceContentKey === 'another' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61)).publicKey : null;
@@ -631,8 +648,17 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
     },
   );
 
-  it.each(['another', 'unreadable'] as const)('sends workspace work only to the key the destination computer publishes (%s)', async sourceContentKey => {
-    await setupCrossAccountProjectOpenFixture({ custodianVariant: 'dataKey', requesterVariant: 'dataKey', workspaceActionKind: 'copy_once', sourceContentKey }, async (ctx) => {
+  it.each([
+    { sourceContentKey: 'another', refusal: 'installation_key_mismatch' },
+    // A destination this computer cannot open keeps the key its Home delivered.
+    { sourceContentKey: 'unreadable', refusal: null },
+    // An own destination is confirmed by the Account key, whatever its content says.
+    { sourceContentKey: 'same', sourceRow: 'own_unconfirmed', refusal: 'installation_key_unbound' },
+    { sourceContentKey: 'unreadable', sourceRow: 'own_unconfirmed', refusal: 'installation_key_unbound' },
+    { sourceContentKey: 'unreadable', sourceRow: 'own_confirmed', refusal: null },
+    { sourceContentKey: 'same', sourceRow: 'another_person', refusal: null },
+  ] as const)('sends workspace work only to a confirmed key of the destination computer ($sourceContentKey/$sourceRow)', async ({ refusal, ...source }) => {
+    await setupCrossAccountProjectOpenFixture({ custodianVariant: 'dataKey', requesterVariant: 'dataKey', workspaceActionKind: 'copy_once', ...source }, async (ctx) => {
       let sent = 0;
       ctx.setEmitWithAck(async (_event, raw) => {
         sent += 1;
@@ -647,10 +673,9 @@ describe('ApiMachineClient cross-Account E2EE projects.open writer-target callba
           machineAdmission: { actorAccountId: ctx.requesterAccountId, custodianAccountId: ctx.custodianAccountId, machineId: ctx.targetMachineId,
             installationId: ctx.targetInstallationId, role: 'manage', encryptionMode: 'e2ee' } },
       });
-      // A destination this computer cannot open keeps the key its Home delivered.
-      if (sourceContentKey === 'unreadable') await expect(opened).resolves.toEqual({ kind: 'materialized' });
-      else await expect(opened).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
-      expect(sent).toBe(sourceContentKey === 'unreadable' ? 1 : 0);
+      if (refusal === null) await expect(opened).resolves.toEqual({ kind: 'materialized' });
+      else await expect(opened).rejects.toMatchObject({ errorCode: refusal });
+      expect(sent).toBe(refusal === null ? 1 : 0);
     });
   });
 

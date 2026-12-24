@@ -287,7 +287,7 @@ async function readRequestedMachineProjectionsInTx(
         actorAccountId = binding.custodianAccountId;
     }
     const includeOwnInstallationProof = !guestProof && !deploymentProof && !request.authRestrictedMachine
-        && (projection === 'actionBootstrap' || (exactOwnerRead && projection === undefined));
+        && (projection === 'actionBootstrap' || projection === 'preparedBirth' || (exactOwnerRead && projection === undefined));
     const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request, projection,
         ...(includeOwnInstallationProof ? { includeOwnInstallationProof: true as const } : {}),
         ...(deploymentProof ? { admission: deploymentProof.codecAdmission } : {}) });

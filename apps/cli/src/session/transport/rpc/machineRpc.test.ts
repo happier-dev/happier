@@ -4,7 +4,7 @@ import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { join } from 'node:path';
 import { API_TOKEN_FULL_GRANT_V1, getActionSpec, ProjectWorkerActionInputSchemasV1,
@@ -970,6 +970,44 @@ describe('callMachineRpc', () => {
     if (named === 'same') await expect(sent).resolves.toEqual({ ok: true });
     else await expect(sent).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
     expect(emitted).toBe(named === 'same' ? 1 : 0);
+  });
+
+  it.each(['confirmed', 'unconfirmed', 'another Account key'] as const)('hands a sign-in to an own encrypted Machine only when the Account key confirmed its installation key (%s)', async proof => {
+    const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const { encryption } = accountDataKeyCredentials(3);
+    const contentRoot = new Uint8Array(32).fill(21);
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: { ...encryption, contentRoot } };
+    const contentKey = new Uint8Array(32).fill(4);
+    const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'dataKey', encryptionKey: contentKey });
+    const machine = { id: 'machine-session', kind: 'persistent', storageMode: 'e2ee', seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+      revokedAt: null, replacedByMachineId: null, accessClass: 'full', daemonState: null, daemonStateVersion: 0, metadataVersion: 1,
+      // The content names the published key in every case; only the binding decides.
+      metadata: codec.encodeStored({ host: 'mac', platform: 'darwin', happyCliVersion: '0.3.0', happyHomeDir: '/home', homeDir: '/home',
+        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url') }),
+      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+      dataEncryptionKey: publishedMachineDataEncryptionKey({ contentKey, recipientPublicKey: encryption.publicKey }),
+      ...(proof === 'unconfirmed' ? {} : { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+        target: { homeId: 'srv_own', accountId: 'bob', machineId: 'machine-session', installationId: 'installed-current', installationPublicKey: installation.publicKey },
+        contentRoot: proof === 'confirmed' ? contentRoot : new Uint8Array(32).fill(22), randomBytes: tweetnacl.randomBytes }) }),
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_own' } } })));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    axiosGet.mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
+      ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } } : { status: 200, data: { machine } });
+    let emitted = 0;
+    socket.emit.mockImplementation(async (_event, payload, ack) => {
+      emitted += 1;
+      ack({ ok: true, result: await responseForRequest(contentKey, payload, { ok: true }) });
+    });
+    const sent = callExactMachineRpc({ credentials, machineId: 'machine-session', method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3,
+      requireCurrentMachine: true, request: { kind: 'requester_session_handoff_preflight_bootstrap_v1',
+        input: { sessionId: 'bob-existing-session', sourceMachineId: 'source', targetMachineId: 'machine-session',
+          sourceSessionStorageMode: 'persisted', targetPath: '/workspace' },
+        requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: credentials.token } } } });
+    if (proof === 'confirmed') await expect(sent).resolves.toEqual({ ok: true });
+    else await expect(sent).rejects.toMatchObject({ errorCode: 'installation_key_unbound' });
+    expect(emitted).toBe(proof === 'confirmed' ? 1 : 0);
   });
 
   it.each(['full', 'restricted', 'future-class'] as const)('preserves %s custody admission through the existing-state handoff Action result', async accessClass => {

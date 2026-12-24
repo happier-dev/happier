@@ -63,9 +63,10 @@ details; this list is the overview.
   usable, so the older key still counts for them. It no longer signs in.
   Somebody who holds the older key and also controls the Home could present
   their own content as such an item.
-- **Workspace steps to another person's computer.** A computer confirms the key
-  of the Account's own computers itself. When the Home says that the destination
-  belongs to somebody else, the Home also vouches for that computer's key.
+- **Which computers belong to somebody else is the Home's answer.** When the
+  Home says that a computer belongs to another person, it also vouches for that
+  computer's key. This applies to Workspace steps, and to Actions and Sessions
+  sent there, including a first message.
 - **A person you share a computer with is known through the Home.** The Home
   signs that person in. A dishonest Home could act on the shared computer under
   the name of a person you chose, within the access you gave them.

@@ -67,10 +67,11 @@ import { isManagedControllerCodecActionV1, isReviewedMachineSetupCodecV1, isTele
 import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec } from '@/api/machine/machineDataEncryptionKey';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -922,6 +923,32 @@ export async function readOpenedMachineExecutorKeyPin(input: Readonly<{
     if (error instanceof MachineContentKeyUnavailableError) return undefined;
     throw error;
   }
+}
+
+/**
+ * The pin of a Machine that is about to receive a sign-in or workspace content. A sender with the Account content root
+ * takes the key of its own Machine only from the binding that root sealed. For another person's Machine, and for a
+ * sender without the root, the opened content stays the source.
+ */
+export async function readRecipientMachineExecutorKeyPin(input: Parameters<typeof readOpenedMachineExecutorKeyPin>[0] & Readonly<{
+  readRow: () => Promise<Parameters<typeof readOwnMachineExecutorKeyPinV1>[0]['machine'] & Readonly<{
+    access?: Readonly<{ custodian: Readonly<{ accountId: string }> }> }> | null>;
+  readHomeId: () => string | null | undefined | Promise<string | null>;
+}>): Promise<InstallationKeyPinV1 | null | undefined> {
+  const { credentials } = input;
+  const accountId = readAccountIdFromToken(credentials.token);
+  const contentRoot = readAccountE2eeCustody(credentials) === 'active'
+    ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined;
+  const machine = accountId && contentRoot ? await input.readRow() : null;
+  // A row without an access projection is the reader's own.
+  if (!accountId || !contentRoot || !machine || machine.access && machine.access.custodian.accountId !== accountId) {
+    return readOpenedMachineExecutorKeyPin(input);
+  }
+  const homeId = await input.readHomeId();
+  // Not knowing the Home says nothing about the computer, so it must not read as "update that computer".
+  if (!homeId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
+    error: 'home_identity_unavailable', effectAttempted: false });
+  return readOwnMachineExecutorKeyPinV1({ homeId, accountId, contentRoot, machine });
 }
 
 /** Existing callers need only an installed/not-installed answer from the same owner. */

@@ -36,6 +36,8 @@ import { readTransferableSessionKey } from '@/sync/encryption/readTransferableSe
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
+import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
@@ -102,6 +104,20 @@ async function resolvePreparedBirthNativeSandbox(
             nativeSandboxAvailable: declaration?.capabilities?.nativeSandbox?.off
                 ?? (bundledAgentId ? getAgentCore(bundledAgentId).nativeSandbox?.off : undefined) }).value;
     });
+}
+
+/**
+ * Only the person's own computer takes an encrypted Account's sign-in here, so its key must be confirmed by the binding
+ * the Account content root sealed. A device that holds no root keeps the key that computer's content names.
+ */
+function readPreparedBirthExecutorKeyPin(account: LazyActionAccountContext, accountMode: 'plain' | 'e2ee', machine: MachinePublishedRowV1) {
+    if (accountMode === 'plain') return undefined;
+    const contentRoot = readAccountE2eeCustody(account.credentials) === 'active'
+        ? resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true).contentRoot : undefined;
+    if (!contentRoot) return readOpenedExecutorKeyPin(account, machine.id);
+    if (!account.serverIdentityId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
+        error: 'home_identity_unavailable', effectAttempted: false });
+    return readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
 }
 
 /** Browser adapters for the same committed birth lifecycle consumed by the CLI. */
@@ -310,7 +326,7 @@ export async function createUiPreparedSessionBirthV1(
                     return sealSessionRequesterBootstrapRpcRequestV1({
                         request: accountMode === 'e2ee' ? proveSessionRequesterRequestV1(request, resolveAccountProofKeys(account.credentials)) : request,
                         installationId, installationPublicKey, randomBytes,
-                        executorKeyPin: readOpenedExecutorKeyPin(account, machine.id) }).requesterBootstrap;
+                        executorKeyPin: readPreparedBirthExecutorKeyPin(account, accountMode, machine) }).requesterBootstrap;
                 })();
             const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
                 request: { v: 1, sessionId: birth.sessionId,

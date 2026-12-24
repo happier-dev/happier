@@ -212,7 +212,17 @@ sealing, the sealing owner compares that key with the expected fingerprint.
 It uses `installation_key_mismatch` and `installation_key_unbound` for pin
 failures.
 
-The non-rotated pin still reads the Machine's E2EE content. It detects a Home
+For the Account's own Machine, requester sign-ins, prepared Session starts and
+workspace steps take the pin from `installationKeySelfBindingV1`, which the
+Machine's daemon seals with the Account content root at its start
+(`readOwnMachineExecutorKeyPinV1`). A missing or non-matching binding refuses
+with `installation_key_unbound`. The daemon replaces a binding from an earlier
+root by itself. A computer paired before 0.3 gets the root from an App that
+holds the recovery key and publishes the binding at its daemon's next start. A
+sender without the content root cannot check the binding and reads the Machine's
+content instead.
+
+Where the pin still reads the Machine's E2EE content, it detects a Home
 that changes only the delivered key, since Home cannot write content under
 the existing Machine data key. Under the accepted 2026-09-23 residual (in
 "Machine metadata + daemon state"), a Home can replace an OTHER-wrapped data
@@ -247,9 +257,9 @@ envelope can then read the substituted installation key.
   refresh. The one installation sealer (`sealInstallationContext`) checks the
   recipient Machine's pin for every purpose of an E2EE Account: requester
   credentials, managed controller and creation codecs, finite wakes and
-  retained checkout teardown. The sealer reads the pin from that Machine's
-  content, which the sealer opened itself. Content that publishes no key refuses
-  with recovery `restart_daemon`. Callers that pass a pin today: requester
+  retained checkout teardown. The sealer reads the pin from the Account's own
+  binding or from that Machine's content, as described above. Content that
+  publishes no key refuses with recovery `restart_daemon`. Callers that pass a pin today: requester
   operation reads; app dispatch of requester credentials, controller codecs
   and finite wakes to a Machine whose content the app has opened; and CLI
   dispatch of requester credentials and codecs to an own-Account Machine, read
@@ -261,7 +271,9 @@ envelope can then read the substituted installation key.
   and refuses a mismatch, so Home cannot skip the check by minting `plain`.
 - **Workspace content.** `createWorkspaceSyncTargetContent` checks the same pin
   before it seals to the destination Machine. The source daemon reads that Machine
-  once per workspace step on an encrypted Account.
+  once per workspace step on an encrypted Account. An own destination needs the
+  binding. For a destination the Home reports as another person's, the pin comes
+  from its content, or from the Home when that content cannot be opened.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
 Machine or Environment content are server-readable by contract. A Machine whose

@@ -6,6 +6,7 @@ import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sess
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { logger } from '@/ui/logger';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
@@ -69,7 +70,7 @@ import {
   isReviewedSessionActionCreationChild,
   dispatchOriginalAccountAction,
   readExternalActionRequesterInvocation,
-  readOpenedMachineExecutorKeyPin,
+  readRecipientMachineExecutorKeyPin,
   type ExternalActionMachineRequestSigningKey,
   type DeploymentArchiveOriginForHost,
   type DeploymentChildDerivationRefusal,
@@ -431,6 +432,8 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         kind?: 'persistent' | 'ephemeral_session_runner';
         installationId?: string | null;
         installationPublicKey?: unknown;
+        installationXWingPublicKey?: unknown;
+        installationKeySelfBindingV1?: unknown;
         operationProtocolCapabilities?: unknown;
         operationProtocolCapabilitiesRevision?: unknown;
         dataEncryptionKey?: unknown;
@@ -501,7 +504,8 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       : {}),
   });
   return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
-    installationPublicKey: raw?.installationPublicKey,
+    installationPublicKey: raw?.installationPublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
+    installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     endpoint: readMachineIrohEndpointAuthorityV1({ capabilities: raw?.operationProtocolCapabilities,
       revision: raw?.operationProtocolCapabilitiesRevision }) };
@@ -875,8 +879,12 @@ export async function callExactMachineRpc(params: Readonly<{
           if (!installationId || typeof encodedKey !== 'string') throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
           const publicKey = decodeBase64(encodedKey, 'base64');
           if (encodeBase64(publicKey, 'base64') !== encodedKey) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_invalid');
-          const executorKeyPin = machineCodec.mode === 'plain' ? undefined : await readOpenedMachineExecutorKeyPin({
+          const executorKeyPin = machineCodec.mode === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
             credentials: params.credentials, machineId, serverHttpBaseUrl: params.serverUrl ?? resolveServerHttpBaseUrl(),
+            readRow: async () => ({ ...machineTarget, id: machineId }),
+            readHomeId: () => params.externalAction?.context.externalActionExecutionAuthorization?.binding.serverIdentityId
+              ?? readAuthenticatedHomeServerIdentityId({ serverUrl: params.serverUrl ?? resolveServerHttpBaseUrl(),
+                token: params.credentials.token, ...(attemptSignal ? { signal: attemptSignal } : {}) }),
             ...(attemptSignal ? { signal: attemptSignal } : {}) });
           const sealing = { installationId, installationPublicKey: publicKey, executorKeyPin,
             randomBytes: (length: number) => new Uint8Array(randomBytes(length)) };

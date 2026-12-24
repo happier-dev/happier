@@ -11,7 +11,7 @@ import {
     verifyAccountMlDsa65,
 } from '../../crypto/accountMlDsa65.js';
 import { encodeCanonicalLengthDelimited } from '../../crypto/canonicalDigest.js';
-import { encodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -28,6 +28,7 @@ import {
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
 import {
     canonicalMachineInstallationKeySchema,
+    computeMachineInstallationKeyFingerprintV1,
     MachineInstallationBindingPayloadV1Schema,
     MachineInstallationBindingV1Schema,
     MachineInstallationIdentifierSchema,
@@ -104,6 +105,29 @@ export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     if (recipient && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))) return true;
     // The older digest authenticates the signing identity only.
     return requiredRecipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
+}
+
+/**
+ * The executor pin of the Account's own Machine: the published key when the binding sealed by the Account content
+ * root names it, null when no such binding exists. The Machine's own content cannot confirm the key, because the
+ * Home delivers that content's key as well.
+ */
+export function readOwnMachineExecutorKeyPinV1(input: Readonly<{
+    homeId: string;
+    accountId: string;
+    contentRoot: Uint8Array;
+    machine: Readonly<{ id: string; installationId?: string | null; installationPublicKey?: unknown;
+        installationXWingPublicKey?: unknown; installationKeySelfBindingV1?: unknown }>;
+}>): Readonly<{ machineId: string; installationKeyFingerprint: string }> | null {
+    const { machine } = input;
+    if (!machine.installationId || typeof machine.installationPublicKey !== 'string') return null;
+    const installationPublicKey = decodeBase64(machine.installationPublicKey, 'base64');
+    const xWing = MachineInstallationXWingPublicKeySchema.safeParse(machine.installationXWingPublicKey);
+    return verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot: input.contentRoot,
+        expected: { homeId: input.homeId, accountId: input.accountId, machineId: machine.id,
+            installationId: machine.installationId, installationPublicKey },
+        ...(xWing.success ? { publishedInstallationXWingPublicKey: decodeBase64(xWing.data, 'base64url') } : {}) })
+        ? { machineId: machine.id, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationPublicKey) } : null;
 }
 
 /**

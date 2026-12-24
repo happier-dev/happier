@@ -36,13 +36,20 @@ import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, ope
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64, decodeBase64 } from '@/encryption/base64';
 
 
 const homes = createHomeGovernanceHarness();
 const birthInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-function answerBirthMachineRead(serverId: string, isolationV1?: { environment: 'managed-guest'; provisionerId: string }) {
+/** What the computer's daemon publishes at its start: the installation key, confirmed with the Account content root. */
+function confirmedBirthInstallation(id: string, secret: Uint8Array, homeId = 'srv_birth', installationId = 'test-installation') {
+    return { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
+        target: { homeId, accountId: 'recipient', machineId: id, installationId, installationPublicKey: birthInstallation.publicKey },
+        contentRoot: deriveAccountContentRootV2(secret), randomBytes: tweetnacl.randomBytes }) };
+}
+function answerBirthMachineRead(serverId: string, isolationV1?: { environment: 'managed-guest'; provisionerId: string }, confirmedBy?: Uint8Array) {
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
         const response = createMachineReadBatchResponseFixture(raw, id => ({
             ...createPlainMachineRowFixture({ id, accountId: 'recipient', ...(isolationV1 ? {
@@ -50,6 +57,7 @@ function answerBirthMachineRead(serverId: string, isolationV1?: { environment: '
             } : {}) }),
             installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64'),
             accessClass: 'full',
+            ...(confirmedBy ? confirmedBirthInstallation(id, confirmedBy) : {}),
         }));
         return { body: await response.json() };
     } });
@@ -201,14 +209,14 @@ it.each([
 it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
-    { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'other_installation' }, { mode: 'e2ee', outcome: 'team' },
+    { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
     const forbiddenDelivery = outcome === 'restricted' || outcome === 'ephemeral';
-    const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || outcome === 'other_installation' || forbiddenDelivery);
+    const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || outcome === 'unconfirmed_installation' || forbiddenDelivery);
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
     const currentOwner = outcome === 'own_root_current';
     const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
@@ -216,7 +224,7 @@ it.each([
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode });
-    answerBirthMachineRead(serverId);
+    answerBirthMachineRead(serverId, undefined, mode === 'e2ee' ? new Uint8Array(32).fill(9) : undefined);
     const storedCredentials = await TokenStorage.getCredentialsForServerUrl('https://browser-birth.test', { serverId });
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(9), 'base64url') } : storedCredentials;
@@ -236,7 +244,8 @@ it.each([
                     accessClass: outcome === 'restricted' ? 'restricted' as const : 'full' as const,
                     ...(outcome === 'ephemeral' ? { kind: 'ephemeral_session_runner' as const } : {}),
                     access: { ...row.access, resourceMode: 'e2ee' },
-                    installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64') };
+                    installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64'),
+                    ...(outcome === 'unconfirmed_installation' ? {} : confirmedBirthInstallation(id, new Uint8Array(32).fill(9))) };
             });
             return { body: await response.json() };
         } });
@@ -407,15 +416,15 @@ it.each([
         } finally { account.dispose(); }
     };
     if (mode === 'e2ee' && !forbiddenDelivery) {
-        // The key this App read in the Machine's own content; the Home's row may carry another one.
-        const { publicKey } = outcome === 'other_installation' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : birthInstallation;
+        // The Machine's content names the published key in every case; only the Account's confirmation decides.
+        const { publicKey } = birthInstallation;
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().activateProfileScope({ serverId: 'srv_birth', accountId: 'recipient' });
         storage.getState().applyMachines([createMachineFixture({ id: 'asleep-machine', storageMode: 'e2ee',
             metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(publicKey, 'base64url') }) })], true);
     }
-    if (outcome === 'other_installation') {
-        await expect(run()).rejects.toMatchObject({ errorCode: 'installation_key_mismatch' });
+    if (outcome === 'unconfirmed_installation') {
+        await expect(run()).rejects.toMatchObject({ errorCode: 'installation_key_unbound' });
         expect(postedBootstraps).toEqual([]);
         return;
     }
@@ -543,6 +552,7 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
         ...createPlainMachineRowFixture({ id: 'offline-template-machine', accountId: 'recipient' }),
         accessClass: 'full',
         installationId: 'asleep-installation', installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'),
+        ...(mode === 'e2ee' ? confirmedBirthInstallation('offline-template-machine', new Uint8Array(32).fill(7), 'srv_template_birth', 'asleep-installation') : {}),
     } } });
     const expectBearer = (init: RequestInit | undefined) => {
         expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);

@@ -162,7 +162,8 @@ import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnect';
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
-import { createExternalActionMachineRpcExecution, readOpenedMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
+import { createExternalActionMachineRpcExecution, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -5598,13 +5599,16 @@ export class ApiMachineClient {
                 : Object.assign(new Error(message), { code: 'peer_unavailable' });
             return markRpcRequestDisposition(error, disposition);
         };
-        // Home names the destination's key; this computer confirms it with that Machine's own content before it seals.
+        // Home names the destination's key; this computer confirms it before it seals.
         const sealToDestination = async (destination: MachineInstallationPublicIdentityV1,
             routing: Parameters<typeof createWorkspaceSyncTargetContent>[0]['routing']): Promise<SocketRpcContent> => {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
             try {
-                const executorKeyPin = this.getMachineEncryptionMode() === 'plain' ? undefined : await readOpenedMachineExecutorKeyPin({
+                const executorKeyPin = this.getMachineEncryptionMode() === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
                     credentials: input.credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                    readRow: () => runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, () => readPublishedMachineRow(
+                        destination.machineId, input.credentials, input.signal ? { signal: input.signal } : undefined)),
+                    readHomeId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
                     ...(readMachine ? { readMachine: (machineId, options) => readMachine(input.credentials, machineId, options) } : {}),
                     ...(input.signal ? { signal: input.signal } : {}) });
                 return createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing, executorKeyPin });
