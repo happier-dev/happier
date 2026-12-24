@@ -67,6 +67,8 @@ function useCrawlNetworkFixture(request?: HttpService['request']) {
     vi.spyOn(performance, 'now').mockImplementation(() => time += 150);
     function serve(options: RequestOptions, receive?: (message: IncomingMessage) => void) {
         if (!request) {
+            // A local site is reached as it is; the public one is answered by the local fixture.
+            if (options.hostname === '127.0.0.1') return sendHttpRequest(options, receive);
             expect(options.hostname).toBe('fathom.example');
             return sendHttpRequest({
                 ...options, autoSelectFamily: false, lookup(hostname, _options, callback) {
@@ -1565,22 +1567,41 @@ describe('crawler network boundaries and sitemap limits', () => {
         expect(JSON.stringify(pages)).not.toContain('fixture-password');
         expect(JSON.stringify(await action('audit/run', { siteId: site.id }))).not.toContain('fixture-password');
     });
-    it.each(['http://127.0.0.1', 'http://169.254.169.254', 'http://168.63.129.16', 'http://[::ffff:5db8:d822]', 'http://LOCALHOST.', 'http://foo.local', 'http://foo.internal'])(
-        'refuses a disallowed site address before HTTP (%s)', async baseUrl => {
-            const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));
-            const { site, action } = await hostFixture(baseUrl, { request });
-            await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'site_address_disallowed' });
-            expect(request).not.toHaveBeenCalled();
-        },
-    );
+    it('crawls the test site the person saved on their own computer, and refuses it when the Cloud crawls', async () => {
+        const web = await siteFixture();
+        const baseUrl = web.baseUrl.replace(new URL(fixtureOrigin).hostname, '127.0.0.1');
+        const { site, action } = await hostFixture(baseUrl);
+        await expect(action('crawls/run', { siteId: site.id })).resolves.toMatchObject({ state: 'succeeded' });
+        const { crawlSite } = await import('./hosted.js');
+        for (const target of [baseUrl, 'http://169.254.169.254', 'http://LOCALHOST.', 'http://foo.internal']) {
+            await expect(crawlSite({ baseUrl: target, maxPages: 2, signal: new AbortController().signal }), target)
+                .rejects.toMatchObject({ code: 'site_address_disallowed' });
+        }
+        // One private answer among public ones is enough for the Cloud to refuse.
+        vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress, { address: '10.0.0.5', family: 4 }]);
+        await expect(crawlSite({ baseUrl: fixtureOrigin, maxPages: 2, signal: new AbortController().signal }))
+            .rejects.toMatchObject({ code: 'site_address_disallowed' });
+    });
 
-    it('refuses a hostname when any DNS result is private', async () => {
-        const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress, { address: '10.0.0.5', family: 4 }]);
-        const request = vi.fn<HttpService['request']>(async ({ url }) => webResponse(url, '', 404));
-        const { site, action } = await hostFixture(fixtureOrigin, { request });
+    it('never follows a saved local site to another port or address of the computer', async () => {
+        const requests: string[] = [];
+        const listen = async (answer: (url: string) => string | null) => {
+            const server = createServer((request, response) => {
+                requests.push(`${request.headers.host}${request.url}`);
+                const location = answer(request.url!);
+                response.writeHead(location ? 302 : 200, location ? { location } : {}).end('User-agent: *');
+            });
+            disposals.push(() => new Promise(resolve => server.close(resolve)));
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
+            return `127.0.0.1:${address.port}`;
+        };
+        const other = await listen(() => null);
+        const saved = await listen(() => `http://${other}/admin`);
+        const { site, action } = await hostFixture(`http://${saved}`);
         await expect(action('crawls/run', { siteId: site.id })).rejects.toMatchObject({ code: 'site_address_disallowed' });
-        expect(lookup).toHaveBeenCalledWith('fathom.example', { all: true });
-        expect(request).not.toHaveBeenCalled();
+        expect(requests).toEqual([`${saved}/robots.txt`]);
     });
 
     it('blocks a cross-origin robots redirect to a metadata address', async () => {

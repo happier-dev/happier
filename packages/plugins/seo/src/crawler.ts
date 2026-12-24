@@ -31,7 +31,9 @@ const ROBOTS_REDIRECTS = 5;
 // Bound each attempt, including DNS and a stalled response body.
 const REQUEST_TIMEOUT_MS = 30_000;
 
-type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number }>;
+type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number; maxPages?: number;
+    /** The person's own computer may read the address they saved, also a private one. Links and redirects elsewhere stay public. */
+    allowPrivateSite?: boolean }>;
 const MAX_RATE_LIMIT_RETRIES = 2;
 const MAX_RETRY_AFTER_MS = 5_000;
 const MAX_CRAWL_CONCURRENCY = 6;
@@ -48,6 +50,7 @@ export async function crawlSite(
     onPage?: (current: number) => void | Promise<void>, options: CrawlOptions = {},
 ) {
     let base = new URL(site.baseUrl);
+    const privateHost = options.allowPrivateSite ? base.host : null;
     const statuses = new Map<string, number | null>();
     const lastScheduledAt = new Map<string, number>();
     const hostDelayMs = new Map<string, number>();
@@ -85,7 +88,7 @@ export async function crawlSite(
                 signal.throwIfAborted();
                 deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
                 const requestSignal = AbortSignal.any([signal, deadline]);
-                const lookup = publicCrawlConnection(target, options.lookup);
+                const lookup = publicCrawlConnection(target, options.lookup, target.host === privateHost);
                 const connection = await Promise.race([lookup, aborted(requestSignal, lookup).then(() => { throw requestSignal.reason; })]);
                 requestSignal.throwIfAborted();
                 const response = http ? { ...await http.request(input, { signal: requestSignal }), ttfbMs: null }

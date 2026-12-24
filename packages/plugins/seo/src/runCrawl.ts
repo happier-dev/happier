@@ -60,7 +60,7 @@ export async function runCrawl(
         servingUrl: site.baseUrl, startedAt, finishedAt: null,
     };
     context.operation?.update({ phase: 'crawling', label: 'Crawling site' });
-    const result = await crawlSite(site, undefined, signal, undefined, { lookup: createMachineCrawlLookup() });
+    const result = await crawlSite(site, undefined, signal, undefined, { lookup: createMachineCrawlLookup(), allowPrivateSite: true });
     await writeSiteHistory(site.id, context, () => persistMachineCrawl(db, site.id,
         createCrawlRecord(crawlId, { ...header, finishedAt: Date.now() }, result), signal));
     publish(site.id);

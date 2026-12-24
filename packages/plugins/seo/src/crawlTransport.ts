@@ -23,15 +23,15 @@ export function createMachineCrawlLookup(lookup = lookupAllCrawlAddresses): Craw
 }
 
 export async function publicCrawlConnection(
-    url: URL, lookup: CrawlLookup = lookupAllCrawlAddresses,
+    url: URL, lookup: CrawlLookup = lookupAllCrawlAddresses, allowPrivate = false,
 ): Promise<CrawlConnection> {
     const startedAt = performance.now();
     const hostname = url.hostname.replace(/^\[|\]$|\.$/g, '');
     const deny = () => new PluginError({ code: 'site_address_disallowed', message: 'SEO can only crawl public site addresses.' });
-    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) throw deny();
+    if (!allowPrivate && (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal'))) throw deny();
     const family = isIP(hostname);
     const addresses = family ? [{ address: hostname, family }] : await lookup(hostname);
-    if (addresses.length === 0 || !addresses.every(isPublicOutboundIpAddress)) throw deny();
+    if (addresses.length === 0 || !allowPrivate && !addresses.every(isPublicOutboundIpAddress)) throw deny();
     return { hostname, addresses, startedAt };
 }
 
