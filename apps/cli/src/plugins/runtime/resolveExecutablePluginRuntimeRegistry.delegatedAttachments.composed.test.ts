@@ -175,10 +175,10 @@ describe('delegated Session attachment admission through external SDK Actions', 
     it('refuses authored qualification and caller claims before any persistence', async () => {
         const subject = await fixture();
         try {
-            expect(await subject.invoke(channelsId, 'send', { forgeCaller: true })).toMatchObject({ status: 'executed',
-                value: { status: 'rejected', code: 'session_input_invalid' } });
-            expect(await subject.invoke(triageId, 'delegate', { localId: `${triageId}/entry` })).toMatchObject({ status: 'executed',
-                value: { status: 'rejected', code: 'session_input_invalid' } });
+            expect(await subject.invoke(channelsId, 'send', { forgeCaller: true })).toMatchObject({ status: 'failed',
+                code: 'session_input_invalid' });
+            expect(await subject.invoke(triageId, 'delegate', { localId: `${triageId}/entry` })).toMatchObject({ status: 'failed',
+                code: 'session_input_invalid' });
             expect(subject.writes).toEqual([]);
         } finally { await subject.dispose(); }
     });

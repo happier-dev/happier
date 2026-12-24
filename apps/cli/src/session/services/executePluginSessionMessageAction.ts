@@ -41,7 +41,13 @@ export async function executePluginSessionMessageAction(params: Readonly<{
   signal: AbortSignal;
 }>): Promise<SessionInputAdmissionResultV1> {
   const request = PluginSessionInputRequestV1Schema.safeParse(params.request);
-  if (!request.success) return { status: 'rejected', code: 'session_input_invalid' };
+  // A call outside the published contract is the plugin's mistake, not the Session's answer: fail the call,
+  // so the plugin's own Action and an approval of it cannot end as if the message had been sent.
+  if (!request.success) throw new PluginError({
+    code: 'session_input_invalid',
+    message: 'The message does not match the SessionHandle.send contract: it needs its kind, its content and an idempotencyKey.',
+    effectAttempted: false,
+  });
   const pluginId = PluginIdSchema.safeParse(params.pluginId);
   const contributionLocalId = PluginContributionLocalIdSchema.safeParse(params.contributionLocalId);
   if (!pluginId.success || !contributionLocalId.success) {

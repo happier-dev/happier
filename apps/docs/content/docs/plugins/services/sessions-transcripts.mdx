@@ -10,7 +10,32 @@ you need only one Session's summary. The host reads and delivers changes for
 that Session under the same access rules. Dispose the watch when it is no
 longer needed.
 
-`SessionHandle.send(...)` accepts only user text: `{ kind: 'userText', text }`.
+`SessionHandle.send(...)` sends user text with
+`{ kind: 'userText', text, idempotencyKey }`. The `idempotencyKey` is required
+and names this one message: sending again with the same key rejoins the first
+message instead of adding a second. A call that doesn't match this contract
+fails with `session_input_invalid`.
+
+Always read the `status` of the result. `accepted` and `alreadyAccepted` mean
+the Session has the message. `held` means the message waits, and `code` says
+for what. `rejected` means it was not sent, with the reason in `code`.
+`outcomeUnknown` means nobody knows yet; sending again with the same key is
+safe.
+When your Action exists to send the message, throw on `rejected`, so that the
+person who ran or approved the Action sees that it failed:
+
+```ts
+import { PluginError } from '@happier-dev/plugin-sdk';
+
+const sent = await session.send({ kind: 'userText', text, idempotencyKey });
+if (sent.status === 'rejected') {
+  throw new PluginError({
+    code: sent.code,
+    message: 'The Session did not take the message.',
+  });
+}
+```
+
 `SessionHandle.watch(...)` separately observes summary changes, message events
 (including structured message parts), and activity events. Those observed
 event shapes are not additional `send(...)` variants.

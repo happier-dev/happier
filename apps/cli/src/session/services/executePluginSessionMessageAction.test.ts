@@ -260,6 +260,25 @@ describe('executePluginSessionMessageAction', () => {
     }
   });
 
+  it('fails the plugin call when its message lacks a required field, so an approved send cannot look sent', async () => {
+    const execute = vi.fn();
+    await expect(executePluginSessionMessageAction({
+      execute,
+      pluginId: 'acme.agent',
+      contributionLocalId: 'say-session',
+      occurrenceId: 'occurrence-current',
+      sourceCustody: DEVELOPMENT_SOURCE_CUSTODY,
+      sessionId: 'session-1',
+      request: { kind: 'userText', text: 'private words' },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: 'session_input_invalid',
+      data: { effectAttempted: false },
+      message: expect.stringMatching(/^(?=.*idempotencyKey)(?!.*private words)/u),
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('forwards the semantic subagent launch without accepting private transport fields', async () => {
     const execute = vi.fn(async () => ({
       ok: true as const,
