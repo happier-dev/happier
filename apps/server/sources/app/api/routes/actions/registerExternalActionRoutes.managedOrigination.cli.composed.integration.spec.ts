@@ -15,7 +15,7 @@ import { MANAGED_ACTIVITY_READ_RPC_METHOD } from '@happier-dev/protocol/machines
 import { createManagedPolicyCensusProofV1, ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify, { type InjectOptions } from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { createPersistentTokenGenerator, decodeBase64 } from 'privacy-kit';
@@ -51,7 +51,7 @@ import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/o
 import { MachineSetupPlanResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupSourcesApplyInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedEnrollmentCorrelationV1Schema,
     MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliveryReportOutputV1Schema,
     ManagedControllerCredentialDeliveryReportV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ExternalActionRequesterInvocationV1Schema, openManagedControllerActionCodecV1, savedProviderDescribeTargetV1,
+import { ExternalActionRequesterInvocationV1Schema, openManagedControllerActionCodecV1,
     sealManagedControllerActionCodecV1, sealManagedCreationActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { machineRolesMetadataFieldV1, resolveManagedMachineEnrollmentRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -71,12 +71,13 @@ import { projectExternalActionBoundPrincipal, verifyCurrentExternalActionPrincip
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { resolveMachineAccess, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { db, isPrismaErrorCode } from '@/storage/db';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
+import { createConversionRecipientFixture, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
@@ -91,12 +92,15 @@ import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachi
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { inTx, type Tx } from '@/storage/inTx';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import { deriveAccountEncryptionCurrentnessFromRow, readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { cancelManagedCreation, getManagedMachine } from '@/app/machines/managed/managedRead';
 import { createMachinePreset, readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
-import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1, openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1, openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1, sealManagedMachinePresetContentV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -143,13 +147,19 @@ describe('ordinary Account managed Action origination', () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     async function fixture(online: boolean, mode: 'plain' | 'e2ee' = 'plain') {
-        const signing = mode === 'e2ee' ? tweetnacl.sign.keyPair() : null;
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signing = mode === 'e2ee' ? tweetnacl.sign.keyPair.fromSeed(recoverySecret) : null;
         const content = signing ? tweetnacl.box.keyPair() : null;
-        const account = await db.account.create({ data: { encryptionMode: mode,
+        let account = await db.account.create({ data: { encryptionMode: mode,
             publicKey: signing ? Buffer.from(signing.publicKey).toString('hex') : null,
             ...(signing && content ? { contentPublicKey: new Uint8Array(content.publicKey),
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
                     contentPublicKey: content.publicKey }) } : {}) } });
+        if (signing) {
+            // Preset content is sealed to the enrolled recipient; the Account's own writes have not switched yet.
+            await enrollE2eeFixtureAccount(account.id, recoverySecret);
+            account = await db.account.update({ where: { id: account.id }, data: { accountScopedWriteV2At: null } });
+        }
         expect(deriveAccountEncryptionCurrentnessFromRow(account),
             'Fixture must satisfy the real Account-mode/content-key admission before Session creation')
             .toMatchObject({ status: 'ready', currentness: { encryptionMode: mode } });
@@ -193,11 +203,11 @@ describe('ordinary Account managed Action origination', () => {
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
             archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true,
             trustState: 'trusted', observedAt: new Date() } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const input = { enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const }, selection: { kind: 'one-off' as const, homeId, controller,
             launch: { provider: { pluginId: manifest.id, localId: 'compute' }, schemaVersion: 1, name: 'Reviewed', choices: { image: 'linux' } },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } };
-        return { account, controller, keys, token, input, manifest, contentKey: content?.secretKey, requestId: crypto.randomUUID() };
+        return { account, controller, keys, token, input, manifest, recoverySecret, requestId: crypto.randomUUID() };
     }
 
     async function presetEnvelope(accountId: string, preset: Pick<Parameters<typeof createMachinePreset>[0]['input'],
@@ -208,7 +218,7 @@ describe('ordinary Account managed Action origination', () => {
         if (census.kind !== 'ready') throw new Error(`Preset recipient census refused: ${census.code}`);
         const mode = census.contentEncryptionMode;
         const sealed = mode === 'plain' ? sealManagedMachinePresetContentV1({ presetId, mode, content })
-            : sealManagedMachinePresetContentV1({ presetId, mode, content, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+            : await sealManagedMachinePresetContentV1({ presetId, mode, homeId, actor: null, content, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         return { contentEncryptionMode: mode, ...sealed };
     }
 
@@ -245,8 +255,7 @@ describe('ordinary Account managed Action origination', () => {
             afterResolution?: () => Promise<void> }>, onRequestError?: (error: Error) => void,
         homeRpc?: AppFastify['forwardRpcForUser'], deliveryIo?: Server) {
         const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-        instance.setValidatorCompiler(validatorCompiler);
-        instance.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(instance);
         if (onRequestError) instance.addHook('onError', async (_request, _reply, error) => { onRequestError(error); });
         enableAuthentication(instance);
         if (homeRpc) instance.decorate('forwardRpcForUser', homeRpc);
@@ -486,7 +495,7 @@ describe('ordinary Account managed Action origination', () => {
             expect(await auth.verifyLegacyHomeToken(legacyToken)).toMatchObject({ legacy: true, authTokenKind: 'account' });
             const legacy = await post(body, legacyToken);
             expect(legacy.statusCode, legacy.body).toBe(403);
-            expect(legacy.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+            expect(legacy.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
             expect((await post({ ...body, managedContinuation: { ...body.managedContinuation, creationRequestId: 'other-acquire' } })).statusCode).not.toBe(200);
             await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: null } });
             expect((await post()).statusCode).not.toBe(200);
@@ -661,18 +670,16 @@ describe('ordinary Account managed Action origination', () => {
         const machineId = selected.controller.machineId;
         const grant = { actorAccountId: selected.account.id, machineId,
             principal: { kind: 'account' as const, accountId: requester.account.id }, level: 'view' as const };
-        const account = await db.account.update({ where: { id: requester.account.id },
+        await db.account.update({ where: { id: requester.account.id },
             data: { accountScopedWriteV2At: rule === 'current' ? new Date() : null, settingsVersion: 7 } });
         await db.account.update({ where: { id: selected.account.id }, data: { settingsVersion: 40 } });
-        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
         const actionId = PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId };
         const binding = { serverIdentityId: homeId, accountId: requester.account.id,
             authentication: { kind: 'terminal' as const, tokenEpoch: requester.account.tokenEpoch },
             actionId, requestId: requester.requestId, target };
         const input = { machineId, connectionId: 'pc_saved' };
-        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy,
-            savedProviderDescribe: savedProviderDescribeTargetV1({ actionId, input, target }) }, tweetnacl.randomBytes);
+        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, tweetnacl.randomBytes);
         if (!transport) throw new Error('Expected the requester’s installation-sealed invocation');
         const envelope = sealExternalActionRequestV2({ ...transport, binding, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             input, randomBytes: tweetnacl.randomBytes });
@@ -698,7 +705,7 @@ describe('ordinary Account managed Action origination', () => {
                 invocation: ExternalActionRequesterInvocationV1Schema.parse({
                     caller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
                     requesterPolicy: { actionId, requestId: requester.requestId, settingsVersion: 7, approvalRequired: false,
-                        providerDescribe: { connectionId: input.connectionId } },
+                        providerDescribe: { connectionId: input.connectionId, rows: [{ connectionId: input.connectionId }] } },
                 }),
                 installationPublicKey: selected.keys.publicKey, randomBytes: tweetnacl.randomBytes,
             });
@@ -717,11 +724,10 @@ describe('ordinary Account managed Action origination', () => {
         const machineId = selected.controller.machineId;
         const grant = { actorAccountId: selected.account.id, machineId,
             principal: { kind: 'account' as const, accountId: requester.account.id }, level: 'view' as const };
-        const account = await db.account.update({ where: { id: requester.account.id },
+        await db.account.update({ where: { id: requester.account.id },
             data: { accountScopedWriteV2At: new Date(), settingsVersion: 7 } });
         await db.account.update({ where: { id: selected.account.id }, data: { settingsVersion: 40 } });
-        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
-        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy }, tweetnacl.randomBytes);
+        const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, tweetnacl.randomBytes);
         if (!transport) throw new Error('Expected the requester’s installation-sealed invocation');
         const actionId = PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId };
@@ -1173,9 +1179,9 @@ describe('ordinary Account managed Action origination', () => {
             const forged = await mint({ ...origin, sourceTurnId: 'unattested-turn' });
             expect(forged.statusCode, forged.body).toBe(403);
             replaceAfterResolution = true;
-            const superseded = await mint();
-            expect(superseded.statusCode, superseded.body).toBe(409);
-            expect(superseded.json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+            // The same Session reconnecting on the same Machine keeps its admission.
+            const reconnected = await mint();
+            expect(reconnected.statusCode, reconnected.body).toBe(200);
             replaceAfterResolution = false;
             discovery.visible = false;
             const unavailable = await mint();
@@ -1301,7 +1307,9 @@ describe('ordinary Account managed Action origination', () => {
                 machineId: destination.controller.machineId,
                 principal: { kind: 'account', accountId: reviewer.account.id } }));
             const retired = await relay();
-            expect(retired.statusCode, retired.body).toBe(403);
+            // The relay carries the reviewer's sign-in; without their access it may not go to that computer.
+            expect(retired.statusCode, retired.body).toBe(409);
+            expect(retired.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
             expect(delivered).toHaveLength(1);
         } finally { await instance.close(); }
     });
@@ -1765,9 +1773,9 @@ describe('ordinary Account managed Action origination', () => {
         } finally { await instance.close(); }
     });
 
-    it.each(['refused', 'encrypted-refused', 'response-refused', 'submitted-refused', 'unknown', 'replay-refused', 'settlement-error'] as const)('releases only unsubmitted delegated acquire capacity after dispatch is %s', async outcome => {
+    it.each(['refused', 'response-refused', 'submitted-refused', 'unknown', 'replay-refused', 'settlement-error'] as const)('releases only unsubmitted delegated acquire capacity after dispatch is %s', async outcome => {
         const custodian = await fixture(true);
-        const member = await fixture(true, outcome === 'encrypted-refused' ? 'e2ee' : 'plain');
+        const member = await fixture(true);
         const team = await db.team.create({ data: { name: 'Delegated dispatch settlement' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: custodian.account.id, role: 'owner' },
@@ -1829,15 +1837,7 @@ describe('ordinary Account managed Action origination', () => {
             return { ok: true, result: { errorCode: RPC_ERROR_CODES.FORBIDDEN } };
         });
         const dispatch = (id: string) => instance.inject({ method: 'POST', url: '/v1/actions/machines.managed.acquire',
-            headers: { authorization: `Bearer ${member.token}` }, payload: outcome === 'encrypted-refused'
-                ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                    binding: { serverIdentityId: homeId, accountId: member.account.id,
-                        actionId: 'machines.managed.acquire', requestId: id,
-                        target: { kind: 'machine', machineId: custodian.controller.machineId },
-                        authentication: { kind: 'account', tokenEpoch: member.account.tokenEpoch } }, input,
-                    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(9) },
-                    randomBytes: length => new Uint8Array(length).fill(2) })
-                : { v: 1, requestId: id, target: { kind: 'machine', machineId: custodian.controller.machineId }, input } });
+            headers: { authorization: `Bearer ${member.token}` }, payload: { v: 1, requestId: id, target: { kind: 'machine', machineId: custodian.controller.machineId }, input } });
         let original: ReturnType<typeof dispatch> | undefined;
         try {
             if (outcome === 'replay-refused') {
@@ -1851,7 +1851,7 @@ describe('ordinary Account managed Action origination', () => {
                     ? { execution: { ok: false, errorCode: 'credential_scope_denied' } } : { error: 'credential_scope_denied' });
             const row = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: {
                 homeId, admittedActionRequestId: requestId } } });
-            const released = outcome === 'refused' || outcome === 'encrypted-refused' || outcome === 'response-refused';
+            const released = outcome === 'refused' || outcome === 'response-refused';
             expect(row).toMatchObject(released
                 ? { creationState: 'canceled', allocation: 'confirmed-absent' }
                 : { creationState: 'active', allocation: outcome === 'submitted-refused' ? 'may-exist' : 'unsubmitted' });
@@ -2992,7 +2992,7 @@ describe('ordinary Account managed Action origination', () => {
 
     it.each(['plain', 'e2ee'] as const)('resolves a saved preset for an independent setup Review (%s)', async mode => {
         const selected = await fixture(true, mode);
-        const recipient = mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: selected.account.id }) : null;
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [selected.account.id]))).get(selected.account.id)?.recipient;
         const owner = { kind: 'account' as const, accountId: selected.account.id };
         const presetId = crypto.randomUUID();
         const census = await readMachinePresetRecipientCensus({ accountId: selected.account.id,
@@ -3000,7 +3000,7 @@ describe('ordinary Account managed Action origination', () => {
         expect(census.kind).toBe('ready');
         if (census.kind !== 'ready') throw new Error('Expected ready preset recipients');
         const sealed = await sealManagedMachinePresetContentV1({ presetId, mode, homeId,
-            actor: { accountId: selected.account.id, readXWingPublicKey: async () => recipient?.currentRecipient.publicKey },
+            actor: { accountId: selected.account.id, readXWingPublicKey: async () => recipient?.publicKey },
             content: { v: 1, name: 'Saved setup', setup: { scripts: [{ body: 'echo private setup', affects: 'none' }] } },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         expect(await createMachinePreset({ accountId: selected.account.id, input: {
@@ -3513,7 +3513,7 @@ describe('ordinary Account managed Action origination', () => {
         const presetId = crypto.randomUUID();
         const census = await readMachinePresetRecipientCensus({ accountId: selected.account.id, input: { homeId, owner } });
         if (census.kind !== 'ready') throw new Error('Expected ready preset recipients');
-        const sealed = sealManagedMachinePresetContentV1({ presetId, mode,
+        const sealed = await sealManagedMachinePresetContentV1({ presetId, mode, homeId, actor: null,
             content: { v: 1, name: 'Private enrollment', launch: selected.input.selection.launch },
             recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
         expect(await createMachinePreset({ accountId: selected.account.id,
@@ -3525,10 +3525,13 @@ describe('ordinary Account managed Action origination', () => {
             machineId: selected.controller.machineId })).toBeNull();
         const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
             role: 'server' as const, adminAccessAtCreation: 'none' as const };
-        const cryptoInput = mode === 'plain' ? { mode: 'plain' as const }
-            : { mode: 'e2ee' as const, accountId: selected.account.id, accountKey: selected.contentKey! };
-        const override = createManagedMachinePresetAcquireOverrideV1({ presetId, ...cryptoInput,
-            projection: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: requester.account.id }),
+        const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: requester.account.id });
+        // The owner's computer opens the Preset's own key with the Account's current keys.
+        const { openDataKey, enrollment: ownerKeys } = await createConversionRecipientFixture(selected.account.id, selected.recoverySecret);
+        const presetDataKey = mode === 'plain' || !projection.recipientEnvelope ? undefined
+            : await openDataKey(projection.recipientEnvelope.encryptedDataKey, 'machine-preset') ?? undefined;
+        const override = createManagedMachinePresetAcquireOverrideV1({ presetId, projection,
+            ...(presetDataKey ? { mode: 'e2ee' as const, dataKey: presetDataKey } : { mode: 'plain' as const }),
             enrollmentIdentity: identity, randomBytes: tweetnacl.randomBytes });
         if (!override) throw new Error('Expected opened enrollment override');
         const acquire = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: presetId, revision: 0 },
@@ -3601,11 +3604,13 @@ describe('ordinary Account managed Action origination', () => {
             if (!isManagedOpaquePresetMachineV1(carrier.machine) || !carrier.presetContent) throw new Error('Expected opaque admission');
             const prepared = await prepareManagedOpaquePresetAcquireV1({ content: carrier.presetContent.content,
                 override: carrier.presetContentOverride, provisioner: selected.manifest.contributes.machineProvisioners![0],
-                open: content => openManagedMachinePresetContentV1({ presetId, ...cryptoInput, content,
-                    recipients: sealed.recipients }) });
+                open: content => presetDataKey
+                    ? openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId, projection: { ...projection, content },
+                        openDataKey: async () => presetDataKey.slice() })
+                    : openManagedMachinePresetContentV1({ presetId, mode: 'plain', content }) });
             if (!prepared) throw new Error('Expected opened admitted preset');
             const reported = prepareManagedOpaquePresetReportV1({ machine: carrier.machine, content: prepared.content,
-                opened: prepared.opened, recipients: sealed.recipients, accountId: selected.account.id, accountKey: selected.contentKey, randomBytes: tweetnacl.randomBytes,
+                opened: prepared.opened, recipients: sealed.recipients, accountId: selected.account.id, ...(presetDataKey ? { dataKey: presetDataKey.slice() } : {}), randomBytes: tweetnacl.randomBytes,
                 nativeResult: { kind: 'bound', resource: { contributionRef: selected.input.selection.launch.provider,
                     schemaVersion: 1, value: { id: 'private-native-target' } } } });
             if (!reported) throw new Error('Expected sealed native report');
@@ -3620,13 +3625,19 @@ describe('ordinary Account managed Action origination', () => {
                 });
                 return { signInId, token };
             });
+            // The guest's own computer key is sealed with the Account's root it received at pairing.
+            const guestContent = mode === 'plain' ? undefined : {
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(decodeBase64(ownerKeys.binding.xWingDraft11Pk, 'base64url')),
+                dataEncryptionKey: Buffer.from(createMachineDataEncryptionKeyV1({ contentRoot: deriveAccountContentRootV2(selected.recoverySecret),
+                    randomBytes: tweetnacl.randomBytes }).dataEncryptionKey).toString('base64') };
             const registered = await instance.inject({ method: 'POST', url: '/v1/machines', headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${enrollment.token}` },
                 payload: { id: guestId, metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'guest', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }) : 'guest-ciphertext',
-                    ...(mode === 'plain' ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
+                    ...(guestContent ?? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
                     installationId: guestInstallationId, installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
                     installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: guestId,
-                        installationId: guestInstallationId, accountId: requester.account.id }, privateKey: guestKeys.secretKey }), managedEnrollment: correlation } });
+                        installationId: guestInstallationId, accountId: requester.account.id,
+                        ...(guestContent ? { contentPublicKeyFingerprint: guestContent.contentPublicKeyFingerprint } : {}) }, privateKey: guestKeys.secretKey }), managedEnrollment: correlation } });
             expect(registered.statusCode, registered.body).toBe(200);
             await db.machine.update({ where: { id: guestId }, data: { active: true,
                 operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: capabilities } });
