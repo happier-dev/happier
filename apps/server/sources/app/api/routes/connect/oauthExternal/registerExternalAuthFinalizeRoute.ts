@@ -362,7 +362,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
                 await claimAccountProofInTx(tx, proof, alreadyLinked.accountId, true);
                 const consumed = await consumeValidOAuthPendingInTx(tx, pending);
-                if (!consumed) throw new ExternalOAuthAccountProofRejected();
+                if (!consumed) throw new Error('invalid-pending');
                 if (sameServiceBootstrapPreparation) {
                     await ensureSameServiceHomeEntryInTx(tx, {
                         accountId: alreadyLinked.accountId,
@@ -666,7 +666,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     })) return { status: "provision_denied" as const };
                     await claimAccountProofInTx(tx, proof);
                     const consumed = await consumeValidOAuthPendingInTx(tx, pending);
-                    if (!consumed) throw new ExternalOAuthAccountProofRejected();
+                    if (!consumed) throw new Error('invalid-pending');
 
                     const account = await provisionFreshAccountInTx(tx, {
                         insertSemantics: { kind: "must_create", accountId: proposedAccountId },
@@ -842,7 +842,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     const consumed = invitationSource
                         ? claimedInvitation !== null
                         : await consumeValidOAuthPendingInTx(tx, pending);
-                    if (!consumed) throw new ExternalOAuthAccountProofRejected();
+                    if (!consumed) throw new Error('invalid-pending');
 
                     if (contentKeyBinding) {
                         const admission = await admitAccountContentKey(tx, {

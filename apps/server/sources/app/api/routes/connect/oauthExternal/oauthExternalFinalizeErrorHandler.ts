@@ -18,6 +18,11 @@ export async function oauthExternalFinalizeErrorHandler(error: FastifyError, req
         reply.code(400).send({ error: 'invalid-signature' });
         return reply;
     }
+    // Another submit used this sign-in, or it expired meanwhile: the person starts it again.
+    if (error.message === 'invalid-pending') {
+        reply.code(400).send({ error: 'invalid-pending' });
+        return reply;
+    }
     if (error instanceof UsernameTakenError) {
         reply.code(409).send({ error: 'username-taken' });
         return reply;

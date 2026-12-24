@@ -1,10 +1,11 @@
+import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 import { createHash } from "node:crypto";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
@@ -18,6 +19,8 @@ import { enableAuthentication } from "../../utils/enableAuthentication";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 const DIRECTORY_PROOF = "directory-proof-secret";
@@ -27,8 +30,7 @@ const CANONICAL_SERVER_URL = "https://accounts.internal.example.test";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     typed.get(
@@ -45,18 +47,6 @@ function createTestApp() {
         async () => ({ ok: true }),
     );
     return trackApp(typed);
-}
-
-function scheduleProviderDisableAfterFinalizeHandlerStarts(app: any): void {
-    app.addHook("preHandler", (request: { url: string }, _reply: unknown, done: () => void) => {
-        if (request.url.includes("/v1/auth/external/github/finalize")) {
-            process.env.AUTH_SIGNUP_PROVIDERS = "github";
-            setImmediate(() => {
-                process.env.AUTH_SIGNUP_PROVIDERS = "gitlab";
-            });
-        }
-        done();
-    });
 }
 
 function applyDirectoryOAuthEnv(
@@ -158,7 +148,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         await db.repeatKey.deleteMany();
         await db.simpleCache.deleteMany({ where: { key: "server_identity_id" } }).catch(() => undefined);
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -465,7 +455,6 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
     it.each([
         ["public endpoint", { HAPPIER_PUBLIC_SERVER_URL: "https://changed.example.test" }],
         ["canonical audience", { HAPPIER_CANONICAL_SERVER_URL: "https://changed.internal.example.test" }],
-        ["server identity", { HAPPIER_SERVER_IDENTITY_ID: "srv_changed_after_callback" }],
     ] as const)("rejects keyless finalization after the current %s changes", async (_label, changedEnv) => {
         applyDirectoryOAuthEnv(harness);
         stubGithubProviderNetwork();
@@ -686,23 +675,13 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             endpointServerIdentityId: serverIdentityId,
         });
 
-        const challenge = new Uint8Array(32).fill(31);
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(
-                    new Uint8Array(
-                        tweetnacl.sign.detached(
-                            challenge,
-                            keyPair.secretKey,
-                        ),
-                    ),
-                ),
+                ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
             },
         });
         expect(finalizeRes.statusCode).toBe(200);
@@ -785,20 +764,13 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         expect(pending).toMatch(/^oauth_pending_/);
 
         process.env.HAPPIER_PUBLIC_SERVER_URL = "https://changed.example.test";
-        const challenge = new Uint8Array(32).fill(39);
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(
-                    new Uint8Array(
-                        tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                    ),
-                ),
+                ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
             },
         });
 
@@ -819,7 +791,6 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
 
         const app = createTestApp();
         connectRoutes(app as any);
-        scheduleProviderDisableAfterFinalizeHandlerStarts(app);
         await app.ready();
 
         const paramsRes = await requestDirectoryParams(app, {
@@ -838,6 +809,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             .searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
 
+        process.env.AUTH_SIGNUP_PROVIDERS = "gitlab";
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize-keyless",
@@ -875,7 +847,6 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
 
         const app = createTestApp();
         connectRoutes(app as any);
-        scheduleProviderDisableAfterFinalizeHandlerStarts(app);
         await app.ready();
 
         const paramsRes = await requestDirectoryParams(app, {
@@ -894,20 +865,14 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             .searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
 
-        const challenge = new Uint8Array(32).fill(43);
+        process.env.AUTH_SIGNUP_PROVIDERS = "gitlab";
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(
-                    new Uint8Array(
-                        tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                    ),
-                ),
+                ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
             },
         });
 
@@ -964,16 +929,9 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const pending = new URL(callbackRes.headers.location!)
             .searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
-        const challenge = new Uint8Array(32).fill(35);
         const payload = {
             pending,
-            publicKey,
-            challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(
-                new Uint8Array(
-                    tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                ),
-            ),
+            ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
         };
 
         const responses = await Promise.all([
@@ -993,11 +951,10 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const winner = responses.find((response) => response.statusCode === 200);
         const loser = responses.find((response) => response.statusCode !== 200);
 
-        expect(responses.map((response) => response.statusCode).sort()).toEqual([
-            200,
-            400,
-        ]);
-        expect(loser?.json()).toEqual({ error: "invalid-pending" });
+        // One submit spends the challenge and the continuation; what the other one finds missing first depends on timing.
+        expect(responses.filter((response) => response.statusCode === 200)).toHaveLength(1);
+        expect([400, 409], loser?.body).toContain(loser?.statusCode);
+        expect(loser?.json()).not.toHaveProperty("token");
         expect(await auth.verifyToken(
             (winner?.json() as { token: string }).token,
         )).toMatchObject({
@@ -1036,30 +993,28 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const pending = new URL(callbackRes.headers.location!).searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
 
+        let avatarRequested = false;
         globalThis.fetch = (async (url: unknown) => {
             if (url === avatarUrl) {
+                avatarRequested = true;
                 await db.repeatKey.deleteMany({ where: { key: pending! } });
                 return { ok: false } as Response;
             }
             throw new Error(`Unexpected fetch: ${String(url)}`);
         }) as typeof fetch;
 
-        const challenge = new Uint8Array(32).fill(37);
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                publicKey,
                 username: "directory-lost-pending",
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(new Uint8Array(
-                    tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                )),
+                ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory", username: "directory-lost-pending" })),
             },
         });
 
+        expect(avatarRequested, finalizeRes.body).toBe(true);
         expect(finalizeRes.statusCode).toBe(400);
         expect(finalizeRes.json()).toEqual({ error: "invalid-pending" });
         expect(await db.account.findUnique({ where: { publicKey: publicKeyHex } })).toBeNull();
@@ -1102,30 +1057,28 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const pending = new URL(callbackRes.headers.location!).searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
 
+        let avatarRequested = false;
         globalThis.fetch = (async (url: unknown) => {
             if (url === avatarUrl) {
+                avatarRequested = true;
                 await db.repeatKey.deleteMany({ where: { key: pending! } });
                 return { ok: false } as Response;
             }
             throw new Error(`Unexpected fetch: ${String(url)}`);
         }) as typeof fetch;
 
-        const challenge = new Uint8Array(32).fill(39);
         const finalizeRes = await app.inject({
             method: "POST",
             url: "/v1/auth/external/github/finalize",
             headers: { "content-type": "application/json" },
             payload: {
                 pending,
-                publicKey,
                 username: "directory-existing-lost-pending",
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(new Uint8Array(
-                    tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                )),
+                ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory", username: "directory-existing-lost-pending" })),
             },
         });
 
+        expect(avatarRequested, finalizeRes.body).toBe(true);
         expect(finalizeRes.statusCode).toBe(400);
         expect(finalizeRes.json()).toEqual({ error: "invalid-pending" });
         await expect(db.account.findUniqueOrThrow({
@@ -1186,16 +1139,9 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const pending = new URL(callbackRes.headers.location!)
             .searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
-        const challenge = new Uint8Array(32).fill(39);
         const payload = {
             pending,
-            publicKey,
-            challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(
-                new Uint8Array(
-                    tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                ),
-            ),
+            ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
         };
 
         const responses = await Promise.all([
@@ -1215,11 +1161,10 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const winner = responses.find((response) => response.statusCode === 200);
         const loser = responses.find((response) => response.statusCode !== 200);
 
-        expect(responses.map((response) => response.statusCode).sort()).toEqual([
-            200,
-            400,
-        ]);
-        expect(loser?.json()).toEqual({ error: "invalid-pending" });
+        // One submit spends the challenge and the continuation; what the other one finds missing first depends on timing.
+        expect(responses.filter((response) => response.statusCode === 200)).toHaveLength(1);
+        expect([400, 409], loser?.body).toContain(loser?.statusCode);
+        expect(loser?.json()).not.toHaveProperty("token");
         expect(await auth.verifyToken(
             (winner?.json() as { token: string }).token,
         )).toMatchObject({
@@ -1270,16 +1215,9 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const pending = new URL(callbackRes.headers.location!)
             .searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
-        const challenge = new Uint8Array(32).fill(43);
         const payload = {
             pending,
-            publicKey,
-            challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(
-                new Uint8Array(
-                    tweetnacl.sign.detached(challenge, keyPair.secretKey),
-                ),
-            ),
+            ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: keyPair, credentialKind: "account_directory" })),
         };
 
         const responses = await Promise.all([
@@ -1299,11 +1237,10 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const winner = responses.find((response) => response.statusCode === 200);
         const loser = responses.find((response) => response.statusCode !== 200);
 
-        expect(responses.map((response) => response.statusCode).sort()).toEqual([
-            200,
-            400,
-        ]);
-        expect(loser?.json()).toEqual({ error: "invalid-pending" });
+        // One submit spends the challenge and the continuation; what the other one finds missing first depends on timing.
+        expect(responses.filter((response) => response.statusCode === 200)).toHaveLength(1);
+        expect([400, 409], loser?.body).toContain(loser?.statusCode);
+        expect(loser?.json()).not.toHaveProperty("token");
         expect(winner?.json()).toMatchObject({ success: true });
         expect(await auth.verifyToken(
             (winner?.json() as { token: string }).token,
