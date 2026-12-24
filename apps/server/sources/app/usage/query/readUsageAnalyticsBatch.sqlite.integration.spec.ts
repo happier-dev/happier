@@ -52,7 +52,7 @@ describe('SQLite usage accounting batch capture', () => {
             const after = await read();
             console.info(JSON.stringify({ kind: 'usage-range-sqlite', before, after }));
             expect(after).toEqual(before);
-            expect(after.events).toBe(2);
+            expect(after.events).toBe(1);
             expect(after.tokens).toBe(1);
             expect(after.sources).toEqual([expect.objectContaining({ source: 'runtime', eventCount: 1 })]);
         } finally {
@@ -61,7 +61,7 @@ describe('SQLite usage accounting batch capture', () => {
         }
     });
 
-    it('hydrates admitted rows by identity for broad and Session-scoped reads', async () => {
+    it('reads a whole period once, and only the admitted rows by identity for Session-scoped reads', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
         const url = process.env.DATABASE_URL;
         if (!url) throw new Error('SQLite harness did not supply its scratch database');
@@ -112,9 +112,10 @@ describe('SQLite usage accounting batch capture', () => {
             };
             const all = await run();
             expect(all.snapshot?.rows.map(row => row.id)).toEqual(rows.map(row => row.id));
-            expect(all.evidenceReads).toBe(4);
-            expect(all.bodies).toHaveLength(2);
-            expect(all.explain.flat().join(' ')).toMatch(/UsageEvent.*(?:\bid=\?|sqlite_autoindex_UsageEvent)/u);
+            // The period's rows are read whole; the other reads find older rows only.
+            expect(all.evidenceReads).toBe(3);
+            expect(all.bodies).toHaveLength(1);
+            expect(all.explain.flat().join(' ')).toMatch(/UsageEvent.*observedAt[<>]/u);
 
             const filtered = await run([sessions[0]!.id]);
             expect(filtered.snapshot?.rows.map(row => row.id)).toEqual(rows.filter(row => row.sessionId === sessions[0]!.id).map(row => row.id));

@@ -92,26 +92,38 @@ function usageEventReadSql(accountId: string, endMs: number | undefined,
         ORDER BY "observedAt" ASC`;
 }
 
-/** Indexed portable capture for observations and special compatibility arms. */
+/** Subjects are selected while the read is open, so only these few fields are handled there; the rest waits. */
+function toUsageEventEvidence({ id, sessionId, observedAt, createdAt, agentId, backendMode, modelId, projectKey, workspaceId, machineId,
+    source, metadata, scope, isCumulative, teamCredentialResourceId, teamCredentialActorAccountId, teamCredentialExternalApiKeyId,
+    teamCredentialSourceCredentialId }: UsageQueryEvent): Required<Omit<ScopedUsageEvidenceDbRow, 'accountingEvidence'>> {
+    return { id, sessionId, observedAt, createdAt, agentId, backendMode, modelId, projectKey, workspaceId, machineId,
+        source, metadata, scope, isCumulative, teamCredentialResourceId, teamCredentialActorAccountId, teamCredentialExternalApiKeyId,
+        teamCredentialSourceCredentialId };
+}
+
+/** Indexed portable capture for observations and special compatibility arms. `bodies` are the rows read in full. */
 export async function loadBoundedUsageEventEvidence(tx: Tx, accountId: string, dates: readonly {
     startMs: number; endMs?: number;
-}[], endMs: number | undefined): Promise<ScopedUsageEvidenceDbRow[]> {
+}[], endMs: number | undefined, includeBodies: boolean): Promise<{ evidence: ScopedUsageEvidenceDbRow[]; bodies: UsageQueryEvent[] }> {
     const earliestStart = new Date(Math.min(...dates.map(date => date.startMs)));
     const select = usageEventEvidenceSelect;
     const base = usageEventWhere(accountId, endMs, false);
     const read = (where: Prisma.UsageEventWhereInput) => tx.usageEvent.findMany({ where, select });
     const windowRows: ScopedUsageEvidenceDbRow[] = [];
+    const bodies: UsageQueryEvent[] = [];
     for (const windows of portableQueryChunks({ values: dates, bindingsPerValue: 2,
         fixedBindings: 4 + TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.length })) {
-        windowRows.push(...await read({ ...base, observedAt: { gte: new Date(Math.min(...windows.map(date => date.startMs))),
+        const where: Prisma.UsageEventWhereInput = { ...base, observedAt: { gte: new Date(Math.min(...windows.map(date => date.startMs))),
             ...(endMs === undefined ? {} : { lt: new Date(endMs) }) },
             OR: windows.map(date => ({ observedAt: { gte: new Date(date.startMs),
-                ...(date.endMs === undefined ? {} : { lt: new Date(date.endMs) }) } })) }));
+                ...(date.endMs === undefined ? {} : { lt: new Date(date.endMs) }) } })) };
+        if (includeBodies) for (const row of await tx.usageEvent.findMany({ where, select: usageEventSelect })) bodies.push(row);
+        else for (const row of await read(where)) windowRows.push(row);
     }
     const bridges = await read({ ...base, source: 'legacy_usage_report' });
     const boundaries = await read({ ...usageEventWhere(accountId, undefined, false),
         scope: usageRetentionBoundaryScope, observedAt: { gte: earliestStart } });
-    return [...new Map([...windowRows, ...bridges, ...boundaries].map(row => [row.id, row])).values()];
+    return { evidence: [...new Map([...bodies.map(toUsageEventEvidence), ...windowRows, ...bridges, ...boundaries].map(row => [row.id, row])).values()], bodies };
 }
 
 /** Follow indexed replay links without asking for unrelated token and cost bodies. */
@@ -126,10 +138,13 @@ export async function loadLinkedUsageEventEvidence<Value>(tx: Tx, accountId: str
     return rows;
 }
 
-/** IDs already admitted within this snapshot identify bodies by primary key. */
-export async function loadAdmittedUsageEventBodies(tx: Tx, eventIds: readonly string[]): Promise<UsageQueryEvent[]> {
-    const rows: UsageQueryEvent[] = [];
-    for (const ids of portableQueryChunks({ values: eventIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+/** IDs already admitted within this snapshot identify bodies by primary key. A body `captured` before is not read again. */
+export async function loadAdmittedUsageEventBodies(tx: Tx, eventIds: readonly string[],
+    captured: readonly UsageQueryEvent[]): Promise<UsageQueryEvent[]> {
+    const admitted = new Set(eventIds);
+    const rows = captured.filter(row => admitted.has(row.id));
+    for (const row of rows) admitted.delete(row.id);
+    for (const ids of portableQueryChunks({ values: [...admitted], bindingsPerValue: 1, fixedBindings: 2 })) {
         rows.push(...await tx.usageEvent.findMany({ where: { id: { in: [...ids] } }, select: usageEventSelect }));
     }
     return rows.sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime());

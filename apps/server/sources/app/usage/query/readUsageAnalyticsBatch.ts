@@ -29,6 +29,11 @@ export interface UsageAnalyticsBatchSnapshot {
 
 const usageQuerySliceMs = 20;
 
+/** A query without a narrowing filter counts nearly every row of its period, so one read takes them whole. */
+function needsEveryBodyInPeriod(query: UsageAnalyticsQueryRequest): boolean {
+    return Object.entries(query.filters ?? {}).every(([key, value]) => key === 'execution' || value === undefined);
+}
+
 /** Output flags share a population; chart coordinates share a projection of it. */
 export function getUsageAnalyticsPopulationKey(query: UsageAnalyticsQueryRequest): string {
     return JSON.stringify([query.dateRange, query.population ?? 'all_personal_history', query.filters, query.costMode ?? 'auto']);
@@ -177,7 +182,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const normalizeEvidence = createScopedUsageEvidenceRowNormalizer();
     const events = allHistory
         ? { rows: await loadUsageEventsForQuery(tx, accountId, range) }
-        : { evidence: await loadBoundedUsageEventEvidence(tx, accountId, bounds, endMs) };
+        : await loadBoundedUsageEventEvidence(tx, accountId, bounds, endMs, queries.some(needsEveryBodyInPeriod));
     const legacyReports = await loadRetainedLegacyUsageReports(tx, accountId, range);
     const support = await captureUsageBatchSupportInTx(tx, accountId, queries, priceCatalog);
     const { counts } = support;
@@ -192,7 +197,9 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
             if (report.sessionId !== null && inWindow(report.updatedAt.getTime())) legacySessions.add(report.sessionId);
         }
         for (const id of legacySessions) sessions.add(id);
-        const history = (await loadLinkedUsageEventEvidence(tx, accountId, endMs, [...sessions],
+        // The period with the latest start reaches the end of the read, so every row from there on is already captured.
+        const latestStartMs = bounds.reduce((latest, { startMs }) => Math.max(latest, startMs), -Infinity);
+        const history = (await loadLinkedUsageEventEvidence(tx, accountId, latestStartMs, [...sessions],
             sessionIds => ({ sessionId: { in: sessionIds } }))).map(row => normalizeEvidence(row));
         const needsNativeHistory = [...seeds, ...history.filter(row => row.sessionId !== null && legacySessions.has(row.sessionId))]
             .some(row => {
@@ -253,7 +260,7 @@ export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, 
     const partial = await readPartialNativeUsageSources(tx, accountId);
 
     let rows: UsageAnalyticsSnapshot['rows'];
-    if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, admittedBodyIds);
+    if ('evidence' in events) rows = await loadAdmittedUsageEventBodies(tx, admittedBodyIds, events.bodies);
     else rows = events.rows;
     // SQL captures counts by Session; the committed accounting population
     // selects which Session counts contribute to each response.
@@ -299,12 +306,13 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
         const admitted: UsageAnalyticsSnapshot['rows'] = [];
         const evidenceById = snapshot.snapshots.get(keys[0]!)?.normalizedEvidenceById;
         for (const row of rows) {
-            const evidence = evidenceById?.get(row.id);
-            const body = evidence ? { ...row, agentId: evidence.agentId, metadata: evidence.metadata,
-                accountingEvidence: evidence.accountingEvidence }
-                : normalizeEvidence(row);
-            admitted.push(body);
-            admittedBodies.set(row, body);
+            // The fold takes these facts from the evidence itself, so such a row needs no second copy.
+            if (evidenceById?.has(row.id)) admitted.push(row);
+            else {
+                const body = normalizeEvidence(row);
+                admitted.push(body);
+                admittedBodies.set(row, body);
+            }
             if (performance.now() - sliceStartedAt >= usageQuerySliceMs) {
                 if (timing) timing.durations.fold += performance.now() - sliceStartedAt;
                 await setImmediate();
