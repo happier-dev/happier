@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "共用此已儲存的查詢供檢視？",
   "plugins.databaseWorkbench.text.audience": "存取對象",
   "plugins.databaseWorkbench.text.database": "資料庫",
-  "plugins.databaseWorkbench.text.insights": "洞察"
+  "plugins.databaseWorkbench.text.insights": "洞察",
+  "plugins.database.failure.database_connection_already_shared": "此連線已共用。再次共用之前，請查看誰可以使用它。",
+  "plugins.database.failure.database_read_only_share_unsupported": "此資料庫無法建立唯讀登入，因此不能以唯讀方式共用。你可以改為共用自己的登入及其現有權限。",
+  "plugins.database.failure.database_saved_queries_unavailable": "目前無法讀取已儲存的查詢。",
+  "plugins.database.failure.collection_unavailable": "目前無法讀取已儲存的查詢。",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "此已儲存的查詢已變更或移除。請重新載入清單後再開啟。",
+  "plugins.database.failure.database_saved_query_share_separately": "請先儲存查詢，再共用。",
+  "plugins.database.failure.database_service_stopped": "提供此資料庫的開發伺服器已停止。請啟動它，然後重試。",
+  "plugins.database.failure.database_shared_computer_refused": "在共用電腦上無法以這種方式開啟此資料庫。請使用具有專屬使用者名稱和密碼的網路位址。",
+  "plugins.database.failure.database_shared_login_password_missing": "此共用連線沒有密碼。請其擁有者共用一個有密碼的登入。",
+  "plugins.database.failure.database_target_unavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
+  "plugins.database.failure.deployment_target_role_unavailable": "此部署的資料庫無法使用。",
+  "plugins.database.failure.database_read_access_setup_unavailable": "無法為此資料庫設定唯讀存取權。",
+  "plugins.database.failure.analytics_view_invalid": "此檢視無法依目前設定儲存。請檢查其設定。",
+  "plugins.database.failure.analytics_view_invalid_source_result": "查詢結果與此檢視不相符。",
+  "plugins.database.failure.database_editing_off": "此資料庫已關閉編輯，因此未做任何變更。",
+  "plugins.database.failure.database_not_an_editor": "只有此資料庫的編輯者可以進行變更，因此未做任何變更。",
+  "plugins.database.failure.database_statistics_manage_required": "只有管理此環境的人才能開啟資料庫統計資訊。"
 }

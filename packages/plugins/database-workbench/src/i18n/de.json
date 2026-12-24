@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Diese gespeicherte Abfrage zum Ansehen freigeben?",
   "plugins.databaseWorkbench.text.audience": "Zielgruppe",
   "plugins.databaseWorkbench.text.database": "Datenbank",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "Diese Verbindung ist bereits geteilt. Prüfe, wer sie nutzen kann, bevor du sie erneut teilst.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Diese Datenbank kann keine Leseanmeldung anlegen und deshalb nicht nur zum Lesen geteilt werden. Du kannst stattdessen deine Anmeldung mit ihren aktuellen Rechten teilen.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Gespeicherte Abfragen können gerade nicht gelesen werden.",
+  "plugins.database.failure.collection_unavailable": "Gespeicherte Abfragen können gerade nicht gelesen werden.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Diese gespeicherte Abfrage wurde geändert oder entfernt. Lade die Liste neu und öffne sie erneut.",
+  "plugins.database.failure.database_saved_query_share_separately": "Speichere die Abfrage zuerst und teile sie danach.",
+  "plugins.database.failure.database_service_stopped": "Der Dev-Server, der diese Datenbank bereitstellt, ist gestoppt. Starte ihn und versuche es erneut.",
+  "plugins.database.failure.database_shared_computer_refused": "Auf einem gemeinsam genutzten Rechner kann diese Datenbank so nicht geöffnet werden. Verwende eine Netzwerkadresse mit eigenem Benutzernamen und Passwort.",
+  "plugins.database.failure.database_shared_login_password_missing": "Diese geteilte Verbindung hat kein Passwort. Bitte den Eigentümer, eine Anmeldung mit Passwort zu teilen.",
+  "plugins.database.failure.database_target_unavailable": "Diese Datenbank ist nicht verfügbar. Prüfe ihre Verbindung und ihren Rechner und versuche es erneut.",
+  "plugins.database.failure.deployment_target_role_unavailable": "Die Datenbank dieses Deployments ist nicht verfügbar.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Für diese Datenbank kann kein Lesezugriff eingerichtet werden.",
+  "plugins.database.failure.analytics_view_invalid": "Diese Ansicht kann so nicht gespeichert werden. Prüfe ihre Einstellungen.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "Das Ergebnis der Abfrage passt nicht zu dieser Ansicht.",
+  "plugins.database.failure.database_editing_off": "Die Bearbeitung ist für diese Datenbank ausgeschaltet, deshalb wurde nichts geändert.",
+  "plugins.database.failure.database_not_an_editor": "Nur wer diese Datenbank bearbeiten darf, kann Änderungen machen, deshalb wurde nichts geändert.",
+  "plugins.database.failure.database_statistics_manage_required": "Nur wer diese Umgebung verwaltet, kann die Datenbankstatistiken einschalten."
 }

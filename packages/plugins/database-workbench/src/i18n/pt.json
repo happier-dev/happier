@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Compartilhar esta consulta salva para visualização?",
   "plugins.databaseWorkbench.text.audience": "Público",
   "plugins.databaseWorkbench.text.database": "Banco de dados",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "Esta conexão já está compartilhada. Confira quem pode usá-la antes de compartilhá-la de novo.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Este banco de dados não consegue criar um acesso de leitura, então não pode ser compartilhado só para leitura. Você pode compartilhar o seu login com os privilégios atuais.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Não é possível ler as consultas salvas agora.",
+  "plugins.database.failure.collection_unavailable": "Não é possível ler as consultas salvas agora.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Esta consulta salva foi alterada ou removida. Recarregue a lista e abra-a de novo.",
+  "plugins.database.failure.database_saved_query_share_separately": "Salve a consulta primeiro e depois a compartilhe.",
+  "plugins.database.failure.database_service_stopped": "O servidor de desenvolvimento que fornece este banco de dados está parado. Inicie-o e tente novamente.",
+  "plugins.database.failure.database_shared_computer_refused": "Em um computador compartilhado, este banco de dados não pode ser aberto assim. Use um endereço de rede com usuário e senha próprios.",
+  "plugins.database.failure.database_shared_login_password_missing": "Esta conexão compartilhada não tem senha. Peça ao dono que compartilhe um login com senha.",
+  "plugins.database.failure.database_target_unavailable": "Este banco de dados não está disponível. Confira a conexão e a máquina dele e tente novamente.",
+  "plugins.database.failure.deployment_target_role_unavailable": "O banco de dados desta implantação não está disponível.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Não é possível configurar o acesso de leitura para este banco de dados.",
+  "plugins.database.failure.analytics_view_invalid": "Não é possível salvar esta visualização assim. Confira as configurações.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "O resultado da consulta não se encaixa nesta visualização.",
+  "plugins.database.failure.database_editing_off": "A edição está desativada neste banco de dados, então nada foi alterado.",
+  "plugins.database.failure.database_not_an_editor": "Só os editores deste banco de dados podem fazer alterações, então nada foi alterado.",
+  "plugins.database.failure.database_statistics_manage_required": "Só quem gerencia este ambiente pode ativar as estatísticas do banco de dados."
 }

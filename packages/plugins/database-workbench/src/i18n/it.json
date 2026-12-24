@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Condividere questa query salvata in visualizzazione?",
   "plugins.databaseWorkbench.text.audience": "Pubblico",
   "plugins.databaseWorkbench.text.database": "Database",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "Questa connessione è già condivisa. Controlla chi può usarla prima di condividerla di nuovo.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Questo database non può creare un accesso di sola lettura, quindi non può essere condiviso in sola lettura. Puoi condividere il tuo accesso con i privilegi attuali.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Al momento non è possibile leggere le query salvate.",
+  "plugins.database.failure.collection_unavailable": "Al momento non è possibile leggere le query salvate.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Questa query salvata è stata modificata o rimossa. Ricarica l’elenco e riaprila.",
+  "plugins.database.failure.database_saved_query_share_separately": "Salva prima la query, poi condividila.",
+  "plugins.database.failure.database_service_stopped": "Il server di sviluppo che fornisce questo database è fermo. Avvialo e riprova.",
+  "plugins.database.failure.database_shared_computer_refused": "Su un computer condiviso questo database non può essere aperto così. Usa un indirizzo di rete con un proprio nome utente e una propria password.",
+  "plugins.database.failure.database_shared_login_password_missing": "Questa connessione condivisa non ha una password. Chiedi al proprietario di condividere un accesso che ne abbia una.",
+  "plugins.database.failure.database_target_unavailable": "Questo database non è disponibile. Controlla la connessione e la macchina, poi riprova.",
+  "plugins.database.failure.deployment_target_role_unavailable": "Il database di questa distribuzione non è disponibile.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Non è possibile configurare l’accesso di sola lettura per questo database.",
+  "plugins.database.failure.analytics_view_invalid": "Questa vista non può essere salvata così. Controllane le impostazioni.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "Il risultato della query non è adatto a questa vista.",
+  "plugins.database.failure.database_editing_off": "La modifica è disattivata per questo database, quindi non è stato cambiato nulla.",
+  "plugins.database.failure.database_not_an_editor": "Solo gli editor di questo database possono fare modifiche, quindi non è stato cambiato nulla.",
+  "plugins.database.failure.database_statistics_manage_required": "Solo chi gestisce questo ambiente può attivare le statistiche del database."
 }

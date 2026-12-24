@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Udostępnić to zapisane zapytanie do wyświetlania?",
   "plugins.databaseWorkbench.text.audience": "Odbiorcy",
   "plugins.databaseWorkbench.text.database": "Baza danych",
-  "plugins.databaseWorkbench.text.insights": "Analizy"
+  "plugins.databaseWorkbench.text.insights": "Analizy",
+  "plugins.database.failure.database_connection_already_shared": "To połączenie jest już udostępnione. Zanim udostępnisz je ponownie, sprawdź, kto może z niego korzystać.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Ta baza danych nie może utworzyć konta tylko do odczytu, więc nie można jej tak udostępnić. Możesz zamiast tego udostępnić swoje konto z jego obecnymi uprawnieniami.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Nie można teraz odczytać zapisanych zapytań.",
+  "plugins.database.failure.collection_unavailable": "Nie można teraz odczytać zapisanych zapytań.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "To zapisane zapytanie zmieniono lub usunięto. Wczytaj listę ponownie i otwórz je jeszcze raz.",
+  "plugins.database.failure.database_saved_query_share_separately": "Najpierw zapisz zapytanie, a potem je udostępnij.",
+  "plugins.database.failure.database_service_stopped": "Serwer deweloperski udostępniający tę bazę danych jest zatrzymany. Uruchom go i spróbuj ponownie.",
+  "plugins.database.failure.database_shared_computer_refused": "Na współdzielonym komputerze nie można otworzyć tej bazy danych w ten sposób. Użyj adresu sieciowego z własną nazwą użytkownika i hasłem.",
+  "plugins.database.failure.database_shared_login_password_missing": "To udostępnione połączenie nie ma hasła. Poproś właściciela o udostępnienie konta z hasłem.",
+  "plugins.database.failure.database_target_unavailable": "Ta baza danych jest niedostępna. Sprawdź jej połączenie i maszynę, a potem spróbuj ponownie.",
+  "plugins.database.failure.deployment_target_role_unavailable": "Baza danych tego wdrożenia jest niedostępna.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Dla tej bazy danych nie można skonfigurować dostępu tylko do odczytu.",
+  "plugins.database.failure.analytics_view_invalid": "Tego widoku nie można zapisać w tej postaci. Sprawdź jego ustawienia.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "Wynik zapytania nie pasuje do tego widoku.",
+  "plugins.database.failure.database_editing_off": "Edycja tej bazy danych jest wyłączona, więc nic nie zmieniono.",
+  "plugins.database.failure.database_not_an_editor": "Zmiany mogą wprowadzać tylko edytorzy tej bazy danych, więc nic nie zmieniono.",
+  "plugins.database.failure.database_statistics_manage_required": "Statystyki bazy danych może włączyć tylko osoba zarządzająca tym środowiskiem."
 }

@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Share this saved query for viewing?",
   "plugins.databaseWorkbench.text.audience": "Audience",
   "plugins.databaseWorkbench.text.database": "Database",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "This connection is already shared. Check who can use it before you share it again.",
+  "plugins.database.failure.database_read_only_share_unsupported": "This database can’t create a read-only login, so it can’t be shared read-only. You can share your login with its current privileges instead.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Saved queries can’t be read right now.",
+  "plugins.database.failure.collection_unavailable": "Saved queries can’t be read right now.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "This saved query was changed or removed. Reload the list and open it again.",
+  "plugins.database.failure.database_saved_query_share_separately": "Save the query first, then share it.",
+  "plugins.database.failure.database_service_stopped": "The dev server that provides this database is stopped. Start it, then try again.",
+  "plugins.database.failure.database_shared_computer_refused": "This database can’t be opened this way on a shared computer. Use a network address with its own user name and password.",
+  "plugins.database.failure.database_shared_login_password_missing": "This shared connection has no password. Ask its owner to share a login that has one.",
+  "plugins.database.failure.database_target_unavailable": "This database isn’t available. Check its connection and its Machine, then try again.",
+  "plugins.database.failure.deployment_target_role_unavailable": "The database of this deployment isn’t available.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Read-only access can’t be set up for this database.",
+  "plugins.database.failure.analytics_view_invalid": "This view can’t be saved like this. Check its settings.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "The query’s result doesn’t fit this view.",
+  "plugins.database.failure.database_editing_off": "Editing is off for this database, so nothing was changed.",
+  "plugins.database.failure.database_not_an_editor": "Only this database’s editors can make changes, so nothing was changed.",
+  "plugins.database.failure.database_statistics_manage_required": "Only someone who manages this Environment can turn on database statistics."
 }

@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Открыть этот сохранённый запрос для просмотра?",
   "plugins.databaseWorkbench.text.audience": "Аудитория",
   "plugins.databaseWorkbench.text.database": "База данных",
-  "plugins.databaseWorkbench.text.insights": "Аналитика"
+  "plugins.databaseWorkbench.text.insights": "Аналитика",
+  "plugins.database.failure.database_connection_already_shared": "Это подключение уже открыто для других. Прежде чем делиться им снова, проверьте, кто может им пользоваться.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Эта база данных не может создать учётную запись только для чтения, поэтому открыть её только для чтения нельзя. Вместо этого можно поделиться своей учётной записью с её текущими правами.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Сохранённые запросы сейчас не удаётся прочитать.",
+  "plugins.database.failure.collection_unavailable": "Сохранённые запросы сейчас не удаётся прочитать.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Этот сохранённый запрос изменили или удалили. Обновите список и откройте его снова.",
+  "plugins.database.failure.database_saved_query_share_separately": "Сначала сохраните запрос, затем поделитесь им.",
+  "plugins.database.failure.database_service_stopped": "Сервер разработки, который предоставляет эту базу данных, остановлен. Запустите его и повторите попытку.",
+  "plugins.database.failure.database_shared_computer_refused": "На общем компьютере эту базу данных нельзя открыть таким способом. Используйте сетевой адрес с отдельным именем пользователя и паролем.",
+  "plugins.database.failure.database_shared_login_password_missing": "У этого общего подключения нет пароля. Попросите владельца поделиться учётной записью с паролем.",
+  "plugins.database.failure.database_target_unavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
+  "plugins.database.failure.deployment_target_role_unavailable": "База данных этого развёртывания недоступна.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "Для этой базы данных нельзя настроить доступ только для чтения.",
+  "plugins.database.failure.analytics_view_invalid": "Это представление нельзя сохранить в таком виде. Проверьте его настройки.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "Результат запроса не подходит для этого представления.",
+  "plugins.database.failure.database_editing_off": "Редактирование этой базы данных отключено, поэтому ничего не изменено.",
+  "plugins.database.failure.database_not_an_editor": "Изменения могут вносить только редакторы этой базы данных, поэтому ничего не изменено.",
+  "plugins.database.failure.database_statistics_manage_required": "Включить статистику базы данных может только тот, кто управляет этой средой."
 }

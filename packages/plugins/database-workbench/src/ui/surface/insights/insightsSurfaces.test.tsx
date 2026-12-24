@@ -244,6 +244,25 @@ function pageContext() {
 }
 
 describe('Database Insights surfaces', () => {
+  it('says why the statement statistics could not be read, in the words the App has for the failure', async () => {
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'stats-refused', mountNonce: 'stats-refused' }, authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'insights', surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        presentActionFailure: async ({ failure }) => ({ reason: failure.errorCode === 'database_connection_refused'
+          ? 'Die Datenbank hat die Verbindung abgelehnt.' : failure.errorCode, nextStep: null, technicalDetails: [] }),
+        executeAction: daemon(() => { throw new PluginError({ code: 'database_connection_refused', message: 'orders.example refused the connection.' }); }) },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Statements' }));
+      await settle();
+      expect(await page.getByText('Statement statistics could not be read')).toBeTruthy();
+      expect(await page.getByText('Die Datenbank hat die Verbindung abgelehnt.')).toBeTruthy();
+    } finally { await page.dispose(); }
+  });
+
   it('recovers Queries when refreshing the empty Capture setup fails', async () => {
     const { target } = descriptor;
     if (target.kind !== 'worktree' || target.workspace.kind === 'managed') throw new Error('Expected a local Worktree database');

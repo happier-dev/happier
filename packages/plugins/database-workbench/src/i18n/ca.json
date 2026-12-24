@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Vols compartir aquesta consulta desada perquè es pugui veure?",
   "plugins.databaseWorkbench.text.audience": "Públic",
   "plugins.databaseWorkbench.text.database": "Base de dades",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "Aquesta connexió ja està compartida. Comprova qui la pot fer servir abans de tornar-la a compartir.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Aquesta base de dades no pot crear un accés de només lectura, així que no es pot compartir només per llegir. Pots compartir el teu accés amb els privilegis actuals.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Ara mateix no es poden llegir les consultes desades.",
+  "plugins.database.failure.collection_unavailable": "Ara mateix no es poden llegir les consultes desades.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Aquesta consulta desada s’ha canviat o eliminat. Torna a carregar la llista i obre-la de nou.",
+  "plugins.database.failure.database_saved_query_share_separately": "Primer desa la consulta i després comparteix-la.",
+  "plugins.database.failure.database_service_stopped": "El servidor de desenvolupament que proporciona aquesta base de dades està aturat. Inicia’l i torna-ho a provar.",
+  "plugins.database.failure.database_shared_computer_refused": "En un ordinador compartit no es pot obrir aquesta base de dades així. Fes servir una adreça de xarxa amb el seu propi usuari i contrasenya.",
+  "plugins.database.failure.database_shared_login_password_missing": "Aquesta connexió compartida no té contrasenya. Demana al propietari que comparteixi un accés que en tingui.",
+  "plugins.database.failure.database_target_unavailable": "Aquesta base de dades no està disponible. Comprova’n la connexió i la màquina i torna-ho a provar.",
+  "plugins.database.failure.deployment_target_role_unavailable": "La base de dades d’aquest desplegament no està disponible.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "No es pot configurar l’accés de només lectura per a aquesta base de dades.",
+  "plugins.database.failure.analytics_view_invalid": "Aquesta vista no es pot desar així. Revisa’n la configuració.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "El resultat de la consulta no encaixa amb aquesta vista.",
+  "plugins.database.failure.database_editing_off": "L’edició està desactivada per a aquesta base de dades, així que no s’ha canviat res.",
+  "plugins.database.failure.database_not_an_editor": "Només els editors d’aquesta base de dades poden fer canvis, així que no s’ha canviat res.",
+  "plugins.database.failure.database_statistics_manage_required": "Només qui gestiona aquest entorn pot activar les estadístiques de la base de dades."
 }

@@ -14,7 +14,6 @@ import {
   Button,
   ContentInset,
   EmptyState,
-  ErrorState,
   IconButton,
   Icon,
   Item,
@@ -798,13 +797,8 @@ export function RelationData(
     return (
       <Stack gap="medium">
         <RelationHeader targetKey={location.targetKey} />
-        {recovery.render({ size: 'pane' }) ?? <ErrorState
-        kind="unavailable"
-        title={translate('plugins.database.rows.failed', 'Couldn’t read {relation}', { relation: props.relation.name })}
-        details={page.error instanceof Error ? page.error.message : undefined}
-        onRetry={page.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-        />}
+        {recovery.render({ size: 'pane' }) ?? <CatalogueReadFailure layout="centered" error={page.error} refresh={page.refresh}
+          title={translate('plugins.database.rows.failed', 'Couldn’t read {relation}', { relation: props.relation.name })} />}
       </Stack>
     );
   }

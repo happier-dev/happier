@@ -1,7 +1,7 @@
 import * as React from 'react';
+import { CatalogueReadFailure } from '../CatalogueReadFailure.js';
 import type { DatabaseDescriptorV1, DatabaseStatsObservationV1 } from '@happier-dev/plugin-sdk/database';
 import {
-  ErrorState,
   FreshnessLine,
   Icon,
   IconButton,
@@ -283,16 +283,8 @@ function StatementsPanel(
   if (unavailable) return <InsightsSetup observation={unavailable} descriptor={props.descriptor} onRetry={stats.refresh} />;
   if (stats.status === 'unavailable') {
     return (
-      <ErrorState
-        kind="unavailable"
-        title={translate(
-          'plugins.database.insights.failed',
-          'Statement statistics could not be read',
-        )}
-        details={stats.error instanceof Error ? stats.error.message : undefined}
-        onRetry={stats.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-      />
+      <CatalogueReadFailure layout="centered" error={stats.error} refresh={stats.refresh}
+          title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />
     );
   }
   return (

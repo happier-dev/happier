@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import type { DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
 import { UI_DATABASE_NAVIGATE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
@@ -9,7 +10,6 @@ import {
   CodeBlock,
   ContentInset,
   EmptyState,
-  ErrorState,
   Icon,
   Item,
   ItemGroup,
@@ -178,15 +178,8 @@ export function RelationStructure(
     return <LoadingState layout="line" rows={6} />;
   if (structure.status === 'unsupported') {
     return (
-      recovery.render({ size: 'pane' }) ?? <ErrorState
-        kind="unavailable"
-        title={translate('plugins.database.structure.failed', 'Couldn’t read the structure of {relation}', { relation: props.relation.name })}
-        details={
-          structure.error instanceof Error ? structure.error.message : undefined
-        }
-        onRetry={structure.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-      />
+      recovery.render({ size: 'pane' }) ?? <CatalogueReadFailure layout="centered" error={structure.error} refresh={structure.refresh}
+          title={translate('plugins.database.structure.failed', 'Couldn’t read the structure of {relation}', { relation: props.relation.name })} />
     );
   }
   if (structure.status === 'empty')

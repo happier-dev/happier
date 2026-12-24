@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "共享此已保存的查询供查看？",
   "plugins.databaseWorkbench.text.audience": "访问对象",
   "plugins.databaseWorkbench.text.database": "数据库",
-  "plugins.databaseWorkbench.text.insights": "洞察"
+  "plugins.databaseWorkbench.text.insights": "洞察",
+  "plugins.database.failure.database_connection_already_shared": "此连接已共享。再次共享之前，请查看谁可以使用它。",
+  "plugins.database.failure.database_read_only_share_unsupported": "此数据库无法创建只读登录，因此不能以只读方式共享。你可以改为共享自己的登录及其现有权限。",
+  "plugins.database.failure.database_saved_queries_unavailable": "目前无法读取已保存的查询。",
+  "plugins.database.failure.collection_unavailable": "目前无法读取已保存的查询。",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "此已保存的查询已被更改或移除。请重新加载列表后再打开。",
+  "plugins.database.failure.database_saved_query_share_separately": "请先保存查询，再共享。",
+  "plugins.database.failure.database_service_stopped": "提供此数据库的开发服务器已停止。请启动它，然后重试。",
+  "plugins.database.failure.database_shared_computer_refused": "在共享计算机上无法以这种方式打开此数据库。请使用带有独立用户名和密码的网络地址。",
+  "plugins.database.failure.database_shared_login_password_missing": "此共享连接没有密码。请让其所有者共享一个带密码的登录。",
+  "plugins.database.failure.database_target_unavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
+  "plugins.database.failure.deployment_target_role_unavailable": "此部署的数据库不可用。",
+  "plugins.database.failure.database_read_access_setup_unavailable": "无法为此数据库设置只读访问权限。",
+  "plugins.database.failure.analytics_view_invalid": "此视图无法按当前设置保存。请检查其设置。",
+  "plugins.database.failure.analytics_view_invalid_source_result": "查询结果与此视图不匹配。",
+  "plugins.database.failure.database_editing_off": "此数据库已关闭编辑，因此未做任何更改。",
+  "plugins.database.failure.database_not_an_editor": "只有此数据库的编辑者可以进行更改，因此未做任何更改。",
+  "plugins.database.failure.database_statistics_manage_required": "只有管理此环境的人才能开启数据库统计信息。"
 }

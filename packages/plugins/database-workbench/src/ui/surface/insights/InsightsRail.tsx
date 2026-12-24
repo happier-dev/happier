@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { CatalogueReadFailure } from '../CatalogueReadFailure.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { DatabaseStatsObservationV1 } from '@happier-dev/plugin-sdk/database';
@@ -86,17 +87,8 @@ export function InsightsRailList(
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (stats.status === 'unavailable') {
     return (
-      <ErrorState
-        layout="line"
-        kind="unavailable"
-        title={translate(
-          'plugins.database.insights.failed',
-          'Statement statistics could not be read',
-        )}
-        details={stats.error instanceof Error ? stats.error.message : undefined}
-        onRetry={stats.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-      />
+      <CatalogueReadFailure error={stats.error} refresh={stats.refresh}
+          title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />
     );
   }
   const facts = statementsFacts(translate, statements).map((fact) => fact.text);

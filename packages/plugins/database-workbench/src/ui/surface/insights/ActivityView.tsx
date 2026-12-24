@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { CatalogueReadFailure } from '../CatalogueReadFailure.js';
 import type { DatabaseStatsObservationV1, DatabaseStatsReadV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -433,18 +434,8 @@ export function ActivityView(props: Readonly<{
   if (!available && offlineReason) return <ErrorState kind="unavailable" title={offlineReason} />;
   if (!available && activity.error) {
     return (
-      <ErrorState
-        kind="unavailable"
-        title={translate(
-          'plugins.database.activity.failed',
-          'Activity could not be read',
-        )}
-        details={
-          activity.error instanceof Error ? activity.error.message : undefined
-        }
-        onRetry={activity.refresh}
-        retryLabel={translate('plugins.database.retry', 'Try again')}
-      />
+      <CatalogueReadFailure layout="centered" error={activity.error} refresh={activity.refresh}
+          title={translate('plugins.database.activity.failed', 'Activity could not be read')} />
     );
   }
   return (

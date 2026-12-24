@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "この保存済みクエリを閲覧用に共有しますか？",
   "plugins.databaseWorkbench.text.audience": "公開対象",
   "plugins.databaseWorkbench.text.database": "データベース",
-  "plugins.databaseWorkbench.text.insights": "インサイト"
+  "plugins.databaseWorkbench.text.insights": "インサイト",
+  "plugins.database.failure.database_connection_already_shared": "この接続はすでに共有されています。もう一度共有する前に、誰が使えるかを確認してください。",
+  "plugins.database.failure.database_read_only_share_unsupported": "このデータベースでは読み取り専用ログインを作成できないため、読み取り専用で共有できません。代わりに、現在の権限のまま自分のログインを共有できます。",
+  "plugins.database.failure.database_saved_queries_unavailable": "保存済みクエリを現在読み取れません。",
+  "plugins.database.failure.collection_unavailable": "保存済みクエリを現在読み取れません。",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "この保存済みクエリは変更または削除されました。一覧を再読み込みして、もう一度開いてください。",
+  "plugins.database.failure.database_saved_query_share_separately": "先にクエリを保存してから共有してください。",
+  "plugins.database.failure.database_service_stopped": "このデータベースを提供する開発サーバーが停止しています。起動してから、もう一度お試しください。",
+  "plugins.database.failure.database_shared_computer_refused": "共有コンピューターでは、このデータベースをこの方法で開けません。専用のユーザー名とパスワードがあるネットワークアドレスを使ってください。",
+  "plugins.database.failure.database_shared_login_password_missing": "この共有接続にはパスワードがありません。パスワード付きのログインを共有するよう、所有者に依頼してください。",
+  "plugins.database.failure.database_target_unavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
+  "plugins.database.failure.deployment_target_role_unavailable": "このデプロイのデータベースを利用できません。",
+  "plugins.database.failure.database_read_access_setup_unavailable": "このデータベースには読み取り専用アクセスを設定できません。",
+  "plugins.database.failure.analytics_view_invalid": "このビューはこのままでは保存できません。設定を確認してください。",
+  "plugins.database.failure.analytics_view_invalid_source_result": "クエリの結果がこのビューに合いません。",
+  "plugins.database.failure.database_editing_off": "このデータベースの編集はオフになっているため、何も変更されませんでした。",
+  "plugins.database.failure.database_not_an_editor": "変更できるのはこのデータベースの編集者だけのため、何も変更されませんでした。",
+  "plugins.database.failure.database_statistics_manage_required": "データベース統計をオンにできるのは、この環境を管理している人だけです。"
 }

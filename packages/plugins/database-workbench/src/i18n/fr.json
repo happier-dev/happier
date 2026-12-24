@@ -757,5 +757,22 @@
   "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion": "Partager cette requête enregistrée en consultation ?",
   "plugins.databaseWorkbench.text.audience": "Public",
   "plugins.databaseWorkbench.text.database": "Base de données",
-  "plugins.databaseWorkbench.text.insights": "Insights"
+  "plugins.databaseWorkbench.text.insights": "Insights",
+  "plugins.database.failure.database_connection_already_shared": "Cette connexion est déjà partagée. Vérifie qui peut l’utiliser avant de la partager de nouveau.",
+  "plugins.database.failure.database_read_only_share_unsupported": "Cette base de données ne peut pas créer d’identifiant en lecture seule, elle ne peut donc pas être partagée en lecture seule. Tu peux partager ton identifiant avec ses droits actuels.",
+  "plugins.database.failure.database_saved_queries_unavailable": "Les requêtes enregistrées ne peuvent pas être lues pour le moment.",
+  "plugins.database.failure.collection_unavailable": "Les requêtes enregistrées ne peuvent pas être lues pour le moment.",
+  "plugins.database.failure.database_saved_query_revision_unavailable": "Cette requête enregistrée a été modifiée ou supprimée. Recharge la liste, puis rouvre-la.",
+  "plugins.database.failure.database_saved_query_share_separately": "Enregistre d’abord la requête, puis partage-la.",
+  "plugins.database.failure.database_service_stopped": "Le serveur de développement qui fournit cette base de données est arrêté. Démarre-le, puis réessaie.",
+  "plugins.database.failure.database_shared_computer_refused": "Sur un ordinateur partagé, cette base de données ne peut pas être ouverte ainsi. Utilise une adresse réseau avec son propre nom d’utilisateur et son mot de passe.",
+  "plugins.database.failure.database_shared_login_password_missing": "Cette connexion partagée n’a pas de mot de passe. Demande à son propriétaire de partager un identifiant qui en a un.",
+  "plugins.database.failure.database_target_unavailable": "Cette base de données n’est pas disponible. Vérifie sa connexion et sa machine, puis réessaie.",
+  "plugins.database.failure.deployment_target_role_unavailable": "La base de données de ce déploiement n’est pas disponible.",
+  "plugins.database.failure.database_read_access_setup_unavailable": "L’accès en lecture seule ne peut pas être configuré pour cette base de données.",
+  "plugins.database.failure.analytics_view_invalid": "Cette vue ne peut pas être enregistrée ainsi. Vérifie ses réglages.",
+  "plugins.database.failure.analytics_view_invalid_source_result": "Le résultat de la requête ne convient pas à cette vue.",
+  "plugins.database.failure.database_editing_off": "La modification est désactivée pour cette base de données, rien n’a donc été modifié.",
+  "plugins.database.failure.database_not_an_editor": "Seuls les éditeurs de cette base de données peuvent la modifier, rien n’a donc été modifié.",
+  "plugins.database.failure.database_statistics_manage_required": "Seule une personne qui gère cet environnement peut activer les statistiques de la base de données."
 }
