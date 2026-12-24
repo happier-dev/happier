@@ -28,7 +28,7 @@ const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
  * stands in placeholder speech.
  */
 export const VoiceCompactTranscript = React.memo(function VoiceCompactTranscript(props: Readonly<{
-    voice: Pick<VoiceAttemptControlProjection, 'sessionId' | 'live' | 'muted' | 'surfaceState' | 'captionLabel' | 'targetSessionAddress' | 'awaitingSend' | 'failureMessage' | 'statusCell'>;
+    voice: Pick<VoiceAttemptControlProjection, 'sessionId' | 'live' | 'muted' | 'surfaceState' | 'captionLabel' | 'targetSessionAddress' | 'awaitingSend' | 'failureMessage' | 'statusCell' | 'publicPresentation'>;
     testID?: string;
 }>): React.ReactElement | null {
     const voiceSettings = useSetting('voice');

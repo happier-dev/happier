@@ -392,9 +392,9 @@ export async function registerVoiceVisualFeature(
             if (binding.kind !== 'click') {
                 return waitingRequests.follow({
                     actionId: binding.id, input: operands, signal, stopSignal, subject: selection.signal,
-                    run: ({ signal: running, ask, isWanted }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running, isWanted }, onAsked =>
+                    run: ({ signal: running, ask, isWanted }) => browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal: running, isWanted }, (onAsked, onAnswered) =>
                         bindBrowserActions(selection, async (id, request, context) => settleAskedAction({
-                            result: await execute(id, request, context), actionId: id, requestId: actionRequestId, scope: selection.accountScope,
+                            result: await execute(id, request, context), actionId: id, requestId: actionRequestId, scope: selection.accountScope, onAnswered,
                             ask(artifactId, scope) {
                                 ask(artifactId, scope);
                                 onAsked(artifactId);

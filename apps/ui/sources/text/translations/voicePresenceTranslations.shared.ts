@@ -59,14 +59,14 @@ export type VoicePresenceTranslation = Readonly<{
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
     heldPicture: Readonly<{ marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
     browser: Readonly<{
-        chooseTab: string; noTabs: string; shareUnavailable: string;
+        chooseTab: string; changeShare: string; noTabs: string; shareUnavailable: string;
         shareDetails: (params: Readonly<{ processor: string }>) => string;
         selector: string; waitSeconds: string; watch: string; stopWatch: string; watchUnavailable: string; matched: string;
     }>;
     /** What Voice does in a shared Browser tab, and the review before a form is sent. */
     browserWork: Readonly<Record<
         | 'working' | 'paused' | 'pause' | 'next' | 'ready' | 'changed'
-        | 'destination' | 'button' | 'hidden' | 'empty' | 'sayOrTap' | 'tap'
+        | 'destination' | 'button' | 'hidden' | 'empty'
         | 'sending' | 'sent' | 'notSent' | 'draftKept' | 'unconfirmed' | 'checkPage'
         | 'cancelled' | 'youHaveControl',
         string
@@ -115,7 +115,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         unmute: "Unmute",
         end: "End",
         sendNow: "Send now",
-        captions: { thinkingInputUnavailable: "Wait for the reply before sending more.", connecting: "Opening the audio channel", listening: "Go ahead", listeningSend: "Talk, then press Send", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
+        captions: { thinkingInputUnavailable: "Wait for the reply", connecting: "Opening the audio channel", listening: "Go ahead", listeningSend: "Talk, then press Send", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
         recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "The other call couldn’t be ended and keeps running. Try again." },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
@@ -123,15 +123,15 @@ export const voicePresenceTranslationsEnglish = { en: {
         sessionWatch: { unnamed: "The Session", finished: ({ name }) => `${name} is done.`, failed: ({ name }) => `${name} failed.`, cancelled: ({ name }) => `${name} was stopped.`, unavailable: ({ name }) => `Could not watch ${name}.` },
         heldPicture: { marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
         browser: {
-            chooseTab: 'Share Browser tab', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
+            chooseTab: 'Share Browser tab', changeShare: 'Change sharing', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
             shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Submitting a form requires your confirmation.`,
-            selector: 'CSS selector to wait for', waitSeconds: 'Wait time in seconds', watch: 'Watch for element',
-            stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'The element appeared.',
+            selector: 'What to look for (CSS selector)', waitSeconds: 'Wait time in seconds', watch: 'Tell me when something appears',
+            stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'It appeared on the page.',
         },
         browserWork: {
             working: "Working in the browser", paused: "Paused", pause: "Pause", next: "Review before sending",
             ready: "Ready to send", changed: "The page changed. Check it again.", destination: "Goes to", button: "Button",
-            hidden: "Hidden", empty: "Empty", sayOrTap: "Say “send it”, or tap", tap: "Tap to send",
+            hidden: "Hidden", empty: "Empty",
             sending: "Sending…", sent: "Sent", notSent: "Not sent", draftKept: "The draft is still in the page.",
             unconfirmed: "Couldn’t confirm it was sent", checkPage: "Check the page before you try again.", cancelled: "Stopped",
             youHaveControl: "I haven’t sent anything, because you have control of the page. Say “continue” to hand it back to me.",

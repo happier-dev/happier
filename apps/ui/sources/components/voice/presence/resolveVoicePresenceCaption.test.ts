@@ -133,6 +133,16 @@ describe('Voice presence captions for a bound Session target', () => {
     ).toEqual({ kind: 'caption', text: 'Release captain' });
   });
 
+  it('leaves the sentence to the card where a failure has its own short word', () => {
+    const reason = t('settingsVoice.local.machineErrors.voice_in_use');
+    const failed = { live: false, muted: false, surfaceState: 'error', captionLabel: reason } as const;
+    const inUse = { ...failed, publicPresentation: { failureTitle: t('voice.readiness.short.voiceInUse') } };
+    expect(resolveVoiceCompactLine(inUse, 'Earlier reply', 'Release captain')).toBeNull();
+    expect(resolveVoicePresenceCaption(inUse)).toBe(reason);
+    // Without one the word is only "Error", so the reason stays beside it.
+    expect(resolveVoiceCompactLine(failed, null)).toEqual({ kind: 'caption', text: reason });
+  });
+
   it('keeps unavailable-input guidance visible while Thinking instead of the previous transcript', () => {
     expect(resolveVoiceCompactLine({ ...base, surfaceState: 'thinking', canCommitInput: false }, 'Previous reply.', 'Release captain'))
       .toEqual({ kind: 'caption', text: t('voicePresence.captions.thinkingInputUnavailable') });

@@ -11,7 +11,8 @@ const FAILED: ReadonlySet<string> = new Set(['permission_required', 'error']);
 const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconnecting', 'permission_required', 'error']);
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
-    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'failureMessage'>>;
+    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'failureMessage'>>
+    & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string }> | null }>;
 
 /** The call does not hear the person until this reply is done. */
 const waitsForReply = (voice: CaptionFacts): boolean => voice.surfaceState === 'thinking'
@@ -46,6 +47,11 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     return null;
 }
 
+/** A bar's line for the state. A failure with its own short word already says why there; its sentence reads whole in the card. */
+export function resolveVoiceBarCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
+    return FAILED.has(voice.surfaceState) && voice.publicPresentation?.failureTitle ? null : resolveVoicePresenceCaption(voice, targetName);
+}
+
 /**
  * The compact containers' quiet second line: while the call itself needs attention (muted, opening,
  * reconnecting, blocked, failed) that caption — never the stale last line, which would read as if
@@ -61,7 +67,7 @@ export function resolveVoiceCompactLine(
 ): Readonly<{ kind: 'caption' | 'transcript'; text: string }> | null {
     const notice = resolveVoiceListeningNotice(voice);
     if (notice) return { kind: 'caption', text: notice };
-    const caption = resolveVoicePresenceCaption(voice, targetName);
+    const caption = resolveVoiceBarCaption(voice, targetName);
     const callFirst = (voice.live && (voice.muted || voice.awaitingSend === true || voice.statusCell === 'needs_you'
         || waitsForReply(voice))) || CALL_FIRST.has(voice.surfaceState);
     if (callFirst) return caption ? { kind: 'caption', text: caption } : null;

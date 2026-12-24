@@ -1,5 +1,6 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -16,7 +17,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope;
     /** Whether a spoken yes decides it too, or only the person's tap. */
     guidance: VoiceApprovalGuidance;
-    /** The person said yes and it is on its way: nothing waits for them any more. */
+    /** The person said yes, here or on another device, and it is on its way: nothing waits for them any more. */
     sending?: true }>;
 
 /** Reports the approval an Action asked for. Without a question it takes only a tap. */
@@ -182,6 +183,8 @@ export async function settleAskedAction(input: Readonly<{
     /** The Account that asked, or only its Home: the Account signed in there. */
     scope: ServerAccountScope | Readonly<{ serverId: string; accountId?: undefined }>;
     ask: AskVoiceApproval;
+    /** The person's answer is in, wherever it was given. What they approved can still run for a while. */
+    onAnswered(): void;
     /** What to ask aloud, when the person's spoken yes is enough for this request. */
     readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<string>;
 }>): Promise<ActionExecuteResult> {
@@ -196,7 +199,12 @@ export async function settleAskedAction(input: Readonly<{
         input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => t('voiceSurface.approvalDetailsOnScreen')));
         return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime,
-            fetchArtifact: (id, reading) => account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false }),
+            async fetchArtifact(id, reading) {
+                const artifact = await account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false });
+                if (typeof artifact?.body === 'string'
+                    && approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body)?.request.status !== 'open') input.onAnswered();
+                return artifact;
+            },
         });
     } finally {
         account.dispose();

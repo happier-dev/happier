@@ -520,7 +520,7 @@ export function createVoiceToolHandlers(
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
           parentActionId: actionId, childActionId: id, parentRequestId: requestId, position: 0,
         }) : requestId ?? (id === COMPUTER_RECORDING_ACTION_IDS_V1.start ? randomUUID() : undefined);
-        const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval) =>
+        const run = (callSignal: AbortSignal | undefined, ask?: AskVoiceApproval, onAnswered = () => {}) =>
           feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
             const result = await executeSpokenAction(invocationExecute, id, boundOperands, {
               surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
@@ -530,13 +530,13 @@ export function createVoiceToolHandlers(
             if (!ask || !share || !actionRequestId) return result;
             // A start that was sent is always followed to its answer: a call that ended meanwhile still has a recording to stop.
             const { settleAskedAction } = await import('@/voice/visual/voiceWaitingRequest');
-            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask });
+            const started = await settleAskedAction({ result, actionId: id, requestId: actionRequestId, scope: account, ask, onAnswered });
             if (started.ok) feature.followComputerRecording(share, started.result, operands.durationMs);
             return started;
           }, callSignal, share, refresh);
         return id === COMPUTER_RECORDING_ACTION_IDS_V1.start && share
           ? feature.waitingRequests.follow({ actionId: id, input: operands, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-            subject: share.signal, cardKey: id, run: ({ signal, ask }) => run(signal, ask) })
+            subject: share.signal, cardKey: id, run: ({ signal, ask, onSending }) => run(signal, ask, onSending) })
           : run(ctx?.signal);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
@@ -702,7 +702,7 @@ export function createVoiceToolHandlers(
         res = await answer;
       } else if (!heldItem?.success && waitingRequests && actionRequestId) {
         res = await waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          cardKey: actionRequestId, once: true, run: async ({ signal, ask }) => {
+          cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
             const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([
@@ -711,7 +711,7 @@ export function createVoiceToolHandlers(
             // The Home that ran the Action holds its request.
             const askedOn = resolveDefaultActionInvocationServerId(actionId, actionInput, { surface: 'voice', defaultSessionId, serverId },
               actionExecuteOptions.resolveServerIdForSessionId);
-            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask,
+            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask, onAnswered: onSending,
               ...(result.voiceApprovalGuidance === 'spoken_decision' ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
                 artifactId, account, input: actionInput, prefs: readVoicePrivacySettings(storage.getState().settings) }) } : {}) }) : result;
           } });

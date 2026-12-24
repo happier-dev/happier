@@ -201,6 +201,8 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
     canCancelTurn: model.canCancelTurn,
     onCancelTurn: model.onCancelTurn,
   }), [model.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
+  // The transport then shows the one Stop, which ends the reply and the work under way.
+  const transportStops = model.canCancelTurn && !model.canBargeIn;
   const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
   const turns = React.useMemo(
     () =>
@@ -291,11 +293,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       ) : null}
       {voice.live ? <>
         <VoiceWaitingApprovals />
-        <VoiceBrowserWorkCard onStop={model.onCancelTurn} />
+        <VoiceBrowserWorkCard onStop={model.onCancelTurn} stopBeside={transportStops} />
         <VoiceVisualControls
           canUseBrowserTools={voice.canUseBrowserTools === true}
           // The transport's own Stop does the same; without it, work under way still needs one.
-          onStop={(model.mode === 'thinking' || model.mode === 'speaking') && (!model.canCancelTurn || model.canBargeIn) ? model.onCancelTurn : undefined}
+          onStop={(model.mode === 'thinking' || model.mode === 'speaking') && !transportStops ? model.onCancelTurn : undefined}
           processor={voice.serviceTitle ?? t('voicePresence.title')}
         />
       </> : null}

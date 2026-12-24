@@ -78,18 +78,20 @@ function resolveMark(state: VoiceBrowserWorkState): IconName {
  * Voice working in the tab it was given: its steps, the review before a form is sent, and what the page showed afterwards.
  * It decides nothing: every button is the running attempt's own function.
  */
-export const VoiceBrowserWorkCard = React.memo(function VoiceBrowserWorkCard({ onStop }: Readonly<{ onStop: () => void }>) {
+export const VoiceBrowserWorkCard = React.memo(function VoiceBrowserWorkCard({ onStop, stopBeside }: Readonly<{ onStop: () => void; stopBeside?: boolean }>) {
     const scope = useStorage(state => state.profileScope);
     const current = useVoiceBrowserWork(scope ?? null);
     const canApproveBySpeech = useSettingsSelector(selectVoiceCanApproveRequests, ['voice']);
-    return current ? <VoiceBrowserWorkView {...current} canApproveBySpeech={canApproveBySpeech} onStop={onStop} /> : null;
+    return current ? <VoiceBrowserWorkView {...current} canApproveBySpeech={canApproveBySpeech} onStop={onStop} stopBeside={stopBeside} /> : null;
 });
 
-export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }: Readonly<{
+export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, stopBeside }: Readonly<{
     work: Pick<VoiceBrowserWork, 'pause' | 'resume' | 'takeOver' | 'handBack' | 'decide'>;
     state: VoiceBrowserWorkState;
     canApproveBySpeech: boolean;
     onStop(): void;
+    /** A Stop beside this card does the same, so the card needs none. */
+    stopBeside?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const run = (operation: Promise<unknown>) => fireAndForget(operation, { tag: 'VoiceBrowserWork.press' });
@@ -128,7 +130,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
         {phase === 'review' && review ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}
             size="small"
-            note={t(review.spoken && canApproveBySpeech ? 'voicePresence.browserWork.sayOrTap' : 'voicePresence.browserWork.tap')}
+            note={t(review.spoken && canApproveBySpeech ? 'voicePresence.needsYouHint.spoken' : 'voicePresence.needsYouHint.tap')}
             approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap')) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
             dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
@@ -145,7 +147,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
                 {asked ? null : <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} />}
                 <RoundButton size="small" display="inverted" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
-            {phase === 'working' || phase === 'sending'
+            {!stopBeside && (phase === 'working' || phase === 'sending')
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.stop')} onPress={onStop} /> : null}
             {phase === 'refused' || phase === 'unconfirmed'
                 ? <RoundButton size="small" display="secondary" testID={`${TESTID}-edit`}

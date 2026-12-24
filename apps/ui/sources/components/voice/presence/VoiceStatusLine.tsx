@@ -10,7 +10,7 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 
 import { t } from '@/text';
 
-import { resolveVoicePresenceCaption } from './resolveVoicePresenceCaption';
+import { resolveVoiceBarCaption } from './resolveVoicePresenceCaption';
 import { VoiceStatusCell } from './VoiceStatusCell';
 import { VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
@@ -67,10 +67,8 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             ? theme.colors.state.warning.textForeground
             : theme.colors.text.primary;
     const hero = props.size === 'hero';
-    // The pill has no caption line: the next step a call waits on, or why it failed, rides the status line. A failure
-    // with its own short word already says why; the way out reads whole in the card.
-    const failureReason = props.size === 'pill' && props.voice.tone === 'error' && !props.voice.publicPresentation?.failureTitle
-        ? resolveVoicePresenceCaption(props.voice) : null;
+    // The pill has no caption line: the next step a call waits on, or why it failed, rides the status line.
+    const failureReason = props.size === 'pill' && props.voice.tone === 'error' ? resolveVoiceBarCaption(props.voice) : null;
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>
             <Text

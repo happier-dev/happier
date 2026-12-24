@@ -203,7 +203,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                         const question = t('computerUse.picker.voiceShareTitle', { source: title });
                         const details = t('voicePresence.browser.shareDetails', { processor: review.disclosure.processingDestination });
                         const use = t('computerUse.picker.voiceShareUse');
-                        const dialog = { signal, confirmText: t('computerUse.picker.share') };
+                        const dialog = { signal, confirmText: t('voicePresence.browser.chooseTab') };
                         const { confirmed, checked } = preferred === 'see'
                             ? await Modal.confirm(question, details, { ...dialog, toggle: { label: sharedAccessLabel('use'), description: use } })
                             : { confirmed: await Modal.confirm(question, `${details}\n\n${use}`, dialog), checked: false };
@@ -243,6 +243,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
     const runWatchMessage = resolveVoiceRunWatchMessage(runWatchState);
     return <View style={styles.column}>
         {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
+        {selection && <SharedPage selection={selection} />}
         <View style={styles.row}>
             <DropdownMenu
                 testID="voice-browser-picker"
@@ -258,12 +259,12 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                     if (choice) fireAndForget(choice.share(), { tag: 'VoiceBrowser.share' });
                 }}
                 trigger={({ toggle }) => <RoundButton size="small" display="secondary" disabled={sharing}
-                    title={t('voicePresence.browser.chooseTab')} onPress={toggle} />}
+                    // Beside a shared tab it chooses another one, or lets Voice use this one too.
+                    title={t(selection ? 'voicePresence.browser.changeShare' : 'voicePresence.browser.chooseTab')} onPress={toggle} />}
             />
             {selection && <RoundButton size="small" display="secondary"
                 title={t('computerUse.picker.stopSharing')} onPress={() => feature.stopSharing(selection)} />}
         </View>
-        {selection && <SharedPage selection={selection} />}
         {shareUnavailable && <Text variant="meta">{t('voicePresence.browser.shareUnavailable')}</Text>}
         {selection && <BrowserConditionWatch key={JSON.stringify([selection.target, selection.access])}
             feature={feature} selection={selection} />}
@@ -320,8 +321,8 @@ function BrowserConditionWatch({ feature, selection }: Readonly<{
                         setEditing(false);
                         watch.start(selection, { payload: { locator: locatorValue }, timeoutMs }, randomUUID(), execute);
                     }} />
-            </> : <RoundButton size="small" display="secondary"
-                title={t('voicePresence.browser.watch')} onPress={() => setEditing(true)} />}
+            </> : <View style={styles.row}><RoundButton size="small" display="secondary"
+                title={t('voicePresence.browser.watch')} onPress={() => setEditing(true)} /></View>}
         {message ? <Text variant="meta">{message}</Text> : null}
         <PoliteAccessibilityStatus statusTestID="voice-browser-watch-announcement"
             transitionKey={state?.status ?? 'idle'} announcement={message} />

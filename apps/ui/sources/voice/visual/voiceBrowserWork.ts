@@ -321,7 +321,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
             /** False once the step was taken back, so its end is no failure to show. */
             isWanted(): boolean;
-        }>, run: (onAsked: (artifactId: string) => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+        }>, run: (onAsked: (artifactId: string) => void, onAnswered: () => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
             if (!await mayProceed(input.signal)) return cancelled;
             enter(input.selection, input.call);
             const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
@@ -335,7 +335,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             const result = await run(artifactId => {
                 update({ ...running, status: 'asked', approval: { artifactId, selection: input.selection } });
                 host.present();
-            }).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            }, () => update({ ...running })).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
             update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && input.isWanted() ? { messages: describeFailure(result) } : {});
             return result;
         },

@@ -65,7 +65,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         providerId: 'local_conversation', canApproveRequests: true, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } } } };
     let version = 1;
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
-    home.answer(serverId, 'POST /v2/account/settings', { select: raw => {
+    let saving: Promise<void> | null = null;
+    home.answer(serverId, 'POST /v2/account/settings', { select: async raw => {
+        await saving;
         const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
         if (!request.content || request.content.t !== 'plain') throw new Error('Expected a plain Account fixture');
         content = request.content;
@@ -159,6 +161,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         serverId, told, readBacks, requests,
         waiting: () => feature.waitingRequests.read(),
         saved: () => version - 1,
+        /** The Home takes its time with a save. */
+        saveWaitsFor: (until: Promise<void>) => { saving = until; },
         stored: () => JSON.stringify(content),
         /** From here on the voice service can say the App's exact words. */
         speakExactWords: () => { speaksExactWords = true; },
@@ -473,6 +477,38 @@ describe('What Voice asks aloud before it does something', () => {
         await vi.waitFor(() => expect(call.told).toHaveLength(1));
         expect(call.saved()).toBe(1);
         expect(call.waiting()).toEqual([]);
+    });
+
+    it('needs nobody any more once the request was approved on another device, while what it does still runs', async () => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { VoiceIsland } = await import('@/components/voice/presence/VoiceIsland');
+        const anchorRef = { current: null };
+        const Bar = () => createElement(VoiceIsland, { voice: useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL), phone: true, width: 366,
+            anchorRef, sectionOpen: false, onOpenSection: () => {}, shouldSuppressPress: () => false });
+        let save = () => {};
+        call.saveWaitsFor(new Promise<void>(resolve => { save = resolve; }));
+        const bar = await renderScreen(createElement(Bar));
+        try {
+            let asked: Record<string, any> = {};
+            await act(async () => { asked = await asksForSetting(1100); });
+            await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
+            let decided: Promise<unknown> = Promise.resolve();
+            act(() => { decided = call.tap((asked.output.result ?? asked.output).artifactId); });
+            await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'executing' }]));
+            await vi.waitFor(() => expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.needsYou')));
+            expect(bar.getTextContent()).toContain(t('workStatus.buckets.working'));
+            expect(call.saved()).toBe(0);
+
+            await act(async () => { save(); await decided; });
+            await vi.waitFor(() => expect(call.told).toHaveLength(1));
+            expect(call.saved()).toBe(1);
+            expect(bar.getTextContent()).not.toContain(t('workStatus.buckets.working'));
+        } finally {
+            save();
+            await bar.unmount();
+        }
     });
 
     it('says in the bar that Voice needs the person, with what is asked on the card and both ways to answer', async () => {

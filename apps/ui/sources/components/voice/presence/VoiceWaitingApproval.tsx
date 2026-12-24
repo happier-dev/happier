@@ -63,9 +63,10 @@ export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals()
         <WaitingApproval key={request.artifactId} {...request} />)}</>;
 });
 
-function WaitingApproval({ artifactId, scope, guidance, sending }: VoiceWaitingRequest) {
+function WaitingApproval({ artifactId, actionId, scope, guidance, sending }: VoiceWaitingRequest) {
     const open = useOpenRequest(artifactId, scope);
-    if (sending) return <Text variant="meta">{t('voicePresence.browserWork.sending')}</Text>;
+    // The call's own status word says that Voice works on it; only a message is something that is sent.
+    if (sending) return actionId === 'session.message.send' ? <Text variant="meta">{t('voicePresence.browserWork.sending')}</Text> : null;
     return open ? <WaitingCard open={open} serverId={scope.serverId} spoken={guidance === 'spoken_decision'} /> : null;
 }
 

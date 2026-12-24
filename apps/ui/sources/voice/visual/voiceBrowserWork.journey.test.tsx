@@ -734,6 +734,56 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(setValueReachedTheMachine()).toBe(false);
     });
 
+    it('asks for nothing any more once a step was approved, while the Machine still does it', async () => {
+        expect(draft.shareAgain('see')).toBe(true);
+        await draft.personSpeaks();
+        const machine = machineEffect.getMockImplementation()!;
+        const reached = createDeferred<void>();
+        const mayGoOn = createDeferred<void>();
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            await draft.tool('action_execute', { actionId: 'browser.automation.setValue', input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+            machineEffect.mockImplementation(async (...args) => { reached.resolve(); await mayGoOn.promise; return machine(...args); });
+            await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            await reached.promise;
+            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ status: 'running' }));
+            await act(async () => { mayGoOn.resolve(); });
+            await vi.waitFor(() => expect(draft.work.read()?.steps.at(-1)).toMatchObject({ status: 'done' }));
+            expect(value('#to')).toBe('nora@example.test');
+        } finally {
+            mayGoOn.resolve();
+            await card.unmount();
+        }
+    });
+
+    it('shows one Stop while Voice works in the tab: the reply\'s own, or the card\'s where a reply can\'t be stopped', async () => {
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const Glance = ({ canCancelTurn }: Readonly<{ canCancelTurn: boolean }>) => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? <VoiceGlance model={{ ...model, mode: 'thinking', canCancelTurn, canBargeIn: false }} presentation="popover" /> : null;
+        };
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation' } } });
+        await draft.fill('#to', 'nora@example.test');
+        const glance = await renderScreen(<Glance canCancelTurn />);
+        const stops = () => ['voice-glance-transport-cancel-reply', 'voice-browser-work-cancel', 'voice-glance-computer-stop-work']
+            .filter(id => glance.findByTestId(id) !== null);
+        try {
+            await vi.waitFor(() => expect(glance.findByTestId('voice-browser-work-take')).not.toBeNull());
+            expect(stops()).toEqual(['voice-glance-transport-cancel-reply']);
+            await glance.update(<Glance canCancelTurn={false} />);
+            expect(stops()).toEqual(['voice-browser-work-cancel']);
+            // Cancel puts the form aside, which is something else than stopping a reply.
+            await glance.update(<Glance canCancelTurn />);
+            await act(async () => { await draft.askToSend(); });
+            expect(stops()).toEqual(['voice-glance-transport-cancel-reply', 'voice-browser-work-cancel']);
+        } finally {
+            await glance.unmount();
+        }
+    });
+
     it('asks for the same step from a Session, a Workflow or a plugin, and for a tab nobody shared', async () => {
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const execute = createFrontDoorActionExecute();
