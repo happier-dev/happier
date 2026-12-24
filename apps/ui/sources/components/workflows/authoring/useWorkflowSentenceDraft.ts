@@ -7,7 +7,7 @@ import { applyWorkflowDefinitionEditsV1, walkWorkflowBlocks } from '@happier-dev
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
@@ -39,8 +39,8 @@ export type WorkflowSentenceDraft = Readonly<{
     changeStep: (step: WorkflowActionLeafV1) => void;
     changeOperand: (name: string, binding: WorkflowActionFieldBindingV1) => void;
     /** Where it runs (the sentence's Machine and folder): the trigger set's one place and the saved workflow's target. */
-    project: WorkflowProjectTargetV1 | null;
-    changeProject: (project: WorkflowProjectTargetV1) => void;
+    project: WorkflowTriggerProjectV1 | null;
+    changeProject: (project: WorkflowTriggerProjectV1) => void;
     triggers: WorkflowTriggerEditing;
     history: WorkflowEditorHistoryControls;
     save: (caller?: WorkflowActionCallerContext) => Promise<WorkflowDraftMutationResultV1>;
@@ -55,7 +55,7 @@ export type WorkflowSentenceDraft = Readonly<{
 
 type SentenceSettings = Readonly<{ description: string; executionTarget: 'session' | 'detached_run' }>;
 type SentenceSnapshot = SentenceSettings & Readonly<{
-    draft: WorkflowEditorDraft; projectTarget: WorkflowProjectTargetV1 | null;
+    draft: WorkflowEditorDraft; projectTarget: WorkflowTriggerProjectV1 | null;
     triggers: WorkflowTriggerSnapshot; nameEdited: boolean;
 }>;
 
@@ -83,7 +83,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     });
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-    const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(intent.project ?? null);
+    const [project, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(intent.project ?? null);
     const projectRef = React.useRef(project);
     projectRef.current = project;
     const [settings, setSettings] = React.useState<SentenceSettings>({ description: intent.description ?? '', executionTarget: intent.executionTarget ?? 'session' });
@@ -92,7 +92,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
     const [saved, setSaved] = React.useState<WorkflowEditorSavedRevision | null>(null);
     const savedRef = React.useRef(saved);
     const baseline = React.useRef<{ draft: WorkflowEditorDraft | null; description: string }>({ draft: null, description: '' });
-    const savedProjectRef = React.useRef<WorkflowProjectTargetV1 | null>(null);
+    const savedProjectRef = React.useRef<WorkflowTriggerProjectV1 | null>(null);
     const pendingCreate = React.useRef<PendingWorkflowDefinitionCreate | null>(null);
     const savingRef = React.useRef(false);
     const [saving, setSaving] = React.useState(false);

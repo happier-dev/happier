@@ -8,7 +8,7 @@ import { WorkflowDefinitionEditOpV1Schema } from '../workflows/workflowDefinitio
 import { WorkflowArtifactRevisionV1Schema, WorkflowRoleOverridesV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowV1.js';
-import { WorkflowProjectTargetV1Schema, WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowRunIdV1Schema, WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
@@ -73,16 +73,16 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
 }));
 export const WorkflowDraftSettingsV1Schema: z.ZodMiniObject<{
   description: z.ZodMiniString<string>;
-  projectTarget: zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>;
+  projectTarget: zMini.ZodMiniNullable<typeof WorkflowTriggerProjectV1Schema>;
   executionTarget: z.ZodMiniEnum<{ session: 'session'; detached_run: 'detached_run' }>;
   triggers: typeof WorkflowDraftTriggerSnapshotV1Schema;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
-  description: z.string(), projectTarget: zMini.nullable(WorkflowProjectTargetV1Schema),
+  description: z.string(), projectTarget: zMini.nullable(WorkflowTriggerProjectV1Schema),
   executionTarget: z.enum(['session', 'detached_run']), triggers: WorkflowDraftTriggerSnapshotV1Schema,
 }));
 export const WorkflowDraftSettingsPatchV1Schema: z.ZodMiniObject<{
   description: z.ZodMiniOptional<z.ZodMiniString<string>>;
-  projectTarget: z.ZodMiniOptional<zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>>;
+  projectTarget: z.ZodMiniOptional<zMini.ZodMiniNullable<typeof WorkflowTriggerProjectV1Schema>>;
   executionTarget: z.ZodMiniOptional<z.ZodMiniEnum<{ session: 'session'; detached_run: 'detached_run' }>>;
   triggers: z.ZodMiniOptional<typeof WorkflowDraftTriggerSnapshotV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(WorkflowDraftSettingsV1Schema)));

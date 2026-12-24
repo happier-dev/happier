@@ -40,6 +40,7 @@ export function createWorkflowStartPlacementChips(
 ): readonly AgentInputExtraActionChip[] {
   const target = params.target ?? null;
   const shared = {
+    purpose: 'workflow' as const,
     target,
     machineName: params.machineName,
     machineHomeDir: params.machineHomeDir ?? null,

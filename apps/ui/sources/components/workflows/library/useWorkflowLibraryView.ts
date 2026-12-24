@@ -182,7 +182,8 @@ export function useWorkflowLibraryView(focused: boolean, observesSummaries = tru
         const result = new Map<string, { key: string; title: string }>();
         for (const { key } of records) {
             const placement = placements[key];
-            if (!placement) continue;
+            // A saved cloud computer belongs to no Project.
+            if (placement?.machineId === undefined) continue;
             const association = resolve({
                 machineId: placement.machineId,
                 path: placement.directory,

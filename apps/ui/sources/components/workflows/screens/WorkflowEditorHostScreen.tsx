@@ -58,10 +58,10 @@ import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/bui
 import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowTriggerPostSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowProjectTarget, isWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -746,13 +746,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return isWorkflowProjectTarget(project) ? project : null;
     };
     const starterProject = definitionDraftSeed?.sessionTarget === undefined ? null : resolveStarterProject(definitionDraftSeed.sessionTarget);
-    const [projectTarget, setProjectTargetState] = React.useState<WorkflowProjectTargetV1 | null>(() => {
+    const [projectTarget, setProjectTargetState] = React.useState<WorkflowTriggerProjectV1 | null>(() => {
         const target = definitionDraftSeed?.project ?? rememberedProject ?? reviewedRunSeed?.project ?? newSessionProject ?? starterProject;
-        return target && reviewInputSeed.directory !== undefined ? { ...target, directory: reviewInputSeed.directory } : target;
+        return target && reviewInputSeed.directory !== undefined ? withWorkflowRunDirectory(target, reviewInputSeed.directory) : target;
     });
     const savedProjectTargetRef = React.useRef(projectTarget);
     const authoredProjectTargetRef = React.useRef(false);
-    const setProjectTarget = React.useCallback((target: WorkflowProjectTargetV1 | null) => {
+    const setProjectTarget = React.useCallback((target: WorkflowTriggerProjectV1 | null) => {
         authoredProjectTargetRef.current = true;
         setProjectTargetState(target);
     }, []);
@@ -764,7 +764,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // A delayed Account projection may replace only the contextual seed,
         // never a Machine/path the person or a mounted Action already authored.
         if (definitionDraftSeed?.project !== undefined || rememberedProject === null || authoredProjectTargetRef.current) return;
-        const target = reviewInputSeed.directory === undefined ? rememberedProject : { ...rememberedProject, directory: reviewInputSeed.directory };
+        const target = reviewInputSeed.directory === undefined ? rememberedProject : withWorkflowRunDirectory(rememberedProject, reviewInputSeed.directory);
         savedProjectTargetRef.current = target;
         seededContextualTargetRef.current = true;
         setProjectTargetState(target);
@@ -905,7 +905,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         seededContextualAgentRef.current = false;
         const seededProjectTarget = withdrawn ? null : definitionDraftSeed?.project ?? rememberedProject ?? nextReviewedRunSeed?.project ?? newSessionProject ?? starterProject;
         const nextProjectTarget = seededProjectTarget && nextReviewInputSeed.directory !== undefined
-            ? { ...seededProjectTarget, directory: nextReviewInputSeed.directory } : seededProjectTarget;
+            ? withWorkflowRunDirectory(seededProjectTarget, nextReviewInputSeed.directory) : seededProjectTarget;
         setProjectTargetState(nextProjectTarget);
         savedProjectTargetRef.current = nextProjectTarget;
         authoredProjectTargetRef.current = false;
@@ -1169,7 +1169,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const retained = runNow.retainedRequest;
         const testingDraft = reviewIsTestRun || (retained === null
             ? testStep !== null : retained.input.source.kind === 'inline' && retained.input.source.testStep !== undefined);
-        const runProjectTarget = retained === null && projectTarget && directory !== undefined ? { ...projectTarget, directory } : projectTarget;
+        const runProjectTarget = retained === null && projectTarget && directory !== undefined ? withWorkflowRunDirectory(projectTarget, directory) : projectTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
         if (retained === null && runProjectTarget !== projectTarget) setProjectTarget(runProjectTarget);
         const validation = validateWorkflowEditorDraft(draft);
@@ -1323,7 +1323,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         // Every Run is reviewed in the composer, including a no-input recipe.
         if (!authoredProjectTargetRef.current && projectTarget !== null && reviewInputSeed.directory !== undefined) {
-            setProjectTarget({ ...projectTarget, directory: reviewInputSeed.directory });
+            setProjectTarget(withWorkflowRunDirectory(projectTarget, reviewInputSeed.directory));
         }
         setTestDraft(testingDraft);
         setTestStep(null);
@@ -1441,7 +1441,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const changeReviewedEngine = useEventCallback((next: WorkflowEditorDraft) => {
         changeSnapshot({ draft: next }, t('workflows.editor.history.edited'));
     });
-    const changeReviewedProject = useEventCallback((next: WorkflowProjectTargetV1) => {
+    const changeReviewedProject = useEventCallback((next: WorkflowTriggerProjectV1) => {
         const current = snapshotRef.current;
         if (current === null) return;
         changeSnapshot({ projectTarget: next, triggers: triggers.followWhere(current.triggers, current.projectTarget, next) },
@@ -1469,7 +1469,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         machineId: (runRetained?.project ?? projectTarget)?.machineId ?? null,
         directory: (runRetained?.project ?? projectTarget)?.directory ?? null,
         ...(runRetained ? {} : { onChangeDirectory: (directory: string) => {
-            if (projectTarget) changeReviewedProject({ ...projectTarget, directory });
+            if (projectTarget) changeReviewedProject(withWorkflowRunDirectory(projectTarget, directory));
         } }),
         machineName: whereMachineName,
         machineHomeDir: whereHomeDir,
@@ -1482,7 +1482,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             target: runRetained?.project ?? projectTarget, machineName: whereMachineName, machineHomeDir: whereHomeDir,
             machines, accountLifetime: props.accountLifetime,
             // The sent Where is shown without a setter; only a new start chooses again.
-            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => { if (isWorkflowProjectTarget(target)) changeReviewedProject(target); } }),
+            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => { if (isWorkflowTriggerProject(target)) changeReviewedProject(target); } }),
             testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
         },
         onStartPlacementRecovered: clearRefusal,
@@ -3308,7 +3308,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 projectTarget={projectTarget}
                 projectMachines={machines}
                 onChangeProjectTarget={(target) => {
-                    if (!isWorkflowProjectTarget(target)) return;
+                    if (!isWorkflowTriggerProject(target)) return;
                     editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { projectTarget: target } }, t('workflows.editor.history.where'));
                 }}
                 selectedBlockId={selection.selectedBlockId}

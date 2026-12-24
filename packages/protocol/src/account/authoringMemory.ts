@@ -5,7 +5,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
-import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
 
 export const RecentMachinePathSchema = lazyZodSchema(() => z.object({
   machineId: z.string().check(z.minLength(1)),
@@ -35,7 +35,7 @@ export const AUTHORING_MEMORY_ACCOUNT_SCOPED_BLOB_KIND_V1 = 'authoring_memory' a
 export const AUTHORING_MEMORY_ROUTE_V1 = '/v1/account/authoring-memory' as const;
 const PROJECT_LAST_OPENED_PREFIX = 'projectLastOpened:';
 const WORKFLOW_PROJECT_PREFIX = 'workflowProject:';
-export const WorkflowProjectTargetsByDefinitionIdV1Schema = lazyZodSchema(() => z.record(WorkflowDefinitionIdV1Schema, WorkflowProjectTargetV1Schema));
+export const WorkflowProjectTargetsByDefinitionIdV1Schema = lazyZodSchema(() => z.record(WorkflowDefinitionIdV1Schema, WorkflowTriggerProjectV1Schema));
 export type WorkflowProjectTargetsByDefinitionIdV1 = z.infer<typeof WorkflowProjectTargetsByDefinitionIdV1Schema>;
 
 export function buildWorkflowProjectMemoryKeyV1(definitionId: string): string {
@@ -82,12 +82,12 @@ export type AuthoringMemoryKeyV1 = z.infer<typeof AuthoringMemoryKeyV1Schema>;
 /** Preserve opaque future engine carriers; interpretation stays client-owned. */
 export const AuthoringMemoryValueV1Schema = StrictJsonValueSchema;
 export type AuthoringMemoryValueV1 = z.infer<typeof AuthoringMemoryValueV1Schema>;
-const StoredWorkflowProjectTargetV1Schema = createStoredReadSchema(WorkflowProjectTargetV1Schema);
+const StoredWorkflowProjectTargetV1Schema = createStoredReadSchema(WorkflowTriggerProjectV1Schema);
 function authoringMemoryValueSchemaForKeyV1(key: string, stored: boolean): z.ZodMiniType<AuthoringMemoryValueV1> {
   AuthoringMemoryKeyV1Schema.parse(key);
   return parseProjectLastOpenedMemoryKeyV1(key)
     ? ProjectLastOpenedMemoryValueV1Schema
-    : parseWorkflowProjectMemoryKeyV1(key) !== null ? (stored ? StoredWorkflowProjectTargetV1Schema : WorkflowProjectTargetV1Schema)
+    : parseWorkflowProjectMemoryKeyV1(key) !== null ? (stored ? StoredWorkflowProjectTargetV1Schema : WorkflowTriggerProjectV1Schema)
     : AuthoringMemoryValueV1Schema;
 }
 export function assertAuthoringMemoryValueForKeyV1(key: string, value: unknown): AuthoringMemoryValueV1 {

@@ -401,6 +401,13 @@ describe('useWorkflowRunNowController', () => {
       { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } }]);
     // The Home picks the computer: this press never says which one, nor whether one has to be made.
     expect(presses).toMatchObject([{ requestId: RUN_ID, input: { selection: { id: preset.id, revision: 3 }, reuse: true } }]);
+    // A person without any computer names only the Preset.
+    await act(async () => {
+      await hook.getCurrent().runNow({ source, refusal: 'inline',
+        project: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(executeMock.mock.calls.at(-1)![0].target).toEqual(
+      { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } });
 
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
     await act(async () => {
@@ -408,7 +415,7 @@ describe('useWorkflowRunNowController', () => {
         project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
     });
     expect(result).toBeNull();
-    expect(executeMock).toHaveBeenCalledTimes(1);
+    expect(executeMock).toHaveBeenCalledTimes(2);
     expect(hook.getCurrent().refusal?.message).not.toBe('workflows.problem.generic');
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'plan_lapsed' } });
     await act(async () => {

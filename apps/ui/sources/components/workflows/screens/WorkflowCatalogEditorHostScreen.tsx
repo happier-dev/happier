@@ -21,7 +21,7 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t, tLoose } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -171,8 +171,8 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             ...(accountLifetime ? { serverId: accountLifetime.scope.serverId } : {}) } } as never);
     };
     const admit = async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], directory?: string) => {
-        if (!isCurrent() || sessionBound || runTarget === null || !isWorkflowProjectTarget(runTarget) || runTarget.directory.trim().length === 0) return;
-        const project = chooseSession || directory === undefined ? runTarget : { ...runTarget, directory };
+        if (!isCurrent() || sessionBound || runTarget === null || !isWorkflowTriggerProject(runTarget) || runTarget.directory.trim().length === 0) return;
+        const project = chooseSession || directory === undefined ? runTarget : withWorkflowRunDirectory(runTarget, directory);
         if (!chooseSession && runNow.retainedRequest === null && project !== target) setTarget(project);
         const accepted = await runNow.runNow({
             source: catalogSource,
@@ -193,9 +193,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
         preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
-        machineId: shownTarget?.machineId ?? null, directory: shownTarget && isWorkflowProjectTarget(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
-        ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowProjectTarget(current)
-            ? { ...current, directory } : current) }),
+        machineId: shownTarget?.machineId ?? null, directory: shownTarget && isWorkflowTriggerProject(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
+        ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowTriggerProject(current)
+            ? withWorkflowRunDirectory(current, directory) : current) }),
         retainedRequest: retained,
         ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines, machineName: shownMachineName,
             ...(retained?.project ? {} : { onChange: setTarget }),
@@ -205,7 +205,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
         startProblem: runNow.refusal,
         reconciling: runNow.stateFor(runNow.pendingRunId ?? '') === 'reconciling',
-        startDisabled: runTarget === null || !isWorkflowProjectTarget(runTarget) || runTarget.directory.trim().length === 0,
+        startDisabled: runTarget === null || !isWorkflowTriggerProject(runTarget) || runTarget.directory.trim().length === 0,
     } });
     const exportSource = async () => {
         if (!isCurrent()) return;

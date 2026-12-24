@@ -3,7 +3,7 @@ import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/aut
 import type { AutomationEventTestInputV1 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
 import type { WorkflowDefinitionCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 import type { WorkflowDraftSettingsPatchV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -51,7 +51,7 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     /** This page's after-deployment trigger is shared with `scheduleEnvironment` the way its schedules are. */
     shareDeployTrigger?: boolean;
     /** `null`: the page's own place can't run a Workflow, so the person picks one and nothing is filled in. */
-    project?: WorkflowProjectTargetV1 | null;
+    project?: WorkflowTriggerProjectV1 | null;
     /** Session lifetime is independent of the event's watched subject and execution placement. */
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];
     /** In-memory Session/resource intake follows the draft into the ordinary editor. */

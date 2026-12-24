@@ -1,7 +1,7 @@
 import { assertAuthoringMemoryValueForKeyV1, buildProjectLastOpenedMemoryKeyV1, parseProjectLastOpenedMemoryKeyV1, ProjectLastOpenedMemoryValueV1Schema, AuthoringMemoryEngineSelectionsV1Schema, StoredAuthoringMemoryEngineSelectionsV1Schema, type ProjectLastOpenedMemoryAnchorV1, type AuthoringMemoryContentV1, type AuthoringMemoryValueV1 } from '@happier-dev/protocol/account/authoringMemory';
 import { RecentMachinePathsSchema, LastUsedProfileSchema } from '@happier-dev/protocol/account/authoringMemory';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import type { AuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
+import { AuthoringMemoryValueUnknownError, type AuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import {
     normalizeRememberedEngineSelectionScopeKey,
     type RememberedEngineSelectionsByScopeV1,
@@ -10,8 +10,8 @@ import { mergeCurrentRememberedEngineSelectionsIntoRaw } from '@/sync/domains/se
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { AuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import { buildWorkflowProjectMemoryKeyV1, parseWorkflowProjectMemoryKeyV1 } from '@happier-dev/protocol/account/authoringMemory';
-import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WorkflowTriggerProjectV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 export type AuthoringMemoryRow = Readonly<{ key: string; revision: number; content: AuthoringMemoryContentV1 | null }>;
 export type AuthoringMemoryTransport = Readonly<{
@@ -28,7 +28,7 @@ export type AuthoringMemoryTransport = Readonly<{
 }>;
 type MemoryDelta = Partial<Pick<AuthoringMemory, 'recentMachinePaths' | 'lastUsedProfile' | 'lastEngineSelectionsByScopeV1' | 'workflowProjectTargetsByDefinitionId'>>;
 export type AuthoringMemoryDelta = Partial<Pick<AuthoringMemory, 'recentMachinePaths' | 'lastUsedProfile'>> & Readonly<{
-    workflowProjectTargetsByDefinitionId?: Readonly<Record<string, WorkflowProjectTargetV1 | null>>;
+    workflowProjectTargetsByDefinitionId?: Readonly<Record<string, WorkflowTriggerProjectV1 | null>>;
     lastUsedProfileReplacement?: Readonly<{ base: string | null; proposed: string | null }>;
     rememberedEngineSelectionReplacement?: Readonly<{
         base: RememberedEngineSelectionsByScopeV1;
@@ -62,6 +62,21 @@ export function createAuthoringMemorySync(options: Readonly<{
         }
         return row.selectionsByScope;
     }
+    /** A value this App can't read is one forgotten choice; every other choice stays. A row it can't open still stops the read. */
+    async function openRow(cipher: AuthoringMemoryCipher, key: string, content: AuthoringMemoryContentV1): Promise<AuthoringMemoryValueV1 | undefined> {
+        let value: AuthoringMemoryValueV1;
+        try { value = await cipher.open(key, content); }
+        catch (error) {
+            if (error instanceof AuthoringMemoryValueUnknownError) return undefined;
+            throw error;
+        }
+        try {
+            if (key === 'recentMachinePaths') RecentMachinePathsSchema.parse(value);
+            else if (key === 'lastUsedProfile') LastUsedProfileSchema.parse(value);
+            else if (key.startsWith('engineSelection:')) engineRow(key, value);
+            return value;
+        } catch { return undefined; }
+    }
     function engineProjection() {
         return Object.fromEntries([...values]
             .filter(([key]) => key.startsWith('engineSelection:'))
@@ -70,7 +85,7 @@ export function createAuthoringMemorySync(options: Readonly<{
     function workflowProjectProjection() {
         return Object.fromEntries([...values].flatMap(([key, value]) => {
             const id = parseWorkflowProjectMemoryKeyV1(key);
-            return id === null ? [] : [[id, WorkflowProjectTargetV1Schema.parse(value)] as const];
+            return id === null ? [] : [[id, WorkflowTriggerProjectV1Schema.parse(value)] as const];
         }));
     }
     function applyKey(key: string, value: AuthoringMemoryValueV1 | undefined) {
@@ -103,7 +118,7 @@ export function createAuthoringMemorySync(options: Readonly<{
             if (row.status === 'present' && (revisions.get(key) ?? -1) < row.revision) {
                 const cipher = await options.resolveCipher('identity');
                 assertCurrent();
-                observe(key, row.revision, await cipher.open(key, row.content));
+                observe(key, row.revision, await openRow(cipher, key, row.content));
             } else if (row.status === 'deleted') observe(key, row.revision, undefined);
             else if (row.status === 'absent') { values.delete(key); revisions.delete(key); applyKey(key, undefined); }
         })();
@@ -121,9 +136,7 @@ export function createAuthoringMemorySync(options: Readonly<{
             const cipher = await options.resolveCipher('identity');
             assertCurrent();
             const opened = await Promise.all(snapshot.rows.map(async row => {
-                const value = row.content === null ? undefined : await cipher.open(row.key, row.content);
-                if (value !== undefined && row.key.startsWith('engineSelection:')) engineRow(row.key, value);
-                return { row, value };
+                return { row, value: row.content === null ? undefined : await openRow(cipher, row.key, row.content) };
             }));
             assertCurrent();
             for (const { row, value } of opened) {

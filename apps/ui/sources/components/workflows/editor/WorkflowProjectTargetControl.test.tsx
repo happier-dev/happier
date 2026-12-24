@@ -623,7 +623,8 @@ describe('workflow project target control', () => {
         const controller = { machineId: 'machine-2', installationId: 'installation-2' };
         expect(await choose({ purpose: 'trigger' }, controller)).toHaveBeenLastCalledWith({ machineId: 'machine-2',
             directory: '/home/me/service', sessionPlacement: preset });
-        // Only a trigger set can be kept on a cloud computer alone; a workflow's own place still starts from a Machine.
+        // A Workflow and its trigger set can be kept on a cloud computer alone; every other start needs a Machine.
+        expect(await choose({ purpose: 'workflow' })).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: preset });
         expect(await choose({ purpose: 'trigger' })).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: preset });
         expect(await choose({ purpose: 'trigger', target: { directory: '~', sessionPlacement: { ...preset, presetId: 'other',
             projectFiles: { kind: 'none' } } } })).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: { ...preset, projectFiles: { kind: 'none' } } });
@@ -665,13 +666,13 @@ describe('workflow project target control', () => {
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud', ...files } });
     });
 
-    it('keeps a saved cloud preset the moment it is chosen, without a computer and without a second dialog', async () => {
+    it.each(['trigger', 'workflow'] as const)('keeps a saved cloud preset the moment it is chosen for a %s, without a computer and without a second dialog', async (purpose) => {
         presetRows.push(cloudPreset());
         await act(async () => { storage.getState().applyMachines([], true, { sourceServerId: account!.home.id }); });
         const { Modal } = await import('@/modal');
         const show = vi.spyOn(Modal, 'show');
         const onChange = vi.fn();
-        const screen = await renderControl({ purpose: 'trigger', machines: undefined, machineEditable: true, target: null, machineName: null, onChange });
+        const screen = await renderControl({ purpose, machines: undefined, machineEditable: true, target: null, machineName: null, onChange });
         const option = `workflow-editor-machine-managed-machine:${HOME_ID}:preset:cloud:1`;
         await screen.pressByTestIdAsync('agent-input-machine-chip');
         await vi.waitFor(() => expect(screen.findByTestId(option), screen.getTextContent()).not.toBeNull());

@@ -19,7 +19,7 @@ it('uses installed host identity for implicit bound wake while preserving addres
   const prepare = deps.prepareHostReviewedChildren!;
   const request = { actionId: 'execution.run.start' as const, input: {},
     context: { surface: 'agent' as const, defaultSessionId: sessionId },
-    machineRuntimeDemand: { target: { kind: 'session' as const, sessionId }, activation: 'accepted-input' as const },
+    machineRuntimeDemand: { target: { kind: 'session' as const, sessionId } },
   };
   await expect(prepare(request)).resolves.toBeNull();
   expect(http).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it } from 'vitest';
 import { createAuthoringMemorySync, type AuthoringMemoryTransport } from './authoringMemorySync';
 import type { AuthoringMemoryContentV1 } from '@happier-dev/protocol/account/authoringMemory';
@@ -84,18 +84,40 @@ describe('Account authoring memory owner', () => {
         expect(h.rows.get(`workflowProject:${definitionId}`)?.content).toEqual({ t: 'plain', v: project });
         expect(h.projection()).toMatchObject({ workflowProjectTargetsByDefinitionId: { [definitionId]: project },
             recentMachinePaths: [{ machineId: 'machine-two', path: '/other' }] });
-        await h.owner.applyDelta({ workflowProjectTargetsByDefinitionId: { [otherDefinitionId]: { machineId: 'machine-three', directory: '/third' } } });
+        await h.owner.applyDelta({ workflowProjectTargetsByDefinitionId: { [otherDefinitionId]: { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'cloud' } } } });
         const reopened = harness();
         for (const [key, value] of h.rows) reopened.rows.set(key, value);
         await reopened.owner.bootstrap();
         expect(reopened.projection().workflowProjectTargetsByDefinitionId).toEqual({ [definitionId]: project,
-            [otherDefinitionId]: { machineId: 'machine-three', directory: '/third' } });
+            [otherDefinitionId]: { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'cloud' } } });
         await h.owner.applyDelta({ workflowProjectTargetsByDefinitionId: { [definitionId]: null } });
         expect(h.rows.get(`workflowProject:${definitionId}`)?.content).toBeNull();
-        expect(h.projection().workflowProjectTargetsByDefinitionId).toEqual({ [otherDefinitionId]: { machineId: 'machine-three', directory: '/third' } });
+        expect(h.projection().workflowProjectTargetsByDefinitionId).toEqual({ [otherDefinitionId]: { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'cloud' } } });
         h.retire();
         await expect(h.owner.applyDelta({ workflowProjectTargetsByDefinitionId: { [definitionId]: project } })).rejects.toThrow();
     });
+    it.each(['plain', 'e2ee'] as const)('forgets only the choices this App does not know and keeps the others, in %s', async mode => {
+        const h = harness({ mode });
+        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(3) };
+        // Another App wrote these: no current writer can.
+        const write = (key: string, value: unknown) => h.rows.set(key, { revision: 0, content: (mode === 'plain' ? { t: 'plain', v: value } : { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), kind: 'authoring_memory',
+                material, randomBytes: length => new Uint8Array(length).fill(4), payload: { key, value } }) }) as AuthoringMemoryContentV1 });
+        const known = '00000000-0000-4000-8000-000000000001';
+        const unknown = '00000000-0000-4000-8000-000000000002';
+        const place = { machineId: 'machine-one', directory: '/repo' };
+        write(`workflowProject:${known}`, place);
+        write(`workflowProject:${unknown}`, { orbit: 'low' });
+        write('engineSelection:other-shape', 'not a selection');
+        write('recentMachinePaths', [{ machineId: 'machine-one', path: '/repo' }]);
+        await h.owner.bootstrap();
+        expect(h.projection()).toEqual({ recentMachinePaths: [{ machineId: 'machine-one', path: '/repo' }], lastUsedProfile: null,
+            lastEngineSelectionsByScopeV1: {}, workflowProjectTargetsByDefinitionId: { [known]: place } });
+        // Choosing again for that Workflow replaces it.
+        await h.owner.applyDelta({ workflowProjectTargetsByDefinitionId: { [unknown]: place } });
+        expect(h.projection()).toMatchObject({ workflowProjectTargetsByDefinitionId: { [known]: place, [unknown]: place } });
+    });
+
     it('keeps qualified Project recency separate from engine memory and writes only explicit navigation', async () => {
         const h = harness();
         const anchor = { serverId: 'home:one', projectKey: 'project/one' };

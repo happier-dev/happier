@@ -23,7 +23,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readWorkflowApprovalProfileId, readWorkflowBlockShape } from '@/sync/domains/workflows/workflowAuthoring';
 import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -253,7 +253,7 @@ function WorkflowSentenceBuilderBody(
     </View>
   );
   const changeProject = useEventCallback((target: WorkflowAuthoringTarget) => {
-    if (isWorkflowProjectTarget(target)) sentence.changeProject(target);
+    if (isWorkflowTriggerProject(target)) sentence.changeProject(target);
   });
   const place = {
     target: project,

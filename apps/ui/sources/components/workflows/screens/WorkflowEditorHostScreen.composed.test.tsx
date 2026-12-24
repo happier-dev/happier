@@ -3390,6 +3390,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             await serveMountedDraftActionHome(undefined, true, homeId);
             const { sync } = await import('@/sync/sync');
             await sync.awaitBootstrapForegroundAcquisition();
+            initializePersonalWhereWriter();
             const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
             await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Saved workflow'));
             for (const presetId of ['preset-a', 'preset-b', 'preset-c']) {

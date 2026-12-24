@@ -75,7 +75,7 @@ export type WorkflowProjectTargetV1 = z.infer<typeof WorkflowProjectTargetV1Sche
 export const WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 = '~';
 
 /**
- * Where a trigger set runs: a Machine's Project, or only a saved cloud computer. That computer is made for the Run and
+ * Where a trigger set or a Run started by hand runs: a Machine's Project, or only a saved cloud computer. That computer is made for the Run and
  * works in its own home folder, so a person without any computer of their own has no Machine to name here.
  */
 export const WorkflowTriggerProjectV1Schema = lazyZodSchema(() => z.union([
@@ -99,12 +99,12 @@ export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerPr
 }
 
 /**
- * What a person picks for "Runs on": a Machine, or a Machine pool that the existing pool
+ * What a person picks for "Runs on": a Machine, a saved cloud computer, or a Machine pool that the existing pool
  * placement owner (`machines.pools.resolve`) resolves to one Machine once, when the Run starts.
  * Every step then runs on that Run's Machine.
  */
 export const WorkflowRunsOnTargetV1Schema = lazyZodSchema(() => z.union([
-  WorkflowProjectTargetV1Schema,
+  WorkflowTriggerProjectV1Schema,
   z.strictObject({ pool: MachinePoolSelectionOriginV1Schema, directory: WorkflowWorkspacePathSchema }),
 ]));
 export type WorkflowRunsOnTargetV1 = z.infer<typeof WorkflowRunsOnTargetV1Schema>;

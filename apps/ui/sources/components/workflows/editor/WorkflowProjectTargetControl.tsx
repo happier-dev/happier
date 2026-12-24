@@ -430,7 +430,7 @@ function WhereChipIcon(): React.ReactElement {
 
 type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
-    /** `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
+    /** `workflow` and `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
     purpose?: 'workflow' | 'trigger' | 'background';
     target: WorkflowAuthoringTarget | null;
     /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
@@ -525,8 +525,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
                 serverId, workspaceRefs });
         }
         if (projectTarget !== null) onChange(setWorkflowProjectSessionPlacement(projectTarget, preset, serverId));
-        // The computer is made for each Run, so a trigger set needs none of the person's own.
-        else if (purpose === 'trigger') onChange(workflowCloudProject(preset));
+        // The computer is found or made for the Run, so a Workflow needs none of the person's own.
+        else if (purpose === 'trigger' || purpose === 'workflow') onChange(workflowCloudProject(preset));
         else Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
     }, [machines, onChange, presetPlacement, purpose, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const latest = React.useRef({ target, serverId, workspaceRefs, onChange });

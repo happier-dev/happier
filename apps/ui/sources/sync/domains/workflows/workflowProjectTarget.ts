@@ -33,7 +33,7 @@ type ProjectMutationContext = Readonly<{
 
 /**
  * One-shot Session authoring can retain a managed intent; Workflow admission still requires a project.
- * A trigger set may name a saved cloud computer and no computer of the person (`WorkflowTriggerProjectV1`).
+ * A Workflow may name a saved cloud computer and no computer of the person (`WorkflowTriggerProjectV1`).
  */
 export type WorkflowAuthoringTarget = WorkflowTriggerProjectV1 | Readonly<{
     machineId: string;
@@ -45,9 +45,14 @@ export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target
     return typeof target.directory === 'string' && target.machineId !== undefined;
 }
 
-/** Everything a trigger set can save as its place: a project on a computer, or a saved cloud computer alone. */
+/** Everything a Workflow or its trigger set can save as its place: a project on a computer, or a saved cloud computer alone. */
 export function isWorkflowTriggerProject(target: WorkflowAuthoringTarget): target is WorkflowTriggerProjectV1 {
     return typeof target.directory === 'string';
+}
+
+/** A folder typed for a Run. A cloud computer that isn't made yet has no folder to choose. */
+export function withWorkflowRunDirectory(target: WorkflowTriggerProjectV1, directory: string): WorkflowTriggerProjectV1 {
+    return target.machineId === undefined ? target : { ...target, directory };
 }
 
 /** True when the accepted/authored project placement targets a managed or configured Sandbox rather than direct Machine execution. */
@@ -180,7 +185,7 @@ function presetPlacementFiles(placement: WorkflowPresetPlacement): WorkflowPrese
     return projectFilesSource ? placement : preset;
 }
 
-/** A trigger set's place on a saved cloud computer alone, with no computer of the person taking part. */
+/** A place on a saved cloud computer alone, with no computer of the person taking part. */
 export function workflowCloudProject(placement: WorkflowPresetPlacement): WorkflowTriggerProjectV1 {
     return { directory: '~', sessionPlacement: presetPlacementFiles(placement) };
 }

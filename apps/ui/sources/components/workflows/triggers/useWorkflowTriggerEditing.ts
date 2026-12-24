@@ -12,7 +12,7 @@ import { publishWorkflowPostWriteFailure } from '@/components/workflows/presenta
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { AutomationTriggerId} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { WorkflowProjectTargetV1} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import {
@@ -74,7 +74,7 @@ export type WorkflowTriggerEditing = Readonly<{
     }>) => WorkflowTriggerSnapshot;
     restoreSnapshot: (snapshot: WorkflowTriggerSnapshot, intent?: 'restore' | 'edit') => WorkflowTriggerSnapshot | null;
     /** The workflow's Where changed: triggers that ran there move with it. Returns the snapshot now in the draft. */
-    followWhere: (snapshot: WorkflowTriggerSnapshot, before: WorkflowProjectTargetV1 | null, next: WorkflowProjectTargetV1 | null) => WorkflowTriggerSnapshot;
+    followWhere: (snapshot: WorkflowTriggerSnapshot, before: WorkflowTriggerProjectV1 | null, next: WorkflowTriggerProjectV1 | null) => WorkflowTriggerSnapshot;
     dirty: boolean;
     /** Triggers on screen but not complete yet: the When card and the Sentence view show the same ones. */
     incomplete: WorkflowTriggerIncomplete;
@@ -108,7 +108,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     /** Stable editor source identity, including distinct unsaved workflow seeds. */
     sourceKey: string;
     /** The editor's Where, which seeds the set's one machine when its first trigger is added. */
-    projectTarget: WorkflowProjectTargetV1 | null;
+    projectTarget: WorkflowTriggerProjectV1 | null;
     lifetimeSession?: Parameters<typeof saveWorkflowTriggerDraft>[0]['lifetimeSession'];
     scheduleEnvironment?: Parameters<typeof saveWorkflowTriggerDraft>[0]['scheduleEnvironment'];
     shareDeployTrigger?: boolean;

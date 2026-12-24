@@ -1,12 +1,12 @@
 import * as React from 'react';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { resolveContextualWorkflowProjectTarget } from '@/components/workflows/screens/resolveContextualWorkflowTarget';
 import { useWorkflowEditorAccountMemory } from '@/components/workflows/screens/useWorkflowEditorAccountMemory';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
-  isWorkflowProjectTarget,
+  isWorkflowTriggerProject,
   type WorkflowAuthoringTarget,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import { useMachineListForServer } from '@/sync/store/hooks';
@@ -26,7 +26,7 @@ export function useDiscussionWorkflowProject(
   initialTarget?: WorkflowProjectTargetV1,
 ): Readonly<{
   target: WorkflowAuthoringTarget | null;
-  project: WorkflowProjectTargetV1 | null;
+  project: WorkflowTriggerProjectV1 | null;
   machines: readonly Machine[];
   machineName: string | null;
   choose: (target: WorkflowAuthoringTarget) => void;
@@ -57,7 +57,7 @@ export function useDiscussionWorkflowProject(
   const target = chosen ?? contextual;
   const project =
     target &&
-    isWorkflowProjectTarget(target) &&
+    isWorkflowTriggerProject(target) &&
     target.directory.trim().length > 0
       ? target
       : null;

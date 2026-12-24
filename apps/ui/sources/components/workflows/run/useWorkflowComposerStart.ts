@@ -9,20 +9,20 @@ import type { WorkflowStartSelection } from '@/components/workflows/run/Workflow
 
 import type { WorkflowRunComposerModalProps } from '@/components/workflows/run/useWorkflowRunComposerModal';
 import { useWorkflowRunNowController, type WorkflowRunNowRequest, type WorkflowReviewedSetup } from '@/components/workflows/run/useWorkflowRunNowController';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { tLoose } from '@/text';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
     lifetime: ActiveServerAccountScopeLifetime;
     subject?: WorkflowRunNowRequest['subject'];
-    project?: WorkflowProjectTargetV1;
+    project?: WorkflowTriggerProjectV1;
     placementRecovered?: true;
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin: { current: WorkflowRunNowRequest['origin'] };
@@ -43,7 +43,7 @@ type PendingStart = Readonly<{
  */
 export function useWorkflowComposerStart(params: Readonly<{
     /** Undefined lets ordinary admission derive placement from the invoking Session; null is unavailable. */
-    project?: WorkflowProjectTargetV1 | null;
+    project?: WorkflowTriggerProjectV1 | null;
     subject?: WorkflowRunNowRequest['subject'];
     originSession?: Readonly<{ serverId?: string; sessionId: string }>;
     origin?: WorkflowRunNowRequest['origin'];
@@ -65,7 +65,6 @@ export function useWorkflowComposerStart(params: Readonly<{
     const pendingRunId = params.intentKey === undefined ? pendingRunIdRef.current : runNow.pendingRunId;
     const onStartedRef = React.useRef(params.onStarted);
     onStartedRef.current = params.onStarted;
-    const machineId = params.project?.machineId ?? null;
     const directory = params.project?.directory ?? null;
 
     const admit = React.useCallback(async (
@@ -122,7 +121,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             && runNow.hasUnsettledAdmission(existingRunId)) return false;
         const lifetime = params.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : params.accountLifetime;
         if (lifetime === null || !lifetime.isCurrent() || params.project === null
-            || (params.project !== undefined && (!machineId || !directory))) return false;
+            || (params.project !== undefined && !directory)) return false;
         let entry: PendingStart['entry'];
         if (typeof workflow === 'string') {
             const builtin = BUILTIN_WORKFLOW_CATALOG_V1.find((candidate) => candidate.id === workflow);
@@ -154,7 +153,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             roleOverrides: next.roleOverrides, visibleTeamId: next.visibleTeamId });
         setPending(next);
         return true;
-    }, [clearRefusal, directory, machineId, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, runNow]);
+    }, [clearRefusal, directory, params.accountLifetime, params.intentKey, params.onComplete, params.origin, params.originSession, params.prepareOrigin, params.project, params.subject, runNow]);
 
     const cancel = React.useCallback(() => {
         pendingRef.current = null;
@@ -176,7 +175,7 @@ export function useWorkflowComposerStart(params: Readonly<{
     const changeVisibleTeamId = React.useCallback((visibleTeamId: string) => changeSetup({ visibleTeamId }), [changeSetup]);
     const changeReviewedPlacement = React.useCallback((target: WorkflowAuthoringTarget) => {
         const current = pendingRef.current;
-        if (!current?.lifetime.isCurrent() || !isWorkflowProjectTarget(target)) return;
+        if (!current?.lifetime.isCurrent() || !isWorkflowTriggerProject(target)) return;
         const next = { ...current, project: target, placementRecovered: true } as const;
         pendingRef.current = next;
         pendingRunIdRef.current = null;
@@ -188,7 +187,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         if (!params.project || hasUnsettledAdmission) return;
         const project = params.project;
         setPending(current => current && !current.placementRecovered
-            && (current.project?.machineId !== project.machineId || current.project?.directory !== project.directory)
+            && !sameStrictJsonValue(current.project, project, { omitUndefinedObjectMembers: true })
             ? { ...current, project } : current);
     }, [hasUnsettledAdmission, params.project]);
     // The review of an unknown outcome is the request this selection already sent. A new selection
