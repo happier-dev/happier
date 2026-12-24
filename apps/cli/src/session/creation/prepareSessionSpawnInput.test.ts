@@ -66,6 +66,30 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   expect(readDefaults).toHaveBeenCalled();
 });
 
+it('starts a Crew row that names no Agent on the lead\'s Agent and Provider model', async () => {
+  const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
+      loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+  const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
+    sessionId: 'lead', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+    savedSecretOperationContext: operation,
+  }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
+    spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
+  });
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const modelSelection = { v: 1 as const, updatedAt: 0, ref: { agentTargetKey: 'agent:happier.agent.codex/codex' as const,
+    providerConnectionId: 'pc_lead', modelId: 'lead-model' } };
+  await expect(prepare({ crewRowId: 'deckhand' }, { surface: 'agent', authority: 'account_automation', defaultSessionId: 'lead',
+    actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } }, {
+    // A running Session's metadata names its built-in Agent this way.
+    parent: { agentTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, modelSelection,
+      executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/repo' } } })).resolves.toMatchObject({ input: { agentTarget, modelSelection } });
+});
+
 it('uses the Account Machine selector when a named Project has no placement and the terminal has no local Machine', async () => {
   await withConfiguredDaemonTestHome({ prefix: 'project-session-machine-fallback-' }, async () => {
     const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };

@@ -1,5 +1,5 @@
 import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
-import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
@@ -44,7 +44,11 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   const { preset: opened, row, role, crewId, parent } = facts.documents ?? {};
   const routeTarget = (target: PersistedBackendTargetRefV2) => {
     const key = buildBackendTargetKeyV2(target);
-    return facts.routingFor(key) ?? (facts.deferredRouting && target.kind === 'agent' ? { target, key } : undefined);
+    const routing = facts.routingFor(key);
+    if (routing || !facts.deferredRouting) return routing;
+    // A running Session's metadata can name its Agent in the older backend form; the key reads both.
+    const agent = parseBackendTargetKeyV2(key);
+    return agent.kind === 'agent' ? { target: agent, key } : undefined;
   };
   const authoredTarget = input.agentTarget && routeTarget(input.agentTarget);
   if (input.agentTarget && !authoredTarget) {
