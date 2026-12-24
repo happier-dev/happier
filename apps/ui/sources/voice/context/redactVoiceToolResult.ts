@@ -347,9 +347,9 @@ function projectAccountRequestForProvider(value: unknown): unknown {
   } };
 }
 
-/** What Voice says instead of content the person does not share. Asking a Session for it would only move the question. */
+/** Words for the person: Voice tends to say a refusal as it stands, so it carries no instruction. */
 function formatVoicePrivacyRefusal(): string {
-  return `The person's Voice privacy settings keep this from you. Tell the person you can't see it because sharing is off, and that they can change it in Settings, Voice, ${t('settingsVoice.intents.privacy.title')}. Do not retry, and do not ask a Session for it unless they ask you to.`;
+  return `I can't see that, because sharing it with Voice is turned off. You can turn it on in Settings, Voice, ${t('settingsVoice.intents.privacy.title')}.`;
 }
 
 /** Told once as a call starts, so content the tools leave out never reads as missing. Empty while both are shared. */
@@ -358,7 +358,7 @@ export function formatVoiceWithheldContentNotice(prefs: VoiceToolResultRedaction
     ...(prefs.shareRecentMessages === true ? [] : [t('settingsVoice.privacy.shareRecentMessages')]),
     ...(prefs.shareSessionSummary ? [] : [t('settingsVoice.privacy.shareSessionSummary')]),
   ];
-  return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it: ${formatVoicePrivacyRefusal()}\n\n`;
+  return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it, say: "${formatVoicePrivacyRefusal()}" Do not retry, and do not ask a Session for it unless they ask you to.\n\n`;
 }
 
 const RUN_ACTIONS: ReadonlySet<string> = new Set(ACTION_ID_FAMILIES_V1.execution_run_control);

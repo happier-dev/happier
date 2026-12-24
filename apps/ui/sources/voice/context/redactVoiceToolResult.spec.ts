@@ -399,9 +399,9 @@ describe('redactVoiceToolResultValue', () => {
       expect(redactVoiceToolResultForProvider('resolveActionOptions', result, { ...SHARE_ALL, shareDeviceInventory: true }))
         .toEqual({ ok: true, optionsSourceId, options: [{ label: 'Model' }] });
       expect(redactVoiceToolResultForProvider('resolveActionOptions', result, SHARE_ALL))
-        .toEqual({ ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i) });
+        .toEqual({ ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/^I can't see that, because sharing .* turned off\. You can turn it on in Settings, Voice, [^.]*\.$/) });
       expect(redactVoiceActionExecutionResultForProvider('resolveActionOptions', { ok: true, result }, SHARE_ALL))
-        .toEqual({ ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i) });
+        .toEqual({ ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/^I can't see that, because sharing .* turned off\. You can turn it on in Settings, Voice, [^.]*\.$/) });
     },
   );
 
@@ -423,10 +423,10 @@ describe('redactVoiceToolResultValue', () => {
           const wrapped = Reflect.apply(redactVoiceActionExecutionResultForProvider, undefined,
             ['action.options.resolve', { ok: true, result }, prefs]);
           expect(JSON.parse(JSON.stringify(direct))).toEqual({
-            ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i),
+            ok: false, errorCode: 'privacy_disabled', errorMessage: expect.stringMatching(/^I can't see that, because sharing .* turned off\. You can turn it on in Settings, Voice, [^.]*\.$/),
           });
           expect(JSON.parse(JSON.stringify(wrapped))).toEqual({
-            ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/privacy settings.*tell the person.*do not retry/i),
+            ok: false, errorCode: 'privacy_disabled', error: expect.stringMatching(/^I can't see that, because sharing .* turned off\. You can turn it on in Settings, Voice, [^.]*\.$/),
           });
         }
       }
