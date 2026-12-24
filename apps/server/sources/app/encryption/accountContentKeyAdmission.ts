@@ -35,7 +35,7 @@ import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/ac
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationStoredBindingSchema, readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -449,8 +449,8 @@ export async function readAccountResourceRecipientAdmissionsInTx(
                 if (current.status === "available" && current.binding
                     && current.recipient.homeId === homeId && current.recipient.accountId === account.id
                     && current.recipient.installationId === installationScope.installationId) {
-                    const { accountSignature: _signature, ...expected } = current.binding;
-                    installation = await verifyMachineInstallationBindingV1({ binding: current.binding, expected,
+                    installation = await verifyMachineInstallationBindingV1({ binding: current.binding,
+                        expected: readMachineInstallationBindingPayloadV1(current.binding),
                         accountMlDsa65Pk: proof.binding.mlDsa65Pk });
                 }
             }
@@ -464,13 +464,14 @@ export async function readAccountResourceRecipientAdmissionsInTx(
 
 export type MachineInstallationRecipientReadiness =
     | Readonly<{ status: "available"; recipient: MachineInstallationRecipientV1;
-        /** Absent when a Full Machine's custodian has not signed its keys. */
-        binding?: MachineInstallationBindingV1; installationXWingPublicKey: Uint8Array }>
+        /** Absent when the custodian has not signed the Machine's keys. */
+        binding?: MachineInstallationStoredBinding; installationXWingPublicKey: Uint8Array }>
     | Readonly<{ status: "unavailable"; reason: "machine_unavailable" | "installation_unbound" }>;
 
 /**
  * Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it.
- * A Full Machine may receive with the key it registered; a Restricted one needs its custodian's signature.
+ * A Full Machine may receive with the key it registered. A Restricted one needs its custodian's signature,
+ * except while that Account is plain and has no key to sign with.
  */
 export async function readMachineInstallationRecipientInTx(
     tx: Tx,
@@ -483,12 +484,13 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
-            accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+            accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true,
+            account: { select: { encryptionMode: true } } },
     });
     if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
         return { status: "unavailable", reason: "machine_unavailable" };
     }
-    if (machine.installationBinding === null && machine.accessClass === "full") {
+    if (machine.installationBinding === null && (machine.accessClass === "full" || machine.account.encryptionMode === "plain")) {
         const homeId = await readCurrentServerIdentityId(process.env, tx);
         if (!homeId || !machine.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
             return { status: "unavailable", reason: "installation_unbound" };
@@ -496,7 +498,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
         return { status: "available", installationXWingPublicKey: new Uint8Array(machine.installationXWingPublicKey),
             recipient: { homeId, accountId: machine.accountId, machineId, installationId: machine.installationId } };
     }
-    const binding = MachineInstallationBindingV1Schema.safeParse(machine.installationBinding);
+    const binding = MachineInstallationStoredBindingSchema.safeParse(machine.installationBinding);
     const { installationPublicKey, installationXWingPublicKey } = machine;
     if (!binding.success || !installationPublicKey || !installationXWingPublicKey
         || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId

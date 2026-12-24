@@ -32,7 +32,7 @@ import {
     type TeamControllerArmingKeyProof,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -297,7 +297,7 @@ export async function prepareScopedAutomationArmingGrant(
         const response = await invoke(request);
         const facts = response?.ok ? ResourceCurrentAccountRecipientV1Schema.safeParse(response.result) : null;
         if (!facts?.success || !facts.data.installation) return null;
-        const { accountSignature: _signature, ...installation } = facts.data.installation;
+        const installation = readMachineInstallationBindingPayloadV1(facts.data.installation);
         const controllerAccountId = installation.accountId;
         if (installation.homeId !== homeId || installation.machineId !== controller.machineId
             || installation.installationId !== controller.installationId) return null;

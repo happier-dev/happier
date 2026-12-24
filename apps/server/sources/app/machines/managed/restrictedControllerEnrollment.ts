@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import type { AccountArmedWorkflowGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveManagedRestrictedMachineIdV1, type ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
-import type { MachineInstallationBindingV1, MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationBindingV2, MachineInstallationBindingV3, MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
@@ -12,12 +12,12 @@ import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { hasFullControllerInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import type { Tx } from '@/storage/inTx';
-import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
+import { ManagedMachineError, readManagedEnrollmentAccountId, readManagedAdmissionState, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, sameManagedInput, type StoredManagedMachine } from './managedRows';
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
-type InstallationBinding = MachineInstallationBindingV1 | MachineInstallationBindingV2;
+type EnrolledInstallation = MachineInstallationPublicFactsV1 & Readonly<{ machineId: string }>;
 
 /** Resolve enrollment custody once for both controller preparation and pairing. */
 export async function readManagedEnrollmentAccessInTx(tx: Tx, row: StoredManagedMachine) {
@@ -50,9 +50,12 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
     if (access.accessClass === 'full') return { kind: 'full' as const };
     const accountBinding = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (current.status === 'no_run') {
-        if (!accountBinding || !await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {
+        if (!await hasFullControllerInTx(tx, accountId, controller.machineId, controller.installationId)) {
             throw new ManagedMachineError('no_trusted_machine_online');
         }
+        const { encryptionMode } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
+        if (encryptionMode === 'plain') return { kind: 'machine-plain' as const };
+        if (!accountBinding) throw new ManagedMachineError('controller_pairing_required');
         return { kind: 'machine' as const, accountBinding: accountBinding.proof };
     }
     if (current.status !== 'available' || !accountBinding) throw new ManagedMachineError('automation_rearm_required');
@@ -60,11 +63,16 @@ export async function readRestrictedControllerEnrollmentInTx(tx: Tx, row: Stored
         accountBinding: accountBinding.proof, frozenInputs: current.frozenInputs };
 }
 
+/** The controller signed for this computer with its own key; Home admits only the pairing it holds for that controller now. */
 export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, input: Readonly<{
-    homeId: string; accountId: string; managedId: string; requestId: string;
-    accountBinding: AccountPqCurrentBindingProof; installationBinding: MachineInstallationBindingV1;
+    homeId: string; accountId: string; row: StoredManagedMachine; requestId: string; controllerMachineId: string;
+    accountBinding: AccountPqCurrentBindingProof; installationBinding: MachineInstallationBindingV3;
+    installationKeySelfBindingV1: string;
 }>) {
-    const { homeId, accountId, managedId, requestId, accountBinding, installationBinding } = input;
+    const { homeId, accountId, row, requestId, accountBinding, installationBinding } = input;
+    const managedId = row.id;
+    const controller = await tx.machine.findUnique({ where: { id: input.controllerMachineId }, select: { installationBinding: true } });
+    if (!sameManagedInput(controller?.installationBinding, installationBinding.approver)) throw new ManagedMachineError('controller_pairing_required');
     const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
     const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
@@ -74,6 +82,24 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     const { token } = await mintRestrictedControllerEnrollmentInTx(tx, {
         homeId, accountId, managedId, requestId, installationBinding, armingGrantId: null,
     });
+    // Registration writes it once, for exactly this computer.
+    const restrictedKeySelfBinding = { machineId, installationId, seal: input.installationKeySelfBindingV1 };
+    const updated = await tx.managedMachine.updateMany({
+        where: { id: managedId, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+        data: { admittedInput: { ...readManagedAdmissionState(row.admittedInput), restrictedKeySelfBinding } },
+    });
+    if (updated.count !== 1) throw new ManagedMachineError('request_conflict');
+    return { token };
+}
+
+/** A plain Account has no key to sign with; its Full computer names the installation and Home's own sign-in limits it. */
+export async function issueRestrictedPlainMachineEnrollmentInTx(tx: Tx, input: Readonly<{
+    homeId: string; accountId: string; managedId: string; requestId: string; installation: MachineInstallationPublicFactsV1;
+}>) {
+    const { installation, ...allocation } = input;
+    const machineId = deriveManagedRestrictedMachineIdV1({ ...allocation, installationId: installation.installationId });
+    const { token } = await mintRestrictedControllerEnrollmentInTx(tx, { ...allocation,
+        installationBinding: { ...installation, machineId }, armingGrantId: null });
     return { token };
 }
 
@@ -175,7 +201,7 @@ export async function confirmHostedRestrictedEnrollmentInTx(tx: Tx, input: Reado
 
 async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     homeId: string; accountId: string; managedId: string; requestId: string;
-    installationBinding: InstallationBinding | MachineInstallationBindingV2; armingGrantId: string | null;
+    installationBinding: EnrolledInstallation; armingGrantId: string | null;
     boundSignInId?: string | null;
 }>) {
     const { homeId, accountId, managedId, requestId, installationBinding, armingGrantId } = input;

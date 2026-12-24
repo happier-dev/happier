@@ -341,7 +341,7 @@ export async function createReconcileAuthorityHarness(options: HarnessOptions = 
                     authenticated = true;
                     return schema.parse({ success: true });
                 }
-                if (isRecord(body) && isRecord(body.restrictedEnrollment) && body.restrictedEnrollment.kind === 'issue') {
+                if (isRecord(body) && isRecord(body.restrictedEnrollment) && body.restrictedEnrollment.kind !== 'prepare') {
                     if (!options.issue) throw new Error('Missing issue transport');
                     return schema.parse(await options.issue(body));
                 }

@@ -19,7 +19,7 @@ import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationStoredBinding, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveManagedRestrictedMachineIdV1, type ManagedHostedPlainEnrollmentRegistrationV1, type ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -410,7 +410,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     restrictedInstallation?: Readonly<{
         machineId: string;
         installation: MachineInstallationPublicFactsV1;
-        binding: MachineInstallationBindingV1;
+        binding: MachineInstallationStoredBinding;
         /**
          * Current Account sign-in bound into the Restricted Machine row (`e32ce4b1e17` convergence).
          * SECURITY: Only a caller that has verified possession of this sign-in (or the daemon's
@@ -490,7 +490,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     let accountRecipientAdmission: AccountResourceRecipientAdmission | undefined;
     let verifiedRestricted: Readonly<{
         expected: MachineInstallationBindingPayloadV1;
-        binding: MachineInstallationBindingV1 | MachineInstallationBindingV2;
+        binding: MachineInstallationStoredBinding | MachineInstallationBindingV2;
         accountMlDsa65Pk: string;
         delegated?: RestrictedArmingDelegationContextV1;
     }> | undefined;

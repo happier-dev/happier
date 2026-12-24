@@ -1,17 +1,20 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
-    MachineInstallationBindingV1Schema,
     MachineInstallationBindingV2Schema,
+    MachineInstallationStoredBindingSchema,
     computeMachineInstallationPairingAccountDigestV1,
+    readMachineInstallationBindingPayloadV1,
     signMachineInstallationBindingV1,
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
     type MachineInstallationPairingCandidateV1,
     type MachineInstallationPublicFactsV1,
+    type MachineInstallationStoredBinding,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { ManagedRestrictedRunDeliveryV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -84,10 +87,10 @@ function withoutPairedInstallationBinding(registration: MachineRegistration, mac
 }
 
 /** Forget only the exact binding the Home rejected, in case pairing has since replaced it. */
-export async function forgetStalePairedInstallationBinding(binding: MachineInstallationBindingV1): Promise<void> {
+export async function forgetStalePairedInstallationBinding(binding: MachineInstallationStoredBinding): Promise<void> {
     await updateMachineRegistration(current => {
-        const kept = MachineInstallationBindingV1Schema.safeParse(current.installationBindingByMachineId?.[binding.machineId]);
-        return kept.success && kept.data.accountSignature === binding.accountSignature
+        const kept = MachineInstallationStoredBindingSchema.safeParse(current.installationBindingByMachineId?.[binding.machineId]);
+        return kept.success && createCanonicalJsonSigningInput(kept.data) === createCanonicalJsonSigningInput(binding)
             ? withoutPairedInstallationBinding(current, binding.machineId) : current;
     });
 }
@@ -111,19 +114,19 @@ export async function recordPairedInstallationBinding(params: Readonly<{
             const machineId = keptMachineIdForAccount(current, accountId);
             const stored = machineId ? current.installationBindingByMachineId?.[machineId] : undefined;
             const hosted = MachineInstallationBindingV2Schema.safeParse(stored);
-            const kept = hosted.success ? hosted : MachineInstallationBindingV1Schema.safeParse(stored);
+            const kept = hosted.success ? hosted : MachineInstallationStoredBindingSchema.safeParse(stored);
             return machineId && kept.success && kept.data.accountId === accountId && kept.data.homeId === params.homeServerIdentityId
                 ? withoutPairedInstallationBinding(current, machineId) : current;
         });
         return false;
     }
-    const parsed = MachineInstallationBindingV1Schema.safeParse(params.binding);
+    const parsed = MachineInstallationStoredBindingSchema.safeParse(params.binding);
     if (!parsed.success) return false;
     const binding = parsed.data;
     if (binding.accountId !== accountId || binding.homeId !== params.homeServerIdentityId) return false;
     const installation = await readOrCreateInstallationIdentity();
     if (!namesThisInstallation(binding, installation, await readInstallationXWingPublicKey(installation))) return false;
-    const { accountSignature: _signature, ...expected } = binding;
+    const expected = readMachineInstallationBindingPayloadV1(binding);
     const pin = params.accountMlDsa65PublicKey && encodeCanonicalBase64Url(params.accountMlDsa65PublicKey);
     if (pin && !await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk: pin })) return false;
     let kept = false;
@@ -186,7 +189,7 @@ export async function readPairedAccountSigningKey(params: Readonly<{
     const registration = await readMachineRegistration();
     const pin = registration.accountMlDsa65PkByMachineId?.[params.machineId];
     if (!pin || !decodeCanonicalBase64UrlFixedLength(pin, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES)) return undefined;
-    const binding = MachineInstallationBindingV1Schema.safeParse(registration.installationBindingByMachineId?.[params.machineId]);
+    const binding = MachineInstallationStoredBindingSchema.safeParse(registration.installationBindingByMachineId?.[params.machineId]);
     return binding.success && binding.data.machineId === params.machineId
         && binding.data.homeId === params.homeId && binding.data.accountId === params.accountId ? pin : undefined;
 }
@@ -197,22 +200,39 @@ export async function readPairedInstallationBinding(params: Readonly<{
     accountId: string | null;
     installation: MachineInstallationIdentityV1;
     installationXWingPublicKey: string;
-}>): Promise<MachineInstallationBindingV1 | undefined> {
+}>): Promise<MachineInstallationStoredBinding | undefined> {
     const stored = (await readMachineRegistration()).installationBindingByMachineId?.[params.machineId];
-    const parsed = stored === undefined ? null : MachineInstallationBindingV1Schema.safeParse(stored);
+    const parsed = stored === undefined ? null : MachineInstallationStoredBindingSchema.safeParse(stored);
     if (!parsed?.success || parsed.data.machineId !== params.machineId || parsed.data.accountId !== params.accountId) return undefined;
     return namesThisInstallation(parsed.data, params.installation, params.installationXWingPublicKey) ? parsed.data : undefined;
+}
+
+type RestrictedMachineSignIn = Readonly<{ scope: RestrictedMachineCredentialScopeV1; token: string; serverId?: string }>;
+
+/** This installation as the Home confirmed it for this sign-in, with whatever signature was stored for it. */
+async function readHomeConfirmedInstallation({ scope, token, serverId }: RestrictedMachineSignIn) {
+    const accountId = readAccountIdFromToken(token);
+    if (!accountId) return null;
+    const registration = await readMachineRegistration(serverId);
+    if (registration.confirmedByServer !== true || registration.machineId !== scope.machineId || registration.accountId !== accountId) {
+        return null;
+    }
+    const installation = await readInstallationIdentityIfExists();
+    if (!installation || installation.installationId !== scope.installationId) return null;
+    return { accountId, installation, registration, binding: registration.installationBindingByMachineId?.[scope.machineId] };
+}
+
+/** A plain Account signs nothing for its Restricted Machine. This one may read plain content only; it receives no keys. */
+export async function readUnsignedRestrictedMachineInstallation(params: RestrictedMachineSignIn) {
+    const confirmed = await readHomeConfirmedInstallation(params);
+    return confirmed && !confirmed.binding ? { accountId: confirmed.accountId, installation: confirmed.installation } : null;
 }
 
 /**
  * Read the local recipient of content sealed to this installation. A Restricted Machine needs its
  * Account's signature over these keys; a Full one may have none and opens with the keys it registered.
  */
-export async function readConfirmedRestrictedMachineInstallation(params: Readonly<{
-    scope: RestrictedMachineCredentialScopeV1;
-    token: string;
-    serverId?: string;
-}>): Promise<Readonly<{
+export async function readConfirmedRestrictedMachineInstallation(params: RestrictedMachineSignIn): Promise<Readonly<{
     accountId: string;
     installation: MachineInstallationIdentityV1;
 }> & (
@@ -221,16 +241,10 @@ export async function readConfirmedRestrictedMachineInstallation(params: Readonl
     | Readonly<{ hostedDelegation?: never }>
 ) | null> {
     const { scope } = params;
-    const accountId = readAccountIdFromToken(params.token);
-    if (!accountId) return null;
-    const registration = await readMachineRegistration(params.serverId);
-    if (registration.confirmedByServer !== true || registration.machineId !== scope.machineId || registration.accountId !== accountId) {
-        return null;
-    }
-    const binding = registration.installationBindingByMachineId?.[scope.machineId];
+    const confirmed = await readHomeConfirmedInstallation(params);
+    if (!confirmed) return null;
+    const { accountId, installation, registration, binding } = confirmed;
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
-    const installation = await readInstallationIdentityIfExists();
-    if (!installation || installation.installationId !== scope.installationId) return null;
     if ((!binding || !accountMlDsa65Pk) && readRestrictedMachineCredentialScope(params.token) === undefined) return { accountId, installation };
     if (!binding) return null;
     const installationXWingPk = await readInstallationXWingPublicKey(installation);

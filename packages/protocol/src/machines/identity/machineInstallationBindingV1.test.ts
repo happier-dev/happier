@@ -15,6 +15,7 @@ import {
     readOwnMachineRecipientV1,
     sealMachineInstallationKeySelfBindingV1,
     signMachineInstallationBindingV1,
+    signMachineInstallationBindingV3,
     tagMachineInstallationPairingCandidateV1,
     verifyMachineInstallationBindingV1,
     verifyMachineInstallationKeySelfBindingV1,
@@ -115,6 +116,39 @@ describe('Machine installation binding', () => {
             binding, expected: { ...payload, ...replacement }, accountMlDsa65Pk,
         })).toBeNull();
         expect(await verifyMachineInstallationBindingV1({ binding, expected: payload, accountMlDsa65Pk: foreignPk })).toBeNull();
+    });
+
+    it("accepts a Restricted computer only under the signature of the Full computer the Account signed", async () => {
+        const { recoverySecret, accountMlDsa65Pk, payload } = await fixture();
+        const accountSigned = async (facts: MachineInstallationBindingPayloadV1) => (await signMachineInstallationBindingV1({
+            payload: facts, recoverySecret, accountMlDsa65Pk, randomBytes: fixedRandom }))!;
+        const approverFacts = { ...payload, machineId: 'controller', ...await installation(5) };
+        const approver = await accountSigned(approverFacts);
+        const approverKey = deriveEd25519KeyPair(new Uint8Array(32).fill(5)).secretKey;
+        const ownKey = deriveEd25519KeyPair(new Uint8Array(32).fill(3)).secretKey;
+        const sign = (input: Partial<Parameters<typeof signMachineInstallationBindingV3>[0]> = {}) =>
+            signMachineInstallationBindingV3({ payload, approver, approverEd25519SecretKey: approverKey, ...input });
+        const verify = (binding: unknown, expected = payload) => verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
+        const signed = sign();
+        await expect(verify(signed)).resolves.toEqual(signed);
+
+        const replacement = await installation(9);
+        const foreignApprover = await signMachineInstallationBindingV1({ payload: approverFacts, recoverySecret: new Uint8Array(32).fill(2),
+            accountMlDsa65Pk: encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(2)))),
+            randomBytes: fixedRandom });
+        const refused: Readonly<Record<string, readonly [unknown, MachineInstallationBindingPayloadV1?]>> = {
+            'keys swapped by the Home': [{ ...signed, ...replacement }, { ...payload, ...replacement }],
+            'another computer': [{ ...signed, machineId: 'machine-other' }, { ...payload, machineId: 'machine-other' }],
+            'the new computer signed for itself': [sign({ approverEd25519SecretKey: ownKey })],
+            'the approver belongs to another Account': [sign({ approver: await accountSigned({ ...approverFacts, accountId: 'account-other' }) })],
+            'the approver belongs to another Home': [sign({ approver: await accountSigned({ ...approverFacts, homeId: 'srv_otherHome' }) })],
+            'the approver was signed with replaced Account keys': [sign({ approver: foreignApprover! })],
+            'the approver was itself approved by a computer': [{ ...signed, approver: signed }],
+            'the approver was exchanged after signing': [{ ...signed, approver: await accountSigned({ ...approverFacts, machineId: 'controller-2' }) }],
+        };
+        for (const [reason, [binding, expected]] of Object.entries(refused)) {
+            expect(await verify(binding, expected), reason).toBeNull();
+        }
     });
 
     it('signs only with the recovery key whose signing key is the enrolled Account key', async () => {

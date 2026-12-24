@@ -359,6 +359,7 @@ describe('commitDaemonLaunchSession', () => {
 
   it.each([
     { mode: 'plain', fixture: 'exact grant', machine: 'signed Restricted' },
+    { mode: 'plain', fixture: 'exact grant', machine: 'unsigned Restricted' },
     { mode: 'plain', fixture: 'withdrawn selection', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'admitted Automation', machine: 'signed Restricted' },
     { mode: 'plain', fixture: 'Preset Automation draft', machine: 'signed Restricted' },
@@ -392,7 +393,7 @@ describe('commitDaemonLaunchSession', () => {
         const paired = await signMachineInstallationBindingV1({ payload: pairedRecipient,
           recoverySecret, accountMlDsa65Pk, randomBytes });
         if (!paired) throw new Error('Expected the installation pairing');
-        if (unsignedFull) await installed.installUnsigned({ accountId: custodianAccountId, machineId });
+        if (machine.startsWith('unsigned')) await installed.installUnsigned({ accountId: custodianAccountId, machineId });
         else await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
         const resourceId = 'selected-secret';
         const dataKey = new Uint8Array(randomBytes(32));

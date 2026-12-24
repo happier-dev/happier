@@ -30,6 +30,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');
         case 'lease_unavailable': return t('session.startFailure.cause.lease_unavailable');
         case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
+        case 'controller_pairing_required': return t('session.startFailure.cause.controller_pairing_required');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');
         case 'intent_changed': return t('session.startFailure.cause.intent_changed');

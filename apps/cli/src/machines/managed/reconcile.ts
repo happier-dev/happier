@@ -32,7 +32,9 @@ import {
     ManagedRestrictedEnrollmentContextV1Schema,
     ManagedRestrictedEnrollmentCredentialV1Schema,
     type ManagedRestrictedEnrollmentRegistrationV1,
+    type ManagedHostedPlainEnrollmentRegistrationV1,
 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -890,7 +892,21 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
             const path = '/v1/machines/managed/controller/enrollment-context';
             const context = await params.client.post(path, { ...homeCorrelation,
                 restrictedEnrollment: { kind: 'prepare' } }, ManagedRestrictedEnrollmentContextV1Schema, signal);
-            if (context.kind === 'machine') {
+            if (context.kind === 'machine-plain') {
+                const { homeId, managedId } = homeCorrelation;
+                const accountId = readAccountIdFromToken(credentials.token);
+                if (!accountId) throw new ManagedMachineControllerError('no_trusted_machine_online');
+                // This computer may still know better than the Home that the Account is encrypted.
+                await admitCliReportedAccountMode('plain', credentials);
+                bootstrapRegistration = async (installation): Promise<ManagedHostedPlainEnrollmentRegistrationV1> => {
+                    const { token } = await params.client.post(path, { ...homeCorrelation,
+                        restrictedEnrollment: { kind: 'issue-machine-plain', installation } },
+                    ManagedRestrictedEnrollmentCredentialV1Schema, signal);
+                    const { installationId, installationEd25519Pk } = installation;
+                    return { kind: 'hosted-plain', managedId, installationId, installationEd25519Pk, token,
+                        machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId }) };
+                };
+            } else if (context.kind === 'machine') {
                 const { homeId, managedId } = homeCorrelation;
                 const { binding } = context.accountBinding;
                 const { accountId } = binding;
@@ -900,14 +916,15 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                 const { signManagedEnrollmentInstallation } = await import('./enrollmentRestrictedGrant');
                 bootstrapRegistration = async (installation): Promise<Extract<ManagedRestrictedEnrollmentRegistrationV1, { kind: 'machine' }>> => {
                     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
-                    const installationBinding = await signManagedEnrollmentInstallation({
+                    const signed = await signManagedEnrollmentInstallation({
                         homeId, accountId, machineId, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk,
-                        installation, credentials,
+                        installation, credentials, controller: params.input.controller,
                     });
                     const { token } = await params.client.post(path, { ...homeCorrelation,
-                        restrictedEnrollment: { kind: 'issue-machine', installationBinding } },
+                        restrictedEnrollment: { kind: 'issue-machine', ...signed } },
                     ManagedRestrictedEnrollmentCredentialV1Schema, signal);
-                    return { kind: 'machine', managedId, installationId: installation.installationId, token, installationBinding,
+                    return { kind: 'machine', managedId, installationId: installation.installationId, token,
+                        installationBinding: signed.installationBinding,
                         accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk };
                 };
             } else if (context.kind === 'restricted') {

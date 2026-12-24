@@ -10447,6 +10447,7 @@ localTailscale: {
         preset_unavailable: "このプリセットは利用できなくなりました。別のプリセットを選んでください。",
         account_mode_mismatch: "このプリセットはアカウントの暗号化方式と一致しません。保存し直してから、もう一度お試しください。",
         no_trusted_machine_online: "このクラウドマシンを承認できるご自身のマシンがオンラインではありませんでした。いずれかで Happier を開いてから、もう一度お試しください。",
+        controller_pairing_required: "クラウドマシンを作成するマシンが、このマシンを承認できません。リカバリーキーでサインインしたデバイスからそのマシンを再ペアリングして、もう一度お試しください。",
         terms_acceptance_required: "Happier Cloud 利用規約に同意してから、もう一度お試しください。",
         insufficient_credits: "今月、このクラウドコンピューターに使える時間は残っていません。来月の初めに新しい時間が追加されます。",
         spend_limit_reached: "この Home は、クラウドコンピューターの利用上限に達しました。後でもう一度試すか、管理者に相談してください。",

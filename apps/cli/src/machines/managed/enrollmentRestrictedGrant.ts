@@ -7,59 +7,72 @@ import {
   automationRunGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationTeamArmedWorkflowStartV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
   sealMachineSecretGrantBoxV1,
   signHostedRestrictedRunGrantOriginV2,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
-  signMachineInstallationBindingV1, signMachineInstallationBindingV2, type MachineInstallationBindingPayloadV1,
+  sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3,
+  verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1,
   type MachineInstallationPublicFactsV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { ManagedMachineControllerError } from './controllerErrors';
 
-function requireManagedEnrollmentSigningSecret(credentials: StoredCredentials): Uint8Array {
-  const { encryption } = credentials;
-  if (encryption?.type !== 'legacy' || readAccountE2eeCustody(credentials) !== 'active') {
-    throw new ManagedMachineControllerError('no_trusted_machine_online');
-  }
-  return encryption.secret;
-}
-
-async function requireEnrollmentAccountXWingSeed(recoverySecret: Uint8Array, publicKey: string,
-  refusal: 'no_trusted_machine_online' | 'automation_rearm_required'): Promise<Uint8Array> {
-  const root = deriveAccountContentRootV2(recoverySecret);
-  const seed = deriveAccountXWingSeedV1(root);
-  root.fill(0);
+/** The new computer seals its content key to this recipient: it has to be the Account this computer holds. */
+async function holdsAccountXWingRecipient(contentRoot: Uint8Array, publicKey: string): Promise<boolean> {
+  const seed = deriveAccountXWingSeedV1(contentRoot);
   try {
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
-    if (Buffer.from(recipient.publicKey).toString('base64url') !== publicKey) {
-      throw new ManagedMachineControllerError(refusal);
-    }
-    return seed;
-  } catch (error) {
+    return Buffer.from(recipient.publicKey).toString('base64url') === publicKey;
+  } finally {
     seed.fill(0);
-    throw error;
   }
 }
 
+/**
+ * This paired Full computer signs for the Restricted computer it creates, with its own installation key.
+ * The new computer never holds the Account's keys, so this one also seals which keys the person's devices may trust.
+ */
 export async function signManagedEnrollmentInstallation(input: Readonly<{
   homeId: string; accountId: string; machineId: string; accountMlDsa65Pk: string; accountXWingPk: string;
   installation: MachineInstallationPublicFactsV1; credentials: StoredCredentials;
+  controller: Readonly<{ machineId: string; installationId: string }>;
 }>) {
-  const { homeId, accountId, machineId, accountMlDsa65Pk, installation, credentials } = input;
-  const recoverySecret = requireManagedEnrollmentSigningSecret(credentials);
-  const seed = await requireEnrollmentAccountXWingSeed(recoverySecret, input.accountXWingPk, 'no_trusted_machine_online');
-  seed.fill(0);
-  const binding = await signMachineInstallationBindingV1({
-    payload: { v: 1, homeId, accountId, machineId, ...installation }, accountMlDsa65Pk, recoverySecret, randomBytes,
-  });
-  if (!binding) throw new ManagedMachineControllerError('no_trusted_machine_online');
-  return binding;
+  const { homeId, accountId, machineId, accountMlDsa65Pk, installation, credentials, controller } = input;
+  const contentRoot = readAccountE2eeCustody(credentials) === 'active'
+    ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined;
+  const identity = readInstallationIdentityIfExistsSync();
+  const approver = identity?.installationId === controller.installationId ? await readPairedInstallationBinding({
+    machineId: controller.machineId, accountId, installation: identity,
+    installationXWingPublicKey: await readInstallationXWingPublicKey(identity) }) : undefined;
+  if (!identity || !contentRoot || approver?.v !== 1 || !await holdsAccountXWingRecipient(contentRoot, input.accountXWingPk)) {
+    throw new ManagedMachineControllerError('controller_pairing_required');
+  }
+  const expected = { v: 1 as const, homeId, accountId, machineId, ...installation };
+  const secretKey = Buffer.from(identity.privateKey, 'base64url');
+  let installationBinding;
+  try {
+    installationBinding = signMachineInstallationBindingV3({ payload: expected, approver, approverEd25519SecretKey: secretKey });
+  } finally {
+    secretKey.fill(0);
+  }
+  // A pairing from before the Account's keys were replaced no longer counts.
+  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) {
+    throw new ManagedMachineControllerError('controller_pairing_required');
+  }
+  return { installationBinding, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes,
+    target: { homeId, accountId, machineId, installationId: installation.installationId,
+      installationPublicKey: Buffer.from(installation.installationEd25519Pk, 'base64url'),
+      installationXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url') } }) };
 }
 
 /** Open the admitted arm on its paired controller; delegate only this first Run. */

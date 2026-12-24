@@ -8523,6 +8523,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               preset_unavailable: "此預設已無法使用。請選擇其他預設。",
               account_mode_mismatch: "此預設與你帳戶的加密方式不符。請重新儲存後再試一次。",
               no_trusted_machine_online: "你的機器當時都不在線上，無法核准此雲端機器。請在其中一台上開啟 Happier，然後再試一次。",
+              controller_pairing_required: "負責建立雲端機器的那台機器無法核准此機器。請在你用復原金鑰登入過的裝置上重新配對它，然後再試一次。",
               terms_acceptance_required: "請接受 Happier Cloud 條款，然後再試一次。",
               insufficient_credits: "本月已沒有可用於這台雲端電腦的時數。下月初會有新的時數。",
               spend_limit_reached: "此 Home 已達到雲端電腦的使用上限。請稍後再試，或聯絡管理員。",

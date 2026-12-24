@@ -325,7 +325,8 @@ export async function createMachineWithInstallationIdentityInTx(
         })) {
             throw new MachineStorageModeMismatchError();
         }
-        if (restricted && currentness.currentness.encryptionMode !== "e2ee") throw new MachineStorageModeMismatchError();
+        if (restricted && currentness.currentness.encryptionMode === "plain"
+            && (installationEnvelope || params.installationIdentity?.installationBinding)) throw new MachineStorageModeMismatchError();
         if (currentness.currentness.encryptionMode === "e2ee") {
             const envelope = typeof params.dataEncryptionKey === "string"
                 ? decodeEncryptedDataKeyEnvelopeV1Base64(params.dataEncryptionKey) : null;
@@ -377,6 +378,14 @@ export async function createMachineWithInstallationIdentityInTx(
         }
     }
 
+    // A Restricted computer can't seal its own keys: its controller did, when Home issued this sign-in.
+    const issuedSelfBinding = restricted?.managedEnrollment
+        ? readManagedAdmissionState((await tx.managedMachine.findUniqueOrThrow({ where: { id: restricted.managedEnrollment.managedId },
+            select: { admittedInput: true } })).admittedInput).restrictedKeySelfBinding : undefined;
+    const installationKeySelfBindingV1 = restricted
+        ? issuedSelfBinding?.machineId === params.machineId && issuedSelfBinding.installationId === restricted.installationId
+            ? copyToArrayBufferBytes(decodeBase64(issuedSelfBinding.seal)) : undefined
+        : params.installationIdentity?.installationKeySelfBindingV1;
     const machine = await tx.machine.create({
         data: encodeMachineStoredContent({
             id: params.machineId,
@@ -400,9 +409,8 @@ export async function createMachineWithInstallationIdentityInTx(
                     installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
                     ...(params.installationIdentity.installationBinding
                         ? { installationBinding: params.installationIdentity.installationBinding } : {}),
-                    ...(!restricted && !isPlainMachineDataKeyMarker(params.dataEncryptionKey)
-                        && params.installationIdentity.installationKeySelfBindingV1
-                        ? { installationKeySelfBindingV1: params.installationIdentity.installationKeySelfBindingV1 } : {}),
+                    ...(!isPlainMachineDataKeyMarker(params.dataEncryptionKey) && installationKeySelfBindingV1
+                        ? { installationKeySelfBindingV1 } : {}),
                 }
                 : {}),
             contentPublicKeyFingerprint: resolveMachineContentPublicKeyFingerprintForStorage({

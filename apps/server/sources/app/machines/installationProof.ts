@@ -7,7 +7,7 @@ import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, v
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationStoredBindingSchema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV2, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HostedRestrictedRunGrantOriginV2Schema, verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -25,13 +25,13 @@ type RestrictedMachineProofInput = Readonly<{
 /** Verify the exact Restricted installation and, when supplied, its first Run delivery. */
 export function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput,
-): Promise<MachineInstallationBindingV1 | null>;
+): Promise<MachineInstallationStoredBinding | null>;
 export function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput & Readonly<{ delegated: RestrictedArmingDelegationContextV1 }>,
 ): Promise<MachineInstallationBindingV2 | null>;
 export async function verifyRestrictedMachineProof(
     input: RestrictedMachineProofInput & Readonly<{ delegated?: RestrictedArmingDelegationContextV1 }>,
-): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
+): Promise<MachineInstallationStoredBinding | MachineInstallationBindingV2 | null> {
     const { binding, expected, accountMlDsa65Pk, run, delegated } = input;
     const verified = delegated
         ? await verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk, delegated })
@@ -62,8 +62,8 @@ export type VerifiedMachineInstallationIdentity = Readonly<{
     installationXWingPublicKey?: Uint8Array<ArrayBuffer>;
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
-    /** Account-signed binding of exactly these keys, verified by the registration route. */
-    installationBinding?: MachineInstallationBindingV1 | MachineInstallationBindingV2 | null;
+    /** Signed binding of exactly these keys, verified by the registration route. */
+    installationBinding?: MachineInstallationStoredBinding | MachineInstallationBindingV2 | null;
     installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
 }>;
 
@@ -90,8 +90,8 @@ function decodeBase64UrlField(value: string, expectedLength: number): Uint8Array
 }
 
 /** Project the stored binding only in its admitted shape; readers verify the signature themselves. */
-export function readStoredMachineInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationBindingV1 }> {
-    const parsed = value === null || value === undefined ? null : MachineInstallationBindingV1Schema.safeParse(value);
+export function readStoredMachineInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationStoredBinding }> {
+    const parsed = value === null || value === undefined ? null : MachineInstallationStoredBindingSchema.safeParse(value);
     return parsed?.success ? { installationBinding: parsed.data } : {};
 }
 
@@ -127,7 +127,7 @@ export async function verifyMachineInstallationBindingForRegistration(input: Rea
     machineId: string;
     accountSigningPublicKey: Uint8Array | null;
     delegated?: RestrictedArmingDelegationContextV1;
-}>): Promise<MachineInstallationBindingV1 | MachineInstallationBindingV2 | null> {
+}>): Promise<MachineInstallationStoredBinding | MachineInstallationBindingV2 | null> {
     const { identity } = input;
     if (!identity?.installationXWingPublicKey || !input.accountSigningPublicKey) return null;
     return await verifyMachineInstallationBindingV1({

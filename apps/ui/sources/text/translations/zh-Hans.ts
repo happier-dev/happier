@@ -9827,6 +9827,7 @@ export const zhHans: TranslationStructure = {
         preset_unavailable: "此预设已不可用。请选择其他预设。",
         account_mode_mismatch: "此预设与你账户的加密方式不匹配。请重新保存后重试。",
         no_trusted_machine_online: "你的机器当时都不在线，无法批准此云机器。请在其中一台上打开 Happier，然后重试。",
+        controller_pairing_required: "负责创建云机器的那台机器无法批准此机器。请在你用恢复密钥登录过的设备上重新配对它，然后重试。",
         terms_acceptance_required: "请接受 Happier Cloud 条款，然后重试。",
         insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
         spend_limit_reached: "此 Home 已达到云电脑的使用上限。请稍后再试，或联系管理员。",

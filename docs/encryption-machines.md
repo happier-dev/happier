@@ -1549,18 +1549,32 @@ without an installation key requires re-pairing.
   (`machines.restrictedChoice` is off). Once it is, and with the PQC writer active,
   eligible first-person daemon acquisitions read the preference during enrollment. A
   Restricted Machine never holds the Account key. Its runs use scoped grants. For Restricted enrollment, the Full controller signs the
-  new guest's Ed25519 and X-Wing keys from the pinned bootstrap. Home issues an exact
+  new guest's Ed25519 and X-Wing keys from the pinned bootstrap with its own
+  installation key. No recovery key is needed. The signed form
+  (`MachineInstallationBindingV3`) carries the controller's own Account-signed
+  binding, and Home accepts it only while that is the binding it holds for the
+  Full controller. The controller also seals the guest's keys for the person's own
+  devices; Home stores that seal once, when the guest registers. Home issues an exact
   installation credential, and the guest registers one Machine data key sealed
-  for the Account and for the installation. Missing current signing custody
-  yields `no_trusted_machine_online`. An armed Workflow also carries its
+  for the Account and for the installation. A controller without a current
+  Account-signed binding or without the Account's content key is refused with
+  `controller_pairing_required`; `no_trusted_machine_online` means there is no
+  Full controller. An armed Workflow also carries its
   separately authenticated Run box over the same bootstrap.
   Happier-operated infrastructure requires Restricted access.
   Without a Machine online, the Home itself sets up a cloud computer. For a plain
   Account it pins the guest's installation keys during bootstrap and issues an
   ordinary Machine sign-in of that Account, bound to the enrolled Machine and
-  revoked when the computer is deleted. A plain Account has no signing key, so a
-  Restricted choice is refused with `no_trusted_machine_online` before anything is
-  created. For an encrypted Account the Home never issues that sign-in: it needs the
+  revoked when the computer is deleted. On this path a Restricted choice of a plain
+  Account is refused with `no_trusted_machine_online` before anything is created; a
+  Full Machine of that Account creates it instead. No signature is needed there,
+  because the Home can read a plain Account's content anyway: the Full Machine names
+  the guest's installation, and Home issues a Restricted sign-in for exactly that
+  one. If the Account is encrypted later, this Machine has no signature, receives
+  no keys, asks to be paired again, and nobody else can start work there. After the person makes a new recovery key, a
+  computer signed for by another computer has to be created or approved again. If
+  the Full Machine is paired again before an interrupted creation is retried, delete
+  that computer and create it again. For an encrypted Account the Home never issues that sign-in: it needs the
   arming grant the person's own device signed.
   Unavailable or concealed Machines stay absent. The projection confers no
   installation or key-transfer authority.

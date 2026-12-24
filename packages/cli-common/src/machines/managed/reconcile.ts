@@ -110,7 +110,7 @@ export type ManagedBootstrapRegistration = Readonly<{
 /** A trusted host may prepare its private registration only after reading the pinned guest. */
 export type ManagedBootstrapRegistrationSource = ManagedBootstrapRegistration | ((
     installation: import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1').MachineInstallationPublicFactsV1,
-) => Promise<ManagedBootstrapRegistration>);
+) => Promise<ManagedBootstrapRegistration | import('@happier-dev/protocol/machines/enrollmentV1').ManagedHostedPlainEnrollmentRegistrationV1>);
 
 export type ManagedReconciliationEnrollmentContext = Readonly<{
     machine: ManagedMachineFullV1;

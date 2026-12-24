@@ -1272,11 +1272,11 @@ export class ApiClient {
     const { row, dataKey } = await readRestrictedMachineStartup({ credentials: this.credential, scope, machineId, signal, serverId });
     try {
       signal?.throwIfAborted();
-      const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, row, 'e2ee', this.credential, undefined, dataKey);
+      const machine = await ApiClient.decodePublishedMachineForAuthority(machineId, row, dataKey ? 'e2ee' : 'plain', this.credential, undefined, dataKey ?? undefined);
       signal?.throwIfAborted();
       return machine;
     } catch (error) {
-      dataKey.fill(0);
+      dataKey?.fill(0);
       throw error;
     }
   }

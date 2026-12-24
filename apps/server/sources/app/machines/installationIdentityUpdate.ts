@@ -11,7 +11,7 @@ import { invalidatePresetsInTx } from "./managed/machinePresetService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 /** Normalize persistence only; callers must verify the complete signed proof first. */
 export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
@@ -44,7 +44,7 @@ export type InstallationIdentityUpdateResolution =
             installationId?: string;
             installationPublicKey?: Uint8Array<ArrayBuffer>;
             installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
-            installationBinding?: MachineInstallationBindingV1 | null;
+            installationBinding?: MachineInstallationStoredBinding | null;
             installationKeySelfBindingV1?: Uint8Array<ArrayBuffer> | null;
             contentPublicKeyFingerprint?: string | null;
         };
@@ -112,7 +112,7 @@ export function resolveInstallationIdentityUpdate(
             ...(changesInstallationId ? { installationId: identity.installationId } : {}),
             ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
-            ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationBindingV1 | null } : {}),
+            ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationStoredBinding | null } : {}),
             ...(writesSelfBinding ? { installationKeySelfBindingV1: incomingSelfBinding } : {}),
             ...((machine.contentPublicKeyFingerprint ?? null) !== storedFingerprint
                 ? { contentPublicKeyFingerprint: storedFingerprint }

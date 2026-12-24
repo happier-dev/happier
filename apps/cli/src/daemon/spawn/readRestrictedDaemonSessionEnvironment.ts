@@ -7,7 +7,7 @@ import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deploym
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
-import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { readConfirmedRestrictedMachineInstallation, readUnsignedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readInstalledRestrictedSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
@@ -78,9 +78,9 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     }
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials) });
   };
-  const confirmed = await readConfirmedRestrictedMachineInstallation({
-    scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
-  });
+  const signIn = { scope: { v: 1 as const, homeId, machineId, installationId }, token, serverId: authority.projection.serverId };
+  const confirmed = await readConfirmedRestrictedMachineInstallation(signIn)
+    ?? (binding.accountEncryptionMode === 'plain' ? await readUnsignedRestrictedMachineInstallation(signIn) : null);
   signal?.throwIfAborted();
   if (!confirmed || confirmed.accountId !== custodianAccountId) return null;
 

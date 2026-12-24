@@ -19,7 +19,7 @@ import {
     verifyRestrictedArmingDelegationV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import type { MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readMachineInstallationBindingPayloadV1, type MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { readArmedWorkflowRunMaterialV1, serializeRestrictedWorkflowRunClaimPlaintext, type ArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -1044,7 +1044,7 @@ export async function readArmedWorkflowStartForRunInTx(
         if (installationId !== delegation.delegate.installationId) return rearmRequired;
         const verified = await readVerifiedTeamControllerArmingInstallationInTx(tx, delegation);
         if (!verified) return rearmRequired;
-        const { accountSignature: _signature, ...installation } = verified;
+        const installation = readMachineInstallationBindingPayloadV1(verified);
         teamController = { presetId: preset.presetId, installation, requesterBinding: binding.proof };
     } else if (grant.issuerMode === 'hosted_escrow') {
         if (!placedTarget) return privateStartRequired;

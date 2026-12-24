@@ -856,9 +856,10 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             && verifiedInstallationIdentity?.installationId !== pendingManagedEnrollment.installationId) {
             return rejectPendingManagedRegistration(403);
         }
-        if (restricted && (!verifiedInstallationIdentity?.installationBinding
-            || verifiedInstallationIdentity.installationId !== restricted.installationId
-            || verifiedInstallationIdentity.installationBinding.homeId !== restricted.homeId)) {
+        // An encrypted Account signs for its Restricted computer; a plain one has no key to sign with.
+        if (restricted && (verifiedInstallationIdentity?.installationId !== restricted.installationId
+            || (accountMode === 'plain' ? installationBinding !== undefined || installationDataEncryptionKey !== undefined
+                : verifiedInstallationIdentity.installationBinding?.homeId !== restricted.homeId))) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
         }
         const readRestrictedRegistrationReplayInTx = async (tx: Tx) => {
@@ -869,7 +870,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 where: { accountId_id: { accountId: userId, id } }, include: { managedResource: true },
             }).then(decodeMachineStoredContent);
             if (!installed || !restricted || installed.accessClass !== 'restricted' || installed.revokedAt
-                || installed.replacedByMachineId || !installed.installationDataEncryptionKey || !installed.signInId
+                || installed.replacedByMachineId || (accountMode === 'e2ee' && !installed.installationDataEncryptionKey) || !installed.signInId
                 || current?.signIn?.id !== installed.signInId || current.signIn.machineId !== id
                 || installed.installationId !== restricted.installationId) {
                 throw new MachineRegistrationReplacementError(403, 'credential_scope_denied');

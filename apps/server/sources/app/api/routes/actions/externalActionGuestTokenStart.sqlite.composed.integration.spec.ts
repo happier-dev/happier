@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -10,7 +10,14 @@ import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatc
     ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { OTHER_COMPUTER_SIGN_IN_METHOD_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
+    type SessionSecretGrantMachineBodyV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { auth } from '@/app/auth/auth';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
@@ -24,6 +31,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { matchesInstalledRestrictedSpawnScope } from '../../../../../../cli/src/auth/restrictedMachineCredentialScope';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import { accessKeysRoutes } from '../accessKeys/accessKeysRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
@@ -32,7 +40,7 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
-    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'guest-token-start-', initAuth: true,
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'guest-token-start-', initAuth: true, initEncrypt: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
@@ -68,6 +76,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
     registerSessionCreateOrLoadRoute(app);
     registerSessionListingRoutes(app);
     registerSessionSecretGrantRoutes(app);
+    accessKeysRoutes(app);
     const createKey = async (grant: Partial<ApiTokenGrantV1> = {}, parentTokenId?: string) => auth.createApiToken({ accountId: guest.id,
         tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(guest.id, 'Guest key'),
         grant: { ...API_TOKEN_FULL_GRANT_V1, ...grant }, ...(parentTokenId ? { parentTokenId, expiresAt: new Date(Date.now() + 60_000) } : {}) });
@@ -93,6 +102,12 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
             [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: signed.token,
                 effectActionId: actionId, target: signed.binding.target, installationId, requestId: signed.binding.requestId,
                 method, path, body, privateKey: keys.secretKey }) } });
+    const readGrants = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string) => {
+        const body: SessionSecretGrantMachineBodyV1 = { operation: 'read', sessionId, machineId, installationId };
+        return installed(signed)('POST', `/v1/sessions/${sessionId}/machine-secret-grants`, { ...body, proof: signMachineInstallationProof({
+            payload: { version: 1, accountId: owner.id, machineId, installationId,
+                sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } }, privateKey: keys.secretKey }) });
+    };
     const bear = (signed: ExternalActionExecutionAuthorizationV1) => installed(signed)('POST', '/v1/sessions', {
         tag: deriveRestrictedSpawnSessionCreationTagV1(signed.binding), metadataLayoutVersion: 1,
         sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } },
@@ -102,7 +117,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         if (!signed) throw new Error('The shared computer received no signed start');
         return signed;
     };
-    return { app, owner, guest, machineId, received, createKey, start, installed, bear, signedStart };
+    return { app, owner, guest, machineId, received, createKey, start, installed, readGrants, bear, signedStart };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -334,5 +349,93 @@ it("leaves a start on the person's own computer with their key", async () => {
         expect(j.signedStart().binding).toMatchObject({ accountId: j.owner.id, credentialId: ownKey.tokenId });
         expect(j.signedStart().binding).not.toHaveProperty('startedByApiTokenId');
         expect(await db.accountSignIn.count({ where: { accountId: j.owner.id } })).toBe(0);
+    } finally { await j.app.close(); }
+});
+
+/** A guest who signs in as a person, and a Restricted computer that registered its keys while its plain owner signed nothing. */
+async function createUnsignedRestrictedJourney() {
+    const j = await createGuestJourney('restricted');
+    const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
+    const seed = new Uint8Array(randomBytes(32));
+    await db.machine.update({ where: { id: j.machineId }, data: {
+        installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(seed)).publicKey) } });
+    const signIn = (accountId: string) => auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const bearer = await signIn(j.guest.id);
+    const request = () => ({ requestId: randomUUID(), target: { kind: 'machine' as const, machineId: j.machineId }, input: {
+        directory: { kind: 'path', path: '/workspace' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
+    const ask = (as = bearer, envelope: Record<string, unknown> = { v: 1, ...request() }) => j.app.inject({ method: 'POST',
+        url: `/v1/actions/${actionId}/execution-authorization`, headers: { authorization: `Bearer ${as}` },
+        payload: { v: 1, machineId: j.machineId, envelope } });
+    const askEncrypted = async (accountId: string, as: string) => {
+        const { input, ...bound } = request();
+        const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        return ask(as, sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes,
+            material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, input, binding: { serverIdentityId: await getOrCreateServerIdentityId(),
+                accountId, authentication: { kind: 'account', tokenEpoch }, actionId, ...bound } }));
+    };
+    const publish = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, dataKey: Uint8Array | undefined,
+        selected: Parameters<typeof publishRestrictedSpawnSessionV1>[0]['selected']) => publishRestrictedSpawnSessionV1({
+        authorization: signed, installation: signed.sessionSpawnInstallation!, sessionId, dataKey, selected, randomBytes, checkCurrent: () => {},
+        createSessionCipher: createSessionDataKeyCipher,
+        request: async (method, path, payload, headers) => {
+            const sent = await j.app.inject({ method, url: path, payload: payload as Record<string, unknown>,
+                headers: { authorization: `Bearer ${bearer}`, ...headers } });
+            return { status: sent.statusCode, ok: sent.statusCode === 200, body: sent.json() };
+        } });
+    return { ...j, seed, bearer, signIn, ask, askEncrypted, publish };
+}
+
+it.each(['a picked secret', 'nothing picked'] as const)("runs a person's Session with %s on a Restricted computer whose plain owner signed nothing", async picked => {
+    const j = await createUnsignedRestrictedJourney();
+    try {
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: j.machineId } });
+        const homeId = await getOrCreateServerIdentityId();
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: j.guest.id, resourceId: `secret-${j.guest.id}`, displayName: 'Token',
+            kind: 'token', encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: 'guest-secret' } } })))
+            .toMatchObject({ ok: true });
+        const answer = await j.ask();
+        expect(answer.statusCode, answer.body).toBe(200);
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...answer.json() });
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+        const sessionId: string = born.json().session.id;
+        // The computer records where a Session runs once it is up; the fixture does that in its place.
+        await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId, accountId: j.guest.id, sessionId, machineId: j.machineId, installationId } } });
+
+        await j.publish(signed, sessionId, undefined, picked === 'nothing picked' ? [] : [
+            { credential: { kind: 'savedSecret', resourceId: `secret-${j.guest.id}`, resourceRevision: 1 },
+                open: async () => ({ kind: 'savedSecret', value: 'guest-secret' }) }]);
+
+        const running = await j.installed(signed)('GET', `/v2/sessions/${sessionId}`);
+        expect(running.statusCode, running.body).toBe(200);
+        const read = await j.readGrants(signed, sessionId);
+        expect(read.statusCode, read.body).toBe(200);
+        const received = SessionSecretGrantResultV1Schema.parse(read.json());
+        if (!received.ok) throw new Error('The computer must read the grants of its Session');
+        expect(await Promise.all(received.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null, grant, sessionId,
+            machineId: j.machineId, installationId: installationId!, installationXWingSeed: j.seed, issuer: { homeId, accountId: j.guest.id } }))))
+            .toEqual(picked === 'nothing picked' ? [] : [{ kind: 'savedSecret', value: 'guest-secret' }]);
+
+        // Once the owner turned encryption on, this computer has no signature: neither person can create a Session there.
+        const owner = await j.signIn(j.owner.id);
+        await db.account.update({ where: { id: j.owner.id }, data: { encryptionMode: 'e2ee' } });
+        await db.machine.update({ where: { id: j.machineId }, data: { metadata: 'encrypted', dataEncryptionKey: null } });
+        expect((await j.ask()).json()).toMatchObject({ failureCause: { errorCode: 'recipient_encryption_incompatible' } });
+        expect((await j.askEncrypted(j.owner.id, owner)).json()).toMatchObject({ diagnostic: { reason: 'machine_serves_run_only' } });
+    } finally { await j.app.close(); }
+});
+
+it('gives an encrypted guest no way to seal a key to a Restricted computer whose plain owner signed nothing', async () => {
+    const j = await createUnsignedRestrictedJourney();
+    try {
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...(await j.ask()).json() });
+        const sessionId: string = (await j.bear(signed)).json().session.id;
+        await db.account.update({ where: { id: j.guest.id }, data: { encryptionMode: 'e2ee' } });
+        expect((await j.askEncrypted(j.guest.id, j.bearer)).statusCode).not.toBe(200);
+        // The guest's own program decides for itself, whatever the Home would sign.
+        const encrypted = { ...signed, binding: { ...signed.binding, accountEncryptionMode: 'e2ee' as const } };
+        await expect(j.publish(encrypted, sessionId, new Uint8Array(randomBytes(32)), [])).rejects.toThrow('Session Machine recipient unavailable');
+        expect(await db.accessKey.count({ where: { sessionId, machineEnvelope: { not: null } } })).toBe(0);
     } finally { await j.app.close(); }
 });

@@ -250,7 +250,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
           return remainingMs(deadlineMs);
         }, signal: params.signal });
       return { success: true, homeServerIdentityId: verified.homeServerIdentityId, ...completion,
-        pairingAuthentication: 'restrictedBootstrap', remoteProfileId };
+        pairingAuthentication: bootstrap.kind === 'restricted-plain' ? 'hostedPlain' : 'restrictedBootstrap', remoteProfileId };
     }
 
     const secretKey = new Uint8Array(randomBytes(32));

@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { MachineInstallationBindingV1Schema, MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema,
+import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema,
     MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -192,7 +192,7 @@ export const SessionLentAccountsResponseV1Schema = lazyZodSchema(() => z.strictO
             accessClass: MachineAccessClassV1Schema,
             installationPublicKey: MachineInstallationPublicKeySchema,
             installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-            installationBinding: z.optional(MachineInstallationBindingV1Schema),
+            installationBinding: z.optional(MachineInstallationStoredBindingSchema),
             custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
         }),
     })),

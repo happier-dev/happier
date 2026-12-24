@@ -8,7 +8,7 @@ import { HostedRestrictedRunGrantOriginV1Schema, HostedRestrictedRunGrantOriginV
 import { AccountPqEnrollmentBindingV1Schema } from '../crypto/accountPqEnrollment.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
-import { MachineInstallationBindingV1Schema, MachineInstallationBindingV2Schema } from './identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV2Schema, MachineInstallationBindingV3Schema, MachineInstallationKeySelfBindingV1Schema, MachineInstallationPublicFactsV1Schema } from './identity/machineInstallationBindingV1.js';
 import { MachinePublishedMetadataV1Schema } from './machinePublishedContentV1.js';
 
 /** Guest-only enrollment input. Home receives these fields in the Machine content envelope. */
@@ -74,19 +74,19 @@ export type ManagedHostedRestrictedEnrollmentRegistrationV1 = z.infer<typeof Man
 
 export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => {
   const recipient = {
-    installationBinding: MachineInstallationBindingV1Schema, managedId: id(), installationId: id(), token: id(),
+    managedId: id(), installationId: id(), token: id(),
     accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
     accountXWingPk: AccountPqEnrollmentBindingV1Schema.shape.xWingDraft11Pk,
   };
   return z.union([
     z.strictObject({ ...recipient, installationBinding: MachineInstallationBindingV2Schema, restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema }),
-    z.strictObject({ ...recipient, kind: z.literal('machine') }),
+    z.strictObject({ ...recipient, installationBinding: MachineInstallationBindingV3Schema, kind: z.literal('machine') }),
     ManagedHostedRestrictedEnrollmentRegistrationV1Schema,
   ]);
 });
 export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;
 
-/** A plain Account has no signing key for an installation binding: Home enrolled these pinned keys and hands over an ordinary sign-in. */
+/** A plain Account has no signing key for an installation binding: Home issued this sign-in for exactly this computer, ordinary or Restricted. */
 export const ManagedHostedPlainEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationEd25519Pk: id(), token: id(),
 }));
@@ -112,7 +112,11 @@ export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => {
   const operation = { restrictedEnrollment: z.union([
     z.strictObject({ kind: z.literal('prepare') }),
     z.strictObject({ kind: z.literal('issue'), ...RestrictedRunEnrollmentBindingV1Schema.shape }),
-    z.strictObject({ kind: z.literal('issue-machine'), installationBinding: MachineInstallationBindingV1Schema }),
+    z.strictObject({ kind: z.literal('issue-machine'), installationBinding: MachineInstallationBindingV3Schema,
+      /** Lets the person's own devices recognize this computer's keys. The new computer never holds the secret behind it. */
+      installationKeySelfBindingV1: MachineInstallationKeySelfBindingV1Schema }),
+    /** A plain Account's content is open to the Home, so nobody signs for this computer. */
+    z.strictObject({ kind: z.literal('issue-machine-plain'), installation: MachineInstallationPublicFactsV1Schema }),
   ]) };
   return z.union([
     z.strictObject({ ...ManagedEnrollmentFullCorrelationV1Schema.shape, ...operation }),
@@ -122,6 +126,7 @@ export const ManagedRestrictedEnrollmentActionV1Schema = lazyZodSchema(() => {
 export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('full') }),
   z.strictObject({ kind: z.literal('machine'), accountBinding: AccountPqCurrentBindingProofSchema }),
+  z.strictObject({ kind: z.literal('machine-plain') }),
   z.strictObject({
     kind: z.literal('restricted'), grant: AccountArmedWorkflowGrantV1Schema, accountBinding: AccountPqCurrentBindingProofSchema,
     frozenInputs: z.strictObject({

@@ -117,7 +117,7 @@ import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttac
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationBindingV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationStoredBindingSchema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -2388,7 +2388,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
         accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
-        installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
+        installationBinding: z.ZodMiniOptional<typeof MachineInstallationStoredBindingSchema>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
@@ -2422,8 +2422,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
     accessClass: z.optional(MachineAccessClassV1Schema),
-    /** Account-signed binding of these keys; the sealer verifies it before sealing. */
-    installationBinding: z.optional(MachineInstallationBindingV1Schema),
+    /** Signed binding of these keys; the sealer verifies it before sealing. */
+    installationBinding: z.optional(MachineInstallationStoredBindingSchema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),

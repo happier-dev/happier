@@ -52,7 +52,7 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
     ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
@@ -62,7 +62,7 @@ import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { MANAGED_HOSTED_SSH_PATH_V1, ManagedHostedSshInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -976,13 +976,21 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId,
                     { machineId: binding.machineId, installationId: binding.installationId });
                 if (restrictedEnrollment.kind === 'prepare') return context;
-                const { installationBinding } = restrictedEnrollment;
-                if (row.enrolledMachineId && row.enrolledMachineId !== installationBinding.machineId) {
+                const allocation = { homeId: row.homeId, accountId: row.custodianAccountId, managedId: row.id };
+                const machineId = restrictedEnrollment.kind === 'issue-machine-plain'
+                    ? deriveManagedRestrictedMachineIdV1({ ...allocation, installationId: restrictedEnrollment.installation.installationId })
+                    : restrictedEnrollment.installationBinding.machineId;
+                if (row.enrolledMachineId && row.enrolledMachineId !== machineId) {
                     throw new ManagedMachineError('enrollment_retired');
                 }
                 if (context.kind === 'machine' && restrictedEnrollment.kind === 'issue-machine') {
-                    return await issueRestrictedControllerMachineEnrollmentInTx(tx, { ...context, managedId: row.id,
-                        homeId: row.homeId, accountId: row.custodianAccountId, requestId: correlation.requestId, installationBinding });
+                    return await issueRestrictedControllerMachineEnrollmentInTx(tx, { ...context, ...restrictedEnrollment, row,
+                        controllerMachineId: binding.machineId,
+                        homeId: row.homeId, accountId: row.custodianAccountId, requestId: correlation.requestId });
+                }
+                if (context.kind === 'machine-plain' && restrictedEnrollment.kind === 'issue-machine-plain') {
+                    return await issueRestrictedPlainMachineEnrollmentInTx(tx, { ...allocation,
+                        requestId: correlation.requestId, installation: restrictedEnrollment.installation });
                 }
                 if (context.kind === 'restricted' && restrictedEnrollment.kind === 'issue') {
                     return await issueRestrictedControllerEnrollmentInTx(tx, { ...context, managedId: row.id,

@@ -44,6 +44,7 @@ import { encodeBase64 } from 'privacy-kit';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { ManagedConfigurationFactsV1ReadSchema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MachineInstallationKeySelfBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { GuestCliIdentityV1Schema } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { resolveManagedMachineRole, resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
@@ -165,6 +166,12 @@ const StoredManagedAdmissionSchema = z.strictObject({
         receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
     })),
     managedPairingBinding: z.optional(ManagedPairingBindingSchema),
+    /** The controller's seal over a Restricted computer's own keys, kept for its registration. */
+    restrictedKeySelfBinding: z.optional(z.strictObject({
+        machineId: z.string().check(z.minLength(1)),
+        installationId: z.string().check(z.minLength(1)),
+        seal: MachineInstallationKeySelfBindingV1Schema,
+    })),
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Home-selected declaration when acquisition has no reviewed snapshot. */
     acquireProvisioner: z.optional(z.strictObject({ provisioner: MachineProvisionerContributionV1Schema, accountAcquire: z.boolean() })),

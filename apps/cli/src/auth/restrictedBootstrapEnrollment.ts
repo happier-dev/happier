@@ -9,6 +9,7 @@ import { type RestrictedArmingDelegationContextV1, verifyHostedRestrictedRunGran
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
@@ -37,15 +38,38 @@ function mismatch(): never {
   });
 }
 
-/** The ordinary sign-in goes only to the installation and allocation Home admitted. */
+/** Whether Home issued this sign-in for exactly this computer and enrollment, and for nothing else. */
+function isRestrictedEnrollmentSignIn(token: string, expected: Readonly<{
+  homeId: string; machineId: string; installationId: string; enrollment: ManagedEnrollmentCorrelationV1;
+}>): boolean {
+  const payload = decodeJwtPayload(token);
+  const extras = payload?.extras;
+  const scope = RestrictedMachineCredentialScopeV1Schema.safeParse(payload?.restrictedMachine
+    ?? (extras && typeof extras === 'object' && 'restrictedMachine' in extras ? extras.restrictedMachine : undefined));
+  return readAuthTokenProvenance(payload, { allowLegacyHome: false })?.provenance.kind === 'restricted_machine'
+    && Boolean(readAccountSignInIdFromToken(token)) && scope.success && scope.data.homeId === expected.homeId
+    && scope.data.machineId === expected.machineId && scope.data.installationId === expected.installationId
+    && scope.data.managedEnrollment?.managedId === expected.enrollment.managedId
+    && scope.data.managedEnrollment?.requestId === expected.enrollment.requestId;
+}
+
+/** A plain Account's sign-in goes only to the installation and allocation Home admitted. */
 export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
   registration: ManagedHostedPlainEnrollmentRegistrationV1;
   enrollment: ManagedEnrollmentCorrelationV1;
 }>) {
   const { registration, enrollment } = input;
   const identity = await readOrCreateInstallationIdentity();
-  if (identity.installationId !== registration.installationId || identity.publicKey !== registration.installationEd25519Pk
-    || enrollment.managedId !== registration.managedId || enrollment.controller || 'resource' in enrollment
+  const { token, machineId, installationId, installationEd25519Pk } = registration;
+  if (identity.installationId !== installationId || identity.publicKey !== installationEd25519Pk
+    || enrollment.managedId !== registration.managedId) mismatch();
+  const { homeId } = enrollment;
+  const accountId = readAccountIdFromToken(token);
+  if (accountId && isRestrictedEnrollmentSignIn(token, { homeId, machineId, installationId, enrollment })) {
+    return { kind: 'restricted-plain' as const, registration, enrollment, identity, expected: { v: 1 as const, homeId, accountId, machineId,
+      installationId, installationEd25519Pk, installationXWingPk: await readInstallationXWingPublicKey(identity) } };
+  }
+  if (enrollment.controller || 'resource' in enrollment
     || readAuthTokenProvenance(decodeJwtPayload(registration.token), { allowLegacyHome: false })?.provenance.kind !== 'terminal') mismatch();
   return { kind: 'hosted-plain' as const, registration };
 }
@@ -64,14 +88,8 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
     || identity.publicKey !== installationEd25519Pk || await readInstallationXWingPublicKey(identity) !== installationXWingPk
     || enrollment.homeId !== homeId) mismatch();
 
-  const payload = decodeJwtPayload(token);
-  const extras = payload?.extras;
-  const scope = RestrictedMachineCredentialScopeV1Schema.safeParse(payload?.restrictedMachine
-    ?? (extras && typeof extras === 'object' && 'restrictedMachine' in extras ? extras.restrictedMachine : undefined));
-  const provenance = readAuthTokenProvenance(payload, { allowLegacyHome: false })?.provenance;
-  if (provenance?.kind !== 'restricted_machine' || readAccountIdFromToken(token) !== accountId || !readAccountSignInIdFromToken(token)
-    || !scope.success || scope.data.homeId !== homeId || scope.data.machineId !== machineId || scope.data.installationId !== installationId
-    || scope.data.managedEnrollment?.managedId !== enrollment.managedId || scope.data.managedEnrollment?.requestId !== enrollment.requestId) mismatch();
+  if (readAccountIdFromToken(token) !== accountId
+    || !isRestrictedEnrollmentSignIn(token, { homeId, machineId, installationId, enrollment })) mismatch();
 
   if ('kind' in registration && registration.kind === 'hosted') {
     if (enrollment.controller || 'resource' in enrollment || registration.installationBinding.delegation.delegate.kind !== 'home') mismatch();
@@ -80,6 +98,9 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
   const { accountMlDsa65Pk, accountXWingPk } = registration;
   if (registration.managedId !== enrollment.managedId || registration.installationId !== installationId) mismatch();
   const restrictedRunGrant = 'restrictedRunGrant' in registration ? registration.restrictedRunGrant : undefined;
+  // Only the computer that Home names as this one's controller may have signed for it.
+  if (installationBinding.v === 3 && (installationBinding.approver.machineId !== enrollment.controller?.machineId
+    || installationBinding.approver.installationId !== enrollment.controller.installationId)) mismatch();
   let delegated: RestrictedArmingDelegationContextV1 | undefined;
   if (installationBinding.v === 2) {
     const { delegation } = installationBinding;
@@ -106,7 +127,8 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
 }
 
 export async function registerAndPersistRestrictedBootstrapEnrollment(input: Readonly<{
-  verified: Awaited<ReturnType<typeof verifyRestrictedBootstrapEnrollment>>;
+  verified: Awaited<ReturnType<typeof verifyRestrictedBootstrapEnrollment>>
+    | Extract<Awaited<ReturnType<typeof verifyHostedPlainBootstrapEnrollment>>, { kind: 'restricted-plain' }>;
   runtimeOrigin: string;
   serverId: string;
   machineDisplayName?: string;
@@ -115,8 +137,8 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   signal?: AbortSignal;
 }>) {
   const { verified, runtimeOrigin, serverId, signal } = input;
-  const { registration, enrollment, expected, identity } = verified;
-  const { token, installationBinding } = registration;
+  const { enrollment, expected, identity } = verified;
+  const { token } = verified.registration;
   const { accountId, machineId, homeId, installationId, installationXWingPk } = expected;
   const existing = await readStoredCredentialCustodyForServerId(serverId);
   if (existing && (existing.encryption || readAccountSignInIdFromToken(existing.token) !== readAccountSignInIdFromToken(token))) mismatch();
@@ -125,11 +147,19 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
     Authorization: `Bearer ${token}` };
   const url = `${runtimeOrigin}/v1/machines`;
   signal?.throwIfAborted();
-  if (verified.kind === 'hosted') {
+  const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
+    ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
+  if (verified.kind === 'restricted-plain') {
+    const { installationPublicKey, installationProof } = buildInstallationProofForMachine({ identity, machineId, token,
+      installationXWingPublicKey: installationXWingPk });
+    await axios.post(url, { id: machineId, metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      installationId, installationPublicKey, installationXWingPublicKey: installationXWingPk, installationProof, managedEnrollment: enrollment },
+    { headers, timeout: input.timeoutMs(), signal });
+  } else if (verified.kind === 'hosted') {
     // The existing registration endpoint confirms the exact retained Home binding.
     // Metadata and its installation DEK were committed by Home during provisioning.
     const { installationProof } = buildInstallationProofForMachine({ identity, machineId, token, installationXWingPublicKey: installationXWingPk });
-    await axios.post(url, { id: machineId, installationId, installationBinding, installationProof, managedEnrollment: enrollment },
+    await axios.post(url, { id: machineId, installationId, installationBinding: verified.registration.installationBinding, installationProof, managedEnrollment: enrollment },
       { headers, timeout: input.timeoutMs(), signal });
   } else {
     const { accountRecipient } = verified;
@@ -143,8 +173,6 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
         recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
       const proof = buildInstallationProofForMachine({ identity, machineId, token,
         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountRecipient), installationXWingPublicKey: installationXWingPk });
-      const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
-        ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
       await recordInstalledMachineKey({ activeServerDir: join(configuration.serversDir, serverId), accountId, machineId, key: dataKey });
       await axios.post(url, {
         id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
@@ -160,7 +188,7 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   const { data } = await axios.get(`${url}/${encodeURIComponent(machineId)}`,
     { headers, timeout: input.timeoutMs(), signal });
   const registered = MachinePublishedRowV1Schema.parse(data.machine);
-  if (registered.accessClass !== 'restricted' || registered.storageMode !== 'e2ee' || registered.id !== machineId
+  if (registered.accessClass !== 'restricted' || registered.storageMode !== (verified.kind === 'restricted-plain' ? 'plain' : 'e2ee') || registered.id !== machineId
     || registered.installationId !== installationId
     || registered.installationPublicKey !== Buffer.from(identity.publicKey, 'base64url').toString('base64')) mismatch();
   signal?.throwIfAborted();
@@ -169,9 +197,9 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
     accountMlDsa65PublicKey: Buffer.from(verified.registration.accountMlDsa65Pk, 'base64url'),
   })) mismatch();
   await updateMachineRegistration(current => ({ ...current, machineId, accountId, confirmedByServer: true,
-    ...(verified.kind === 'hosted' || verified.delegated ? {
+    ...(verified.kind === 'hosted' || (verified.kind === 'direct' && verified.delegated) ? {
       machineIdByAccountId: { ...current.machineIdByAccountId, [accountId]: machineId },
-      installationBindingByMachineId: { ...current.installationBindingByMachineId, [machineId]: installationBinding },
+      installationBindingByMachineId: { ...current.installationBindingByMachineId, [machineId]: verified.registration.installationBinding },
       ...(verified.kind === 'direct' ? { accountMlDsa65PkByMachineId: { ...current.accountMlDsa65PkByMachineId,
         [machineId]: verified.registration.accountMlDsa65Pk } } : {}),
     } : {}),

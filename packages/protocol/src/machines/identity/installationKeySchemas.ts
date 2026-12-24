@@ -42,6 +42,30 @@ export const MachineInstallationBindingV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type MachineInstallationBindingV1 = z.infer<typeof MachineInstallationBindingV1Schema>;
 
+/**
+ * One of the Account's paired Full computers signs for a Restricted computer it creates, with its own installation key.
+ * `approver` is that computer's own Account-signed binding, so a computer enrolled this way can never sign for another.
+ */
+export const MachineInstallationBindingV3Schema = lazyZodSchema(() => z.strictObject({
+    ...MachineInstallationBindingPayloadV1Schema.shape,
+    v: z.literal(3),
+    approver: MachineInstallationBindingV1Schema,
+    approverSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES),
+}));
+export type MachineInstallationBindingV3 = z.infer<typeof MachineInstallationBindingV3Schema>;
+
+/** What a registered computer keeps and hands to a sealer: signed by the Account, or by a computer the Account signed. */
+export const MachineInstallationStoredBindingSchema = lazyZodSchema(() => z.union([
+    MachineInstallationBindingV1Schema, MachineInstallationBindingV3Schema,
+]));
+export type MachineInstallationStoredBinding = z.infer<typeof MachineInstallationStoredBindingSchema>;
+
+/** The installation facts a kept binding signs. */
+export function readMachineInstallationBindingPayloadV1(binding: MachineInstallationStoredBinding): MachineInstallationBindingPayloadV1 {
+    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = binding;
+    return { v: 1, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+}
+
 export function validateBase64UrlEncodedBytes(
     value: string,
     fieldName: string,
