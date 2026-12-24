@@ -62,7 +62,7 @@ import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBin
 import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
-import { readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { isAnotherAccountsSession, readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerProviderTransitionPreparation } from '../spawn/prepareRunnerProviderTransition';
@@ -210,6 +210,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           connectedServiceRuntimeRegistry,
           requester: tracked.requesterSessionRuntimeContext,
           requesterWorkAttribution: requesterAttribution,
+          lentConnectedAccountsOwner: tracked.lentConnectedAccountsOwner,
+          belongsToAnotherAccount: isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null),
         });
         preparationStage = 'registry_acquisition';
         const lease = runSnapshot ? { ...runSnapshot.snapshot.runtimeRegistryLease, release: async () => {} }

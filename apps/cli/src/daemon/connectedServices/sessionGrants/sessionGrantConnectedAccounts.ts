@@ -131,3 +131,7 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
 }
 
 export type SessionGrantConnectedAccounts = ReturnType<typeof createSessionGrantConnectedAccounts>;
+
+/** For another person's Session whose start lent no account, or whose lent accounts ended with a restart of this daemon. */
+export const noConnectedAccountsOwner = createSessionGrantConnectedAccounts({ grants: new Map(), registry: {},
+  reloadController: { acquireRuntimeRegistry: async () => { throw outOfScope(); }, isRuntimeRegistryCurrent: () => false } }).owner;

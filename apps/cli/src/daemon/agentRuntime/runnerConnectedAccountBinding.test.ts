@@ -82,3 +82,28 @@ it.each(['session', 'run'] as const)('SDK %s services never use the custodian de
     expect(materialized).toEqual(['requester-default', 'custodian-default']);
   } finally { owners.retireConnectedAccountConsumers(); }
 });
+
+it.each(['lent', 'none'] as const)("another person's Session gives its Agent only the account they lent (%s)", async given => {
+  const consumer = { pluginId: 'acme.alpha', localId: 'agent' };
+  const service = { pluginId: 'acme.alpha', localId: 'account' };
+  const materializeAccount = async () => ({ kind: 'environment' as const, env: { TOKEN: 'fixture' } });
+  const installed = createForegroundPurposeOwnerFixture({ consumer, service, accountId: 'installed-default', materializeAccount });
+  const lent = createForegroundPurposeOwnerFixture({ consumer, service, accountId: 'lent', materializeAccount });
+  const lease = lent.owner.activateSessionPurposeBindings({ sessionId: 'session', purposes: [lent.purpose], bindings: [lent.binding] });
+  const owners = createProductionPluginInvocationServiceOwners({ connectedAccounts: installed.owner });
+  try {
+    const services = owners.createOperationServices({ plugin: { id: consumer.pluginId, version: '1.0.0' },
+      contribution: { id: consumer.localId, qualifiedId: 'acme.alpha/agents/agent' }, occurrenceId: '7', correlationId: 'session',
+      surface: 'agent', session: { id: 'session' }, signal: new AbortController().signal, isOccurrenceCurrent: () => true }, {
+      filesystemRoots: { pluginData: '/tmp/unused', workspace: '/tmp/unused', projects: new Map<string, string>() },
+      ...readRunnerConnectedAccountBinding({ sessionId: 'session', connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+        belongsToAnotherAccount: true, ...(given === 'lent' ? { lentConnectedAccountsOwner: lent.owner } : {}) }).binding,
+      hostAccessRequests: [{ required: true, request: { id: 'primary', capability: 'connectedAccounts', reason: 'Use lent account',
+        scope: { serviceRefs: ['account'], operations: ['use'], materializationKinds: ['environment'] } } }],
+    });
+    const binding = await services.connectedAccounts.getBinding('primary');
+    expect(binding?.account.accountId ?? null).toBe(given === 'lent' ? 'lent' : null);
+    // OpenCode, Pi and Oh My Pi start only after the first observation.
+    await new Promise<void>(resolve => { services.connectedAccounts.watch('primary', () => { resolve(); }); });
+  } finally { lease.dispose(); owners.retireConnectedAccountConsumers(); }
+});

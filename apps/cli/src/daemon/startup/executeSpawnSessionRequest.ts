@@ -2334,6 +2334,7 @@ export async function executeSpawnSessionRequest(
                         trackedSession.scopedSessionRequester = scopedSessionRequester;
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;
                     }
+                    if (sessionGrantConnectedAccounts) trackedSession.lentConnectedAccountsOwner = sessionGrantConnectedAccounts.owner;
                     if (sessionGrantConnectedAccounts?.accessByServiceId.size) {
                         trackedSession.sessionGrantConnectedAccountAccess = sessionGrantConnectedAccounts.accessByServiceId;
                     }
