@@ -72,6 +72,11 @@ describe('SessionAccessEditor', () => {
             publicLink={publicLink} openRowRequest={{ key: 'public-link' }} />);
         expect(screen.findByTestId('session-access-pane:people')?.props.style).toMatchObject({ display: 'none' });
     });
+    it.each(['full', 'compact'] as const)('says who can read what the Agent answers without opening Details (%s)', async (presentation) => {
+        const screen = await renderScreen(<SessionAccessEditor model={model()} actions={actions()} presentation={presentation} />);
+        expect(screen.getTextContent()).toContain(t('session.access.agentAnswersNotice'));
+        expect(screen.getTextContent()).not.toContain(t('session.access.steeringScopeNotice'));
+    });
     it('offers one independent-copy pointer only for an existing Bot the person can steer', async () => {
         const bot = createSessionFixture({ metadata: { path: '/garden', host: 'home', bot: { kind: 'bot' } } });
         const source = { session: bot, serverId: 'home' };

@@ -16991,7 +16991,8 @@ const sessionAccessTranslations = { "es": {
         browseMore: "Explorar todo",
         allLoaded: "Todos los resultados cargados",
         levelHelp: { view: "leer la sesión", edit: "dirigir al Agente, que entonces trabaja para esa persona en la máquina de la sesión, con los archivos, las claves y las cuentas con sesión iniciada que hay en ella", admin: "también gestionar el acceso a la sesión" },
-        steeringScopeNotice: "Cuando el Agente trabaja para ti aquí, puede leer tus otras sesiones. Todos los que tienen acceso pueden leer lo que responde. A través de él, quien puede dirigir llega a toda la máquina y a su red, no solo a la carpeta de trabajo.",
+        agentAnswersNotice: "Todos los que tienen acceso pueden leer lo que responde el Agente, también cuando se basa en tus otras sesiones.",
+        steeringScopeNotice: "A través del Agente, quien puede dirigir llega a toda la máquina y a su red, no solo a la carpeta de trabajo.",
     } } as const;
 
 return { sessionAccessTranslations };

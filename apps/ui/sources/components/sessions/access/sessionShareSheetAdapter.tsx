@@ -208,6 +208,7 @@ export function createSessionShareSheetAdapter(input: Readonly<{
             edit: { label: projectSessionAccessLevelLabel('edit'), help: t('session.access.levelHelp.edit') },
             admin: { label: projectSessionAccessLevelLabel('admin'), help: t('session.access.levelHelp.admin') },
         },
+        footnote: t('session.access.agentAnswersNotice'),
         notes: [t('session.access.steeringScopeNotice')],
         ...(input.linkPath ? { linkPath: input.linkPath } : {}),
         ...(input.publicLink ? { publicLink: { ...input.publicLink, placement: 'tab' as const } } : {}),

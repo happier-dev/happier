@@ -244,7 +244,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
         handoffs={peopleComposition ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
-        note={presentation === 'full' ? adapter.footnote ?? (peopleComposition ? host.text('shareSheet.footnote') : undefined) : undefined}
+        note={adapter.footnote ?? (presentation === 'full' && peopleComposition ? host.text('shareSheet.footnote') : undefined)}
         // The Link pane owns its create action; finishing stays quiet beside it.
         primary={props.primaryAction ?? (peopleComposition && tab === 'people' ? done : undefined)}
         done={done}>

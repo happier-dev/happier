@@ -17123,7 +17123,8 @@ const sessionAccessTranslations = { "pl": {
         browseMore: "Przeglądaj wszystko",
         allLoaded: "Wszystkie wyniki wczytane",
         levelHelp: { view: "czytać sesję", edit: "kierować Agentem, który pracuje wtedy dla tej osoby na maszynie tej sesji, z plikami, kluczami i zalogowanymi kontami, które się tam znajdują", admin: "także zarządzać dostępem do sesji" },
-        steeringScopeNotice: "Gdy Agent pracuje tu dla Ciebie, może czytać Twoje inne sesje. Każdy, kto ma dostęp, może przeczytać jego odpowiedzi. Osoby, które mogą kierować, sięgają przez niego do całej maszyny i jej sieci, nie tylko do folderu roboczego.",
+        agentAnswersNotice: "Każdy, kto ma dostęp, może przeczytać odpowiedzi Agenta, także gdy korzysta on z Twoich innych sesji.",
+        steeringScopeNotice: "Osoby, które mogą kierować, sięgają przez Agenta do całej maszyny i jej sieci, nie tylko do folderu roboczego.",
     } } as const;
 
 return { sessionAccessTranslations };

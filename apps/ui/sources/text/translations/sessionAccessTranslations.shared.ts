@@ -108,5 +108,6 @@ export const sessionAccessTranslationsEnglish = { "en": {
         browseMore: "Browse all",
         allLoaded: "All results loaded",
         levelHelp: { view: "read the session", edit: "direct the Agent, which then works for them on this Session’s machine, with the files, keys and sign-ins there", admin: "also manage Session access" },
-        steeringScopeNotice: "When the Agent works for you here, it can read your other Sessions. Everyone with access can read what it answers. Through it, people who can steer reach the whole machine and its network, not only the working folder.",
+        agentAnswersNotice: "Everyone with access can read what the Agent answers, also when it draws on your other Sessions.",
+        steeringScopeNotice: "Through the Agent, people who can steer reach the whole machine and its network, not only the working folder.",
     } } as const;

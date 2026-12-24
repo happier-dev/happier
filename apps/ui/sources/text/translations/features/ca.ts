@@ -17092,7 +17092,8 @@ const sessionAccessTranslations = { "ca": {
         browseMore: "Explora-ho tot",
         allLoaded: "Tots els resultats carregats",
         levelHelp: { view: "llegir la sessió", edit: "dirigir l’Agent, que llavors treballa per a aquesta persona a la màquina de la sessió, amb els fitxers, les claus i els comptes amb sessió iniciada que hi ha", admin: "també gestionar l’accés a la sessió" },
-        steeringScopeNotice: "Quan l’Agent treballa per a tu aquí, pot llegir les teves altres sessions. Tothom que hi té accés pot llegir el que respon. A través d’ell, qui pot dirigir arriba a tota la màquina i a la seva xarxa, no només a la carpeta de treball.",
+        agentAnswersNotice: "Tothom que hi té accés pot llegir el que respon l’Agent, també quan es basa en les teves altres sessions.",
+        steeringScopeNotice: "A través de l’Agent, qui pot dirigir arriba a tota la màquina i a la seva xarxa, no només a la carpeta de treball.",
     } } as const;
 
 return { sessionAccessTranslations };

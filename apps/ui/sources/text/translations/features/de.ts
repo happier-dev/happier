@@ -17093,7 +17093,8 @@ const sessionAccessTranslations = { "de": {
         browseMore: "Alle durchsuchen",
         allLoaded: "Alle Ergebnisse geladen",
         levelHelp: { view: "die Session lesen", edit: "den Agenten steuern, der dann für diese Person auf dem Rechner der Session arbeitet, mit den Dateien, Schlüsseln und Anmeldungen dort", admin: "auch den Session-Zugriff verwalten" },
-        steeringScopeNotice: "Wenn der Agent hier für dich arbeitet, kann er deine anderen Sessions lesen. Alle mit Zugriff können lesen, was er antwortet. Wer steuern darf, erreicht über ihn den ganzen Rechner und dessen Netzwerk, nicht nur den Arbeitsordner.",
+        agentAnswersNotice: "Alle mit Zugriff können lesen, was der Agent antwortet, auch wenn er dabei deine anderen Sessions nutzt.",
+        steeringScopeNotice: "Wer steuern darf, erreicht über den Agenten den ganzen Rechner und dessen Netzwerk, nicht nur den Arbeitsordner.",
     } } as const;
 
 return { sessionAccessTranslations };
