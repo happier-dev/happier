@@ -470,7 +470,7 @@ export function SeoSiteSurface(
     if (id === 'sources') setShowSources(true);
     if (id === 'move') setShowMove(true);
     if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
-    if (id === 'gsc' && site) await readSource(id, site);
+    if ((id === 'gsc' || id === 'bing') && site) await readSource(id, site);
   }
   async function readKeyword(value: string) {
     setKeywordMissing(false);
@@ -596,6 +596,7 @@ export function SeoSiteSurface(
         { id: 'sources', label: text('plugins.seo.ui.searchSources', 'Search sources') },
         { id: 'move', label: text('plugins.seo.ui.moveSite', 'Move site') },
         ...(connectedAccount && site.gscProperty ? [{ id: 'gsc', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
+        ...(site.bingConnectedAccountId && site.bingProperty ? [{ id: 'bing', label: text('plugins.seo.ui.syncBingWebmasterNow', 'Sync Bing Webmaster now'), disabled: offline || syncBing.execution.status === 'pending' }] : []),
         { id: 'remove', label: text('plugins.seo.ui.removeSite', 'Remove site'), destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}

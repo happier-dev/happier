@@ -366,6 +366,7 @@
   "plugins.seo.ui.editSite": "Изменить сайт",
   "plugins.seo.ui.moveSite": "Переместить сайт",
   "plugins.seo.ui.syncSearchConsoleNow": "Синхронизировать Search Console сейчас",
+  "plugins.seo.ui.syncBingWebmasterNow": "Синхронизировать Bing Webmaster сейчас",
   "plugins.seo.ui.removeSite": "Удалить сайт",
   "plugins.seo.ui.searchFilterCouldNotBe": "Не удалось применить фильтр поиска",
   "plugins.seo.ui.crawling": "Идёт обход",

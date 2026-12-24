@@ -366,6 +366,7 @@
   "plugins.seo.ui.editSite": "Edita el lloc",
   "plugins.seo.ui.moveSite": "Mou el lloc",
   "plugins.seo.ui.syncSearchConsoleNow": "Sincronitza Search Console ara",
+  "plugins.seo.ui.syncBingWebmasterNow": "Sincronitza Bing Webmaster ara",
   "plugins.seo.ui.removeSite": "Treu el lloc",
   "plugins.seo.ui.searchFilterCouldNotBe": "No s’ha pogut aplicar el filtre de cerca",
   "plugins.seo.ui.crawling": "S’està rastrejant",

@@ -366,6 +366,7 @@
   "plugins.seo.ui.editSite": "編輯網站",
   "plugins.seo.ui.moveSite": "移動網站",
   "plugins.seo.ui.syncSearchConsoleNow": "立即同步 Search Console",
+  "plugins.seo.ui.syncBingWebmasterNow": "立即同步 Bing Webmaster",
   "plugins.seo.ui.removeSite": "移除網站",
   "plugins.seo.ui.searchFilterCouldNotBe": "無法套用搜尋篩選條件",
   "plugins.seo.ui.crawling": "正在爬取",

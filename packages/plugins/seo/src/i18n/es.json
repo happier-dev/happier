@@ -366,6 +366,7 @@
   "plugins.seo.ui.editSite": "Editar sitio",
   "plugins.seo.ui.moveSite": "Mover sitio",
   "plugins.seo.ui.syncSearchConsoleNow": "Sincronizar Search Console ahora",
+  "plugins.seo.ui.syncBingWebmasterNow": "Sincronizar Bing Webmaster ahora",
   "plugins.seo.ui.removeSite": "Eliminar sitio",
   "plugins.seo.ui.searchFilterCouldNotBe": "No se pudo aplicar el filtro de búsqueda",
   "plugins.seo.ui.crawling": "Rastreando",

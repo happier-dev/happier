@@ -1840,6 +1840,24 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     if (scenario === 'refused') await settle(mounted, 'gsc_access_denied');
   });
 
+  it.each(['read', 'refused'] as const)('reads Bing again from the site menu (%s)', async (outcome) => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
+    const syncs: unknown[] = [];
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, { ...boundary,
+      executeAction: async (call) => {
+        if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.searchSync) return boundary.executeAction(call);
+        syncs.push(call.input);
+        if (outcome === 'refused') throw new PluginError({ code: 'bing_access_denied' });
+        return json({ source: 'bing', dailyRows: 1, dimensionRows: 1 });
+      } });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Sync Bing Webmaster now');
+    await vi.waitFor(() => expect(syncs).toEqual([{ siteId: site.id, source: 'bing',
+      bingAccount: { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' } }]));
+    if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
+  });
+
   it('updates open Referrals when a Bing sync settles', async () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };

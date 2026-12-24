@@ -366,6 +366,7 @@
   "plugins.seo.ui.editSite": "サイトを編集",
   "plugins.seo.ui.moveSite": "サイトを移動",
   "plugins.seo.ui.syncSearchConsoleNow": "Search Console を今すぐ同期",
+  "plugins.seo.ui.syncBingWebmasterNow": "Bing Webmaster を今すぐ同期",
   "plugins.seo.ui.removeSite": "サイトを削除",
   "plugins.seo.ui.searchFilterCouldNotBe": "検索フィルターを適用できませんでした",
   "plugins.seo.ui.crawling": "クロール中",
