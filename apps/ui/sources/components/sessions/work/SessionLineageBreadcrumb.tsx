@@ -95,6 +95,8 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.space.s4,
+    // The manager's name gives way to what follows it on the header's line (the Role).
+    flexShrink: 1,
     minWidth: 0,
     maxWidth: '100%',
   },
