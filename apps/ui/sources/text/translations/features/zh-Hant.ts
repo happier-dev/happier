@@ -7920,7 +7920,7 @@ const zhHant: typeof en = {
             description: '顯示每個已連結帳號的方案和狀態。',
         },
         accountGroups: {
-            title: '帳號群組',
+            title: '帳號池',
             description: '將已連結的帳號組成帳號池。',
         },
         accountFallback: {
@@ -18888,17 +18888,17 @@ const localTranslations = { zhHant: { title: '在此機器上', footer: '在此�
 
 const providerManagedDeploymentTranslations = { zhHant: {
         configureManaged: '使用受管理的本機服務執行工作階段',
-        configureManagedDescription: '為未來工作階段選擇已連接的帳戶或群組。需要時，Happier 會啟動服務。',
+        configureManagedDescription: '為未來工作階段選擇已連接的帳戶或帳號池。需要時，Happier 會啟動服務。',
         subscriptionPolicyTitle: '訂閱路由仍處於實驗階段',
         subscriptionPolicyDescription: '上游政策或執行方式可能會變更，並導致訂閱路由停止運作。Happier 會如實顯示拒絕，不會在未告知下改用其他憑證。',
         accountScopeMismatchTitle: '已連線帳戶屬於目前 Home',
-        accountScopeMismatchDescription: '此供應商由另一個 Home 上的機器管理。請切換到該 Home 以選擇其已連線帳戶或群組。',
+        accountScopeMismatchDescription: '此供應商由另一個 Home 上的機器管理。請切換到該 Home 以選擇其已連線帳戶或帳號池。',
         editManagedDefaults: '編輯受管理工作階段預設值',
-        editManagedDefaultsDescription: '變更未來工作階段使用的已連接帳戶或群組。現有工作階段會保留選擇。',
+        editManagedDefaultsDescription: '變更未來工作階段使用的已連接帳戶或帳號池。現有工作階段會保留選擇。',
         purposeTargetTitle: '已連接帳戶目標',
         purposeTargetDescription: '請為此用途選擇可用的已連線帳戶或群組。',
         invalidPurposeTargetTitle: '已連接帳戶目標無效',
-        invalidPurposeTargetDescription: '請在儲存前選擇可用的已連線帳戶或群組。',
+        invalidPurposeTargetDescription: '請在儲存前選擇可用的已連線帳戶或帳號池。',
         useExternal: '使用外部服務',
         useExternalDescription: '停止為未來工作階段管理此供應商，並使用其外部端點設定。',
         useExternalConfirmTitle: '使用外部服務？',
@@ -21743,18 +21743,18 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hant': defineVoiceRealtimeP
       },
       openAiApiKey: {
         title: 'OpenAI 已連接服務',
-        subtitle: '透過所選機器及其已連接的守護程序，使用選定的標準 OpenAI API 金鑰設定檔或帳戶群組。',
+        subtitle: '透過所選機器及其已連接的守護程序，使用選定的標準 OpenAI API 金鑰設定檔或帳號池。',
       },
       openAiCodex: {
         title: 'OpenAI Codex OAuth（實驗性）',
-        subtitle: '透過所選機器及其已連接的守護程序，使用選定的 Codex OAuth 設定檔或帳戶群組。Happier 絕不會退回到其他金鑰或帳戶。',
+        subtitle: '透過所選機器及其已連接的守護程序，使用選定的 Codex OAuth 設定檔或帳號池。Happier 絕不會退回到其他金鑰或帳戶。',
       },
       account: {
         title: '已連接帳戶',
-        subtitle: '選擇下一次對話所使用的確切設定檔或帳戶群組。',
+        subtitle: '選擇下一次對話所使用的確切設定檔或帳號池。',
       },
       chooseAccount: '選擇帳戶',
-      referenceRequired: '請選擇一個已連接的設定檔或帳戶群組。',
+      referenceRequired: '請選擇一個已連接的設定檔或帳號池。',
       connected: '已連接帳戶就緒',
       unavailable: '所選帳戶無法使用或需要重新連接',
     },

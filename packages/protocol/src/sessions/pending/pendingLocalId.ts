@@ -44,6 +44,13 @@ export const PendingLocalIdSchema = lazyZodSchema(() => z.string().apply((base) 
 
 export type PendingLocalId = z.infer<typeof PendingLocalIdSchema>;
 
+export const CONTINUATION_LOCAL_ID_PREFIX = 'connected-service-continuation:';
+
+/** "Continue where you left off": nobody typed it, and it goes on for whomever the stopped turn worked. */
+export function isContinuationLocalId(localId: string | null | undefined): boolean {
+  return localId?.startsWith(CONTINUATION_LOCAL_ID_PREFIX) === true;
+}
+
 const ACTION_REQUEST_LOCAL_ID_PREFIX = 'action-request:';
 
 export function deriveActionRequestPendingLocalId(requestId: string): PendingLocalId {

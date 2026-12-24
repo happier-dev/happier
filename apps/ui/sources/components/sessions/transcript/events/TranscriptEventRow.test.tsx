@@ -535,7 +535,7 @@ describe('TranscriptEventRow', () => {
                 expect(row.getTextContent()).not.toContain('routing-id');
                 return;
             }
-            expect(row.getTextContent()).toContain('group Night shift from Same name · work@example.com to Happier');
+            expect(row.getTextContent()).toContain('pool Night shift from Same name · work@example.com to Happier');
             expect(row.getTextContent()).not.toContain('routing-id');
             await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }));
             expect(row.getTextContent()).toContain('from wo•••@e•••.com to ba•••@e•••.com');

@@ -3,6 +3,7 @@ import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/manage
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -165,7 +166,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake || approvalResult
-            || (contentOpen && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)),
+            || (contentOpen && (isContinuationLocalId(message.localId) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput))),
         approvalResult,
         returnedAnswer: contentOpen && isReturnedAnswerInputMeta(message.rawRecord?.meta),
         reactionWake,

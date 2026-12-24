@@ -5165,7 +5165,7 @@ const enConnectedServices = {
     poolNeedsActiveAccount: "Choose an enabled, signed-in account in this pool.",
     poolAccounts: ({ count }: { count: number }) => count === 1 ? '1 account' : `${count} accounts`,
     poolAccountsInUse: ({ accounts, account }: { accounts: string; account: string }) => `${accounts} · using ${account}`,
-    requiredPrompt: 'Choose an account or group',
+    requiredPrompt: 'Choose an account or pool',
     notSet: 'Not set',
     ownSignIn: ({ agent }: { agent: string }) => `${agent}’s own sign-in`,
     signInWith: 'Sign in with',
@@ -5206,7 +5206,7 @@ const enConnectedServices = {
     switchFailed: 'Authentication could not be switched for this session.',
     errors: {
       groupGenerationConflict:
-        'The account group changed before the switch completed. Refresh the account list and try again.',
+        'The account pool changed before the switch completed. Refresh the account list and try again.',
       providerStateSharingRequired: "Agent state sharing must be enabled before this account selection can be used.",
       providerStateSharingUnavailable:
         'Agent state sharing settings could not be checked on this machine. Refresh the daemon connection and try again.',
@@ -5215,8 +5215,8 @@ const enConnectedServices = {
       profileMissing:
         'The selected connected account is no longer available. Refresh the account list and choose another account.',
       groupMissing:
-        'The selected account group is no longer available. Refresh the account list and choose another group.',
-      notGroupSelection: 'Choose a connected account group for this switch.',
+        'The selected account pool is no longer available. Refresh the account list and choose another pool.',
+      notGroupSelection: 'Choose a connected account pool for this switch.',
       connectedServiceRequired:
         'Choose a connected service before switching authentication.',
       profileActionRequired:
@@ -5263,7 +5263,7 @@ const enConnectedServices = {
   },
   errors: {
     credentialReferencedByGroup:
-      'This connected account is used by an account group. Disconnecting it will remove it from those groups and clear it as active where needed.',
+      'This connected account is used by an account pool. Disconnecting it will remove it from those pools and clear it as active where needed.',
     runtimeCooldown: ({ time }: { time: string }) =>
       `This account is cooling down until ${time}.`,
     runtimeCooldownOverrideTitle: 'Switch to cooling-down account?',
@@ -5272,31 +5272,31 @@ const enConnectedServices = {
     runtimeCooldownOverrideConfirm: 'Switch anyway',
     unknownResetTime: 'an unknown time',
     generationConflict:
-      'This account group changed before the action completed. Refresh the account list and try again.',
+      'This account pool changed before the action completed. Refresh the account list and try again.',
     generationConflictWithGeneration: ({
       generation,
     }: {
       generation: number;
     }) =>
-      `This account group changed before the action completed. Refresh the account list and try again. Current generation: ${generation}.`,
+      `This account pool changed before the action completed. Refresh the account list and try again. Current generation: ${generation}.`,
     generationRequired:
-      'This action needs a fresh account group version. Refresh the account list and try again.',
+      'This action needs a fresh account pool version. Refresh the account list and try again.',
     groupNotFound:
-      'This account group no longer exists. Refresh the account list and try again.',
+      'This account pool no longer exists. Refresh the account list and try again.',
     groupMemberNotFound:
-      'This account is no longer a member of the group. Refresh the account list and try again.',
+      'This account is no longer a member of the pool. Refresh the account list and try again.',
     profileNotFound:
       'This connected account no longer exists. Refresh the account list and try again.',
-    activeProfileNotMember: 'Only enabled group members can be made active.',
+    activeProfileNotMember: 'Only enabled pool members can be made active.',
     fallbackDisabled: 'Account fallback is disabled on this Home.',
-    duplicateMember: 'This account is already in the group.',
-    groupAlreadyExists: 'An account group with this id already exists.',
+    duplicateMember: 'This account is already in the pool.',
+    groupAlreadyExists: 'An account pool with this id already exists.',
     groupCapacityExhausted:
-      'This account already has the maximum number of account groups. Delete one you no longer need and try again.',
+      'This account already has the maximum number of account pools. Delete one you no longer need and try again.',
     connectedAccountCapacityExhausted:
       'This account already has the maximum number of connected accounts. Disconnect one you no longer need and try again.',
     invalidGroup:
-      'This account group is invalid. Review its settings and try again.',
+      'This account pool is invalid. Review its settings and try again.',
     quotaRefreshNoLogin: "Sign in again to refresh usage.",
     quotaRefreshMintFailed: "The provider could not mint a usage credential.",
     quotaRefreshRateLimited: "Usage refresh is rate limited.",
@@ -5407,7 +5407,7 @@ const enConnectedServices = {
       metadata_update_failed:
         'The session could not save the new authentication selection. Try again after the session finishes syncing.',
       no_eligible_group_member:
-        'No account in this group is currently eligible for fallback. Review connected accounts and reconnect a profile if needed.',
+        'No account in this pool is currently eligible for fallback. Review connected accounts and reconnect a profile if needed.',
       recovery_retry_scheduled:
         'Happier scheduled a provider recovery retry. You can retry now or review connected accounts.',
       recovery_dead_lettered:
@@ -5460,9 +5460,9 @@ const enConnectedServices = {
       connected_profile_unavailable:
         'Default connected account is unavailable; using native auth.',
       connected_group_unavailable:
-        'Default connected group is unavailable; using native auth.',
+        'Default connected pool is unavailable; using native auth.',
       connected_group_disabled:
-        'Connected groups are disabled here; using native auth.',
+        'Connected pools are disabled here; using native auth.',
       connected_service_unsupported:
         'This backend does not support that connected service; using native auth.',
     },
@@ -5923,7 +5923,7 @@ const enConnectedServices = {
     },
     groupDetail: {
       routeTitle: 'Group',
-      nameTitle: 'Group name',
+      nameTitle: 'Pool name',
       namePromptBody: 'Choose the name shown in settings and auth pickers.',
       groupIdTitle: 'Group id',
       membersTitle: 'Members',
@@ -5966,21 +5966,21 @@ const enConnectedServices = {
       }) => `${reporting} of ${total} enabled accounts reporting`,
       quotaLimitsSearchPlaceholder: 'Search usage limits',
       strategyTitle: 'Selection strategy',
-      recoveryModeOffSubtitle: 'Do not recover this group automatically.',
+      recoveryModeOffSubtitle: 'Do not recover this pool automatically.',
       recoveryModeWaitUntilResetSubtitle:
         'Wait for the limit to reset, then resume.',
       recoveryModeSwitchThenResumeSubtitle:
         'Switch to another member, then resume.',
       recoveryModeSwitchOrWaitSubtitle:
         'Switch to another member when possible, otherwise wait for the reset.',
-      missingTitle: 'Group not found',
+      missingTitle: 'Pool not found',
       missingBody: ({
         service,
         groupId,
       }: {
         service: string;
         groupId: string;
-      }) => `No group named "${groupId}" exists for ${service}.`,
+      }) => `No pool named "${groupId}" exists for ${service}.`,
     },
   },
   profile: {
@@ -6018,7 +6018,7 @@ const enConnectedServices = {
     requesterAccountTitle: 'Each person’s own account',
     requesterAccountSubtitle: 'The one they connected, or the agent’s own sign-in',
     nativeAuthSubtitle: 'Use the sign-in already on this machine',
-    groupSubtitle: 'Use a connected account group',
+    groupSubtitle: 'Use a connected account pool',
     groupReadySubtitle: 'Use the active member, with fallback available',
     groupExhaustedSubtitle: 'All enabled members are waiting for quota',
     groupNeedsMembersSubtitle: 'Add or enable a member before using this group',
@@ -7322,22 +7322,22 @@ const enSettingsProviders = {
     runningOutsideHappier: 'Running outside Happier',
     configureManaged: 'Run sessions with a managed local service',
     configureManagedDescription:
-      'Choose the connected account or group used by future sessions. Happier starts the service when a session needs it.',
+      'Choose the connected account or pool used by future sessions. Happier starts the service when a session needs it.',
     subscriptionPolicyTitle: 'Subscription routing is experimental',
     subscriptionPolicyDescription:
       'Upstream policy or enforcement may change and make subscription-backed routing stop working. Happier surfaces the rejection and does not silently use another credential.',
     accountScopeMismatchTitle: 'Connected accounts live on the active Home',
     accountScopeMismatchDescription:
-      'This provider is managed on a machine from another Home. Switch to that Home to choose its connected account or group.',
+      'This provider is managed on a machine from another Home. Switch to that Home to choose its connected account or pool.',
     editManagedDefaults: 'Edit managed session defaults',
     editManagedDefaultsDescription:
-      'Change the connected account or group for future sessions. Existing sessions keep their saved selection.',
+      'Change the connected account or pool for future sessions. Existing sessions keep their saved selection.',
     purposeTargetTitle: 'Connected-account target',
     purposeTargetDescription:
       'Choose an available connected account or group for this purpose.',
     invalidPurposeTargetTitle: 'Invalid connected-account target',
     invalidPurposeTargetDescription:
-      'Choose an available connected account or group before saving.',
+      'Choose an available connected account or pool before saving.',
     useExternal: 'Use an external service',
     useExternalDescription:
       'Stop Happier from managing this provider for future sessions and use its external endpoint configuration.',
@@ -17718,7 +17718,7 @@ const enSettingsVoice = {
       sectionTitle: 'Codex Live account',
       accountTitle: 'Global Voice account',
       accountSubtitle:
-        'Choose the exact Connected Services account or account group used by Global Codex Voice. Direct Voice always uses the open session.',
+        'Choose the exact Connected Services account or account pool used by Global Codex Voice. Direct Voice always uses the open session.',
       privacyDisclosure:
         'Audio and the Codex Live conversation are sent from this device to OpenAI using WebRTC. The selected Codex session and Connected Services account run through the selected machine. OpenAI may receive bounded startup and session context and delegated Codex results so the conversation can continue and responses can be spoken. Happier’s server and relay do not carry Codex Live audio; the Happier daemon/app-server still carries signaling, session lifecycle, delegation, tools, and permission control. Provider-operated network relays may participate. Codex or OpenAI may retain developer instructions, realtime conversation material, and related diagnostics in provider-native runtime storage according to the selected account and provider policies; Happier does not delete or rewrite that provider-native data.',
     },
@@ -17759,20 +17759,20 @@ const enSettingsVoice = {
       openAiApiKey: {
         title: 'OpenAI Connected Service',
         subtitle:
-          'Use the selected standard OpenAI API-key profile or account group through the selected machine and its connected daemon.',
+          'Use the selected standard OpenAI API-key profile or account pool through the selected machine and its connected daemon.',
       },
       openAiCodex: {
         title: 'OpenAI Codex OAuth (experimental)',
         subtitle:
-          'Use the selected Codex OAuth profile or account group through the selected machine and its connected daemon. Happier never falls back to another key or account.',
+          'Use the selected Codex OAuth profile or account pool through the selected machine and its connected daemon. Happier never falls back to another key or account.',
       },
       account: {
         title: 'Connected account',
         subtitle:
-          'Choose the exact profile or account group used for the next conversation.',
+          'Choose the exact profile or account pool used for the next conversation.',
       },
       chooseAccount: 'Choose an account',
-      referenceRequired: 'Choose a connected profile or account group.',
+      referenceRequired: 'Choose a connected profile or account pool.',
       connected: 'Connected account ready',
       unavailable: 'Selected account unavailable or needs reconnection',
     },
@@ -21149,14 +21149,7 @@ const enMessage = {
     group: string;
     from: string;
     to: string;
-  }) => `Switched ${provider} group ${group} from ${from} to ${to}`,
-  connectedServiceSwitchGroupSelection: ({
-    group,
-    profile,
-  }: {
-    group: string;
-    profile: string;
-  }) => `group ${group} · ${profile}`,
+  }) => `Switched ${provider} pool ${group} from ${from} to ${to}`,
   connectedServiceSwitchProfileSelection: ({ profile }: { profile: string }) =>
     `profile ${profile}`,
   connectedServiceSwitchDeferred: 'Account switch deferred until turn boundary',

@@ -8012,7 +8012,7 @@ const de: typeof en = {
             description: 'Zeigt Tarif und Status jedes verbundenen Kontos.',
         },
         accountGroups: {
-            title: 'Kontogruppen',
+            title: 'Kontopools',
             description: 'Fasse verbundene Konten zu Pools zusammen.',
         },
         accountFallback: {

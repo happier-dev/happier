@@ -128,6 +128,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
 
@@ -652,7 +653,8 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     props.messageDisplayCommon.debugInformationEnabled,
   ) === 'hidden') return null;
   const reactionWake = props.message.kind === 'user-text' ? readSessionReactionWakeMetaV1(props.message.meta) : null;
-  const isHostFollowInput = props.message.kind === 'user-text' && isHostAuthoredInputMeta(props.message.meta);
+  const isContinuation = props.message.kind === 'user-text' && isContinuationLocalId(props.message.localId);
+  const isHostFollowInput = isContinuation || (props.message.kind === 'user-text' && isHostAuthoredInputMeta(props.message.meta));
   // An exact correlated card already presents this source. Otherwise keep the
   // admitted source visible, even when historical acceptance is unknown.
   if (props.message.kind === 'user-text' && !returnedAnswer
@@ -662,12 +664,13 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
         {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
-        {props.message.kind === 'user-text' && !isHostFollowInput && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
+        {/* A continuation's id is only a claim, so another Account that sent it stays named. */}
+        {props.message.kind === 'user-text' && (!isHostFollowInput || isContinuation) && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
             viewerScope={props.messageDisplayCommon.accountActorViewerScope ?? null}
-            hasOtherNamedCollaborator={props.messageDisplayCommon.hasOtherNamedCollaborator === true}
+            hasOtherNamedCollaborator={!isContinuation && props.messageDisplayCommon.hasOtherNamedCollaborator === true}
           />
         )}
         {!props.hideProvenanceAttribution && !returnedAnswer && <MessageProvenanceAttribution

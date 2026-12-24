@@ -7900,7 +7900,7 @@ const zhHans: typeof en = {
             description: '显示每个已连接账户的套餐和状态。',
         },
         accountGroups: {
-            title: '账户组',
+            title: '账号池',
             description: '将已连接账户组成账户池。',
         },
         accountFallback: {
@@ -18868,17 +18868,17 @@ const localTranslations = { zhHans: { title: '在此机器上', footer: '在此�
 
 const providerManagedDeploymentTranslations = { zhHans: {
         configureManaged: '使用托管本地服务运行会话',
-        configureManagedDescription: '为未来会话选择已连接的账户或群组。需要时，Happier 会启动此服务。',
+        configureManagedDescription: '为未来会话选择已连接的账户或账号池。需要时，Happier 会启动此服务。',
         subscriptionPolicyTitle: '订阅路由仍处于实验阶段',
         subscriptionPolicyDescription: '上游政策或执行方式可能会变化，并导致订阅路由停止工作。Happier 会如实显示拒绝，不会静默改用其他凭据。',
         accountScopeMismatchTitle: '已连接账户属于当前 Home',
-        accountScopeMismatchDescription: '该提供方由另一个 Home 上的机器管理。请切换到该 Home 以选择其已连接账户或群组。',
+        accountScopeMismatchDescription: '该提供方由另一个 Home 上的机器管理。请切换到该 Home 以选择其已连接账户或账号池。',
         editManagedDefaults: '编辑托管会话默认值',
-        editManagedDefaultsDescription: '更改未来会话使用的已连接账户或群组。现有会话保留已保存的选择。',
+        editManagedDefaultsDescription: '更改未来会话使用的已连接账户或账号池。现有会话保留已保存的选择。',
         purposeTargetTitle: '已连接账户目标',
         purposeTargetDescription: '请选择此用途可用的已连接账户或群组。',
         invalidPurposeTargetTitle: '已连接账户目标无效',
-        invalidPurposeTargetDescription: '请在保存前选择可用的已连接账户或群组。',
+        invalidPurposeTargetDescription: '请在保存前选择可用的已连接账户或账号池。',
         useExternal: '使用外部服务',
         useExternalDescription: '停止为未来会话托管此供应商，并使用其外部端点配置。',
         useExternalConfirmTitle: '使用外部服务？',
@@ -21723,18 +21723,18 @@ const voiceRealtimeProviderSetupTranslations = { 'zh-Hans': defineVoiceRealtimeP
       },
       openAiApiKey: {
         title: 'OpenAI 已连接服务',
-        subtitle: '通过所选机器及其已连接的守护进程，使用选定的标准 OpenAI API 密钥配置或账户组。',
+        subtitle: '通过所选机器及其已连接的守护进程，使用选定的标准 OpenAI API 密钥配置或账号池。',
       },
       openAiCodex: {
         title: 'OpenAI Codex OAuth（实验性）',
-        subtitle: '通过所选机器及其已连接的守护进程，使用选定的 Codex OAuth 配置或账户组。Happier 绝不会退回到其他密钥或账户。',
+        subtitle: '通过所选机器及其已连接的守护进程，使用选定的 Codex OAuth 配置或账号池。Happier 绝不会退回到其他密钥或账户。',
       },
       account: {
         title: '已连接账户',
-        subtitle: '选择下一次对话所使用的具体配置或账户组。',
+        subtitle: '选择下一次对话所使用的具体配置或账号池。',
       },
       chooseAccount: '选择账户',
-      referenceRequired: '请选择一个已连接的配置或账户组。',
+      referenceRequired: '请选择一个已连接的配置或账号池。',
       connected: '已连接账户就绪',
       unavailable: '所选账户不可用或需要重新连接',
     },

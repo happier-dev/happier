@@ -8027,7 +8027,7 @@ const pl: typeof en = {
             description: 'Pokazuje plan i stan każdego połączonego konta.',
         },
         accountGroups: {
-            title: 'Grupy kont',
+            title: 'Pule kont',
             description: 'Łącz połączone konta w pule.',
         },
         accountFallback: {
@@ -19020,17 +19020,17 @@ const localTranslations = { pl: { title: 'Na tej maszynie', footer: 'Usługi zna
 
 const providerManagedDeploymentTranslations = { pl: {
         configureManaged: 'Uruchamiaj sesje z zarządzaną usługą lokalną',
-        configureManagedDescription: 'Wybierz połączone konto lub grupę dla przyszłych sesji. Happier uruchomi usługę, gdy będzie potrzebna.',
+        configureManagedDescription: 'Wybierz połączone konto lub pulę dla przyszłych sesji. Happier uruchomi usługę, gdy będzie potrzebna.',
         subscriptionPolicyTitle: 'Routing subskrypcji jest eksperymentalny',
         subscriptionPolicyDescription: 'Zasady lub ich egzekwowanie przez dostawcę źródłowego mogą się zmienić i zatrzymać działanie. Happier pokazuje odrzucenie i nie używa po cichu innych danych logowania.',
         accountScopeMismatchTitle: 'Połączone konta należą do aktywnego Home',
-        accountScopeMismatchDescription: 'Ten dostawca jest zarządzany na maszynie innego Home. Przełącz się na ten Home, aby wybrać jego połączone konto lub grupę.',
+        accountScopeMismatchDescription: 'Ten dostawca jest zarządzany na maszynie innego Home. Przełącz się na ten Home, aby wybrać jego połączone konto lub pulę.',
         editManagedDefaults: 'Edytuj ustawienia sesji zarządzanych',
-        editManagedDefaultsDescription: 'Zmień połączone konto lub grupę dla przyszłych sesji. Istniejące sesje zachowają wybór.',
+        editManagedDefaultsDescription: 'Zmień połączone konto lub pulę dla przyszłych sesji. Istniejące sesje zachowają wybór.',
         purposeTargetTitle: 'Cel połączonego konta',
         purposeTargetDescription: 'Wybierz dostępne połączone konto lub grupę dla tego celu.',
         invalidPurposeTargetTitle: 'Nieprawidłowy cel konta',
-        invalidPurposeTargetDescription: 'Wybierz dostępne połączone konto lub grupę przed zapisaniem.',
+        invalidPurposeTargetDescription: 'Wybierz dostępne połączone konto lub pulę przed zapisaniem.',
         useExternal: 'Użyj usługi zewnętrznej',
         useExternalDescription: 'Wyłącz zarządzanie dostawcą dla przyszłych sesji i użyj konfiguracji zewnętrznego punktu końcowego.',
         useExternalConfirmTitle: 'Użyć usługi zewnętrznej?',
@@ -21875,18 +21875,18 @@ const voiceRealtimeProviderSetupTranslations = { pl: defineVoiceRealtimeProvider
       },
       openAiApiKey: {
         title: 'Połączona usługa OpenAI',
-        subtitle: 'Użyj wybranego standardowego profilu lub grupy kont z kluczem API OpenAI za pośrednictwem wybranej maszyny i jej połączonego demona.',
+        subtitle: 'Użyj wybranego standardowego profilu lub puli kont z kluczem API OpenAI za pośrednictwem wybranej maszyny i jej połączonego demona.',
       },
       openAiCodex: {
         title: 'OpenAI Codex OAuth (eksperymentalne)',
-        subtitle: 'Użyj wybranego profilu lub grupy kont Codex OAuth za pośrednictwem wybranej maszyny i jej połączonego demona. Happier nigdy nie przełącza się na inny klucz ani konto.',
+        subtitle: 'Użyj wybranego profilu lub puli kont Codex OAuth za pośrednictwem wybranej maszyny i jej połączonego demona. Happier nigdy nie przełącza się na inny klucz ani konto.',
       },
       account: {
         title: 'Połączone konto',
-        subtitle: 'Wybierz dokładny profil lub grupę kont używaną w następnej rozmowie.',
+        subtitle: 'Wybierz dokładny profil lub pulę kont używaną w następnej rozmowie.',
       },
       chooseAccount: 'Wybierz konto',
-      referenceRequired: 'Wybierz połączony profil lub grupę kont.',
+      referenceRequired: 'Wybierz połączony profil lub pulę kont.',
       connected: 'Połączone konto gotowe',
       unavailable: 'Wybrane konto niedostępne lub wymaga ponownego połączenia',
     },

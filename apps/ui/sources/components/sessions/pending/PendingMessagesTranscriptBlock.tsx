@@ -1,5 +1,6 @@
 import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
 import { reportMessageReactionMutationOutcome } from '@/components/sessions/transcript/reactions/MessageReactions';
@@ -913,11 +914,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {(!isHostFollowInput || isHostOnboarding) && <SessionMessageAccountByline
+                        {(!isHostFollowInput || isHostOnboarding || isContinuationLocalId(message.localId)) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
-                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator}
+                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isContinuationLocalId(message.localId)}
                         />}
                         {/* The bubble is the committed prompt's own surface (`UserMessageBubble`), not a
                             button: its message opens the menu and its "View more" toggles the clamp, side by
@@ -1240,11 +1241,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {!isHostFollowInput && <SessionMessageAccountByline
+                        {(!isHostFollowInput || isContinuationLocalId(message.localId)) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
-                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator}
+                            hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isContinuationLocalId(message.localId)}
                         />}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia

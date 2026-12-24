@@ -690,6 +690,13 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
         expect(own).toMatchObject({ isHostInput: false });
     });
 
+    it('reads the continuation Happier sends after a limit as its own quiet line, and the same words typed by a person as theirs', () => {
+        const text = 'Continue where you left off';
+        const [sent] = resolvePendingMessagesPresentation([pendingMessage({ localId: 'connected-service-continuation:0123', text })]).rows;
+        const [typed] = resolvePendingMessagesPresentation([pendingMessage({ text })]).rows;
+        expect([sent?.isHostInput, typed?.isHostInput]).toEqual([true, false]);
+    });
+
     it('leaves an ordinary message the person typed as their own', () => {
         const [row] = resolvePendingMessagesPresentation([pendingMessage({
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' })]).rows;

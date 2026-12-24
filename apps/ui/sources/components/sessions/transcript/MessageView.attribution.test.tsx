@@ -1093,6 +1093,28 @@ describe('MessageView Account attribution', () => {
                 .toBe('message.accountActorSentBy(name=Alice)');
         });
 
+        it.each([
+            // The owner's daemon sends it as the owner; nobody typed it.
+            ['sent by Happier', 'connected-service-continuation:0123', 'viewer-a', { bubbles: 0, sentBy: undefined }],
+            ['typed by the person', 'typed-message', 'viewer-a', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorYou)' }],
+            // Its id is only a claim, so another Account that sent it stays named.
+            ['sent by another Account', 'connected-service-continuation:0123', 'account-alice', { bubbles: 0, sentBy: 'message.accountActorSentBy(name=Alice)' }],
+        ] as const)('shows "Continue where you left off" by who sent it (%s)', async (_case, localId, accountId, { bubbles, sentBy }) => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const screen = await renderScreen(
+                <MessageView
+                    sessionId="transcript"
+                    serverId={home.id}
+                    metadata={null}
+                    message={{ ...authoredMessage(home.id, 'continuation', { accountId, firstName: 'Alice' }), localId, text: 'Continue where you left off' }}
+                />,
+            );
+            expect(screen.getTextContent()).toContain('Continue where you left off');
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
+            expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
+        });
+
         it('uses the exact Home audience signal when raw Session ids collide', async () => {
             const homeA = await upsertServerProfile({ serverUrl: 'https://attribution-home-a.example.test' });
             const homeB = await upsertServerProfile({ serverUrl: 'https://attribution-home-b.example.test' });

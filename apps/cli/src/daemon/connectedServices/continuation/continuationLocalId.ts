@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { CONTINUATION_LOCAL_ID_PREFIX, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
-const CONTINUATION_LOCAL_ID_PREFIX = 'connected-service-continuation:';
+export { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
 export function createContinuationLocalId(sessionId: string, attemptId: string, interruptedOriginId: string): string {
   if (!sessionId.trim() || !attemptId.trim() || !interruptedOriginId.trim()) {
@@ -17,9 +17,4 @@ export function createContinuationLocalId(sessionId: string, attemptId: string, 
     throw new Error('connected_service_continuation_local_id_invalid');
   }
   return validated;
-}
-
-/** "Continue where you left off": nobody typed it, and it goes on for whomever the stopped turn worked. */
-export function isContinuationLocalId(localId: string | null | undefined): boolean {
-  return localId?.startsWith(CONTINUATION_LOCAL_ID_PREFIX) === true;
 }

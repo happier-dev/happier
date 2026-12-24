@@ -7960,7 +7960,7 @@ const ja: typeof en = {
             description: '接続中の各アカウントのプランと状態を表示します。',
         },
         accountGroups: {
-            title: 'アカウントグループ',
+            title: 'アカウントプール',
             description: '接続中のアカウントをプールにまとめます。',
         },
         accountFallback: {
@@ -18928,17 +18928,17 @@ const localTranslations = { ja: { title: 'このマシン上', footer: 'この�
 
 const providerManagedDeploymentTranslations = { ja: {
         configureManaged: '管理対象のローカルサービスでセッションを実行',
-        configureManagedDescription: '今後のセッションで使う接続済みアカウントまたはグループを選びます。必要時に Happier がサービスを起動します。',
+        configureManagedDescription: '今後のセッションで使う接続済みアカウントまたはプールを選びます。必要時に Happier がサービスを起動します。',
         subscriptionPolicyTitle: 'サブスクリプション経由のルーティングは試験運用中です',
         subscriptionPolicyDescription: '上流のポリシーや適用方法が変わり、動作しなくなる場合があります。Happier は拒否をそのまま表示し、別の認証情報へ無断で切り替えません。',
         accountScopeMismatchTitle: '接続済みアカウントはアクティブな Home にあります',
-        accountScopeMismatchDescription: 'このプロバイダーは別の Home のマシンで管理されています。接続済みアカウントまたはグループを選ぶには、その Home に切り替えてください。',
+        accountScopeMismatchDescription: 'このプロバイダーは別の Home のマシンで管理されています。接続済みアカウントまたはプールを選ぶには、その Home に切り替えてください。',
         editManagedDefaults: '管理対象セッションの既定値を編集',
-        editManagedDefaultsDescription: '今後のセッションで使うアカウントまたはグループを変更します。既存のセッションは選択を保持します。',
+        editManagedDefaultsDescription: '今後のセッションで使うアカウントまたはプールを変更します。既存のセッションは選択を保持します。',
         purposeTargetTitle: '接続済みアカウントの対象',
         purposeTargetDescription: 'この用途に使用できる接続済みアカウントまたはグループを選択してください。',
         invalidPurposeTargetTitle: 'アカウントの対象が無効です',
-        invalidPurposeTargetDescription: '保存する前に、使用できる接続済みアカウントまたはグループを選択してください。',
+        invalidPurposeTargetDescription: '保存する前に、使用できる接続済みアカウントまたはプールを選択してください。',
         useExternal: '外部サービスを使用',
         useExternalDescription: '今後のセッションでこのプロバイダーを管理せず、外部エンドポイント設定を使用します。',
         useExternalConfirmTitle: '外部サービスを使用しますか？',
@@ -21783,18 +21783,18 @@ const voiceRealtimeProviderSetupTranslations = { ja: defineVoiceRealtimeProvider
       },
       openAiApiKey: {
         title: 'OpenAI 接続済みサービス',
-        subtitle: '選択したマシンとその接続済みデーモンを介して、選択した標準の OpenAI API キープロファイルまたはアカウントグループを使用します。',
+        subtitle: '選択したマシンとその接続済みデーモンを介して、選択した標準の OpenAI API キープロファイルまたはアカウントプールを使用します。',
       },
       openAiCodex: {
         title: 'OpenAI Codex OAuth（実験的）',
-        subtitle: '選択したマシンとその接続済みデーモンを介して、選択した Codex OAuth プロファイルまたはアカウントグループを使用します。Happier が別のキーやアカウントにフォールバックすることはありません。',
+        subtitle: '選択したマシンとその接続済みデーモンを介して、選択した Codex OAuth プロファイルまたはアカウントプールを使用します。Happier が別のキーやアカウントにフォールバックすることはありません。',
       },
       account: {
         title: '接続済みアカウント',
-        subtitle: '次の会話で使用するプロファイルまたはアカウントグループを正確に選択します。',
+        subtitle: '次の会話で使用するプロファイルまたはアカウントプールを正確に選択します。',
       },
       chooseAccount: 'アカウントを選択',
-      referenceRequired: '接続済みのプロファイルまたはアカウントグループを選択してください。',
+      referenceRequired: '接続済みのプロファイルまたはアカウントプールを選択してください。',
       connected: '接続済みアカウントの準備ができました',
       unavailable: '選択したアカウントは利用できないか、再接続が必要です',
     },
