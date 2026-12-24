@@ -5413,6 +5413,14 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     service: service.identity!, kind: 'runtime' as const };
                 expect(await reads.deploymentAction('deployments.logs.read', { ...logInput, deploymentId: receipt.deployment.id }, {}))
                     .toMatchObject({ ok: true, kind: 'runtime', logs: { kind: 'page' } });
+                // An earlier version has no containers left; the service itself is healthy.
+                const running = receipt.deployment;
+                environment.targetLinks[0].targetLink.activeDeploymentId = running.id;
+                receipt.deployment = { ...running, id: 'earlier-deployment', state: 'succeeded' };
+                const earlier = await reads.deploymentAction('deployments.logs.read', { ...logInput, deploymentId: 'earlier-deployment' }, {});
+                receipt.deployment = running;
+                expect(earlier).toMatchObject({ ok: false, errorCode: 'service_unavailable',
+                    details: { remedy: expect.stringContaining(running.id) } });
                 // The live DB-MOVE failure lost its candidate after recovery
                 // recreated the predecessor under restorations/<failed>/<prior>.
                 serving = structuredClone(receipt);

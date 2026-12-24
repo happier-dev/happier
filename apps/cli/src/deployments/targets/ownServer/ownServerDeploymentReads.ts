@@ -90,7 +90,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                         deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, machineId: input.machineId,
                         installationId: input.installationId, service: input.service, kind: 'runtime', logs });
                 }
-                return await withMachineServiceLogTarget({ request: { serverId: input.serverId, machineId: input.machineId,
+                const result = await withMachineServiceLogTarget({ request: { serverId: input.serverId, machineId: input.machineId,
                     serviceId: input.service.serviceId }, serverId: host.serverId, machineId: host.machineId,
                     approvalScope: { kind: 'environment', environmentId: environment.id },
                     ...(context.signal ? { signal: context.signal } : {}), assertCurrent: async () => {
@@ -108,6 +108,13 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                         deploymentId: input.deploymentId, targetLinkId: input.targetLinkId, machineId: input.machineId,
                         installationId: input.installationId, service: input.service, kind: 'runtime', logs });
                 });
+                // An earlier version keeps no containers. Name the one that runs instead of blaming the service.
+                if ('errorCode' in result && result.errorCode === 'service_unavailable' && deployment.state === 'succeeded'
+                    && link.activeDeploymentId && link.activeDeploymentId !== deployment.id) {
+                    const remedy = `This version isn't running any more, so it has no runtime logs. Deployment ${link.activeDeploymentId} runs now.`;
+                    return { ...result, error: remedy, details: { requiredFact: 'deploymentActionResult', remedy } };
+                }
+                return result;
             }
             // Health reads project only the receipt header and live native service
             // facts, so they do not need to open or decrypt the receipt artifact body.
