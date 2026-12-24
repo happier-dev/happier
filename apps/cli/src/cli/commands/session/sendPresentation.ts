@@ -115,6 +115,8 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         ? 'The Run has already finished, so your message was not sent. If it was a Review, ask for a follow-up instead.'
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
+        : code === 'session_input_target_unavailable' && cause === 'target_unavailable'
+        ? 'Your message was not sent. Its session could not be started: the computer it runs on can’t be reached, or you no longer have access to it.'
         : startFailure
         ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,

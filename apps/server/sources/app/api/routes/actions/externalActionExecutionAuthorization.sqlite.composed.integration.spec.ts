@@ -326,7 +326,7 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -21189,6 +21189,68 @@ describe("external Action execution authorization", () => {
             expect(manage.statusCode, manage.body).toBe(200);
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(manage.json()).binding.admittedMachineRole).toBe('manage');
             expect((await mint(outsider.id)).statusCode).toBe(409);
+        } finally { await app.close(); }
+    });
+
+    it("signs a Resume from the person's own terminal as theirs, and nobody else's", async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            accountId: custodian.id,
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        const guest = { principalKind: 'account' as const, machineId: fixture.machine.id, accountId: fixture.account.id };
+        await db.machineGrant.create({ data: { ...guest, accessLevel: "view", createdByAccountId: custodian.id } });
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: JSON.stringify({ machineId: fixture.machine.id }), active: false } });
+        const signIn = (kind: 'account' | 'terminal') => auth.createToken(fixture.account.id, undefined, { signIn: 'new', kind,
+            authority: kind === 'terminal' ? 'account_automation' : 'present_user' });
+        const terminal = await signIn('terminal');
+        const person = await signIn('account');
+        const { app, dispatchedPrincipals } = await createApp(fixture.team.id);
+        try {
+            const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+            const mint = async (token: string, headers: Record<string, string> = {},
+                actionId = 'session.open', input: object = { sessionId: session.id, intent: 'resume' }) => {
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+                const response = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}`, ...headers },
+                    payload: { v: 1, machineId: fixture.machine.id, envelope } });
+                return { envelope, response };
+            };
+            const authorityOf = async (minted: ReturnType<typeof mint>) => {
+                const { response } = await minted;
+                expect(response.statusCode, response.body).toBe(200);
+                return readExternalActionBindingAuthority(ExternalActionExecutionAuthorizationV1Schema.parse(response.json()).binding);
+            };
+            expect(await authorityOf(mint(person))).toBe('present_user');
+            expect(await authorityOf(mint(terminal))).toBe('present_user');
+            // An Agent or background program on that same computer names its ceiling.
+            expect(await authorityOf(mint(terminal, { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }))).toBe('account_automation');
+            // The sign-in that works on the other person's computer is never the person.
+            expect(await authorityOf(mint(await makeOtherComputerSignIn(app, person, fixture.machine.id)))).toBe('account_automation');
+            // Only a Resume changes: other work from a terminal keeps its floor.
+            expect(await authorityOf(mint(terminal, {}, 'session.stop', { sessionId: session.id }))).toBe('account_automation');
+
+            const { envelope, response } = await mint(terminal);
+            const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+            const send = (headers: Record<string, string> = {}) => app.inject({ method: 'POST', url: '/v1/actions/session.open',
+                headers: { authorization: `Bearer ${terminal}`, ...headers },
+                payload: { v: 1, machineId: fixture.machine.id, envelope, executionAuthorization } });
+            const sent = await send();
+            expect(dispatchedPrincipals, sent.body).toMatchObject([{ accountId: fixture.account.id, authority: 'present_user',
+                authentication: { kind: 'terminal' } }]);
+            await send({ [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
+            expect(dispatchedPrincipals.slice(1).map(principal => principal.authority)).not.toContain('present_user');
+
+            await db.machineGrant.delete({ where: { principalKind: 'account', machineId_accountId: {
+                machineId: fixture.machine.id, accountId: fixture.account.id } } });
+            expect((await mint(terminal)).response.statusCode).toBe(409);
         } finally { await app.close(); }
     });
 

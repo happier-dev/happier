@@ -1375,7 +1375,7 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
   sessionId: string;
   requestId: string;
   personStopHeld: boolean;
-  /** The sender's own authority. Only an Account sign-in can carry it to another installation. */
+  /** The sender's own authority. */
   authority?: ActionExecutorContext['authority'];
   signal?: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>;
@@ -1641,10 +1641,7 @@ async function prepareOriginalAccountAction(
       if (!own?.access || !accountId) return fail('target_unavailable', 'dispatch.machine_inventory');
       const foreign = own.access.custodian.accountId !== accountId;
       const storedSignIn = hasStoredSessionCredentialProvenance(input.credentials) ? ordinary?.provenance.kind : undefined;
-      const pairedTerminal = storedSignIn === 'terminal';
-      // A terminal's Home-issued root has the automation floor. It cannot
-      // clear a person's Stop on another installation. The person's Account sign-in can.
-      if (foreign && storedSignIn !== 'account' && (!pairedTerminal || pendingSessionResume.personStopHeld)) {
+      if (foreign && storedSignIn !== 'account' && storedSignIn !== 'terminal') {
         return fail('target_unavailable', 'dispatch.pending_session_resume');
       }
       // Home's native observation and the installed guest's presence must agree
@@ -1686,6 +1683,9 @@ async function prepareOriginalAccountAction(
     || input.invocation?.authority === 'account_automation';
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
     ...(automationCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
+  // A person at their own terminal lifts their Stop wherever the Session runs. A Resume without a Stop keeps the automation floor.
+  const opensAsPerson = kind === 'terminal' && input.actionId === SESSION_OPEN_ACTION_ID_V1 && !automationCeiling
+    && (input.authority ?? input.invocation?.authority) === 'present_user' && pendingSessionResume?.personStopHeld !== false;
   let workflowPlacement: Awaited<ReturnType<typeof prepareOriginalAccountWorkflowPlacement>> = null;
   let workflowMode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>> | undefined;
   const readAccountMode = async () => {
@@ -1930,7 +1930,7 @@ async function prepareOriginalAccountAction(
         context: input.installedWorkflow?.context ?? {
           actionCaller: invocation?.caller ?? { kind: 'host' },
           surface: invocation?.surface ?? 'cli',
-          authority: invocation?.authority ?? (pendingSessionResume && (kind !== 'account' || input.authority !== 'present_user')
+          authority: invocation?.authority ?? (pendingSessionResume && !opensAsPerson && (kind !== 'account' || input.authority !== 'present_user')
             ? 'account_automation' : 'present_user'),
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
@@ -2025,11 +2025,11 @@ async function prepareOriginalAccountAction(
   }
   const envelope = telemetryRead && originalEnvelope.v === 2
     ? { ...originalEnvelope, telemetryCollectorCodec: true as const } : originalEnvelope;
-  // Home decides whether to attest the original Start/Send as present.
+  // Home decides whether to attest the original Start/Send, or a person's own Session open, as present.
   const originalSessionInput = !workflow && !pendingSessionResume && !sessionPresetAcquisition
     && !input.managedContinuation && !spawnChild
     && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1);
-  const originalInputMintCeiling = automationCeiling ? 'account_automation' : originalSessionInput ? null : undefined;
+  const originalInputMintCeiling = automationCeiling ? 'account_automation' : originalSessionInput || opensAsPerson ? null : undefined;
   if (input.executeOnRequester) {
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,

@@ -10,6 +10,7 @@ import { createActionExecuteFailureError, isActionExecuteFailure } from '@happie
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isDeploymentChildRootActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1394,6 +1395,63 @@ describe('executeExternalAction', () => {
       vi.restoreAllMocks();
       resetServerFeaturesClientForTests();
     }
+  });
+
+  it.each([
+    { sentBy: 'the person at their own terminal', signedAsPerson: true, principal: 'present_user', served: 'present_user' },
+    { sentBy: 'a program that lowered the same request', signedAsPerson: true, principal: 'account_automation', served: 'account_automation' },
+    { sentBy: 'a terminal Home did not take for the person', signedAsPerson: false, principal: 'account_automation', served: 'account_automation' },
+  ] as const)('opens a Session on another person\'s computer as $served for $sentBy', async ({ signedAsPerson, principal, served }) => {
+    const accountId = 'guest';
+    const token = createOtherComputerSignInToken(accountId, 'owner-machine');
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const target = { kind: 'machine' as const, machineId: 'owner-machine' };
+    const actionId = 'session.open';
+    const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
+    const input = { sessionId: 'c123456789012345678901234', intent: 'resume' };
+    const envelope = { v: 1 as const, requestId: 'guest-resume', target, input };
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId, serverId: 'srv_home' }, target, authentication,
+      context: { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+      requesterPolicy: { requestId: envelope.requestId, input, settings: normalizeActionsSettingsV1({ v: 1 }), settingsVersion: 1 } });
+    if (!invocation || 'ok' in invocation) throw new Error('Requester fixture policy did not admit its Action');
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-resume-root', binding: {
+      serverIdentityId: 'srv_home', accountId, authentication, actionId, requestId: envelope.requestId, target,
+      ...(signedAsPerson ? { terminalDatabasePerson: true as const } : {}), accountEncryptionMode: 'plain', custodianAccountId: 'owner',
+      machineId: target.machineId, installationId: 'owner-installation',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } }, credentials: await encodeRequesterCredentials({ token, encryption: null, credentialProvenance: 'stored_session' }), invocation,
+      purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === `/v2/sessions/${input.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+        id: input.sessionId, encryptionMode: 'plain', active: false, machineId: target.machineId, share: null,
+        metadata: JSON.stringify({ machineId: target.machineId, path: '/repo' }) }) } };
+      throw new Error(`Unexpected requester GET ${path}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    const contexts: Array<ActionExecutorContext | undefined> = [];
+    const executor = { execute: async (_action: string, _input: unknown, context?: ActionExecutorContext) => {
+      contexts.push(context);
+      return { ok: true as const, result: { status: 'opened', sessionId: input.sessionId } };
+    } };
+    try {
+      const result = await executeExternalAction({ actionId, envelope, principal: { accountId, authority: principal, authentication },
+        surface: 'cli', executionAuthorization: authorization, currentMachineId: target.machineId, currentServerId: 'profile',
+        currentAccountId: 'owner', currentInstallationId: 'owner-installation',
+        externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
+        resolveTarget: async () => target, executor,
+        prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+          purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'owner-installation',
+          installationPrivateKey: installation.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
+          serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true, createExecutor: () => executor }) });
+      expect(contexts, JSON.stringify(result)).toHaveLength(1);
+      // The person's saved Ask for commands still applies: the call stays a command, whoever Home says sent it.
+      expect(contexts[0]).toMatchObject({ authority: served, surface: 'cli' });
+    } finally { get.mockRestore(); post.mockRestore(); }
   });
 
   it('refuses a requester context that carries no target resolver of its own, before any read', async () => {

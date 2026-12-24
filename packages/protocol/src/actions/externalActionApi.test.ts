@@ -267,6 +267,19 @@ it('binds a semantic managed database operation to its generic Action target', (
   expect(schema.safeParse({ ...signedPerson, deploymentReadAdmission: undefined }).success).toBe(false);
 });
 
+it("keeps the person of a terminal's Resume only where no Session or other Action caused it", () => {
+  const schema = externalActionApi.ExternalActionExecutionAuthorizationBindingV1Schema;
+  const terminal = { serverIdentityId: 'home', accountId: 'guest', authentication: { kind: 'terminal' as const, tokenEpoch: 0 },
+    machineId: 'shared', installationId: 'installed', custodianAccountId: 'owner', actionId: 'session.open',
+    requestId: 'resume', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId: 'shared' } };
+  expect(readExternalActionBindingAuthority(schema.parse(terminal))).toBe('account_automation');
+  const person = schema.parse({ ...terminal, terminalDatabasePerson: true });
+  expect(readExternalActionBindingAuthority(person)).toBe('present_user');
+  expect(isApprovalDecisionReviewerBindingV1(person)).toBe(false);
+  expect(schema.safeParse({ ...person, actionId: 'session.stop' }).success).toBe(false);
+  expect(schema.safeParse({ ...person, authentication: { kind: 'account', tokenEpoch: 0 } }).success).toBe(false);
+});
+
 it('preserves typed automation notices through the closed public success envelope', () => {
   const execution = { ok: true as const, result: { saved: true }, automationNotices: [
     { code: 'action_automation_skipped' as const, reason: 'machine_required', automationId: 'automation', triggerId: 'after', workflowId: 'workflow' },

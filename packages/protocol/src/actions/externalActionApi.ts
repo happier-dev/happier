@@ -20,7 +20,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, EXECUTION_RUN_START_ACTION_ID_V1, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, EXECUTION_RUN_START_ACTION_ID_V1, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -1940,7 +1940,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     verifiedPresentSessionInput: z.optional(z.literal(true)),
     /** Home authenticated a present person for the first input of this exact Start. */
     verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
-    /** Home minted a standalone terminal person's exact database admission. */
+    /** Home saw the person themself at their own terminal: for their exact database admission, or to open a Session. */
     terminalDatabasePerson: z.optional(z.literal(true)),
     /** Home's metadata decision for the current installed Environment collector. */
     deploymentTelemetryRead: z.optional(DeploymentTelemetryReadFactsV1Schema),
@@ -2201,9 +2201,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['verifiedPresentSessionSpawnCreationTag'], message: 'Present first-input proof requires an original Account Start.' });
   }
   if (value.terminalDatabasePerson && (!('authentication' in value) || value.authentication.kind !== 'terminal'
-    || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission)
+    || value.actionId !== SESSION_OPEN_ACTION_ID_V1
+      && (!value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission))
     || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin || value.nativeCredentialSpawnChild)) {
-    context.addIssue({ code: 'custom', path: ['terminalDatabasePerson'], message: 'Terminal person authority belongs to a standalone database admission.' });
+    context.addIssue({ code: 'custom', path: ['terminalDatabasePerson'], message: 'Terminal person authority belongs to a standalone database admission or Session open.' });
   }
   if (value.approvalDecisionAdmission && value.actionId !== 'approval.request.decide') {
     context.addIssue({ code: 'custom', path: ['approvalDecisionAdmission'], message: 'Approval admission binds only its decision Action' });

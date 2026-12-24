@@ -118,7 +118,7 @@ import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/session
 import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, readPlainPresetEnrollmentIdentity, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
-import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
+import { isDirectMachineSignIn, isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionManagedRecoveryAdmission, readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
@@ -1305,7 +1305,10 @@ export function registerExternalActionRoutes(
                 const terminalDatabasePerson = 'authentication' in principal && principal.authentication.kind === 'terminal'
                     && isVerifiedPresentPersonRequest(request)
                     && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined
-                    && deploymentReadAdmission && 'databaseTarget' in deploymentReadAdmission
+                    // Opening a Session lifts the person's own Stop, on whichever computer it runs. A sign-in made for
+                    // another person's computer works there for them and is never the person.
+                    && (actionId.data === SESSION_OPEN_ACTION_ID_V1 ? isDirectMachineSignIn(request)
+                        : deploymentReadAdmission && 'databaseTarget' in deploymentReadAdmission)
                     && readExternalActionBindingAuthority({ authentication: principal.authentication, terminalDatabasePerson: true,
                         sessionActionOrigin: body.data.sessionActionOrigin, sessionActionSource: body.data.sessionActionSource,
                         workflowActionOrigin: body.data.workflowActionOrigin, nativeCredentialSpawnChild }) === 'present_user';
