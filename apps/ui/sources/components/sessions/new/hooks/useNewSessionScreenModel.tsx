@@ -5116,9 +5116,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const canCreate = createAdmission.canCreate;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const asksForMachine = createAdmission.asksForMachine === true;
+    const canSend = canCreate || asksForMachine;
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
-        if (asksForMachine) onOpenAddMachine();
-        else await handleCreateSession(options);
+        if (!asksForMachine) return handleCreateSession(options);
+        onOpenAddMachine();
+        options?.onAfterCreatedSettled?.({ status: 'rejected' });
     }, [asksForMachine, handleCreateSession, onOpenAddMachine]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
@@ -5126,10 +5128,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setManagedMachineSubmission(null);
         void handleCreateSession(managedMachineSubmission.createOnly ? { managedMachineOnly: true } : undefined);
     }, [managedMachineSubmission, managedMachineSelection, handleCreateSession]);
-    newSessionComposerCanSubmitRef.current = canCreate;
+    newSessionComposerCanSubmitRef.current = canSend;
     React.useEffect(() => {
         notifyComposerPresentationTargetChanged(newSessionComposerDocument.ref);
-    }, [canCreate, newSessionComposerDocument.ref]);
+    }, [canSend, newSessionComposerDocument.ref]);
 
     const pullRequestReview = React.useMemo<NewSessionPullRequestReview | null>(() => {
         if (!linkedPullRequest || !promptLinkCheckoutHint?.reference || directoryIntentFixed
@@ -5721,7 +5723,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
-            canCreate: canCreate || asksForMachine,
+            canCreate: canSend,
             isCreating,
             pendingLaunchAttempt,
             launchPendingPreviewVisible: launchPresentation === 'machine',
@@ -5783,7 +5785,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
-            canCreate: canCreate || asksForMachine,
+            canCreate: canSend,
             isCreating,
             pendingLaunchAttempt,
             launchPendingPreviewVisible: launchPresentation === 'machine',

@@ -1541,9 +1541,23 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await act(async () => { composer().setSessionPrompt('Fix the login page'); });
         await waitForModelAssertion(() => expect(composer().canCreate).toBe(true));
         modalShowMock.mockClear();
-        await act(async () => { await composer().handleCreateSession(); });
-        expect(modalShowMock).toHaveBeenCalledTimes(1);
+        const { useNewSessionAttachmentsController } = await import('@/components/sessions/new/attachments/useNewSessionAttachmentsController');
+        const card = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: composer().attachmentFlowId,
+            composerDocument: composer().composerDocument,
+            promptStore: composer().promptStore,
+            isCreating: composer().isCreating,
+            handleCreateSession: composer().handleCreateSession,
+            selectedProfileId: null,
+            targetServerId: composer().targetServerId,
+        }));
+        await act(async () => { card.getCurrent().handleSend(); });
+        await waitForModelAssertion(() => expect(modalShowMock).toHaveBeenCalledTimes(1));
         expect(modalShowMock.mock.calls[0]?.[0]).toMatchObject({ props: { purpose: 'session' } });
+        // A second press asks again: the first one is over, not still sending.
+        await act(async () => { card.getCurrent().handleSend(); });
+        await waitForModelAssertion(() => expect(modalShowMock).toHaveBeenCalledTimes(2));
+        await card.unmount();
         expect(composer().promptStore.getPrompt()).toBe('Fix the login page');
         await hook.unmount();
     });
