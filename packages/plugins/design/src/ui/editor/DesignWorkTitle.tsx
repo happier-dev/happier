@@ -33,9 +33,12 @@ export type DesignWorkPlacement = Readonly<{
 export function DesignWorkTitle({
   title,
   place,
+  onViewports,
 }: {
   title: string;
   place?: DesignWorkPlacement;
+  /** A phone opens the sizes in its sheet, the designs still in view above it, instead of inside this menu. */
+  onViewports?(): void;
 }) {
   const [projects, setProjects] = useState<
     Readonly<{
@@ -202,7 +205,7 @@ export function DesignWorkTitle({
                   </button>
                 ) : null}
                 {place.formats ? (
-                  <button type="button" role="menuitem" className="dce-mi2" onClick={() => setPage('viewports')}>
+                  <button type="button" role="menuitem" className="dce-mi2" onClick={() => { if (!onViewports) return setPage('viewports'); close(); onViewports(); }}>
                     <DesignIcon name="viewport" size={14} />
                     <span className="t">Viewports…</span>
                   </button>

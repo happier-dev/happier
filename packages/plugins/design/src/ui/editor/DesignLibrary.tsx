@@ -689,7 +689,7 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-lbl{font-size:14px;line-height:20px;font-weight:var(--dce-medium)}
 .dce-libcount{display:flex;justify-content:space-between}
 .dce-libcount span{color:var(--dce-text2);font-weight:var(--dce-regular)}
-.dce-fbox{display:flex;align-items:center;gap:8px;width:100%;height:var(--dce-control-h);padding:0 8px 0 12px;border-radius:var(--dce-control-r);background:var(--dce-base);box-shadow:inset 0 0 0 1px var(--dce-divider);font:inherit;color:inherit;text-align:left}
+.dce-fbox{box-sizing:border-box;border:0;display:flex;align-items:center;gap:8px;width:100%;height:var(--dce-control-h);padding:0 8px 0 12px;border-radius:var(--dce-control-r);background:var(--dce-base);box-shadow:inset 0 0 0 1px var(--dce-divider);font:inherit;color:inherit;text-align:left}
 .dce-fbox:focus-visible,.dce-fbox:focus{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
 .dce-fbox.quiet{color:var(--dce-text2)}
 .dce-fbox .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

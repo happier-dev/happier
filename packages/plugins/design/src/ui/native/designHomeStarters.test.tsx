@@ -17,6 +17,8 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
+import { designToggledViewport } from '../designWorkIntents.js';
+import { designFramePlacements } from '../editor/designWorkProjection.js';
 import { createStarterDesignWork } from './designNativeActions.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
@@ -123,11 +125,13 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     expect((await view.page.getAllByRole('button')).some((button) => button.name === 'Open Session')).toBe(true);
   });
 
-  it('creates a schema-valid Work with its preset frame reachable from the root', () => {
+  it('starts a format as one frame that also comes in every format added later', () => {
     for (const preset of DESIGN_FRAME_PRESETS) {
       const work = DesignWorkV1Schema.parse(createStarterDesignWork(preset.id));
-      expect(work.nodes[work.roots[0]!]!.children).toContain('frame-1');
-      expect(work.frames['frame-1']!.viewportId).toBe(preset.id);
+      expect(designFramePlacements(work, work.roots[0]!).map((placed) => [placed.frameId, placed.viewport.id])).toEqual([['frame-1', preset.id]]);
+      const other = DESIGN_FRAME_PRESETS.find(({ id }) => id !== preset.id)!;
+      const both = { ...work, viewports: designToggledViewport(other.id)(work)! };
+      expect(designFramePlacements(both, work.roots[0]!).map((placed) => placed.viewport.id)).toEqual([preset.id, other.id]);
     }
   });
 
@@ -145,7 +149,7 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     // Round 7: no duplicate New design / Import DESIGN.md header buttons on empty Home, no dumped presets inline.
     expect(document.querySelector('[data-testid="design.home.new"]')).toBeNull();
     expect(document.querySelector('[data-testid="design.home.import"]')).toBeNull();
-    expect(body).not.toContain('Instagram feed portrait');
+    expect(body).not.toContain('Instagram portrait');
 
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
 
@@ -208,7 +212,7 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     ]);
 
     await view.pressStarting('Blank', 'menuitem');
-    await view.pressStarting('Instagram feed portrait', 'radio');
+    await view.pressStarting('Instagram portrait', 'radio');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
     await view.press('Create design');
 

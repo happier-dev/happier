@@ -36,6 +36,8 @@ export function designThemeModesWithDark(
 /** A Work size row for the Work menu's Formats: the social presets, then the Work's own sizes. */
 export type DesignFormatRow = Readonly<{
   id: string; name: string; width: number; height: number;
+  /** Where a preset goes ("Feed post"); a size of the Work's own has none. */
+  use?: string;
   on: boolean;
   /** On, and a frame is drawn in it (or it is the last size): it stays. */
   kept: boolean;
@@ -96,7 +98,7 @@ export function designFormatRows(work: Pick<DesignWorkV1, 'viewports' | 'frames'
     custom: !presets.has(viewport.id),
   });
   return [
-    ...DESIGN_FRAME_PRESETS.map(preset => row(preset, work.viewports.some(viewport => viewport.id === preset.id))),
+    ...DESIGN_FRAME_PRESETS.map(preset => ({ ...row(preset, work.viewports.some(viewport => viewport.id === preset.id)), use: preset.use })),
     ...work.viewports.filter(viewport => !presets.has(viewport.id)).map(viewport => row(viewport, true)),
   ];
 }

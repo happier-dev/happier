@@ -125,64 +125,152 @@ function SizeForm({
   );
 }
 
+/** The size's own shape, the longer side filling the box: the fastest way to tell a story from a link card. */
+function FormatShape({ row }: { row: DesignFormatRow }) {
+  const scale = 24 / Math.max(row.width, row.height);
+  return (
+    <span className={`dce-fmtshape${row.on ? ' on' : ''}`} aria-hidden="true">
+      <i style={{ width: Math.round(row.width * scale), height: Math.round(row.height * scale) }} />
+    </span>
+  );
+}
+
+const sizeLabel = (row: DesignFormatRow) => `${row.width} × ${row.height}`;
+
+/** The social presets as a checklist: shape, name, where it goes and its size. A size in use says why it stays. */
+function DesignFormatChecklist({ viewports }: { viewports: DesignWorkViewports }) {
+  const [refused, setRefused] = useState<string | null>(null);
+  const on = viewports.rows.filter((row) => row.on);
+  const kept = viewports.rows.find((row) => row.id === refused && row.kept);
+  return (
+    <>
+      <div role="menu" aria-label="Presets" className="dce-fmtlist">
+        {viewports.rows.filter((row) => !row.custom).map((row) => (
+          <button
+            key={row.id}
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={row.on}
+            aria-label={`${row.name} · ${sizeLabel(row)}`}
+            aria-disabled={row.kept || undefined}
+            className="dce-fmtrow"
+            onClick={() => {
+              setRefused(row.kept ? row.id : null);
+              if (!row.kept) viewports.onUpdate(designToggledViewport(row.id));
+            }}
+          >
+            <FormatShape row={row} />
+            <span className="x">
+              <b>{row.name}</b>
+              <span>{row.use} · <span className="num">{sizeLabel(row)}</span></span>
+            </span>
+            <span className={`dce-fmtcheck${row.on ? ' on' : ''}`} aria-hidden="true">
+              {row.on ? <DesignIcon name="check" size={12} /> : null}
+            </span>
+          </button>
+        ))}
+      </div>
+      <p className="dce-fmtnote" role="status">
+        {kept
+          ? on.length === 1 ? 'Keep at least one format.' : `A frame is drawn only in ${kept.name}, so it stays.`
+          : ''}
+      </p>
+    </>
+  );
+}
+
+/** How many sizes the Work comes in, as the frame bar and the sheet say it. */
+function designFormatCount(viewports: DesignWorkViewports): string {
+  const count = viewports.rows.filter((row) => row.on).length;
+  return `${count} ${count === 1 ? 'format' : 'formats'}`;
+}
+
+/** The list's width, which the canvas keeps its frames clear of while it is open. */
+export const DESIGN_FORMATS_POPOVER_WIDTH = 340;
+
+/** Social formats (Design Lab `social-formats`): one template, each size it goes out in. The popover's body. */
+function DesignSocialFormats({ viewports, onOpenChange }: { viewports: DesignWorkViewports; onOpenChange(open: boolean): void }) {
+  useEffect(() => {
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [onOpenChange]);
+  return (
+    <div className="dce-fmts">
+      <div className="dce-fmthead">
+        <b>Social formats</b>
+        <span>One template, every size. Pick where this goes.</span>
+      </div>
+      <DesignFormatChecklist viewports={viewports} />
+      <div className="dce-fmtfoot">
+        <DesignIcon name="link" size={14} />
+        <span>An edit to the design reaches every size.</span>
+      </div>
+    </div>
+  );
+}
+
+/** The canvas's frame bar: how many sizes a social Work comes in, and the list that changes them. */
+export function DesignFrameBar({ viewports, right, onOpenChange }: {
+  viewports: DesignWorkViewports;
+  right: number;
+  /** While the list is open the canvas fits its frames beside it, so a format turned on is seen. */
+  onOpenChange(open: boolean): void;
+}) {
+  return (
+    <div className="dce-flt dce-framebar" role="group" aria-label="Formats" style={{ right: right + 12 }}>
+      <span className="n">{designFormatCount(viewports)}</span>
+      <DesignMenu
+        label="Social formats"
+        role="dialog"
+        align="end"
+        triggerClassName="dce-btn ghost"
+        menuClassName="dce-socialmenu"
+        trigger={<><DesignIcon name="viewport" />Social formats…</>}
+      >
+        {() => <DesignSocialFormats viewports={viewports} onOpenChange={onOpenChange} />}
+      </DesignMenu>
+    </div>
+  );
+}
+
+/** The bar is for a Work that goes out in social sizes; every other Work keeps its sizes in the Work menu. */
+export function designSocialViewports(viewports: DesignWorkViewports | undefined, linkedFrame: boolean): DesignWorkViewports | undefined {
+  // Frames pinned to one size each don't follow the list, so a bar over them would switch nothing on the canvas.
+  return linkedFrame && viewports?.rows.some((row) => row.on && !row.custom) ? viewports : undefined;
+}
+
 /** Presets on or off, the Work's own sizes renamed, resized or deleted, and a new size added; one write each. */
 export function DesignViewportsPage({
   viewports,
   onBack,
 }: {
   viewports: DesignWorkViewports;
-  onBack(): void;
+  /** Absent in the phone sheet, which has its own way out. */
+  onBack?(): void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
-  const presets = viewports.rows.filter((row) => !row.custom);
   const custom = viewports.rows.filter((row) => row.custom);
   return (
     <div className="dce-vppage">
       <div className="dce-vphead">
-        <button
-          type="button"
-          className="dce-ib"
-          aria-label="Back"
-          onClick={onBack}
-        >
-          <DesignIcon name="back" />
-        </button>
+        {onBack ? (
+          <button
+            type="button"
+            className="dce-ib"
+            aria-label="Back"
+            onClick={onBack}
+          >
+            <DesignIcon name="back" />
+          </button>
+        ) : null}
         <span className="x">
           <b>Viewports</b>
-          <span>Every frame in this Work comes in these sizes</span>
+          <span>Every frame comes in these sizes</span>
         </span>
+        <em>{designFormatCount(viewports)}</em>
       </div>
-      <div className="h">Presets</div>
-      <div role="menu" aria-label="Presets" className="dce-workprojects">
-        {presets.map((row) => {
-          const size = `${row.width} × ${row.height}`;
-          return (
-            <button
-              key={row.id}
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={row.on}
-              aria-label={`${row.name} · ${size}`}
-              aria-disabled={row.kept || undefined}
-              title={
-                row.kept
-                  ? 'A frame is drawn in this size, so it stays.'
-                  : undefined
-              }
-              className={`dce-mi2${row.on ? ' on' : ''}`}
-              onClick={() => {
-                if (!row.kept)
-                  viewports.onUpdate(designToggledViewport(row.id));
-              }}
-            >
-              <DesignIcon name="viewport" size={14} />
-              <span className="t">{row.name}</span>
-              <span className="c">{size}</span>
-              {row.on ? <DesignIcon name="check" size={14} /> : null}
-            </button>
-          );
-        })}
-      </div>
+      <div className="h">Social formats</div>
+      <DesignFormatChecklist viewports={viewports} />
       <div className="h">Custom</div>
       <div className="dce-workprojects" role="list" aria-label="Custom sizes">
         {custom.map((row) =>
@@ -200,11 +288,9 @@ export function DesignViewportsPage({
             />
           ) : (
             <div key={row.id} role="listitem" className="dce-mi2 dce-vprow">
-              <DesignIcon name="viewport" size={14} />
+              <FormatShape row={row} />
               <span className="t">{row.name}</span>
-              <span className="c">
-                {row.width} × {row.height}
-              </span>
+              <span className="c num">{sizeLabel(row)}</span>
               <button
                 type="button"
                 className="dce-ib"
@@ -730,9 +816,49 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
 
 /** Viewports page and the Design panel sheet reuse the Studio menu and flow-sheet metrics; only their rows are new. */
 export const DESIGN_WORK_CONTROLS_CSS = `
-.dce-workmenu:has(.dce-vppage){width:360px}
+.dce-workmenu:has(.dce-vppage){width:360px;max-height:min(640px,calc(100vh - 80px));overflow:auto}
 .dce-vphead{display:flex;align-items:center;gap:6px;padding:0 4px 6px}
-.dce-vphead .x{display:flex;flex-direction:column;min-width:0}
+.dce-vphead .x{display:flex;flex-direction:column;flex:1;min-width:0}
+.dce-vphead em{flex:none;align-self:flex-start;font-style:normal;color:var(--dce-text3);font-size:var(--dce-meta-size);line-height:var(--dce-label-line);font-variant-numeric:tabular-nums}
+.dce-vprow{height:36px}
+.dce-vppage .num,.dce-fmts .num{font-variant-numeric:tabular-nums}
+.dce-framebar{top:12px;height:40px;border-radius:20px;display:flex;align-items:center;padding:0 4px 0 14px;gap:6px}
+.dce-framebar .n{color:var(--dce-text3);font-size:var(--dce-label-size);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dce-framebar .dce-btn{height:32px;border-radius:16px}
+.dce-framebar .dce-btn[aria-expanded=true]{background:var(--dce-row-sel)}
+.dce-socialmenu{width:${DESIGN_FORMATS_POPOVER_WIDTH}px;margin:8px -4px 0 0;padding:0;border-radius:16px}
+.dce-fmthead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;padding:14px 16px 8px}
+.dce-fmthead b{flex:1;font-size:var(--dce-body-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dce-fmthead span{flex-basis:100%;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-fmtlist{display:flex;flex-direction:column}
+.dce-fmts .dce-fmtlist{padding:0 6px}
+.dce-fmtrow{display:flex;align-items:center;gap:12px;min-height:48px;padding:4px 10px;border-radius:10px;text-align:left}
+.dce-fmtrow:hover{background:var(--dce-row-sel)}
+.dce-fmtrow:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
+.dce-fmtrow .x{display:flex;flex-direction:column;flex:1;min-width:0}
+.dce-fmtrow .x b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dce-fmtrow .x > span{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dce-fmtshape{width:24px;height:24px;display:grid;place-items:center;flex:none}
+.dce-fmtshape i{box-sizing:border-box;border:1.5px solid var(--dce-text3);border-radius:3px}
+.dce-fmtshape.on i{border-color:var(--dce-text);background:color-mix(in srgb,var(--dce-text) 10%,transparent)}
+.dce-fmtcheck{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;flex:none;box-sizing:border-box;border:1.5px solid color-mix(in srgb,var(--dce-text) 28%,transparent)}
+.dce-fmtcheck.on{border-color:transparent;background:var(--dce-accent)}
+.dce-fmtcheck svg{color:var(--dce-on-accent)}
+.dce-fmtrow[aria-disabled=true] .dce-fmtcheck{opacity:.45}
+.dce-fmtnote{margin:0;padding:4px 16px 8px;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-fmtnote:empty{padding:0}
+.dce-vppage .dce-fmtnote{padding-inline:10px}
+.dce-fmtfoot{display:flex;gap:8px;margin-top:6px;padding:10px 16px 12px;border-top:1px solid var(--dce-divider);color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dce-fmtfoot svg{color:var(--dce-text3);flex:none}
+.dce-sheet .dce-vppage{overflow:auto;padding-bottom:calc(16px + env(safe-area-inset-bottom,0px))}
+.dce-sheet .dce-vppage .h{padding:10px 4px 4px;font-size:var(--dce-meta-size);color:var(--dce-text3);font-weight:var(--dce-medium)}
+.dce-sheet .dce-vphead .x b{font-size:17px;line-height:22px}
+.dce-sheet .dce-vphead em{line-height:22px;font-size:var(--dce-label-size)}
+.dce-sheet .dce-fmtrow{min-height:56px;padding-inline:4px}
+.dce-sheet .dce-vprow{height:44px;padding-inline:4px 0}
+.dce-sheet .dce-vprow .dce-ib{width:44px;height:44px}
+.dce-sheet .dce-vpform .dce-fbox,.dce-sheet .dce-vpform .dce-btn{height:44px}
+.dce-sheet .dce-vpform .dce-fbox{font-size:16px}
 .dce-vphead .x b{font-weight:var(--dce-semi)}
 .dce-vphead .x span{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-vprow{padding-right:2px}

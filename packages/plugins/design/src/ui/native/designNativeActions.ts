@@ -68,6 +68,7 @@ export type CreatedDesignWork =
 export type DesignFramePresetId = (typeof DESIGN_FRAME_PRESETS)[number]['id'];
 export type DesignCreateWorkOptions = Readonly<{ presetId?: DesignFramePresetId; folderId?: string; owner?: DesignTeamOwner }>;
 
+/** One frame drawn at every size of the Work, so a design started for one format can go out in the others too. */
 export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignWorkV1 {
   const preset = DESIGN_FRAME_PRESETS.find((candidate) => candidate.id === presetId);
   return {
@@ -75,12 +76,11 @@ export function createStarterDesignWork(presetId?: DesignFramePresetId): DesignW
     roots: ['page-1'],
     nodes: {
       'page-1': { kind: 'screen', title: 'Page 1', children: ['frame-1'] },
-      'frame-1': { kind: 'frame', title: preset?.name ?? 'Frame 1', children: [] },
+      'frame-1': { kind: 'frame', title: 'Frame 1', children: [] },
     },
     frames: {
       'frame-1': {
         frameId: 'frame-1',
-        ...(preset ? { viewportId: preset.id } : {}),
         frameRevision: 1,
         stylesheet: '',
         styles: {},

@@ -1,16 +1,18 @@
 import type { DesignWorkV1 } from './designWorkV1.js';
 
 type SafeZone = Readonly<{ topPct: number; bottomPct: number; leftPct: number; rightPct: number }>;
-type DesignFramePreset = DesignWorkV1['viewports'][number] & { safeZone?: SafeZone };
+/** `use` says where the size goes; the name alone is what a Work stores. */
+type DesignFramePreset = DesignWorkV1['viewports'][number] & { use: string; safeZone?: SafeZone };
 
 /** Fixed-size frame presets are ready to use as Design Work viewports. */
 export const DESIGN_FRAME_PRESETS = [
-    { id: 'social-og-card', name: 'Open Graph, X and LinkedIn', width: 1200, height: 630 },
-    { id: 'social-instagram-portrait', name: 'Instagram feed portrait', width: 1080, height: 1350 },
-    { id: 'social-carousel-square', name: 'Square carousel slide', width: 1080, height: 1080 },
-    { id: 'social-story-reel', name: 'Story and Reel cover', width: 1080, height: 1920,
+    { id: 'social-og-card', name: 'Open Graph', use: 'Link cards', width: 1200, height: 630 },
+    { id: 'social-landscape-post', name: 'X and LinkedIn', use: 'Landscape post', width: 1600, height: 900 },
+    { id: 'social-instagram-portrait', name: 'Instagram portrait', use: 'Feed post', width: 1080, height: 1350 },
+    { id: 'social-story-reel', name: 'Story and Reel', use: 'Full-screen cover', width: 1080, height: 1920,
         safeZone: { topPct: 14, bottomPct: 20, leftPct: 0, rightPct: 0 } },
-    { id: 'social-youtube-thumb', name: 'YouTube thumbnail', width: 1280, height: 720 },
+    { id: 'social-carousel-square', name: 'Square carousel', use: 'One slide', width: 1080, height: 1080 },
+    { id: 'social-youtube-thumb', name: 'YouTube thumbnail', use: 'Video cover', width: 1280, height: 720 },
 ] as const satisfies readonly DesignFramePreset[];
 
 export function designPresetSafeZone(id: string): SafeZone | undefined {

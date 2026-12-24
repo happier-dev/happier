@@ -2731,7 +2731,7 @@ describe('Studio tools on a brand-new Work', () => {
         const lifetime = new AbortController();
         const pricing = createPricingWork();
         const blank = { ...pricing, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [] } as typeof pricing;
-        let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: blank };
+        let head = { revision: { headerVersion: 1, bodyVersion: 1 }, work: extra.opened?.work ?? blank };
         const calls: Array<[string, Record<string, unknown>]> = [];
         const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
@@ -2956,14 +2956,61 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => studio.button('Viewports…').click());
         const presets = [...studio.host.querySelectorAll('[role=menu][aria-label=Presets] [role=menuitemcheckbox]')];
         expect(presets.map(item => item.getAttribute('aria-label'))).toEqual([
-            'Open Graph, X and LinkedIn · 1200 × 630', 'Instagram feed portrait · 1080 × 1350', 'Square carousel slide · 1080 × 1080',
-            'Story and Reel cover · 1080 × 1920', 'YouTube thumbnail · 1280 × 720']);
+            'Open Graph · 1200 × 630', 'X and LinkedIn · 1600 × 900', 'Instagram portrait · 1080 × 1350',
+            'Story and Reel · 1080 × 1920', 'Square carousel · 1080 × 1080', 'YouTube thumbnail · 1280 × 720']);
         expect(presets.every(item => item.getAttribute('aria-checked') === 'false')).toBe(true);
-        await act(async () => (presets[1] as HTMLButtonElement).click());
+        await act(async () => (presets[2] as HTMLButtonElement).click());
         await studio.settle();
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([[DESIGN_ACTION_IDS.viewports, expect.objectContaining({
-            viewports: [{ id: 'social-instagram-portrait', name: 'Instagram feed portrait', width: 1080, height: 1350 }],
+            viewports: [{ id: 'social-instagram-portrait', name: 'Instagram portrait', width: 1080, height: 1350 }],
         })]]);
+    });
+
+    const socialWork = () => {
+        const pricing = createPricingWork();
+        const story = { id: 'social-story-reel', name: 'Story and Reel', width: 1080, height: 1920 };
+        const portrait = { id: 'social-instagram-portrait', name: 'Instagram portrait', width: 1080, height: 1350 };
+        return { ...pricing, viewports: [portrait, story], frames: Object.fromEntries(Object.entries(pricing.frames)
+            .map(([id, { viewportId: _pinned, ...frame }]) => [id, frame])) } as typeof pricing;
+    };
+    const openedAs = (work: ReturnType<typeof createPricingWork>) => ({ opened: { artifactId: 'work',
+        revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Launch', work, canEdit: true } });
+
+    it('the canvas counts a social Work\'s formats and changes them in place, keeping the last one', async () => {
+        const studio = await mountBlank(openedAs(socialWork()));
+        const bar = () => studio.host.querySelector('[role=group][aria-label=Formats]');
+        expect(bar()?.textContent).toContain('2 formats');
+        await act(async () => studio.button('Social formats').click());
+        await act(async () => studio.button('Story and Reel · 1080 × 1920').click());
+        await studio.settle();
+        expect(bar()?.textContent).toContain('1 format');
+        await act(async () => studio.button('Instagram portrait · 1080 × 1350').click());
+        await studio.settle();
+        expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports)).toHaveLength(1);
+        expect([...studio.host.querySelectorAll('[role=status]')].map(item => item.textContent)).toContain('Keep at least one format.');
+    });
+
+    it('keeps the formats bar off a Work without social sizes, and off frames that don\'t follow them', async () => {
+        const web = await mountBlank(openedAs(createPricingWork()));
+        expect(web.host.querySelector('[role=group][aria-label=Formats]')).toBeNull();
+        const social = socialWork();
+        const pinned = { ...social, frames: Object.fromEntries(Object.entries(social.frames)
+            .map(([id, frame]) => [id, { ...frame, viewportId: 'social-story-reel' }])) };
+        const studio = await mountBlank(openedAs(pinned));
+        expect(studio.host.querySelector('[role=group][aria-label=Formats]')).toBeNull();
+    });
+
+    it('a phone opens the formats in a sheet from the Work menu, with the designs still mounted above it', async () => {
+        const studio = await mountBlank({ ...openedAs(socialWork()), chrome: 'touch' });
+        await act(async () => studio.button('Launch: rename or link to a Project').click());
+        await act(async () => studio.button('Viewports…').click());
+        const sheet = studio.host.querySelector('.dce-sheet[role=dialog][aria-label=Viewports]');
+        expect(sheet?.textContent).toContain('2 formats');
+        await act(async () => studio.button('Open Graph · 1200 × 630').click());
+        await studio.settle();
+        expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.viewports)).toHaveLength(1);
+        await act(async () => sheet!.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click());
+        expect(studio.host.querySelector('.dce-sheet')).toBeNull();
     });
 
     it.each([undefined, 'session-1'])('Start a Design panel uses the pinned frame and selected models with Session %s', async sessionId => {

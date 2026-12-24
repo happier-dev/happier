@@ -102,7 +102,7 @@ import { DesignFillRow } from './designFillEditor.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
 import { DesignCheckoutFile, DesignCheckoutIdentity, DesignCheckoutStatus, designCheckoutLine, type DesignCheckoutChrome } from './DesignCheckoutChrome.js';
-import { DESIGN_WORK_CONTROLS_CSS, DesignImproveSheet, useDesignPanelEngines, type DesignImproveSetup, type DesignWorkPanel } from './DesignWorkControls.js';
+import { DESIGN_FORMATS_POPOVER_WIDTH, DESIGN_WORK_CONTROLS_CSS, DesignFrameBar, DesignImproveSheet, DesignViewportsPage, designSocialViewports, useDesignPanelEngines, type DesignImproveSetup, type DesignWorkPanel } from './DesignWorkControls.js';
 import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
@@ -651,6 +651,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     source: Readonly<{ frameId: string; nodeId: string; name: string }>;
   }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [formatsOpen, setFormatsOpen] = useState(false);
   const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
@@ -1686,12 +1687,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }}><DesignIcon name="copy" />Copy to</button>
   ) : null;
   const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
+  const frameBar = studio && !focus && !playing && !historyOpen
+    ? designSocialViewports(props.place?.formats, placements.some((placement) => work.frames[placement.frameId]?.viewportId === undefined))
+    : undefined;
   // What floats over the canvas (Details drawers, unpinned panels): frames fit, and the selection pans, clear of it.
   const floating = studio && !focus;
   const canvasInsets: DesignCanvasInsets = {
     left: chrome === 'details' && drawer.layers ? 264 : floating && !prefs.leftPinned && prefs.leftFloat.x >= 0 ? prefs.leftFloat.x + prefs.leftFloat.width + 8 : 0,
     right: floating && !prefs.rightPinned && prefs.rightFloat.x < 0 ? -prefs.rightFloat.x + 8 : 0,
-    top: 0,
+    top: frameBar ? 56 : 0,
     bottom: 0,
   };
   const figmaInput = props.onImportFigma ? <input ref={importInput} type="file" aria-label="Import Figma" hidden accept=".fig,.json" onChange={event => {
@@ -1798,7 +1802,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
           onHistory={mainPageOpen && props.history ? () => setSheet('history') : undefined}
-          {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} /> } : {})}
+          {...(!mainPageOpen && props.place ? { titleControl: <DesignWorkTitle title={props.title} place={props.place} onViewports={() => setSheet('viewports')} /> } : {})}
           {...(!mainPageOpen && surfaceSwitch ? { center: surfaceSwitch } : {})}
           {...(!mainPageOpen && props.checkout ? { subtitle: designCheckoutLine(props.checkout) } : {})} />
         {!mainPageOpen && props.checkout ? <div className="dce-checkout-strip">
@@ -1841,10 +1845,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           feedbackAnchor={threadOpen ? thread : null}
           hideTools
           variantIndexOf={variantNumber}
-          fit="phone"
+          fit={sheet === 'viewports' ? 'strip' : 'phone'}
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
           insets={{ left: 0, right: 0, top: 150, bottom: 170 }}
-          sheetCover={sheet || threadOpen || inserting ? 0.74 : 0}
+          sheetCover={sheet === 'viewports' ? 0.56 : sheet || threadOpen || inserting ? 0.74 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
         >
           {markupLayer}
@@ -1899,6 +1903,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         </DesignSheet> : null}
         {sheet === 'export' ? <DesignSheet label="Export" detent="large" onClose={() => setSheet(null)}>
           {exportBody()}
+        </DesignSheet> : null}
+        {sheet === 'viewports' && props.place?.formats ? <DesignSheet label="Viewports" detent="medium" onClose={() => setSheet(null)}>
+          <DesignViewportsPage viewports={props.place.formats} />
         </DesignSheet> : null}
         {threadOpen ? <DesignSheet label="Comment thread" title={`${openedThread ? 'Comments' : 'Feedback'} on ${threadLayer}`} detent="fit"
           onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
@@ -2166,6 +2173,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           variantIndexOf={variantNumber}
           fit={playing ? 'play' : 'page'}
           insets={canvasInsets}
+          popoverCover={frameBar && formatsOpen ? DESIGN_FORMATS_POPOVER_WIDTH + 24 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
           {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
@@ -2183,6 +2191,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
               <span className="dce-kbd">Esc</span>
             </div>
           ) : null}
+          {frameBar ? <DesignFrameBar viewports={frameBar} right={canvasInsets.right} onOpenChange={setFormatsOpen} /> : null}
           {markupLayer}
           {markupBar}
           {threadPopover}
@@ -2622,7 +2631,8 @@ type CanvasProps = {
    * page: fit every frame of the page; phone: fit the first phone-width frame to the screen width; play: the played
    * frame alone, centred at its own size, with no canvas grid or frame label.
    */
-  fit: 'page' | 'phone' | 'play';
+  /** strip: the frames in a row at one scale above a phone sheet that changes them, the newest in view. */
+  fit: 'page' | 'phone' | 'play' | 'strip';
   /** The tools offered (all when null). */
   tools: ReadonlySet<DesignCanvasTool> | null;
   /** Nothing on the canvas changes the work: no handles, no inline text editing. */
@@ -2632,6 +2642,8 @@ type CanvasProps = {
   insets: DesignCanvasInsets;
   /** The share of the canvas height a phone sheet covers (0 when none is open). */
   sheetCover?: number;
+  /** How far an open popover reaches in from the right: frames fit clear of it, the canvas's own chrome stays put. */
+  popoverCover?: number;
   /** Changes when the selection does, so a selection under chrome is brought clear. */
   selectionKey: string;
   onNewFrame?: () => void;
@@ -3290,6 +3302,7 @@ function Canvas(props: CanvasProps) {
     const bottom = clip(nodeBox.bottom - hostBox.top, placement.viewport.height);
     return { x: placement.x + left, y: placement.y + top, width: right - left, height: bottom - top };
   };
+  const clearInsets = { ...props.insets, right: props.insets.right + (props.popoverCover ?? 0) };
   /** The one place a selection is brought clear of floating chrome: after a fit, and whenever chrome opens over it. */
   const revealSelection = () => {
     const viewport = viewportRef.current;
@@ -3297,7 +3310,7 @@ function Canvas(props: CanvasProps) {
     const design = selectionInDesign();
     if (!box || box.width === 0 || !design || design.width === 0) return;
     const camera = store.camera();
-    const { insets } = props;
+    const insets = clearInsets;
     const next = designClearCamera(
       camera,
       { x: camera.x + design.x * camera.zoom, y: camera.y + design.y * camera.zoom, width: design.width * camera.zoom, height: design.height * camera.zoom },
@@ -3312,7 +3325,7 @@ function Canvas(props: CanvasProps) {
    * pinned, ⌘. focus, the window resized) fits again. One pan or zoom ends that.
    */
   const pageKey = placements.map((placement) => placement.key).join('|');
-  const fitted = useRef<Readonly<{ pageKey: string; width: number; height: number; camera: ReturnType<typeof store.camera> }> | null>(null);
+  const fitted = useRef<Readonly<{ pageKey: string; fit: typeof props.fit; width: number; height: number; camera: ReturnType<typeof store.camera> }> | null>(null);
   const fit = () => {
     const box = viewportRef.current?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0 || placements.length === 0) return;
@@ -3320,15 +3333,23 @@ function Canvas(props: CanvasProps) {
     const playFrame = props.fit === 'play' ? placements[0] : undefined;
     if (playFrame) {
       store.setCamera(designPlayCamera({ box, insets: props.insets, frame: playFrame }));
+    } else if (props.fit === 'strip') {
+      const top = 110;
+      const height = box.height * (1 - (props.sheetCover ?? 0)) - top - 16;
+      const zoom = Math.min(1, height / Math.max(...placements.map((placement) => placement.viewport.height)));
+      const before = fitted.current?.fit === 'strip' ? fitted.current.pageKey.split('|') : null;
+      const added = before ? placements.find((placement) => !before.includes(placement.key)) : undefined;
+      const start = 20 - placements[0]!.x * zoom;
+      store.setCamera({ x: added ? Math.min(start, box.width - 20 - (added.x + added.viewport.width) * zoom) : start, y: top, zoom });
     } else if (phoneFrame) {
       // The phone shows one phone-width frame, its neighbours peeking at the edges.
       const phoneZoom = Math.min(1, (box.width - 150) / phoneFrame.viewport.width);
       store.setCamera({ x: (box.width - phoneFrame.viewport.width * phoneZoom) / 2 - phoneFrame.x * phoneZoom, y: 130, zoom: phoneZoom });
     } else {
-      store.setCamera(designFitCamera({ box, insets: props.insets, frames: placements }));
+      store.setCamera(designFitCamera({ box, insets: clearInsets, frames: placements }));
     }
-    revealSelection();
-    fitted.current = { pageKey, width: box.width, height: box.height, camera: store.camera() };
+    if (props.fit !== 'strip') revealSelection();
+    fitted.current = { pageKey, fit: props.fit, width: box.width, height: box.height, camera: store.camera() };
   };
   fitRef.current = fit;
   const untouched = () => {
@@ -3337,18 +3358,19 @@ function Canvas(props: CanvasProps) {
     return last !== undefined && last.x === camera.x && last.y === camera.y && last.zoom === camera.zoom;
   };
   useLayoutEffect(() => {
-    if (fitted.current?.pageKey !== pageKey) fit();
+    if (fitted.current?.pageKey !== pageKey || (fitted.current.fit === 'strip') !== (props.fit === 'strip')) fit();
   }, [pageKey, store, props.fit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chrome opening over the canvas (a drawer, a panel, a phone sheet) or a new selection under it: fit again while the
   // camera is untouched, otherwise bring the selection clear.
-  const { left: insetLeft, right: insetRight, top: insetTop, bottom: insetBottom } = props.insets;
+  const { left: insetLeft, right: insetRight, top: insetTop, bottom: insetBottom } = clearInsets;
   const covered = insetLeft + insetRight + insetTop + insetBottom > 0 || (props.sheetCover ?? 0) > 0;
   const insetsKey = `${insetLeft}|${insetRight}|${insetTop}|${insetBottom}`;
   const lastInsets = useRef(insetsKey);
   useLayoutEffect(() => {
     const insetsChanged = lastInsets.current !== insetsKey;
     lastInsets.current = insetsKey;
+    if (props.fit === 'strip') return;
     if (insetsChanged && props.fit !== 'phone' && untouched()) fit();
     else if (covered) revealSelection();
   }, [insetsKey, props.sheetCover, props.selectionKey, feedbackFrame, feedbackLayer, feedbackPlacement]); // eslint-disable-line react-hooks/exhaustive-deps

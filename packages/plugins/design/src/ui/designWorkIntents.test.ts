@@ -36,7 +36,7 @@ describe('Add Dark mode', () => {
 });
 
 describe('Formats', () => {
-  const story = { id: 'social-story-reel', name: 'Story and Reel cover', width: 1080, height: 1920 };
+  const story = { id: 'social-story-reel', name: 'Story and Reel', width: 1080, height: 1920 };
   const custom = { id: 'poster', name: 'Poster', width: 1500, height: 2000 };
 
   it('adds a preset, removes an unpinned size, and keeps a size a frame is drawn in and the last size', () => {
@@ -50,7 +50,7 @@ describe('Formats', () => {
 
 describe('Custom sizes', () => {
   const poster = { id: 'poster', name: 'Poster', width: 1500, height: 2000 };
-  const story = { id: 'social-story-reel', name: 'Story and Reel cover', width: 1080, height: 1920 };
+  const story = { id: 'social-story-reel', name: 'Story and Reel', width: 1080, height: 1920 };
 
   it('adds a size with an id that is free, edits only custom sizes, and ignores an incomplete size', () => {
     const work = { viewports: [poster, { ...poster, id: 'vp-1500x500' }], frames: {} };

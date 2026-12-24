@@ -33,6 +33,7 @@ it('discovers all social frame presets and captures Design work at their exact s
         const guide = await kit.invokeAction(ids.guide, {}, context);
         const expected = [
             { id: 'social-og-card', width: 1200, height: 630 },
+            { id: 'social-landscape-post', width: 1600, height: 900 },
             { id: 'social-instagram-portrait', width: 1080, height: 1350 },
             { id: 'social-carousel-square', width: 1080, height: 1080 },
             { id: 'social-story-reel', width: 1080, height: 1920,
