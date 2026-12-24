@@ -99,7 +99,7 @@ describe(
       expect(Math.abs(label.left - edge.left)).toBeLessThanOrEqual(1);
     });
 
-    it("runs a pushed detail's facts from the mark edge and keeps its actions on the Back row (390)", async () => {
+    it("runs a pushed detail's facts from the mark edge and draws its actions once, on the title's line (390)", async () => {
       const { IconButton, Icon } = await import('@happier-dev/plugin-ui/components');
       // The pushed band is package-internal (a Collection or DetailPage draws it); its geometry owner is under test.
       const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
@@ -126,16 +126,16 @@ describe(
       // The facts line starts at the mark's left edge, under both.
       expect(Math.abs(source.left - mark.left)).toBeLessThanOrEqual(1);
       expect(source.top).toBeGreaterThan(mark.bottom);
-      // The item's actions share the Back row, above the title, never between the title and its facts.
-      expect(
-        Math.abs((pin.top + pin.bottom) / 2 - (back.top + back.bottom) / 2),
-      ).toBeLessThanOrEqual(2);
-      expect(pin.bottom).toBeLessThanOrEqual(mark.top);
+      // The story carries the title, so the item's actions stand on its first line; the way back above stays alone.
+      expect(host!.querySelectorAll('[data-testid="pin"]')).toHaveLength(1);
+      expect(pin.top).toBeGreaterThanOrEqual(back.bottom);
+      expect(pin.top).toBeLessThanOrEqual(mark.bottom);
+      expect(pin.left).toBeGreaterThan(mark.right);
     });
 
     // Delta check 30 R2d (cut 69c): where the route's own band draws the way back ("← PRs & Issues"), the facts still
-    // run from the mark's edge (ruling: every detail page, every width), and the item's actions still sit above the
-    // title on its far edge (lab polish-1130 phone push bar), never between the title and its facts.
+    // run from the mark's edge (ruling: every detail page, every width), and the item's actions stand on the title's
+    // line at its far edge, never between the title and its facts.
     it("runs a pushed detail's facts from the mark edge when the navigation draws its way back (390)", async () => {
       const { IconButton, Icon } = await import('@happier-dev/plugin-ui/components');
       const { PushedDetailHeader } = await import('../../../../../../packages/plugin-ui/src/components/DetailsPane');
@@ -164,9 +164,10 @@ describe(
       // The facts line starts at the mark's left edge, under it.
       expect(Math.abs(source.left - mark.left)).toBeLessThanOrEqual(1);
       expect(source.top).toBeGreaterThan(mark.bottom);
-      // The item's actions are drawn once, above the title's line, on the column's far edge.
+      // The item's actions are drawn once, on the title's first line, on the column's far edge.
       expect(host!.querySelectorAll('[data-testid="pin"]')).toHaveLength(1);
-      expect(pin.bottom).toBeLessThanOrEqual(mark.top);
+      expect(pin.top).toBeLessThanOrEqual(mark.bottom);
+      expect(pin.bottom).toBeGreaterThan(mark.top);
       expect(column.right - pin.right).toBeLessThanOrEqual(24);
     });
 

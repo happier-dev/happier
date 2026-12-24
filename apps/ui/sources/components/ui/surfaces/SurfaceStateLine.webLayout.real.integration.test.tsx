@@ -80,13 +80,14 @@ async function renderLine(widthPx: number) {
 /**
  * OWNER-UI-1115B A2: the Store's "Couldn't reach N sources" notice stood inset from the page's titles, dropped
  * Retry and Details to a second line and spread them apart. Loose on a page (no list, sheet, menu or body
- * edge around it) the one inline notice stands on the page text edge (18 px, where the page's titles start),
+ * edge around it) the one inline notice stands on the page text edge (where the page's titles start),
  * keeps its recoveries on its own line where they fit, and under the sentence they start on its words.
  */
 it('stands a loose page notice on the text edge with its recoveries inline beside the sentence', async () => {
+  const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
   const layout = await renderLine(1000);
   const page = layout.rect('page');
-  expect(layout.rect('glyph').left).toBeCloseTo(page.left + 18, 0);
+  expect(layout.rect('glyph').left).toBeCloseTo(page.left + HAPPIER_PAGE_METRICS.pageTextInsetPx, 0);
   const sentence = layout.rect('sentence');
   const retry = layout.rect('retry');
   const details = layout.rect('details');

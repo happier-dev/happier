@@ -111,7 +111,7 @@ it('keeps the naked add invitation inside a measured settings collection detail 
     }
 });
 
-it('keeps a list line\'s action beside its wrapping sentence when the column has room', async () => {
+it('keeps a list line\'s action beside its sentence while both fit, and beneath the words once the sentence needs the row', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -119,6 +119,13 @@ it('keeps a list line\'s action beside its wrapping sentence when the column has
         await act(async () => root.render(
             <View style={{ width: 560 }}>
                 <ItemList>
+                    <EmptyState
+                        layout="line"
+                        testID="short"
+                        title="No reviewers yet"
+                        titleTestID="short-words"
+                        primaryAction={{ label: 'Add one', onPress: () => {}, testID: 'short-link' }}
+                    />
                     <EmptyState
                         layout="line"
                         testID="line"
@@ -137,9 +144,12 @@ it('keeps a list line\'s action beside its wrapping sentence when the column has
         const sentence = layout.rect('line-sentence');
         const link = layout.rect('line-link');
         const row = layout.rect('line');
-        expect(link.top).toBeLessThan(sentence.bottom);
-        expect(link.left).toBeGreaterThanOrEqual(sentence.right);
-        expect(link.left).toBeGreaterThanOrEqual(row.left);
+        const short = { words: layout.rect('short-words'), link: layout.rect('short-link') };
+        expect(short.link.top).toBeLessThan(short.words.bottom);
+        expect(short.link.left).toBeGreaterThanOrEqual(short.words.right);
+        // The way forward never stands at the far end of a wide column: it goes under the words it follows.
+        expect(link.top).toBeGreaterThanOrEqual(sentence.bottom - 1);
+        expect(Math.abs(layout.rect('line-link:label').left - sentence.left)).toBeLessThanOrEqual(0.5);
         expect(link.right).toBeLessThanOrEqual(row.right);
     } finally {
         await act(async () => root.unmount());

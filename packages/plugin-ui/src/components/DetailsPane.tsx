@@ -362,8 +362,9 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   // When the route draws Back instead, the route already has the actions.
   const localBackActions = !backInBand && placement !== 'story' && chrome?.largeTitle === true
     ? chrome.renderNavigationActions?.(null, 'page') : null;
-  // The scrolling story's item controls belong to its title. Navigation controls stay beside Back.
-  const actionsInBackRow = !backInBand && placement !== 'story' && props.actions != null;
+  // The scrolling story's item controls belong to its title: the way back above it (`backOnly`) stands alone, so
+  // they are drawn once. Navigation controls stay beside Back.
+  const actionsInBackRow = !backInBand && placement === 'band' && props.actions != null;
   const actionsAboveTitle = placement === 'band' && backInBand && props.actions != null;
   const backRowActions = actionsInBackRow || localBackActions != null;
   const back = (style?: HappierStyleProp, textEdge: 'start' | null = null) => <View style={[style, !backRowActions ? null : {
