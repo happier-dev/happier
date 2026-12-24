@@ -2,8 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -52,8 +53,8 @@ async function twoAccounts() {
                 hostAddress: '100.70.0.2', hostPort: 9481, protocol: 'tcp' } } }] });
     const eventRef = { pluginId: caller.pluginId, localId: 'health-status' };
     const saved = (account: string) => {
-        const binding = { v: 1 as const, automationId: `automation-${account}`, triggerId: `trigger-${account}`, triggerRevision: 1,
-            triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId: '11111111-1111-4111-8111-111111111111' };
+        const binding = { v: 1 as const, automationId: `automation-${account}`, triggerId: AutomationTriggerIdSchema.parse(`trigger-${account}`), triggerRevision: 1,
+            triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111') };
         return { kind: 'page', revision: account === 'owner' ? '1' : '2', nextCursor: null, definitions: [{ automationId: binding.automationId,
             triggerId: binding.triggerId, triggerRevision: 1, eventRef, sourceSelectorId: binding.sourceSelectorId, sourceContractVersion: 1,
             observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller }, payloadSchema: { type: 'object' },

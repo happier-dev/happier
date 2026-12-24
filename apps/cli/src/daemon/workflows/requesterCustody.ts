@@ -316,6 +316,7 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
     }
     cursor = page.nextCursor;
   } while (cursor);
+  return undefined;
 }
 
 /** Disabled or deleted triggers retire when idle. A Run admitted before retirement settles may still use that custody. */
