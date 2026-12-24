@@ -218,11 +218,16 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 const configuredSettings = settings.value;
                 pluginSettings.observe(configuredSettings);
                 if (account.status === 'rejected') throw account.reason;
-                return await discoverNativeUsageSourceMetadata({ agents, account: account.value,
+                const descriptors = await discoverNativeUsageSourceMetadata({ agents, account: account.value,
                     configuredSettings,
                     activeServerId: input.authority.serverId, activeServerDir: input.activeServerDir,
                     signal, resolveBoundary: agentId => resolveBoundary(registry, agentId),
                 });
+                // Only the registry knows that an absent Agent is a plugin that refused to start.
+                const refused = new Set(registry.targetActivationFacts.filter(fact => fact.status === 'unavailable'
+                    && fact.diagnostics.some(diagnostic => diagnostic.code === 'plugin_activation_failed')).map(fact => fact.pluginId));
+                return descriptors.map(descriptor => descriptor.error === 'agent_unavailable' && refused.has(descriptor.agent.pluginId)
+                    ? { ...descriptor, error: 'plugin_activation_failed' } : descriptor);
             } finally {
                 await lease.release().catch(report);
             }

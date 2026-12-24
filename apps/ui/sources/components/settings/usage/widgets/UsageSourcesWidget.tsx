@@ -30,6 +30,7 @@ import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import {
     useActiveServerAccountScope,
     useMachineField,
@@ -336,6 +337,7 @@ function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'faile
     case 'format_unsupported': return t('usage.board.sources.formatUnsupported');
     case 'native_ingest_unavailable': return t('usage.board.sources.importHomeUnavailable');
     case 'cancelled': return t('usage.board.sources.importCancelled');
+    case 'plugin_activation_failed': return resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: errorCode }).message;
     default: return t(fallback === 'failed' ? 'usage.board.sources.failed' : 'usage.board.sources.unavailable');
   }
 }

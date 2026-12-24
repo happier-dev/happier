@@ -5188,6 +5188,11 @@ summaries include their opaque IDs under `summary.dismissedSourceIds`. Pass
 `dismissed: false` with the same source ID to remove its marker. Consent and
 capture remain governed by the Machine.
 
+When an Agent's plugin refused to start, discovery reports its source with
+`errorCode: 'plugin_activation_failed'` and no folder, and Sources says so. Other
+missing Agents keep `agent_unavailable`. The next discovery after the plugin
+starts replaces that row.
+
 In development source, each plugin's metadata-only `accountingSource` declares
 the ids emitted by its real codecs: `codex-native-accounting`,
 `pi-native-accounting`, `opencode-native-accounting`, and Claude's shared

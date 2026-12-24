@@ -895,13 +895,16 @@ describe('Usage Sources body', () => {
     expect(screen.getTextContent().split(t('usage.board.sources.stopped'))).toHaveLength(1);
   });
 
-  it('gives a source that cannot be read exactly one status, without an offer to resume it', async () => {
+  it.each([
+    ['not_authorized', 'usage.board.sources.permissionDenied'],
+    ['plugin_activation_failed', 'pluginSurfaces.originReason.activation_refused'],
+  ] as const)('shows a source refusal (%s) with its own status and no offer to resume', async (errorCode, label) => {
     const boundary = machineBoundary({ ...found, sourceId: 'codex-default', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
-      root: { kind: 'default', path: null }, status: 'error', coverage: 'unsupported', errorCode: 'not_authorized' });
+      root: { kind: 'default', path: null }, status: 'error', coverage: 'unsupported', errorCode });
     const screen = await mount(boundary.executor);
     const card = 'sources.machine.mac.source.codex-default';
     await vi.waitFor(() => expect(screen.findByTestId(`${card}.failed`)).toBeTruthy());
-    expect(screen.getTextContent()).toContain(t('usage.board.sources.permissionDenied'));
+    expect(screen.getTextContent()).toContain(t(label));
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unsupported'));
     expect(screen.findByTestId(`${card}.counted`)?.props.disabled).toBe(true);
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();

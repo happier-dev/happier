@@ -31,7 +31,8 @@ function applyCaptureSourceDescriptor(current: NativeUsageCaptureSource, descrip
     const rootKind = current.rootKind;
     Object.assign(current, descriptor);
     if (descriptor.accountingSources === undefined) delete current.accountingSources;
-    if (!descriptor.error && (current.error === 'source_unavailable' || current.error === 'agent_unavailable')) delete current.error;
+    if (!descriptor.error && (current.error === 'source_unavailable' || current.error === 'agent_unavailable'
+        || current.error === 'plugin_activation_failed')) delete current.error;
     if (!rootChange && rootKind === 'override') current.rootKind = rootKind;
     else if (descriptor.rootKind === undefined) delete current.rootKind;
 }
@@ -159,9 +160,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             const next = sources.map(source => ({ ...source }));
             const mutation = await mutate(next);
             if (mutation) {
-                for (const [index, source] of next.entries()) {
+                for (const source of next) {
                     if (!source.consented) continue;
-                    const previous = sources[index];
+                    const previous = sources.find(candidate => candidate.sourceId === source.sourceId);
                     if (source.coverageSequence === undefined || !previous) advanceCoverageSequence(source);
                     else if (source.coverageSequence === previous.coverageSequence && source.sourceId !== confirmedDrainSourceId
                         && (coverageStatus(previous) !== coverageStatus(source)
@@ -891,7 +892,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 const changedConsented = sources.filter(source => source.consented
                     && (updates.has(source.sourceId) || active.get(source.sourceId)?.subscription?.retirementSignal?.aborted))
                     .map(source => source.sourceId);
-                if (updates.size) await commit(next => {
+                // A refused start names no folder. Once discovery stops reporting it, it is not a source with custody.
+                const settledRefusals = new Set(sources.filter(source => source.error === 'plugin_activation_failed' && source.root === null
+                    && !source.consented && !source.pendingCount && !fileCounts.has(source.sourceId)).map(source => source.sourceId));
+                if (updates.size || settledRefusals.size) await commit(next => {
+                    const kept = next.filter(source => !settledRefusals.has(source.sourceId));
+                    next.splice(0, next.length, ...kept);
                     const nextById = new Map(next.map(source => [source.sourceId, source]));
                     for (const [sourceId, descriptor] of updates) {
                         const current = nextById.get(sourceId);
