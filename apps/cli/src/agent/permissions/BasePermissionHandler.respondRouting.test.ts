@@ -690,6 +690,38 @@ function sharedApproverContext(sessionId: string) {
 }
 
 describe('native offered permission ingress', () => {
+  describe('a plain abort', () => {
+    const allow = { id: 'allow', label: 'Allow', decision: 'approved', scope: 'once', response: { approved: true } } as const;
+    const deny = { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } } as const;
+    const ask = async (choices: NativePermissionChoicesV1['choices']) => {
+      const session = new FakeSession();
+      const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Plain abort]' });
+      const pending = handler.requestNative(undefined, { requirementId: 'plain-abort', source: 'agent', choices });
+      void pending.catch(() => undefined);
+      await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+      return { session, handler, pending, abort: () => session.rpcHandlerManager.handlers.get('session.permission.respond')!(
+        buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending', decision: 'abort' })) };
+    };
+
+    it('presses the Stop the question offers, whatever its scope', async () => {
+      const { handler, pending, abort } = await ask([allow, deny,
+        { id: 'stop', label: 'Stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } }]);
+      try {
+        await expect(abort()).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'abort', nativeChoice: { choiceId: 'stop' } });
+      } finally { await handler.reset(); }
+    });
+
+    it('is refused with the reason and the way to stop when the question offers no Stop', async () => {
+      const { session, handler, abort } = await ask([allow, deny]);
+      try {
+        await expect(abort()).resolves.toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+          errorMessage: expect.stringContaining('session.turn.cancel'), failureCause: { errorCode: 'stop_not_offered' } });
+        expect(session.agentState.requests['native-pending']).toBeDefined();
+      } finally { await handler.reset(); }
+    });
+  });
+
   describe('Machine permission ceiling on a mode-changing choice', () => {
     // Claude's ExitPlanMode offer: each plan approval switches Claude's live mode.
     const planChoices = {

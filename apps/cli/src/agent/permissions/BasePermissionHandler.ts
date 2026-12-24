@@ -195,6 +195,7 @@ export interface PermissionResult {
  * (the runner restarted before the Agent asked again): the request stays pending and is asked again.
  */
 const NATIVE_CHOICE_GRANT_UNAVAILABLE = 'native_choice_grant_unavailable';
+const STOP_NOT_OFFERED = 'stop_not_offered';
 
 /**
  * A response that switches the Agent's mode passes the same Session mode admission
@@ -215,7 +216,7 @@ const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
 export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found' }
-    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | 'permission_exceeds_ceiling' | 'policy_denied_field' };
+    | { status: 'invalid'; cause?: typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | 'permission_exceeds_ceiling' | 'policy_denied_field' };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -233,6 +234,7 @@ export type PermissionRespondRpcResult =
             | 'permission_response_invalid'
             | 'present_user_required';
         requestId: string;
+        errorMessage?: string;
         failureCause?: ActionFailureCauseV1;
     }>;
 
@@ -1956,6 +1958,8 @@ export abstract class BasePermissionHandler {
                     ok: false,
                     errorCode: 'permission_response_invalid',
                     requestId: requestIdFor(response),
+                    ...(outcome.cause === STOP_NOT_OFFERED ? { errorMessage:
+                        'This question offers no Stop. Answer "deny" to refuse it, or stop the turn with session.turn.cancel.' } : {}),
                     ...(outcome.cause ? { failureCause: {
                         phase: 'rpc.handler.permission.native_choice', errorCode: outcome.cause, errorClass: 'RpcError', httpStatus: null,
                     } } : {}),
@@ -3774,14 +3778,15 @@ export abstract class BasePermissionHandler {
         context: PermissionRequestCoordinatorContext,
         relationship?: 'owner' | 'sharedApprover',
         admitted = false,
-    ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | 'permission_exceeds_ceiling' | 'policy_denied_field' | null {
+    ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | 'permission_exceeds_ceiling' | 'policy_denied_field' | null {
         let selected = response;
         let nativeScope: NativePermissionChoicesV1['choices'][number]['scope'] | undefined;
         let grant: NativePermissionChoicesV1['choices'][number]['response'] | null | undefined;
         if (context.nativeChoices !== undefined) {
             const native = resolveNativePermissionChoice(context.nativeChoices, response.nativeChoice
                 ?? resolvePlainNativePermissionChoice(context.nativeChoices ?? undefined, response));
-            if (!native) return null;
+            if (!native) return response.nativeChoice === undefined && response.decision === 'abort'
+                && context.nativeChoices?.choices.every(choice => choice.decision !== 'abort') ? STOP_NOT_OFFERED : null;
             const { choice } = native;
             nativeScope = choice.scope;
             grant = this.requestCoordinator.readNativeChoiceGrant(context.requestId, native.answer.requirementId, choice);

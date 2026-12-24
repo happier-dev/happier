@@ -102,7 +102,11 @@ export function resolvePlainNativePermissionChoice(
         case 'approved': return resolveMediatedNativePermissionChoice(offered, 'allow', 'request');
         case 'approved_for_session': return resolveMediatedNativePermissionChoice(offered, 'allow', 'session');
         case 'denied': return resolveMediatedNativePermissionChoice(offered, 'deny', 'request');
-        case 'abort': return resolveMediatedNativePermissionChoice(offered, 'abort', 'request');
+        case 'abort': {
+            // A Stop is over once pressed; its scope only says how far the Agent carries what comes with it.
+            const [stop, ambiguous] = offered?.choices.filter(choice => choice.decision === 'abort') ?? [];
+            return offered && stop && !ambiguous ? { requirementId: offered.requirementId, choiceId: stop.id } : undefined;
+        }
         default: return undefined;
     }
 }
