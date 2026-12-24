@@ -1,5 +1,6 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AUTOMATION_EVENT_ACTION_IDS_V1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -37,6 +38,8 @@ export function createRequesterActionsHostExecutor(
     };
     /** Who answers a tool: this computer itself, the requester's own Session, or an Account, which needs a sign-in of theirs. A tool that doesn't say is an Account's. */
     const resolveAnsweredBy = async (...[actionId, input, context]: Parameters<PluginActionsHostExecutor['execute']>) => {
+        // Home takes an Event from the computer that saw it; that road signs for the requester itself, or refuses.
+        if (AUTOMATION_EVENT_ACTION_IDS_V1.some(id => id === actionId)) return 'computer';
         const [{ getActionContextualDefaults, getActionSpec, isActionAboutSessionV1, resolveActionExecutionPlacementForInput },
             { readsAccountContentV1 }] = await Promise.all([
             import('@happier-dev/protocol/actions/actionSpecs'), import('@happier-dev/protocol/actions/executor/accountReads')]);
