@@ -160,7 +160,10 @@ type DetailBodyProps = Readonly<{
 
 function ApprovalDetailAdapter(props: DetailBodyProps) {
   const { focus } = props;
-  const onDecisionRecorded = React.useCallback(() => markInboxItemDecided(focus), [focus]);
+  // A request that failed after the answer stays open here: this page is where the person reads why.
+  const onDecisionRecorded = React.useCallback((_decision: string, failed: boolean) => {
+    if (!failed) markInboxItemDecided(focus);
+  }, [focus]);
   return props.focus.kind === 'approval' ? (
         <ApprovalDetailScreen
           artifactId={props.focus.id}

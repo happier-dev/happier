@@ -2177,6 +2177,35 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findByTestId('approvals.automatic-checks:skipped:0')).not.toBeNull();
   });
 
+  it.each(['executed', 'failed'] as const)('leaves an approved request for the next Inbox item only when it ran (%s)', async status => {
+    const alert = await observeApprovalFailureAlerts();
+    const artifact = await createCurrentApprovalArtifact('server-approval', { placedOnMachine: true });
+    currentArtifact = artifact;
+    approvalHomeFixture = { kind: 'resolved', serverIdentityId: 'srv_approval_home_a',
+      profile: { id: 'server-approval', serverIdentityId: 'srv_approval_home_a', name: '' } };
+    const request = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const executedAtMs = request.updatedAtMs + 1;
+    const execution = status === 'executed' ? { executedAtMs, ok: true, result: { ok: true } }
+      : { executedAtMs, ok: false, errorCode: 'machine_manage_required', error: 'machine_manage_required', effectAttempted: false };
+    const settled = ApprovalRequestV2Schema.parse({ ...request, status, updatedAtMs: executedAtMs,
+      ...approvedFixtureLifecycle(artifact.body, executedAtMs), execution });
+    const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+    const { registerPendingNavigationRuntime } = await import('@/activity/source/pendingNavigationRuntime');
+    const moveOn = vi.fn(async () => ({ status: 'empty' as const }));
+    onTestFinished(registerPendingNavigationRuntime(moveOn));
+    const screen = await renderScreen(<InboxItemDetail needsYou onClose={() => {}}
+      focus={{ kind: 'approval', id: artifact.id, serverId: '' }} />);
+    remoteArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    daemonReply = { ok: true, result: { status, execution } };
+
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.approve');
+    await vi.waitFor(() => expect(approvalStatus(screen)).toBe(t(status === 'executed' ? 'approvals.status.executed' : 'approvals.status.notRun')));
+    expect(moveOn).toHaveBeenCalledTimes(status === 'executed' ? 1 : 0);
+    if (status === 'failed') expect(readRenderedText(screen)).toContain(t('toolView.actionOutcome.cause.machineManageRequired'));
+    expect(alert).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('reconciles a failed shared-check Skip reply with the exact approval (committed: %s)', async committed => {
     const artifact = await createDaemonRoutedApprovalArtifact();
     const selected = { phase: 'before', actionIds: ['session.title.set'], mode: 'wait', onFailure: 'ask',

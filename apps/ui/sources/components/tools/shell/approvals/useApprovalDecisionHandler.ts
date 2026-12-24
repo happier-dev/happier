@@ -117,6 +117,7 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
+    if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     if (code === 'review_comment_conflict' || code === 'database_edit_conflict') return { reason: t('approvals.conflictFailure'), code };

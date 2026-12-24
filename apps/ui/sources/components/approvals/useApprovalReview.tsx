@@ -124,7 +124,8 @@ export type ApprovalReviewInput = Readonly<{
   /** Where "Back" goes when the request cannot be shown: the host closes its pane (the Inbox's detail); a route goes back. */
   onBack?: () => void;
   /** The existing decision owner accepted this answer, before its Artifact projection catches up. */
-  onDecisionRecorded?: (decision: 'approve' | 'reject' | 'cancel') => void;
+  /** `failed`: the approved Action did not succeed, and this review now says why. */
+  onDecisionRecorded?: (decision: 'approve' | 'reject' | 'cancel', failed: boolean) => void;
   /** Opens an in-app route from the review (a check's Run or Workflow); a dialog host closes itself first. */
   onOpenRoute?: (route: Href) => void;
   confidentialTray?: ConfidentialSecretTrayPresentation;
@@ -180,7 +181,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     artifactId: string; question: string; decision: 'approve' | 'reject' | 'cancel'; delivery?: SessionInputAdmissionResultV1;
   }> | null>(null);
   const reportedAnswerRef = React.useRef<string | null>(null);
-  const setRecordedDecision = React.useCallback((question: string, decision: 'approve' | 'reject' | 'cancel', delivery?: SessionInputAdmissionResultV1) => {
+  const setRecordedDecision = React.useCallback((question: string, decision: 'approve' | 'reject' | 'cancel', delivery?: SessionInputAdmissionResultV1, failed = false) => {
     // Preserve the original decision's delivery; a later retry or Artifact refresh
     // describes a different attempt and cannot rewrite this receipt.
     setRecordedAnswer(current => ({ artifactId: props.artifactId, question, decision,
@@ -189,7 +190,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     const answer = `${question}:${decision}`;
     if (reportedAnswerRef.current === answer) return;
     reportedAnswerRef.current = answer;
-    props.onDecisionRecorded?.(decision);
+    props.onDecisionRecorded?.(decision, failed);
   }, [props.artifactId, props.onDecisionRecorded]);
   const decisionInFlightRef = React.useRef(false);
 
@@ -550,7 +551,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
-            onExecution: (_execution, delivery) => setRecordedDecision(question, decision, delivery),
+            onExecution: (execution, delivery) => setRecordedDecision(question, decision, delivery, execution?.ok === false),
           })) {
             throw new Error('approval_decision_failed');
           }
