@@ -11,11 +11,12 @@ import type {
 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type ManagedSessionPlacementV1, type ResolvedManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 
-import { resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
+import { isOwnComputerDefaultCandidate, resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { normalizeOptionalParam } from '@/profileRouteParams';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineReachable, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerScopedLaunchMachine } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -89,6 +90,24 @@ function readLastUsedSharedMachineId(
     return machines.find(machine => machine.id === lastUsedId && machine.isShared === true && !machine.managedMachineRef)?.id ?? null;
 }
 
+/**
+ * Someone without an own computer starts on the cloud computer they used last: on, or asleep and woken by Send.
+ * One they never used, and one that ended, is not chosen for them.
+ */
+function readLastUsedCloudMachineId(
+    scope: MachineReachabilityScope | null | undefined,
+    machines: ReadonlyArray<Machine>,
+    recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string }>>,
+): string | null {
+    if (machines.some(isOwnComputerDefaultCandidate)) return null;
+    return recentMachinePaths.find(({ machineId }) => {
+        const machine = machines.find(row => row.id === machineId);
+        if (!machine?.managedMachineRef || machine.isShared === true) return false;
+        const destination = resolveMachineDestinationPurposeEligibility('session', undefined, machine, scope);
+        return destination.eligible && (destination.managedWake !== undefined || isMachineSelectableForFleet(scope, machine));
+    })?.machineId ?? null;
+}
+
 function isMachineHomeFolder(path: string, homeDir: string | null | undefined): boolean {
     return formatPathRelativeToHome(path, homeDir ?? undefined) === '~';
 }
@@ -136,12 +155,12 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
     const machineId = keepsPersistedTarget
         ? (input.persistedExecutionTarget?.kind === 'machine' ? input.persistedExecutionTarget.target.machineId : null)
         : input.serverId
-            ? requestedMachineId || persistedMachineId || resolvePreferredLaunchMachineId({
+            ? requestedMachineId || persistedMachineId || (resolvePreferredLaunchMachineId({
                 scope: input.scope,
                 machines: input.machines,
                 recentMachinePaths: input.recentMachinePaths,
                 preferredMachineId: readLastUsedSharedMachineId(input.machines, input.recentMachinePaths),
-            })
+            }) ?? readLastUsedCloudMachineId(input.scope, input.machines, input.recentMachinePaths))
             : null;
 
     const requestedPath = normalizePathParam(input.pathParam);
@@ -283,14 +302,22 @@ export function useNewSessionMachinePathState(params: Readonly<{
     });
 
     const resolveMachineId = React.useCallback((preferredMachineId: string | null): string | null => {
-        const machines = readMachines().filter(machine => isMachineReachable(scope, machine));
+        const inventory = readMachines();
+        const machines = inventory.filter(machine => isMachineReachable(scope, machine));
         return resolvePreferredLaunchMachineId({
             scope,
             machines,
             preferredMachineId: preferredMachineId ?? readLastUsedSharedMachineId(machines, recentMachinePaths),
             recentMachinePaths,
-        });
+        }) ?? readLastUsedCloudMachineId(scope, inventory, recentMachinePaths);
     }, [readMachines, scope, recentMachinePaths]);
+    /** Keeps the current default, except a cloud computer once the person's own computer is there. */
+    const resolveCurrentDefaultMachineId = React.useCallback((machineId: string | null): string | null => {
+        const machines = readMachines();
+        const givesWay = machines.some(machine => machine.id === machineId && machine.managedMachineRef)
+            && machines.some(isOwnComputerDefaultCandidate);
+        return resolveMachineId(givesWay ? null : machineId);
+    }, [readMachines, resolveMachineId]);
 
     const getPersistedPathForMachine = React.useCallback((machineId: string | null): string => readPersistedPathForMachine({
         persistedExecutionTarget: params.persistedExecutionTarget,
@@ -471,9 +498,9 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const readPlacementMachines = React.useCallback(() => observesPreferredMachine ? readMachines() : [],
         [observesPreferredMachine, readMachines]);
     const readPreferredMachine = React.useCallback(() => observesPreferredMachine
-        ? resolveMachineId(needsCatalogFallback ? resolvePersistedMachineId() : selectedMachineId)
+        ? needsCatalogFallback ? resolveMachineId(resolvePersistedMachineId()) : resolveCurrentDefaultMachineId(selectedMachineId)
         : null,
-    [needsCatalogFallback, observesPreferredMachine, resolveMachineId, resolvePersistedMachineId, selectedMachineId]);
+    [needsCatalogFallback, observesPreferredMachine, resolveCurrentDefaultMachineId, resolveMachineId, resolvePersistedMachineId, selectedMachineId]);
     const placementPresenceTargets = React.useMemo(() => observesPreferredMachine ? [{ serverId: params.serverId }] : [],
         [observesPreferredMachine, params.serverId]);
     const preferredMachineId = useMachinePresenceSnapshot(readPlacementMachines, readPreferredMachine, placementPresenceTargets);
@@ -908,7 +935,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         if (hasUserSelectedMachineRef.current) return;
         if (normalizeMachineIdParam(params.machineIdParam)) return;
 
-        const machineIdToUse = resolveMachineId(selectedMachineId);
+        const machineIdToUse = resolveCurrentDefaultMachineId(selectedMachineId);
         if (!machineIdToUse || machineIdToUse === selectedMachineId) return;
 
         hasUserSelectedMachineRef.current = false;
@@ -919,7 +946,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         const trimmedPath = normalizePathParam(params.pathParam);
         hasUserEditedPathRef.current = false;
         applyCommittedSelectedPath(trimmedPath || getPersistedPathForMachine(machineIdToUse) || getBestPathForMachine(machineIdToUse));
-    }, [applyCommittedSelectedPath, effectivePlacement, getBestPathForMachine, getPersistedPathForMachine, params.machineIdParam, params.pathParam, preferredMachineId, resolveMachineId, selectedMachineId]);
+    }, [applyCommittedSelectedPath, effectivePlacement, getBestPathForMachine, getPersistedPathForMachine, params.machineIdParam, params.pathParam, preferredMachineId, resolveCurrentDefaultMachineId, selectedMachineId]);
 
     // Handle path route param from picker screens (main's navigation pattern)
     React.useEffect(() => {

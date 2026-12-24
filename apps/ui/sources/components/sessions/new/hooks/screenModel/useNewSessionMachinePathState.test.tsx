@@ -39,7 +39,7 @@ type MachineFixtureInput = {
     active?: boolean;
     activeAt?: number;
     revokedAt?: number | null;
-};
+} & Partial<Pick<Machine, 'managedMachineRef' | 'managedInputRuntime' | 'access'>>;
 
 type HookState = ReturnType<typeof useNewSessionMachinePathState>;
 type HookParams = Omit<Parameters<typeof useNewSessionMachinePathState>[0], 'serverId'> & { serverId?: string | null };
@@ -1682,6 +1682,46 @@ describe('useNewSessionMachinePathState', () => {
             pathParam: null,
         });
         expect(hook.getCurrent().selectedMachineId).toBe(selected);
+        await hook.unmount();
+    });
+
+    const cloud = (id: string, state: 'on' | 'asleep' | 'ended' = 'on'): MachineFixtureInput => ({
+        id, managedMachineRef: { homeId: 'home', managedId: id }, metadata: { homeDir: `/home/${id}` },
+        ...(state === 'on' ? {} : { active: false, activeAt: Date.now() - 3 * 60_000 }),
+        ...(state === 'asleep' ? { managedInputRuntime: { nativeReady: false, wakeState: 'asleep', newSessionWake: { kind: 'available' } } } : {}),
+    });
+    const offlineComputer: MachineFixtureInput = { id: 'mine', active: false, activeAt: Date.now() - 3 * 60_000 };
+    it.each([
+        { name: 'the last used one', machines: [cloud('a'), cloud('b')], used: ['b', 'a'], selected: 'b' },
+        { name: 'a sleeping one, which Send wakes', machines: [cloud('a'), cloud('b', 'asleep')], used: ['b'], selected: 'b' },
+        { name: 'none that was never used', machines: [cloud('a')], used: [], selected: null },
+        { name: 'none that was deleted', machines: [cloud('a')], used: ['deleted'], selected: null },
+        { name: 'none that ended', machines: [cloud('a', 'ended')], used: ['a'], selected: null },
+        { name: 'none that serves only its Run', used: ['a'], selected: null,
+            machines: [{ ...cloud('a'), access: { ...createMachineFixture({ id: 'a' }).access!, sessionStart: 'run_only' as const } }] },
+        { name: 'none that somebody else owns', machines: [{ ...cloud('a'), isShared: true }], used: ['a'], selected: null },
+        { name: 'the own computer first', machines: [cloud('a'), { id: 'mine' }], used: ['a'], selected: 'mine' },
+        { name: 'the own computer first, also while it is offline', machines: [cloud('a'), offlineComputer], used: ['a'], selected: 'mine' },
+    ])('starts on a cloud computer the person used before when they have no own computer: $name', async ({ machines, used, selected }) => {
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const hook = await renderMachinePathState({
+            serverId: resolveServerProfileScopeId(home), machines: toMachines(...machines),
+            recentMachinePaths: used.map(machineId => ({ machineId, path: `/work/${machineId}` })), machineIdParam: null, pathParam: null,
+        });
+        expect(hook.getCurrent().selectedMachineId).toBe(selected);
+        await hook.unmount();
+    });
+
+    it('gives a preselected cloud computer up for the own computer that loads after it', async () => {
+        const home = await network.addHome('https://server-a', 'account-a');
+        const { resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+        const props = { serverId: resolveServerProfileScopeId(home), machines: toMachines(cloud('a')),
+            recentMachinePaths: [{ machineId: 'a', path: '/work/a' }], machineIdParam: null, pathParam: null };
+        const hook = await renderMachinePathState(props);
+        expect(hook.getCurrent().selectedMachineId).toBe('a');
+        await hook.rerender({ ...props, machines: toMachines(cloud('a'), { id: 'mine' }) });
+        expect(hook.getCurrent().selectedMachineId).toBe('mine');
         await hook.unmount();
     });
 
