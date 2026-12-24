@@ -948,6 +948,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         notified: (...taskIds: string[]) => hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `notified-${taskIds}`, prompt: notice(...taskIds) }),
         noticeRow: (taskId: string) => row({ type: 'user', uuid: `notice-${taskId}`, promptId: `notified-${taskId}`,
           origin: { kind: 'task-notification' }, message: { role: 'user', content: notice(taskId) } }),
+        /** A task ends while Claude works: Claude reads the notice in the running turn, without a hook. */
+        toldMeanwhile: (taskId: string, parentUuid: string) => row({ type: 'attachment', uuid: `told-${taskId}`, parentUuid,
+          attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: notice(taskId) } }),
         /** Claude says that a command asks for input. It still runs, so this notice has no status. */
         async asksForInput(taskId: string) {
           const content = `<task-notification>\n<task-id>${taskId}</task-id>\n<summary>Background command appears to be waiting for interactive input</summary>\n</task-notification>`;
@@ -1092,6 +1095,47 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await claude.notified('own-command');
       await claude.uses();
       expect(claude.own()).toMatchObject([{ causedByTurnId: 'turn-b', continuationId: 'own-command' }]);
+    });
+
+    it('ends the turn whose Agent finishes while Claude still works in it', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-b');
+      await claude.row({ type: 'assistant', uuid: 'launch', message: { role: 'assistant', stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { run_in_background: true } }] } });
+      await claude.row({ ...claudeAsyncAgentLaunchAck({ taskId: 'agent', toolUseId: 'agent-call', uuid: 'launch-ack' }), parentUuid: 'launch' } as never);
+      await claude.launchesAgent('agent', 'agent-call');
+      await claude.toldMeanwhile('agent', 'launch-ack');
+      await claude.stops('All done');
+      await claude.replies('All done', 'told-agent');
+      expect(claude.said('All done')).toEqual(['turn-b']);
+      expect(claude.completed()).toEqual(['turn-b']);
+      expect(claude.released()).toEqual(['agent']);
+    });
+
+    it.each(['agent', 'unseen'])('ends the waiting turn when Claude reads a notice while it answers another one (%s)', async meanwhile => {
+      const claude = await openTerminal();
+      await claude.waitsForAgent('turn-b', 'own-command');
+      const first = meanwhile === 'agent' ? 'own-command' : 'agent';
+      await claude.notified(first);
+      await claude.noticeRow(first);
+      await claude.uses();
+      await claude.toldMeanwhile(meanwhile, `notice-${first}`);
+      await claude.stops('All done');
+      await claude.replies('All done', `told-${meanwhile}`);
+      expect(claude.said('All done')).toEqual(['turn-b']);
+      expect(claude.completed()).toEqual(['turn-b']);
+    });
+
+    it('ends the waiting turn when Claude reads the result of its Agent itself while it answers its command', async () => {
+      const claude = await openTerminal();
+      await claude.waitsForAgent('turn-b', 'own-command');
+      await claude.notified('own-command');
+      await claude.noticeRow('own-command');
+      await claude.hook({ hook_event_name: 'PostToolUse', tool_name: 'TaskOutput', tool_use_id: 'read-agent', tool_input: { task_id: 'agent' },
+        tool_response: { retrieval_status: 'success', task: { task_id: 'agent', status: 'completed' } } });
+      await claude.stops('Both done');
+      await claude.replies('Both done', 'notice-own-command');
+      expect(claude.completed()).toEqual(['turn-b']);
     });
 
     it('names nobody for a command that asks for input, and still names its turn at its end', async () => {

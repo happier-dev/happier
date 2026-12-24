@@ -273,6 +273,34 @@ describe('Claude answers the end of its own background work', () => {
         } finally { await claude.dispose(); }
     });
 
+    it.each(['in its first answer', 'while it answers its command'] as const)('ends the turn whose Agent finishes while Claude works %s', async (when) => {
+        const claude = openClaude({ enableSessionWorkState: true });
+        try {
+            const sent = claude.send('turn-b');
+            await claude.emit({ type: 'system', subtype: 'init' });
+            await claude.hasSent(1);
+            await claude.reachesMessage();
+            await sent;
+            await launchesAgent(claude, 'agent-b');
+            if (when === 'while it answers its command') {
+                await claude.startsCommand('command-b');
+                await claude.says('Both work.');
+                await claude.ends();
+                await claude.commandEnds('command-b');
+                await claude.emit({ type: 'system', subtype: 'init' });
+                await claude.says('The command finished.');
+            }
+            await claude.commandEnds('agent-b');
+            await claude.emit({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user',
+                content: '<task-notification>\n<task-id>agent-b</task-id>\n<status>completed</status>\n</task-notification>' } });
+            await claude.says('All done.');
+            expect(claude.story()).not.toContain('turn-b: turn-complete');
+            await claude.ends();
+            await vi.waitFor(() => expect(claude.story().slice(-2)).toEqual(['turn-b: All done.', 'turn-b: turn-complete']));
+            expect(claude.turnStarts()).toHaveLength(1);
+        } finally { await claude.dispose(); }
+    });
+
     it.each(['reads', 'never reads because of Stop'] as const)('ends a turn kept open for an Agent before the turn of other work, also while a message goes into it that Claude %s', async (what) => {
         const claude = openClaude({ enableSessionWorkState: true });
         try {

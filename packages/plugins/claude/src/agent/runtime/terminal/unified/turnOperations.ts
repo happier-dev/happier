@@ -2172,7 +2172,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
           const taskTurn = readActiveTurnTasks();
           if (taskActivity?.type === 'terminal' && taskActivity.sessionId === state.providerSessionId
-            && taskTurn && !taskTurn.reactionRows && !isSidechainSessionHook(payload)) {
+            && taskTurn && (!taskTurn.reactionRows || hookEventName === 'PostToolUse') && !isSidechainSessionHook(payload)) {
             // A foreground TaskOutput/TaskStop can observe the task's result itself.
             taskTurn.awaitingNotification.delete(taskActivity.taskId);
           }
@@ -2889,6 +2889,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const rowId = readClaudeProviderIdentityValue(row.uuid);
     if (provenance.notification) {
       const { taskId } = provenance.notification;
+      if (row.type === 'attachment' && taskId) {
+        // Claude reads this notice in the running turn: no hook announces it, and the turn's reply can hang on its row.
+        if (activity?.type === 'terminal') {
+          taskTurn?.awaitingNotification.delete(taskId);
+          taskCauses.settle(taskId);
+        }
+        const parentId = readClaudeProviderIdentityValue(row.parentUuid);
+        if (rowId && parentId && taskTurn?.reactionRows?.has(parentId)) taskTurn.reactionRows.add(rowId);
+        return false;
+      }
       if (row.type !== 'user' || !rowId || !taskTurn || !taskId) return false;
       const own = taskTurn.awaitingNotification.has(taskId) || taskCauses.isOf(taskId, turnId);
       if (activity?.type === 'terminal') taskTurn.awaitingNotification.delete(taskId);
