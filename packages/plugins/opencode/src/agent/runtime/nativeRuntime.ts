@@ -32,7 +32,7 @@ import {
 import {
   readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
 } from '../providerBinding/runtime.js';
-import type { OpenCodeConfigPart } from './server/opencodeConfigContent.js';
+import { readOpenCodeConfigPart, withoutOpenCodePermissionRules, type OpenCodeConfigPart } from './server/opencodeConfigContent.js';
 import { buildOpenCodeConfigLaunchEnvironment } from './server/spawnSpec.js';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../auth/services/qualifiedPurposeLaunch.js';
 import { openCodeHandoffSurface } from '../surfaces/sessions/handoff/descriptor.js';
@@ -126,8 +126,10 @@ function withOpenCodeConfigLaunchEnvironment<
     : request;
   // Both OpenCode versions read rules from the config. OpenCode 1 merges the variable over it, so an inherited one is emptied.
   const permission = buildOpenCodeAcpPermissions(request);
+  const inheritedContent = request.launchEnvironment?.values.OPENCODE_CONFIG_CONTENT;
   const values = buildOpenCodeConfigLaunchEnvironment(
-    { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}' },
+    { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}', ...(inheritedContent === undefined ? {} : {
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(withoutOpenCodePermissionRules(readOpenCodeConfigPart(inheritedContent))) }) },
     // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
     [{ permission, agent: { build: { permission } } }],
   );

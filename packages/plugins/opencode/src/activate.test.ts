@@ -355,7 +355,10 @@ describe('activate', () => {
         ...(restriction && 'allowedTools' in restriction ? { allowedTools: [...restriction.allowedTools] } : {}) },
       mcpServers: { happier: { command: 'happier-mcp', ...(restriction && 'allowedTools' in restriction ? { enabledTools: [] } : {}) } },
       launchEnvironment: {
-        values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_PERMISSION: '{"*":"allow"}' },
+        values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_PERMISSION: '{"*":"allow"}', OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          permission: { webfetch: 'allow' }, permissions: [{ action: 'edit', resource: '*', effect: 'allow' }],
+          mode: { build: { permission: { edit: 'allow' }, tools: { bash: true } } },
+          agents: { build: { color: 'red', permissions: [{ action: 'edit', resource: '*', effect: 'allow' }] } } }) },
         unset: [],
       },
     } satisfies AgentExecutionRunOpenRequest;
@@ -399,6 +402,10 @@ describe('activate', () => {
     // Linux starts no program with a longer variable and Provider config shares this one.
     expect(values.OPENCODE_CONFIG_CONTENT!.length).toBeLessThan(128 * 1024 * 0.75);
     const config = JSON.parse(values.OPENCODE_CONFIG_CONTENT!);
+    // Inherited rules would come after ours in OpenCode; the other settings stay.
+    expect(config).toMatchObject({ agents: { build: { color: 'red' } } });
+    expect([config.permissions, config.mode.build, config.agents.build.permissions]).toEqual([undefined, {}, undefined]);
+    expect(Object.keys(config.permission)[0]).toBe('*');
     for (const rules of [config.permission, config.agent.build.permission]) {
       // OpenCode takes the last rule whose name or wildcard matches.
       const answer = (tool: string) => Object.entries(rules ?? {}).findLast(([name]) => name === '*' || name === tool)?.[1];

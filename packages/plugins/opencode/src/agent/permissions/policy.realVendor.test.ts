@@ -119,6 +119,7 @@ async function runAcpTurn(
   configuration: Pick<NonNullable<AgentSessionOpenRequest['configuration']>, 'allowedTools' | 'unlistedTools'>,
   intent: NonNullable<AgentSessionOpenRequest['configuration']>['permissionIntent']['value'],
   ownAgentRules = false,
+  inherited: object = {},
 ) {
   const dialect = await readDialect();
   const { home, directory } = await createHome();
@@ -132,7 +133,7 @@ async function runAcpTurn(
   await runtime.sessions!.open({ kind: 'create', sessionId: 'acp-policy', cwd: directory,
     // Happier's own server brings hundreds of rules, which have to fit into the launch environment.
     mcpServers: { happier: { command: process.execPath } },
-    launchEnvironment: { values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, unset: [] },
+    launchEnvironment: { values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...inherited, ...config }) }, unset: [] },
     configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
       permissionIntent: { value: intent, updatedAtMs: 0 }, options: {}, ...configuration } }, {
     protocols: { acp: { open: async (request: AgentSessionOpenRequest) => {
@@ -287,5 +288,15 @@ describe.skipIf(!realVendor)('OpenCode permission rules in the installed OpenCod
 
   it('keeps Read only over ACP when the default Agent has rules of its own', async () => {
     expect(await runAcpTurn({}, 'read-only', true)).toMatchObject({ asked: 0, madeFile: false });
+  }, 120_000);
+
+  it.each([
+    { agents: { build: { permissions: [{ action: 'shell', resource: '*', effect: 'allow' }] } } },
+    { mode: { build: { permission: { bash: 'allow' } } } },
+    { mode: { build: { tools: { bash: true } } } },
+  ])('keeps Read only over ACP when inherited config describes the default Agent: %o', async inherited => {
+    // OpenCode 1 does not know `agents`.
+    if ('agents' in inherited && await readDialect() === 'v1') return;
+    expect(await runAcpTurn({}, 'read-only', false, inherited)).toMatchObject({ asked: 0, madeFile: false });
   }, 120_000);
 });

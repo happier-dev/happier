@@ -18,6 +18,18 @@ export function readOpenCodeConfigPart(content: string): OpenCodeConfigPart {
   return parsed;
 }
 
+/**
+ * Drops the rules that OpenCode reads for its default Agent `build`, so the rules of the launch are the last ones.
+ * Writing those over each of these places instead would not fit into one environment variable.
+ */
+export function withoutOpenCodePermissionRules({ permission: _shared, permissions: _nativeShared, ...part }: OpenCodeConfigPart): OpenCodeConfigPart {
+  return Object.fromEntries(Object.entries(part).map(([key, value]) => {
+    if (!['agent', 'agents', 'mode'].includes(key) || !isObject(value) || !isObject(value.build)) return [key, value];
+    const { permission: _build, permissions: _nativeBuild, tools: _olderBuild, ...build } = value.build;
+    return [key, { ...value, build }];
+  }));
+}
+
 function mergeValue(previous: unknown, next: unknown, orderedPermissions = false): unknown {
   if (Array.isArray(previous) && Array.isArray(next)) {
     return [...previous, ...next];
