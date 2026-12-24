@@ -15612,6 +15612,7 @@ export async function startDaemonSessionControlRuntime(
                     happyHomeDir: configuration.happyHomeDir, serverId: params.requesterSessionCustodyServerId ?? params.serverId,
                     serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId, hostHomeServerIdentityId: homeServerIdentityId,
                     sessionCustodianAccountId: params.externalActionAccountId, credentials: params.credentials,
+                    admittedSessionOwnerRead: trackedSession?.committedLaunchOwnerRead,
                     attribution, isCurrent: () => context.isCurrent(), signal: context.signal,
                   });
                   if (!custody) return await operate(null);

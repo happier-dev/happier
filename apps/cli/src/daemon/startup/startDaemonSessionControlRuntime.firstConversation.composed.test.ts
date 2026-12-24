@@ -18,7 +18,9 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveAgentCompositionThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { readStoredCredentialsForServerId } from '@/persistence';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 const boundary = vi.hoisted(() => ({
@@ -154,7 +156,7 @@ it.each(['owner', 'owner attachment', 'member use', 'member manage'] as const)(
   }
 }, 120_000);
 
-it('composes the admitted agent Session with requester data and refuses a different person’s Session', async () => {
+it.each([false, true])('composes the admitted agent Session with requester data and refuses a different person’s Session (owner proof of the installed Account: %s)', async withInstalledProof => {
   retainBoundaryCleanup();
   const installed = {
     token: `e30.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`,
@@ -204,6 +206,11 @@ it('composes the admitted agent Session with requester data and refuses a differ
         dataEncryptionKey: null, share: null }) } };
     },
   });
+  if (withInstalledProof) {
+    h.tracked.committedLaunchOwnerRead = { token: installed.token, serverHttpBaseUrl: 'https://session-home.test',
+      session: { id: h.sessionId, share: null,
+        effectiveAccess: createSessionNotificationContextFixture(h.sessionId).effectiveAccess } };
+  }
   const result = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'requester-composition',
     request: { kind: 'composition', runtimeFamily: 'hostSession' } });
   expect(result).toMatchObject({ ok: true, result: { kind: 'turn_contributions', status: 'resolved',
@@ -253,4 +260,62 @@ it.each([false, true])('keeps ordinary composition independent of Account Settin
   expect(result).toMatchObject({ ok: true, result: { kind: 'turn_contributions', status: 'resolved',
     contributions: { kind: 'composition', additionalInstructions: staticHook
       ? [{ pluginId: 'acme.project-launch', text: 'Static Project context' }] : [] } } });
+}, 120_000);
+
+it.each([
+  { start: 'created by this daemon', proof: 'own', sessionReads: 0, admitted: true },
+  { start: 'found again after a daemon restart', proof: 'none', sessionReads: 1, admitted: true },
+  { start: 'created before the sign-in was renewed', proof: 'earlier sign-in', sessionReads: 1, admitted: true },
+  { start: 'created with the proof of another Session', proof: 'another Session', sessionReads: 1, admitted: true },
+  { start: 'found again, but owned by somebody else', proof: 'none', sessionReads: 1, admitted: false },
+  { start: 'created by somebody who only shares it here', proof: 'shared', sessionReads: 0, admitted: false },
+  { start: 'created by this daemon, signed out since', proof: 'own', signedOut: true, sessionReads: 0, admitted: false },
+] as const)('reads the Session for its owner only when the daemon does not hold that fact: $start', async ({ proof, sessionReads, admitted, ...row }) => {
+  retainBoundaryCleanup();
+  const home = 'srv_ordinary_owner_fact_home';
+  const manifest = createPluginManifestV2Fixture({ id: 'acme.project-launch', hostAccess: {
+    required: [{ id: 'read-session', capability: 'sessions', reason: 'Read the Session for this turn', scope: { access: ['read'] } }],
+    optional: [],
+  }, contributes: {
+    agents: [{ id: 'agent', title: 'Project launch Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+    hooks: [{ id: 'context', on: 'agent.composition.resolve', category: 'augmentation', scope: 'agent',
+      executionKind: 'augment', hostAccess: ['read-session'] }],
+  } });
+  const { effectiveAccess: owned } = createSessionNotificationContextFixture('ordinary-native-owner');
+  const sharedHere = { v: 1 as const, level: 'view' as const, sources: [{ kind: 'direct' as const, shareId: 'share' }],
+    capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [] }) };
+  let observe = false;
+  const reads: string[] = [];
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, { manifest, files: {
+    'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("No Agent open at composition"); } } }; }',
+    'daemon.mjs': `import { factory } from './agent.mjs';
+      export function activate(api) {
+        api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+        api.hooks.register('context', (_input, { services }) => ({ additionalInstructions: services.sessions.current ? 'admitted' : 'refused' }));
+      }`,
+  } }, undefined, {
+    externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    async readAdditionalHttpResponse(url) {
+      const path = new URL(url).pathname;
+      if (!observe) return undefined;
+      reads.push(path);
+      if ('signedOut' in row) return { status: 401, data: { error: 'Invalid authentication token' } };
+      return !admitted && path === '/v2/sessions/ordinary-native-owner' ? { status: 200, data: { session:
+        createSessionRecordFixture({ id: 'ordinary-native-owner', encryptionMode: 'plain', effectiveAccess: sharedHere }) } } : undefined;
+    },
+  });
+  if (proof !== 'none') {
+    const token = proof === 'earlier sign-in' ? 'earlier-sign-in' : (await readStoredCredentialsForServerId('session-home'))!.token;
+    const id = proof === 'another Session' ? 'another-session' : h.sessionId;
+    h.tracked.committedLaunchOwnerRead = { token, serverHttpBaseUrl: 'https://session-home.test',
+      session: { id, share: null, effectiveAccess: proof === 'shared' ? sharedHere : owned } };
+  }
+  observe = true;
+  const result = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'owner-composition',
+    request: { kind: 'composition', runtimeFamily: 'hostSession' } });
+  expect(reads.filter(path => path === '/v2/sessions/ordinary-native-owner')).toHaveLength(sessionReads);
+  expect(result).toMatchObject({ ok: true, result: { contributions: { kind: 'composition',
+    additionalInstructions: [{ pluginId: 'acme.project-launch', text: admitted ? 'admitted' : 'refused' }] } } });
 }, 120_000);
