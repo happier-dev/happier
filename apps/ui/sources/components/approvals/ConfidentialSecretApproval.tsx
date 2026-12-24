@@ -9,6 +9,9 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
+import { ITEM_ROW_PADDING_HORIZONTAL } from '@/components/ui/lists/itemDensityMetrics';
+import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
@@ -102,12 +105,9 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
     prepared: Readonly<{ account: Account }> | null; disabled: boolean; defaultName: string;
     typeOnly?: boolean; onSubmit?: () => void;
     onEditingChange?: (editing: boolean) => void;
-    /** The tray draws the choice in its body; a page section draws it at its header's end (lab `request-type`). */
-    choiceInBody: boolean;
     onChange: (next: Draft) => void }>) {
     const { draft, onChange, testIDSuffix: x } = props;
     return <>
-        {props.choiceInBody ? <CredentialModeChoice draft={draft} disabled={props.disabled} testIDSuffix={x} onChange={onChange} /> : null}
         {draft.mode === 'saved' ? props.prepared ? <SavedChoicePicker account={props.prepared.account} selected={draft.saved?.choice ?? null}
             disabled={props.disabled} referenceOnly={props.typeOnly}
             onSelect={(choice, savedName) => onChange({ ...EMPTY_DRAFT, mode: 'saved', saved: { choice, name: savedName } })} />
@@ -198,6 +198,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const [editing, setEditing] = React.useState(false);
     const [dismissedCause, setDismissedCause] = React.useState<ConfidentialEntryBlock['cause'] | null>(null);
     const { theme } = useUnistyles();
+    const trayRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const machineId = isActionInputs(reviewed) ? reviewed.machineId : null;
     // Only a Machine known to be away blocks entry; an unanswered presence does not.
     const machineOffline = useMachinePresenceSummary(props.serverId, machineId, undefined, samePresence).presenceOnline === false;
@@ -375,7 +376,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         testIDSuffix={suffix(index)} prepared={prepared} disabled={disabled} defaultName={defaultName(input)}
         typeOnly={Boolean(command)} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
         onEditingChange={command && props.tray ? setEditing : undefined}
-        choiceInBody={Boolean(command)} onChange={next => updateDraft(input, next)} />;
+        onChange={next => updateDraft(input, next)} />;
     const modeChoice = (input: ConfidentialActionInput, index: number) => <CredentialModeChoice draft={draftFor(input.path)}
         disabled={disabled} testIDSuffix={suffix(index)} onChange={next => updateDraft(input, next)} />;
     const rememberedRow = (input: ConfidentialActionInput, index: number) => {
@@ -414,20 +415,23 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
         const consentBlock = showEntry ? <View testID="approvals.secret-command-consent-block" style={styles.commandConsent}>
             {consequence}{consentControl}
         </View> : null;
+        // One left edge: the page's rows hold the choice and the consent, the tray's body holds the rows.
+        const onRowEdge = (content: React.ReactNode) => props.tray || !content ? content
+            : <SectionContentRow showDivider={false} continuesRow>{content}</SectionContentRow>;
         const body = <View style={styles.commandBody}>
             {/* In the tray the purpose is the request's subtitle; the variable its commands read is one quiet fact. */}
             {props.tray ? <Text variant="meta" style={styles.commandVariable}>
                 {joinHappierFacts(t('approvals.confidential.commandVariable'), command.variable)}</Text>
                 : <Item title={command.purpose} subtitle={t('approvals.confidential.commandVariable')} detail={command.variable}
                     titleLines={0} mode="info" showChevron={false} />}
-            {showEntry ? entry(input, 0) : null}
-            {props.tray ? null : consentBlock}
+            {showEntry ? <>{onRowEdge(modeChoice(input, 0))}{entry(input, 0)}</> : null}
+            {props.tray ? null : onRowEdge(consentBlock)}
             {unavailableRow}
             {outcomeRow}
             {rememberedRow(input, 0)}
         </View>;
         if (!props.tray) return <><ItemGroup>{body}</ItemGroup>{decisionBar}</>;
-        return props.tray.render(body, decisions, command.purpose, consentBlock ? {
+        return props.tray.render(<SectionRowBleedContext.Provider value={trayRowPaddingPx}>{body}</SectionRowBleedContext.Provider>, decisions, command.purpose, consentBlock ? {
             content: consentBlock, reveal: consentMissing && !editing,
         } : undefined);
     }

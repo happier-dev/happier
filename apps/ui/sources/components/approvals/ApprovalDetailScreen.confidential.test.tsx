@@ -1102,6 +1102,8 @@ describe('confidential approval human continuation', () => {
         expect(screen.findByTestId('approvals.secret-command-consent')?.props.accessibilityState.checked).toBe(false);
         expect(screen.getTextContent()).toContain(actionArgs.purpose);
         expect(screen.getTextContent()).toContain(actionArgs.delivery.variable);
+        // What it is for is said once: the private section states it, no second list of the request's fields does.
+        expect(screen.getTextContent().split(actionArgs.purpose)).toHaveLength(2);
 
         if (choiceMode === 'once') {
             rememberSucceeds = true;

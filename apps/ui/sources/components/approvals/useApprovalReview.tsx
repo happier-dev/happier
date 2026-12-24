@@ -255,6 +255,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const confidentialInputs = review?.confidentialInputs ?? null;
   const commandSecretRequest = parsed?.kind === 'built_in' && parsed.request.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const secretPrompt = confidentialAction || confidentialInputs !== null || commandSecretRequest;
+  // The private section states what the request is for; its fields are not listed a second time beside it.
+  const statedByPrivateEntry = confidentialAction || (commandSecretRequest && confidentialInputs !== null && request?.status === 'open');
   const confidentialPrompt = confidentialApproval ?? confidentialInputs;
   // The terminal Artifact retires the private prompt before the Machine returns its reply. Keep the
   // prompt reviewed in this view mounted for that reply and Remember, using the same signed request identity.
@@ -915,11 +917,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             <ResourceProposalBody controller={proposal} decisionsAvailable={!approvalRouteUnavailable}
               arrive={false} onApproveKeepingUndo={() => { void decide('approve', { keepUndo: true }); }} testID="approvals.resource-proposal" />
           </ItemGroup> : null}
-          fields={shownActionFields && !confidentialAction ? { presentation: shownActionFields, request: parsed.request,
+          fields={shownActionFields && !statedByPrivateEntry ? { presentation: shownActionFields, request: parsed.request,
             homeAccountSubject: requestTitle.homeAccountSubject,
             anatomy: 'page', serverId: approvalServerId, homeIdentity: approvalHomeKnown ? undefined : approvalOriginHomeId || undefined,
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
-        /> : shownActionFields && !confidentialAction ? <ActionApprovalFieldsCard presentation={shownActionFields} databaseTarget={databaseTarget} anatomy="page"
+        /> : shownActionFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={shownActionFields} databaseTarget={databaseTarget} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
 
