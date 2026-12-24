@@ -61,7 +61,8 @@ it('discovers all social frame presets and captures Design work at their exact s
                 openRepo: async () => { throw new Error('Artifact captures use the Artifact store'); },
                 render: async ([frame]) => {
                     expect(frame?.viewport).toEqual({ width, height });
-                    expect(frame?.html).toContain('Launch day');
+                    if (frame?.operation.kind !== 'screenshot') throw new Error('Expected a screenshot frame');
+                    expect(frame.rasterExpression).toContain('Launch day');
                     return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'fixture' }] };
                 },
                 persist: async () => ({ artifactRef, digest: 'a'.repeat(64), byteSize: 67, mime: 'image/png' }),
