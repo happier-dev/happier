@@ -28,6 +28,7 @@ import {
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,
 } from '@happier-dev/agents';
+import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
@@ -72,7 +73,7 @@ import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAutho
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -615,6 +616,13 @@ it(
               logger() {},
             });
             sessionNetworkPeers.set(sessionId, sessionRpc);
+            const resolveHostAccountSettings = createExecutionRunAccountSettingsSnapshotResolver({
+              machineId,
+              serverHttpBaseUrl: origin,
+              readCredentials: async () => hostAccount.credentials,
+              isOwnerCurrent: () => sessionNetworkPeers.has(sessionId),
+              onSettings: () => {},
+            });
             registerExecutionRunRpcHandlers(sessionRpc, {
               sessionId,
               cwd: request.directory,
@@ -629,6 +637,23 @@ it(
                 CHAIN_SESSION_AGENT_IDENTITY,
               )!,
               readPromptCredentials: async () => hostAccount.credentials,
+              // As the Session host does: its own sign-in, with that Account's opened Settings.
+              resolveOwnAccountActionExecutor: async signal => {
+                await resolveHostAccountSettings({ signal });
+                return createCliActionExecutor({
+                  token: hostAccount.credentials.token,
+                  credentials: hostAccount.credentials,
+                  mode: 'plain',
+                  ctx: null,
+                  sessionId,
+                  serverId,
+                  serverIdentityId: serverId,
+                  serverHttpBaseUrl: origin,
+                  actionsSettingsProvider,
+                  resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features }),
+                  savedSecretOperationContext: resolveHostAccountSettings.readOperationContext() ?? undefined,
+                });
+              },
               actionApprovalDeps: createExecutionRunRpcApprovalDeps({
                 readCredentials: async () => hostAccount.credentials,
               }),
@@ -640,13 +665,7 @@ it(
                 isCurrent: () => sessionNetworkPeers.has(sessionId),
               }),
               resolveAccountSettings: async () => accountSettings,
-              resolveAccountSettingsSnapshot: createExecutionRunAccountSettingsSnapshotResolver({
-                machineId,
-                serverHttpBaseUrl: origin,
-                readCredentials: async () => hostAccount.credentials,
-                isOwnerCurrent: () => sessionNetworkPeers.has(sessionId),
-                onSettings: () => {},
-              }),
+              resolveAccountSettingsSnapshot: resolveHostAccountSettings,
               readRequesterWorkAttributionV1: async () =>
                 request.requesterWorkAttributionV1 ?? null,
               sessionInteractionHost: {
@@ -862,6 +881,9 @@ it(
           // is registered last, so its Home socket carries the Session RPCs.
           await registerMachineApprovalDecisionHomeHttp(app, machineReceiver);
           await registerMachineActionHomeHttp(app, {
+            ...machineReceiver, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+          });
+          await registerMachineActionHomeHttp(app, {
             ...machineReceiver,
             executionAuthorizationRefusals: [
               {
@@ -992,7 +1014,9 @@ it(
                         resolveSocketRpcSameAccountSessionAuthorizationV1(
                           method,
                           sessionId,
-                          { admittedAgentStart: execution !== undefined },
+                          // Home admits Agent work for a signed Action, or for the Session owner's own sign-in.
+                          { admittedAgentStart: execution !== undefined
+                            || admittedFixtureAccounts.get(peer.handshake.auth.token) === accountId },
                         );
                       if (!authorization)
                         throw new Error(
@@ -1632,8 +1656,44 @@ it(
                 reviewId: review.reviewId,
                 requestedBy: { actorKind: 'person', accountId },
               });
-              expect(ReviewArtifactBodyV1Schema.parse(readArtifactBody(review.reviewId)).rounds)
-                .toMatchObject([{ ordinal: 1, state: 'completed', reviewedHead: headSha }]);
+              const readReviewRounds = () =>
+                ReviewArtifactBodyV1Schema.parse(readArtifactBody(review.reviewId)).rounds;
+              const [firstRound] = readReviewRounds();
+              expect(firstRound).toMatchObject({ ordinal: 1, state: 'completed', reviewedHead: headSha });
+              const firstRun = firstRound?.runs.find(run => run.kind === 'execution');
+              if (!firstRun?.sessionId) throw new Error('The first round has no Session Run');
+              // The pull request gets another commit; the saved round is all the next one starts from.
+              git('checkout', '--detach', headSha);
+              await writeFile(join(repository.rootPath, repository.trackedPath), 'base\nreviewable change\nsecond change\n');
+              git('commit', '-am', 'pull request follow-up');
+              const nextHeadSha = git('rev-parse', 'HEAD');
+              git('push', remote.remotePath, `${nextHeadSha}:refs/heads/frame-pump`, `${nextHeadSha}:refs/pull/1284/head`);
+              git('checkout', '--detach', baseSha);
+              source!.pullRequest.head.sha = nextHeadSha;
+              const nextRound = await callMachineAsRequester(
+                REVIEW_NEW_ROUND_ACTION_ID_V1,
+                { runId: firstRun.runId, sessionId: firstRun.sessionId },
+              );
+              expect(nextRound, JSON.stringify({ nextRound, transportResults: transportResults.slice(-6), transportFailures, homeErrors }))
+                .toMatchObject({ ok: true });
+              if (!nextRound.ok) throw new Error('The next Review round was refused');
+              const nextRun = ReviewNativeNewRoundResultV1Schema.parse(nextRound.result);
+              expect(nextRun.reviewRound).toMatchObject({ reviewId: review.reviewId, roundOrdinal: 2 });
+              const nextManager = runManagers.find(manager => manager.get(nextRun.runId));
+              if (!nextManager) throw new Error('The next Review round has no Run');
+              await nextManager.waitForTerminal(nextRun.runId);
+              expect(runManagers.flatMap(manager => manager.listPublic())).toEqual([
+                expect.objectContaining({ runId: firstRun.runId, status: 'succeeded' }),
+                expect.objectContaining({ runId: nextRun.runId, intent: 'review', status: 'succeeded' }),
+              ]);
+              const rounds = readReviewRounds();
+              expect(rounds, JSON.stringify(rounds)).toMatchObject([
+                { ordinal: 1, state: 'completed', reviewedHead: headSha },
+                { ordinal: 2, state: 'completed', reviewedHead: nextHeadSha,
+                  runs: [{ kind: 'execution', runId: nextRun.runId, sessionId: started.sessionId }] },
+              ]);
+              expect(rounds[1]!.comparisonId).not.toBe(rounds[0]!.comparisonId);
+              expect(new Set(reviewCommentAccounts)).toEqual(new Set([accountId]));
               // Back on a Machine signed in as this person, their client reads the pull request.
               await signMachineIn({ accountId, credentials: requesterTerminalCredentials });
               const relation = await source!.readRelation(accountExecutor, {
@@ -1676,6 +1736,6 @@ it(
       },
     ),
   // Real authored Account runtime compilation and the full native chain exceed
-  // the unit lane's budget; use the repository's composed-journey budget.
-  240_000,
+  // the unit lane's budget. With its second Review round this journey was measured at 288 s.
+  480_000,
 );

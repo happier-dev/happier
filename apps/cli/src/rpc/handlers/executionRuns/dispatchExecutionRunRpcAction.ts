@@ -225,6 +225,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   /** Exact target-host role/context owner for a present-user start. */
   resolveAgentStartContext?: ExecutionRunRpcHandlerContext['resolveAgentStartContext'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
+  resolveOwnAccountActionExecutor?: ExecutionRunRpcHandlerContext['resolveOwnAccountActionExecutor'];
   /** In-process child of an already admitted attached Action. */
   attachedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   readRequesterNativeOfferedModel?: ExecutionRunRpcHandlerContext['readRequesterNativeOfferedModel'];
@@ -1342,13 +1343,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const roundContext = parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
         ? opts?.runtimeAccountContext as RpcActionExecutorContext | undefined : undefined;
       let reviewRoundCustody: ExecutionRunReviewRoundCustody | undefined;
+      let canUseInstalledAccount = false;
       if (parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
         const requesterReviewPorts = bindRequesterReviewRunPorts({
           authorization: roundContext?.callerInputAuthorization ?? opts?.externalActionExecutionAuthorization
             ?? projectLaunchContext?.ingress?.callerInputAuthorization,
           bootstrap: projectLaunchContext?.requester?.bootstrap ?? roundContext?.requesterSessionBootstrap,
         });
-        const canUseInstalledAccount = await canUseLocalRuntimeReviewAccount(
+        canUseInstalledAccount = await canUseLocalRuntimeReviewAccount(
           roundContext ?? { ...opts, serverId: opts?.serverId ?? params.context.serverId },
           params.context.runtimeAccountId ?? null, params.context.serverId);
         const ownerReceipt = roundContext?.rpcSessionAuthorization;
@@ -1369,9 +1371,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       const reviewRoundCapture = roundContext ? {
         signal: opts?.signal,
-        // Use the signed request's Account executor for the retained forge selector.
+        // A signed request reads with its own Account executor. An unsigned one reads with this
+        // Session's Account only when the round was admitted to that sign-in above.
         readPullRequestComparisonPage: createPullRequestComparisonPageReader(async (action, input) => {
-          const result = await executeScmSourceReadForRequester(undefined, action, input, roundContext);
+          const ownExecutor = canUseInstalledAccount && !roundContext.externalActionExecutionAuthorization
+            ? await params.context.resolveOwnAccountActionExecutor?.(opts?.signal) ?? undefined : undefined;
+          // The admission above consumed the Session owner's receipt; the read is the Account's own call.
+          const { rpcSessionAuthorization: _ownerReceipt, ...ownContext } = roundContext;
+          const result = await executeScmSourceReadForRequester(ownExecutor, action, input, ownExecutor ? ownContext : roundContext);
           if (!result.ok) throw createActionExecuteFailureError(result);
           return result.result;
         }),

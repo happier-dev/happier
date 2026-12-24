@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { ExecutionRunState } from './executionRunTypes';
-import { readExecutionRunAppliedChildSelection, resolveExecutionRunResumeBackendOptions } from './resolveExecutionRunResumeBackendOptions';
+import { readExecutionRunAppliedChildSelection, resolveExecutionRunResumeBackendOptions, resolveRetainedExecutionRunStartOptions } from './resolveExecutionRunResumeBackendOptions';
 import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from './retainedState';
 import { resolveExecutionRunChildSelection } from './runtime/openInputs';
 
@@ -50,6 +50,23 @@ function baseRun(launch: ExecutionRunState['launch']): ExecutionRunState {
     ...(launch ? { launch } : {}),
   };
 }
+
+describe('resolveRetainedExecutionRunStartOptions', () => {
+  it.each([
+    { name: 'the Agent default the first Run was started with', first: { childSelection: 'agentDefault' as const }, model: undefined },
+    { name: 'the model the first Run took from its Session', first: {}, model: 'session-model' },
+  ])('continues with $name', ({ first, model }) => {
+    const target = { kind: 'builtInAgent' as const, agentId: 'codex' };
+    const select = (input: object, sessionModel: string) => resolveExecutionRunChildSelection({
+      backendTarget: target, lifecycle: 'attached',
+      parent: { status: 'applied', backendTarget: target, modelId: sessionModel, connectedServices: null,
+        modelSelection: { ...MODEL_SELECTION, modelId: sessionModel } }, ...input });
+    const { connectedServices, ...launch } = select(first, 'session-model');
+    const run = baseRun({ ...launch, ...(connectedServices !== undefined ? { connectedServicesSelection: connectedServices } : {}) });
+    // The Session has moved to another model since.
+    expect(select(resolveRetainedExecutionRunStartOptions(run), 'later-session-model').modelId).toBe(model);
+  });
+});
 
 describe('readExecutionRunAppliedChildSelection', () => {
   const target = { kind: 'builtInAgent' as const, agentId: 'codex' };

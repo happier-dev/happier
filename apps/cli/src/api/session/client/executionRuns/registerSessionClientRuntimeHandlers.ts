@@ -1427,6 +1427,10 @@ export function registerSessionClientRuntimeHandlers(
             return await resolveExecutionRunProfileCatalog(...input);
         },
         readPromptCredentials: readOwnerAccountCredentials,
+        resolveOwnAccountActionExecutor: async signal => {
+            const roleParams = await resolveCredentialedRoleParams(signal);
+            return roleParams ? createCliActionExecutor(roleParams) : null;
+        },
         ...(runtimeAccountId ? { resolveRunReportPolicy: createSessionRunReportPolicyReader({
             serverId: params.serverId, serverHttpBaseUrl: params.serverUrl, accountId: runtimeAccountId,
             readCredentials: readOwnerAccountCredentials, isCurrent: ownerAccountIsCurrent,

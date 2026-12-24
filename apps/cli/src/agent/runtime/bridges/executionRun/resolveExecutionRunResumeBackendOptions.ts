@@ -121,9 +121,13 @@ export function readExecutionRunAppliedChildSelection(run: ExecutionRunState | n
 /** Host-only launch options for a new Run that continues from a retained launch. */
 export function resolveRetainedExecutionRunStartOptions(run: ExecutionRunState) {
   const { start, projectContext, ...selection } = resolveExecutionRunResumeBackendOptions({ run });
+  // The first Run chose the Agent's own default. Say so, or the new Run takes its Session's model.
+  const usedAgentDefault = run.launch?.selectionSource === 'explicit'
+    && !selection.modelId && !selection.modelSelection && !selection.teamCredentialModel;
   return {
     ...start,
     ...selection,
+    ...(usedAgentDefault ? { modelSelection: null } : {}),
     ...(projectContext ? { retainedProjectContext: projectContext } : {}),
     ...(run.launch?.codingPromptBehaviorOverrides !== undefined
       ? { admittedRunPromptBehaviorOverrides: run.launch.codingPromptBehaviorOverrides } : {}),

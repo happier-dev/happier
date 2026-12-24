@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   BrowserCommandV1Schema,
   buildBackendTargetKeyV2,
@@ -31,6 +31,7 @@ import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/b
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { sendBackendLongLivedRun } from '@/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { ExecutionRunTransportErrorCodeSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import {
@@ -800,6 +801,48 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ok: false, error: expect.stringContaining('require non-empty instructions'),
     });
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'the Session owner, with this Session’s sign-in', context: ownerCall, reader: 'session' },
+    { name: 'a signed requester, with their own sign-in', reader: 'requester',
+      context: { ...ownerCall, externalActionExecutionAuthorization: attachedRequester().attachedRequesterAuthorization } },
+    { name: 'a person the Session is shared with, with no sign-in', reader: null,
+      context: { ...ownerCall, rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: 'sess_1' } } },
+    { name: 'another Account admitted on this Machine, with no sign-in', reader: null,
+      context: { ...ownerCall, verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
+        actorAccountId: 'requester', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+        role: 'manage' as const, encryptionMode: 'plain' as const } } },
+    { name: 'an owner this Session has no sign-in for', reader: null, context: ownerCall, runtimeAccountId: undefined },
+  ])('reads the pull request of a new Review round for $name', async ({ context, reader, ...host }) => {
+    const readers: string[] = [];
+    const executor = (name: string) => ({ execute: async (_actionId: unknown, _input: unknown, readContext?: object) => {
+      readers.push(name);
+      // The owner's Session receipt was spent on this decision. The read is the Account's own call.
+      expect(name === 'session' && readContext && 'rpcSessionAuthorization' in readContext).toBe(false);
+      return { ok: true as const, result: { reader: name } };
+    } });
+    const root = 'externalActionExecutionAuthorization' in context ? context.externalActionExecutionAuthorization : undefined;
+    if (root) Object.defineProperty(root, 'requesterAccountExecutor', { value: executor('requester'), enumerable: false });
+    const actionAutomationPort = createEmptyActionAutomationPort('requester');
+    onTestFinished(() => { actionAutomationPort.dispose(); });
+    const rounds = createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ applyAction: async (_runId, _request, options) => {
+        await options?.reviewRoundCapture?.readPullRequestComparisonPage({ projection: 'head',
+          sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } });
+        return { ok: true, result: { runId: 'run_2', callId: 'call_2', sidechainId: 'sidechain_2',
+          reviewRound: { reviewId: 'review_1', roundOrdinal: 2 } } };
+      } }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home',
+        runtimeAccountId: 'runtimeAccountId' in host ? host.runtimeAccountId : 'owner',
+        resolveOwnAccountActionExecutor: async () => executor('session') },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const result = await rounds.execute('execution.run.action', { runId: 'run_1', actionId: 'review.new_round', input: {} },
+      { ...context, actionAutomationPort });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: reader !== null });
+    expect(readers).toEqual(reader ? [reader] : []);
   });
 
   it('keeps Home-qualified Discussion provenance without treating it as Session authority', async () => {

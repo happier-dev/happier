@@ -89,6 +89,8 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
     options?: Parameters<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>[1],
     startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
+  /** This Session's own Account Action executor, for work already admitted to that Account's sign-in. */
+  resolveOwnAccountActionExecutor?: (signal?: AbortSignal) => Promise<Pick<RpcActionExecutor, 'execute'> | null>;
   /** The daemon borrows the admitted Workflow requester for native catalog admission. */
   readRequesterNativeOfferedModel?: (bootstrap: AdmittedRequesterSessionBootstrap,
     ...args: Parameters<ExecutionRunNativeOfferedModelReader>) => ReturnType<ExecutionRunNativeOfferedModelReader>;

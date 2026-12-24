@@ -4,12 +4,15 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
-    ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     projectExternalActionApprovalDecisionEnvelopeAdmissionV1, projectExternalActionContributedActionEnvelopeV1,
     parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -246,6 +249,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
     const publicKey = decodeBase64(input.installation.publicKey, 'base64url');
     const actionId = input.actionId ?? 'approval.request.decide';
     const issued = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
+    const admittedSessions = new Map<string, unknown>();
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
     const issue = (envelope: ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>) => {
         expect(envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
@@ -265,6 +269,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
                 ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
             } });
         issued.set(authorization.token, authorization);
+        if ('input' in envelope && isRecord(envelope.input)) admittedSessions.set(authorization.token, envelope.input.sessionId);
         return authorization;
     };
     // Other named bearers may receive an explicit Home refusal, never this principal's authority.
@@ -287,8 +292,16 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
             if (authorization?.binding.actionId !== verifiedActionId) throw new Error('Unknown fixture admission');
             const body = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(request.body);
             expect(body.binding).toEqual(authorization.binding);
+            const effectActionId = String(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]);
+            expect(effectActionId === verifiedActionId || isReviewScmPreparationEffectV1(verifiedActionId, effectActionId),
+                `Unexpected effect ${effectActionId} under ${verifiedActionId}`).toBe(true);
+            const target = decodeExternalActionResolvedTargetV1(String(request.headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
+            if (!target) throw new Error('Fixture admission has no signed target');
+            // The Machine may resolve its admitted target to the Session the input names.
+            if (target.kind === 'session') expect(target.sessionId).toBe(admittedSessions.get(token));
+            else expect(target).toEqual(authorization.binding.target);
             expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
-                effectActionId: authorization.binding.actionId, target: authorization.binding.target,
+                effectActionId, target,
                 installationId: input.installation.installationId, requestId: authorization.binding.requestId,
                 method: 'POST', path, body, publicKey,
                 signature: String(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
