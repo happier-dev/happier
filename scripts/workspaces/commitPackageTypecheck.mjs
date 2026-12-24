@@ -4835,9 +4835,8 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
   let result;
   try {
     // Each comparison arrives now. An inherited packet arrival would age across every later pass.
-    // A tooling-only comparison compiles on this host, where priority admission does not apply.
-    const tooling = nulList(git(['diff', '--name-only', '--no-renames', '-z', base, head])).every(path => path.startsWith('scripts/'));
-    result = await compare({ repo, base, tree: head, queueFirst: !tooling, parts: ROLLING_TYPES_PARTS,
+    // It waits its turn: a pass that starts later covers the same commits.
+    result = await compare({ repo, base, tree: head, parts: ROLLING_TYPES_PARTS,
       env: { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(started), HSTACK_EXEC_ROLLING_TYPES: '1' } });
   } catch (error) {
     return incomplete(error.message);
@@ -5119,7 +5118,7 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
   let lockfile;
   const judgeScope = async (scope, dirs, onCurrent, afterHistory) => {
     const override = remoteForScope?.(scope);
-    const remote = override ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: true });
+    const remote = override ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
     try {

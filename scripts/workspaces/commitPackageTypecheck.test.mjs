@@ -4498,7 +4498,7 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.equal(await run(() => ({ fresh: [row(file), row(importer)], unowned: [], roots: 2 })), 10);
   assert.deepEqual([requests.at(-1).base, requests.at(-1).tree], [base, head]);
   assert.notEqual(requests.at(-1).env.HAPPIER_COMMIT_GATE_ARRIVED_AT, '1');
-  assert.equal(requests.at(-1).queueFirst, true);
+  assert.ok(!requests.at(-1).queueFirst, 'the automatic check waits its turn');
   assert.match(await verdicts(), new RegExp(`ROLLING-TYPES status=RED base=${base} head=${head} new=2 `, 'u'));
   assert.equal(posts.length, 2);
   const [owned, inherited] = posts;
@@ -4507,12 +4507,6 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.match(inherited, / → P03 ORCH — URGENT — /u);
   assert.ok(inherited.includes(`${importer}:1:14 TS2322`) && inherited.includes('No commit in that range changed these files'), inherited);
   assert.equal(await readFile(checkpoint, 'utf8'), head);
-
-  const tooling = await commit('scripts/tool.d.mts', 'export const value: string;');
-  assert.equal(await rollingTypesPass({ repo, env, head: tooling, post: entry => posts.push(entry), log: () => {},
-    compare: async request => { requests.push(request); return { fresh: [], unowned: [], roots: 1 }; } }), 0);
-  assert.equal(requests.at(-1).queueFirst, false, 'a tooling comparison runs on this host without worker priority');
-  assert.equal(posts.length, 2);
 });
 
 test('rolling types gives an error in an unchanged file to the lane that changed its import', async t => {
