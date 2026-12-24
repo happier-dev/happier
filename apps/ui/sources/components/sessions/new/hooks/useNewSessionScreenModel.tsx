@@ -167,7 +167,7 @@ import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/protocol/profiles/launchPreferencesV1';
 import { useNewSessionMachinePathState, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
-import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft, readManagedMachineSelectionName } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { managedOneOffEditContinuation } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
@@ -5960,7 +5960,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             projectFilesOverride: projectFilesPlacement.projectFilesOverride,
             projectFilesOutcome: projectFilesPlacement.projectFilesOutcome,
             onProjectFilesChange: projectFilesPlacement.onProjectFilesChange,
-            placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id } : null,
+            placementPreset: managedMachineSelection?.selection.kind === 'preset' ? { presetId: managedMachineSelection.selection.id,
+                name: readManagedMachineSelectionName(managedMachineSelection) } : null,
             remoteWorkspace: remoteWorkspacePlacement.outcome,
             ...(!hostSpawnExecutor && selectedMachine && canManageMachine(selectedMachine) ? { onOverrideChange: changeIsolationOverride } : {}) },
         requesterIsolation: ownIsolation,

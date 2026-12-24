@@ -71,8 +71,11 @@ export function buildReviewedManagedMachineDeleteInput(
 export function confirmManagedMachineDeleteReview(
     draft: ManagedMachineCreationIntent, scope: ServerAccountScope, census: MachineReferenceCensusV1, machine: ManagedMachineReadSnapshotV1,
 ): Promise<boolean> {
-    return Modal.confirm(t('managedMachines.actions.deleteMachine'), [
-        readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine'),
+    const name = readManagedMachineSelectionName(draft) ?? t('managedMachines.picker.newMachine');
+    // Never joined and named nowhere: only what goes and what stays is news.
+    return Modal.confirm(t('managedMachines.actions.deleteMachine'), !machine.enrolledMachineId && census.references.length === 0
+        ? t('managedMachines.dependencies.unfinishedStart', { name }) : [
+        name,
         describeManagedMachineDeleteEffect(scope.serverId, machine,
             ('receipt' in draft ? draft.receipt : machine.reviewedFacts)?.retentionCapabilities),
         ...(census.machineId ? [describeManagedMachineDeleteWork(scope, census.machineId)] : []),

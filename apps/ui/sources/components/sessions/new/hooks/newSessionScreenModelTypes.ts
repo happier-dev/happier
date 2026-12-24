@@ -114,7 +114,7 @@ export type NewSessionScreenModel =
             projectFilesOutcome?: import('@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement').NewSessionProjectFilesOutcome;
             onProjectFilesChange?: (value: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1 | undefined) => void;
             /** An explicit cloud preset chosen in the Machine picker: the outcome line names it instead of the Machine. */
-            placementPreset?: Readonly<{ presetId: string }> | null;
+            placementPreset?: Readonly<{ presetId: string; name?: string }> | null;
             /** Remote workspace checkout placement (Coder or SSH): the outcome line names the workspace or copy mode. */
             remoteWorkspace?: import('@/components/sessions/new/placement/remoteWorkspacePlacementPresentation').RemoteWorkspaceOutcomeProps | null;
         }>;

@@ -1238,7 +1238,9 @@ describe('multi-Home Session creation composition', () => {
                 resetSessionDraftRepositoryForTests();
                 hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
                 await listGuest();
-                await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+                act(() => { void readProductionCreateAction(hook.getCurrent())(); });
+                // At once, before anything is asked: the card no longer speaks of the last start.
+                expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'acquiring', managedId: managed.id });
                 await vi.waitFor(() => expect(spawned).toHaveLength(3), { timeout: 5000 });
                 expect(spawned[2]).toMatchObject({ executionTarget: { machineId: guest.id } });
                 expect(acquisitions).toHaveLength(1);

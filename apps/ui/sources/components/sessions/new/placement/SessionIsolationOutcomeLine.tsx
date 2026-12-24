@@ -93,7 +93,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
   };
   const bringsFiles = props.projectFiles !== undefined
     && bringsProjectFiles(props.projectFiles.source, props.projectFiles.override ?? preset?.projectFiles);
-  const name = preset?.name ?? t('machineDetailPage.isolation.summary.unnamed');
+  const name = preset?.name ?? (outcome.kind === 'newMachine' ? outcome.name : undefined) ?? t('machineDetailPage.isolation.summary.unnamed');
   switch (outcome.kind) {
     case 'agentEnvironment':
       return <OutcomeRow testID={testID} glyph="cloud" link={null} text={outcome.text} />;

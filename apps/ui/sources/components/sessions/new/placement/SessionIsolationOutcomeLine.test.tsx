@@ -232,6 +232,11 @@ describe('session isolation outcome line', () => {
         expect(findTestInstanceByTypeWithProps(cloud, TextLinkButton, { testID: 'session-isolation-outcome.link' })).toBeFalsy();
         menuOf(cloud)!.props.onSelect('git_clone');
         expect(onChange).toHaveBeenLastCalledWith({ kind: 'git_clone' });
+        // Until the preset is read (after a reload), the name the draft holds stands in for it.
+        const said = vi.spyOn(await import('@/text'), 't').mockImplementation(((key: string, params?: { name?: string }) => params?.name ?? key) as never);
+        onTestFinished(() => said.mockRestore());
+        const reopened = await line({ placementPreset: { presetId: 'boat-node-22', name: 'Boat Node 22' } });
+        expect(textOf(reopened)).toContain('Boat Node 22');
     });
 
     it('says the one-time override and puts the sandbox back', async () => {

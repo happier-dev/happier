@@ -22,7 +22,7 @@ export type SessionIsolationOutcomeInput = Readonly<{
     startRefusal?: string;
     workKind?: keyof MachineIsolationPolicyV1['workKinds'];
     managedPresence?: MachineManagedPresence | null;
-    placementPreset?: Readonly<{ presetId: string }> | null;
+    placementPreset?: Readonly<{ presetId: string; /** The name the draft holds, until the preset is read. */ name?: string }> | null;
     configuredSandbox?: ConfiguredSandboxSelection;
     remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
     agentEnvironment?: Readonly<{ text: string; textOnlyReason?: string }>;
@@ -41,7 +41,7 @@ type SpokenOutcome =
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>> }
-    | { kind: 'newMachine'; presetId: string }
+    | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
     | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
 
@@ -70,7 +70,7 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
         const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
         return description ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description } : QUIET;
     }
-    if (placementPreset) return { speaks: true, kind: 'newMachine', presetId: placementPreset.presetId };
+    if (placementPreset) return { speaks: true, kind: 'newMachine', ...placementPreset };
     if (!machineName) return QUIET;
     // Send is off: say why before anything about how it would have run.
     if (input.startRefusal && !input.offline) return { speaks: true, kind: 'refused', text: input.startRefusal };

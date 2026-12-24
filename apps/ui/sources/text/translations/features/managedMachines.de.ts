@@ -528,6 +528,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "Verweise auf diesen Rechner",
             help: "Prüft deine Boards, Profile, Rechnerpools, Workflow- und Automatisierungszuweisungen sowie Bereitstellungen. Sessions werden nicht geprüft. Löschen entfernt diesen Rechner und seine Festplatte; Verweise bleiben unverändert.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `Löschen entfernt diesen Rechner. Seine Arbeitsdateien bleiben auf ${computer}, bis du sie dort löschst. Verweise bleiben unverändert.`,
+            unfinishedStart: ({ name }: { name: string }) => `${name} wird gelöscht. Deine Nachricht bleibt hier.`,
             empty: "In deiner geprüften Konfiguration wurden keine Verweise gefunden.",
             partial: "Einige Verweise konnten nicht geprüft werden.",
             peopleTitle: "Personen mit Zugriff",

@@ -1099,8 +1099,9 @@ export function useCreateNewSession(params: Readonly<{
             createInFlightRef.current = true;
             managedCancelRef.current = cancelled;
             current.setIsCreating(true);
-            // A new try takes the last one's failure off the card before it prepares anything.
-            if (deletesManagedMachine || managedProgressRef.current.kind === 'failed' && !opts.managedMachineSetupRecovery) {
+            // A new try takes what the last one left off the card before it prepares or asks anything.
+            if (deletesManagedMachine || !opts.managedMachineSetupRecovery && (managedProgressRef.current.kind === 'failed'
+                || managedProgressRef.current.kind === 'idle' && managedAcquisitionRef.current?.managedId)) {
                 const managedId = managedAcquisitionRef.current?.managedId;
                 progress({ kind: 'acquiring', ...(deletesManagedMachine ? { stopping: true as const } : {}), ...(managedId ? { managedId } : {}) });
             }

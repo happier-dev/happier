@@ -528,6 +528,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             title: "Referências a esta máquina",
             help: "Verifica os teus quadros, perfis, grupos de máquinas, atribuições de fluxos de trabalho e automatizações, e implementações. As sessões não são verificadas. Eliminar remove esta máquina e o seu disco; as referências ficam inalteradas.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `Eliminar remove esta máquina. Os ficheiros do seu espaço de trabalho ficam em ${computer} até os eliminares lá. As referências ficam inalteradas.`,
+            unfinishedStart: ({ name }: { name: string }) => `Isto elimina ${name}. A tua mensagem fica aqui.`,
             empty: "Não foram encontradas referências na tua configuração verificada.",
             partial: "Não foi possível verificar algumas referências.",
             peopleTitle: "Pessoas com acesso",

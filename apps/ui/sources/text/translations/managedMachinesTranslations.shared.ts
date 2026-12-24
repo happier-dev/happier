@@ -541,6 +541,8 @@ export const managedMachinesEn = {
             title: "References to this machine",
             help: "Deleting removes this machine and its disk. Checked configuration references stay unchanged.",
             helpKeepsWorkspace: ({ computer }: { computer: string }) => `Deleting removes this machine. Its workspace files stay on ${computer} until you delete them there. Checked configuration references stay unchanged.`,
+            /** A start that never got its computer to join: nothing can refer to it yet. */
+            unfinishedStart: ({ name }: { name: string }) => `This deletes ${name}. Your message stays here.`,
             activeSessions: "Deleting ends any active sessions on this machine. Wait for work to finish if you want to keep it running.",
             busySessions: ({ sessions }: { sessions: string }) => `Deleting ends these working sessions: ${sessions}. Wait for work to finish before deleting if you want to keep it running.`,
             empty: "No references were found in your checked configuration.",
