@@ -80,6 +80,26 @@ describe('daemon control server E2E listen port', () => {
     }
   });
 
+  it('answers a refused switch with its reason and the account service it concerns', async () => {
+    const serviceId = 'happier.agent.droid/factory-cloud';
+    const refused = { ok: false, errorCode: 'provider_session_state_unavailable_for_resume', serviceId, diagnostics: {
+      failurePhase: 'continuity', serviceResultsByServiceId: { [serviceId]: { status: 'failed' } } } } as const;
+    const started = await startDaemonControlServer({
+      getChildren: () => [], machineId: 'machine', controlToken: 'test-control',
+      stopSession: async () => ({ status: 'stopped' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
+      requestShutdown: vi.fn(), onHappySessionWebhook: vi.fn(),
+      handleSessionConnectedServiceAuthSwitch: async () => refused,
+    });
+    try {
+      await expect(requestDaemonSessionConnectedServiceAuthSwitch(
+        { sessionId: 'session', agentId: 'droid', bindings: { v: 2, bindingsByServiceId: {} } },
+        { target: { httpPort: started.port, pid: process.pid, controlToken: 'test-control' } },
+      )).resolves.toEqual(refused);
+    } finally {
+      await started.stop();
+    }
+  });
+
   it('binds a distinct control port for each co-installed daemon', async () => {
     delete process.env.HAPPIER_E2E_DAEMON_CONTROL_PORT;
     const start = (machineId: string) => startDaemonControlServer({

@@ -1874,6 +1874,7 @@ export function createDaemonControlApp({
   });
 
   typed.post('/connected-service-auth/session/switch', {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: SessionConnectedServiceAuthSwitchRpcParamsSchema,
       response: {
@@ -3031,6 +3032,7 @@ export function createDaemonControlApp({
   // auth for a RUN-scoped materialization key and register the run PID as a runtime-registry
   // target. Gated by the SCOPED run-materialize capability token (master token rejected).
   typed.post(CONNECTED_SERVICE_RUN_MATERIALIZE_PATH, {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: ConnectedServiceRunMaterializeRequestSchema,
       response: {
@@ -3112,6 +3114,7 @@ export function createDaemonControlApp({
   });
 
   typed.post(CONNECTED_SERVICE_RUN_REJECTED_START_PATH, {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: ConnectedServiceRunRejectedStartRequestSchema,
       response: { 200: ConnectedServiceRunRejectedStartResultSchema, 401: authSchema401 },
@@ -3306,6 +3309,7 @@ export function createDaemonControlApp({
   });
 
   typed.post('/local-services/preview/snapshot', {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       response: {
         200: z.object({ ok: z.literal(true), snapshot: LocalServicePreviewSnapshotV1Schema }),
@@ -3400,6 +3404,7 @@ export function createDaemonControlApp({
   });
 
   typed.post('/local-services/actions/execute', {
+    serializerCompiler: serializeProjectedResponse,
     schema: {
       body: LocalServiceActionRequestV1Schema,
       response: {

@@ -337,10 +337,13 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
 
     it.each(['connected_service_run_materialization_blocked', 'provider_session_state_unavailable_for_resume'] as const)(
       'propagates fail-closed materialization denial %s as 403', async (errorCode) => {
+        const uxDiagnostic = { code: 'connected_service_credential_reconnect_required' as const, failurePhase: 'materialization' as const,
+            source: 'new_session' as const, serviceId: 'happier.agent.codex/openai-codex', retryable: false, suggestedActions: [] };
         const materializeConnectedServicesForExecutionRun = vi.fn(async () => ({
             ok: false as const,
             errorCode,
             errorMessage: 'credential expired',
+            uxDiagnostic,
         }));
         const app = createApp({ materializeConnectedServicesForExecutionRun });
         try {
@@ -361,6 +364,7 @@ describe('createDaemonControlApp connected-service run materialization bridge', 
                 ok: false,
                 errorCode,
                 errorMessage: 'credential expired',
+                uxDiagnostic,
             });
         } finally {
             await app.close();
