@@ -29,8 +29,13 @@ session is the receiver:
 | --- | --- | --- |
 | **Everything** | Needs you, finished, failed or stopped, stalled, update posted, person wrote and goal changed. | Every new message. |
 | **Important** | Needs you, failed or stopped, and stalled. | Finished, update posted, person wrote and goal changed. |
-| **Quiet** | Nothing. | The same events as Important. |
+| **Quiet** | Nothing. | The same events as Important, including finished work a session started itself. |
 | **Custom** | The events you select to interrupt. | The events you select for quiet delivery; other events are off. |
+
+Under **Important**, a session is also woken when work it started itself finishes:
+a session it manages, a background run that reports to it, or a workflow its
+agent started. A workflow that a schedule or another trigger started stays quiet
+when it finishes, even when it returns its result to the session.
 
 Custom lets you choose decision, approval and blocked requests separately.
 A question whose agent keeps working with an assumption is quiet under Important;

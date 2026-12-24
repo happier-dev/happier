@@ -69,29 +69,56 @@ describe('origin workflow current-state pull', () => {
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
   };
 
-  it('keeps successful workflow reports quiet while failures wake through the shared Important policy', async () => {
+  it.each([
+    { startedBy: 'agent', reportPolicy: { preset: 'important' }, wakes: true },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, wakes: false },
+    { startedBy: 'trigger', reportPolicy: { preset: 'important' }, wakes: false },
+  ] as const)('reports a finished Workflow once, waking for work its own Session started ($startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, wakes }) => {
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+    if (opened.kind !== 'available') throw new Error('expected accepted snapshot');
+    const startedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: { ...opened.content, startedBy,
+        resultDelivery: { kind: 'originating_session', originSessionId: 'origin', reportPolicy } } }));
     let current = { ...run };
     let acknowledged = 0;
-    const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
+    const acknowledgements: number[] = [];
+    const openPort = () => createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       storage: { execute: async operation => {
         if (operation.operation === 'run-key.census') return plainCensus;
-        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope }] };
-        if (operation.operation === 'get') return { run: current, acceptedEnvelope };
+        if (operation.operation === 'delivery.pull') return { runs: [{ run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope }] };
+        if (operation.operation === 'get') return { run: { ...current, originDeliveryAckRevision: acknowledged }, acceptedEnvelope: startedEnvelope };
         if (operation.operation === 'invocations.list') return { invocations: [], progressEnvelopesByInvocationId: {} };
-        if (operation.operation === 'delivery.ack') { acknowledged = Number(operation.revision); return { acknowledgedRevision: acknowledged }; }
+        if (operation.operation === 'delivery.ack') {
+          acknowledged = Number(operation.revision);
+          acknowledgements.push(acknowledged);
+          return { acknowledgedRevision: acknowledged };
+        }
         throw new Error('unexpected source mutation');
       } }, onError: error => { throw error; } });
     const signal = new AbortController().signal;
+    const port = openPort();
+    const taken = await port.take(signal);
+    if (wakes) expect(taken).toMatchObject({ kind: 'worker_update', update: { ownerState: 'succeeded' } });
+    else expect(taken).toBeNull();
+    const [report, ...others] = await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
+    expect(others).toEqual([]);
+    expect(report?.update.ownerState).toBe('succeeded');
+    expect(acknowledgements).toEqual([]);
+    report!.acknowledgeAccepted();
     expect(await port.take(signal)).toBeNull();
-    const quiet = await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
-    expect(quiet).toHaveLength(1);
-    expect(quiet[0]?.update.ownerState).toBe('succeeded');
-    expect(acknowledged).toBe(0);
+    expect(acknowledgements).toEqual([run.revision]);
+    // A restarted Session reads what the Home kept.
+    const restarted = openPort();
+    expect(await restarted.take(signal)).toBeNull();
+    expect(await restarted.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+    expect(acknowledgements).toEqual([run.revision]);
     current = { ...current, state: 'failed', revision: current.revision + 1 };
-    expect(await port.take(signal)).toMatchObject({ kind: 'worker_update', update: { ownerState: 'failed' } });
-    expect(await quiet[0]!.recheckAdmission(signal)).toBe(false);
-    expect(acknowledged).toBe(0);
+    const failed = await openPort().take(signal);
+    if (reportPolicy.preset === 'quiet') expect(failed).toBeNull();
+    else expect(failed).toMatchObject({ kind: 'worker_update', update: { ownerState: 'failed' } });
+    expect(await report!.recheckAdmission(signal)).toBe(false);
   });
 
   it('names the person whose turn started the Workflow in its wake', async () => {

@@ -210,7 +210,8 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
           ...(failure ? { failure } : {}),
           ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
         if (update?.workerKind !== 'workflow_run') continue;
-        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update,
+        // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
+        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker: accepted.startedBy === 'agent',
           ...(accepted.resultDelivery?.kind === 'originating_session' && accepted.resultDelivery.reportPolicy
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
