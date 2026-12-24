@@ -18,7 +18,8 @@ import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { renderScreen } from '../../../../ui/sources/dev/testkit/render/renderScreen';
 import { createHydratedPlainMachineFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '../../../../ui/sources/dev/testkit/harness/machinePresence';
@@ -40,13 +41,23 @@ vi.mock('../../../../server/sources/storage/db', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../server/sources/storage/db')>(),
   db: (await import('../../../../server/sources/app/api/testkit/installedSessionExternalActionStorage')).installedSessionExternalActionStorage.db,
 }));
+// SQL fragments come from the Prisma runtime, which only a database start activates.
+vi.mock('../../../../server/sources/storage/prisma', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../../server/sources/storage/prisma')>();
+  return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 vi.mock('socket.io-client', async importOriginal =>
   (await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('../../../../ui/sources/dev/testkit/mocks/router')).createExpoRouterMock().module);
 const sockets: Socket[] = [];
-installDisconnectedServerSocketBoundary(socket => { sockets.push(socket); });
+// The App answers a plain Account only while its Home connection reports that mode.
+setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
+installDisconnectedServerSocketBoundary(socket => {
+  sockets.push(socket);
+  configureConnectedServerSocketBoundary(socket);
+});
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
