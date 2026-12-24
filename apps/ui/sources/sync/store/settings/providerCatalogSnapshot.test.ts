@@ -260,6 +260,28 @@ describe('scoped Provider row publication', () => {
             expect(changed).toHaveBeenCalledTimes(2);
         } finally { release(); }
     });
+    it('asks again when a connection\'s first check was read before its Machine grant', () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const saved = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+            connections: [{ v: 1 as const, id: 'pc_local', source: { kind: 'custom' as const, template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-chat'), name: 'Local', baseUrl: 'http://127.0.0.1:18761/v1', requiresApiKey: false,
+            }) }, role: 'named' as const, displayName: 'Local', displayNameMode: 'custom' as const,
+            revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        const enabled = ProviderConnectionsCatalogV1Schema.parse({ ...saved, machineGrants: [{ v: 1, machineId: 'machine-a', connectionId: 'pc_local', endpointSetFingerprint: 'endpoint-set:v1:a',
+            connectionSecurityFingerprint: 'connection-security:v1:a', confirmedAt: 1 }] });
+        const key = providerConnectionCheckQueryKey('machine-a', 'pc_local');
+        const beforeGrant = createProviderConnectionsDescribeFixture({ connections: [
+            createProviderConnectionViewFixture({ connectionId: 'pc_local', revision: 1 })] });
+        applyAcknowledgedProviderCatalog(scope, saved, 1, true, null);
+        const publishBeforeGrant = beginProviderConnectionCheckRead(scope, 'credential', key);
+        applyProviderCatalogSnapshot(scope, { status: 'ready', revision: 2, catalog: enabled }, true);
+        publishBeforeGrant(beforeGrant);
+        expect(getProviderConnectionCheckSnapshot(scope, 'credential', key)?.connections).toEqual([]);
+        expect(isProviderConnectionCheckReadRequired(scope, 'credential', key)).toBe(true);
+        beginProviderConnectionCheckRead(scope, 'credential', key)(beforeGrant);
+        expect(isProviderConnectionCheckReadRequired(scope, 'credential', key)).toBe(false);
+    });
     it('notifies only the affected model query and never the Account catalog or a sibling scope', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const catalogChanged = vi.fn();

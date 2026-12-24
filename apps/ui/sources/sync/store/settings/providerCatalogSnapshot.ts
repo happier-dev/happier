@@ -194,7 +194,9 @@ export function beginProviderConnectionCheckRead(scope: ServerAccountScope, cred
     const [, machineId] = JSON.parse(queryKey) as readonly [string, string, string | null];
     return value => {
         const catalog = getProviderCatalogSnapshot(scope)?.data ?? null;
-        value = reconcileConnectionCheck(value, accountCatalog, catalog);
+        const reply = value;
+        value = reconcileConnectionCheck(reply, accountCatalog, catalog);
+        const readRequired = hasRetiredConnectionCheck(reply, value, catalog);
         const observations = new Map(value.connections.map(row => [row.connectionId, row]));
         const collection = modelProjections.get(modelProjectionKey(scope, credentialKey, providerConnectionCheckQueryKey(machineId)));
         const peerQueries = new Map<string, ProviderConnectionId | null>([[providerConnectionCheckQueryKey(machineId), null],
@@ -217,7 +219,7 @@ export function beginProviderConnectionCheckRead(scope: ServerAccountScope, cred
             }
         }
         value = mergeConnectionChecks(value, observations);
-        if (!publish({ kind: 'connection-check', value, accountCatalog: catalog })) return;
+        if (!publish({ kind: 'connection-check', value, accountCatalog: catalog, ...(readRequired ? { readRequired: true } : {}) })) return;
         const accountConnectionIds = catalog ? new Set(catalog.connections.map(row => row.id)) : null;
         for (const { peer, connectionId } of peers) {
             if (peer === target || (peer.data !== null && peer.data.kind !== 'connection-check')) continue;
@@ -277,17 +279,24 @@ function reconcileConnectionCheck(value: ConnectionCheck, previous: ProviderConn
     return connections.length === value.connections.length ? value : { ...value, connections };
 }
 
-function reconcileConnectionChecks(scope: ServerAccountScope, catalog: ProviderConnectionsCatalogV1 | null): void {
+/**
+ * Deletions need no Machine work. Changed sources/grants/bindings retire
+ * their check and ask currently mounted consumers for one new observation.
+ */
+function hasRetiredConnectionCheck(previous: ConnectionCheck, value: ConnectionCheck, catalog: ProviderConnectionsCatalogV1 | null): boolean {
+    if (value === previous) return false;
     const currentIds = new Set(catalog?.connections.map(row => row.id));
+    const retainedIds = new Set(value.connections.map(row => row.connectionId));
+    return previous.connections.some(row => currentIds.has(row.connectionId) && !retainedIds.has(row.connectionId));
+}
+
+function reconcileConnectionChecks(scope: ServerAccountScope, catalog: ProviderConnectionsCatalogV1 | null): void {
     for (const projection of modelProjections.values()) {
         if (projection.data?.kind !== 'connection-check'
             || serverAccountScopeKeySuffix(projection.scope) !== serverAccountScopeKeySuffix(scope)) continue;
         const previous = projection.data.value;
         const value = reconcileConnectionCheck(previous, projection.data.accountCatalog, catalog);
-        const retainedIds = new Set(value.connections.map(row => row.connectionId));
-        // Deletions need no Machine work. Changed sources/grants/bindings retire
-        // their check and ask currently mounted consumers for one new observation.
-        const readRequired = previous.connections.some(row => currentIds.has(row.connectionId) && !retainedIds.has(row.connectionId));
+        const readRequired = hasRetiredConnectionCheck(previous, value, catalog);
         projection.data = { ...projection.data, value, accountCatalog: catalog, ...(readRequired ? { readRequired: true } : {}) };
         if (value !== previous) {
             // The retired source also retires reads admitted against it. Reuse
