@@ -595,6 +595,28 @@ describe('NpmRegistryProfilesSection', () => {
         expect(tree.root.findByProps({ testID: 'settings.plugins.registries.add' }).props.disabled).toBe(true);
     });
 
+    it('shows the registries when the Machine reports a newer state while they are read', async () => {
+        // A computer that just came back online reports its state again during the first read.
+        const selected = createTargetSelection('machine-a', homeA);
+        const first = selected.resolveExecutionTarget()!;
+        let current = first;
+        let resolveGet!: (value: unknown) => void;
+        const pendingGet = new Promise((resolve) => { resolveGet = resolve; });
+        mocks.get.mockReturnValueOnce(pendingGet);
+        let tree!: ReturnType<typeof create>;
+        await act(async () => {
+            tree = create(<TestSection daemonOperationsAvailable
+                targetSelection={{ ...selected, resolveExecutionTarget: () => current }} />);
+        });
+        current = { ...first, machine: { ...first.machine, daemonStateVersion: first.machine.daemonStateVersion + 1 } };
+        await act(async () => {
+            resolveGet({ status: 'success', snapshot: snapshot() });
+            await pendingGet;
+        });
+        expect(tree.root.findAllByProps({ testID: 'settings.plugins.registries.profile.registry_acme' }).length).toBeGreaterThan(0);
+        expect(tree.root.findAllByProps({ testID: 'settings.plugins.registries.add' })[0]!.props.disabled).not.toBe(true);
+    });
+
     it('discards a read when fresh resolution loses the same selected target', async () => {
         const selected = createTargetSelection('machine-a', homeA);
         let current = selected.resolveExecutionTarget();

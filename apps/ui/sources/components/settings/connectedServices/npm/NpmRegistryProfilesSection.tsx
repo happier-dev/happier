@@ -192,6 +192,9 @@ export function NpmRegistryProfilesSection({
             setLoading(false);
             return;
         }
+        // The list stays true when the same Machine reports a newer state meanwhile, as it does right after it reconnects.
+        const isReadCurrent = () => generation === refreshGenerationRef.current
+            && resolveExactExecutionTarget(requestedTarget) !== null;
         setLoading(true);
         setLoadError(false);
         try {
@@ -199,31 +202,18 @@ export function NpmRegistryProfilesSection({
                 serverId: executionTarget.serverId,
                 signal: controller.signal,
             });
-            if (
-                generation !== refreshGenerationRef.current
-                || !isExecutionTargetCurrent(requestedSelection, executionTarget)
-            ) return;
+            if (!isReadCurrent()) return;
             if (result.status === 'success') {
                 setLoaded({ selectionKey: requestedSelection, snapshot: result.snapshot });
             } else {
                 setLoadError(true);
             }
         } catch {
-            if (
-                generation === refreshGenerationRef.current
-                && isExecutionTargetCurrent(requestedSelection, executionTarget)
-            ) {
-                setLoadError(true);
-            }
+            if (isReadCurrent()) setLoadError(true);
         } finally {
-            if (
-                generation === refreshGenerationRef.current
-                && isExecutionTargetCurrent(requestedSelection, executionTarget)
-            ) {
-                setLoading(false);
-            }
+            if (generation === refreshGenerationRef.current) setLoading(false);
         }
-    }, [daemonOperationsAvailable, isExecutionTargetCurrent, resolveExactExecutionTarget, selectedTarget, selectionKey]);
+    }, [daemonOperationsAvailable, resolveExactExecutionTarget, selectedTarget, selectionKey]);
 
     React.useEffect(() => {
         void refresh();
