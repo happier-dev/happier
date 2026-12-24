@@ -82,6 +82,7 @@ import type { ExecutionRunBackendController, ExecutionRunController } from '@/ag
 import { readBackendResumableRuntimeId } from '@/agent/executionRuns/controllers/types';
 import {
   buildExecutionRunProfileCatalog,
+  resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
   resolveExecutionRunProfileSelectionForAgent,
   type ExecutionRunProfileContributionCatalog,
@@ -159,7 +160,7 @@ import type {
 import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, startExecutionRun } from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
-import { buildExecutionRunTranscriptCall, buildPromotedSideQuestionTranscriptResult } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester } from './takeExecutionRunInput';
@@ -2889,7 +2890,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): () => void {
     const binding = { sessionId, publish };
     this.workerUpdatePublisher = binding;
-    void this.recoverWorkerUpdates({ recoverRetainedRuns: true }).catch(() => {
+    void this.recoverWorkerUpdates({ hostLossSessionId: sessionId }).catch(() => {
       logger.warn('[EXECUTION RUN] Parent completion publication recovery unavailable', { sessionId });
     });
     return () => {
@@ -2929,9 +2930,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
-  private async recoverWorkerUpdates(options?: Readonly<{ recoverRetainedRuns?: boolean }>): Promise<void> {
+  /**
+   * A host that died never sent its Runs' results, so their calls stay open in the transcript.
+   * The Session's next host sends them; each loss keeps one row id, so a repeat changes nothing.
+   */
+  private async publishHostLossResults(sessionId: string): Promise<void> {
+    for (const run of [...this.runs.values()]) {
+      if (run.sessionId !== sessionId || run.status !== 'failed' || run.error?.code !== 'execution_run_host_lost' || !run.terminalOccurrenceId
+        || !shouldPublishExecutionRunTranscriptMarker(resolveExecutionRunIntentProfile(run.intent), {
+          sessionId, launchOrigin: run.launch?.launchOrigin, intent: run.intent, promoted: run.promoted,
+        })) continue;
+      try {
+        await this.sendAcp(this.parentProvider, buildRetainedExecutionRunTranscriptResult(run), { localId: run.terminalOccurrenceId });
+      } catch {
+        logger.warn('[EXECUTION RUN] Lost Run result publication unavailable', { runId: run.runId });
+      }
+    }
+  }
+
+  private async recoverWorkerUpdates(options?: Readonly<{ hostLossSessionId?: string }>): Promise<void> {
     await this.workerUpdateAcknowledgements;
-    if (options?.recoverRetainedRuns) await this.recoverRetainedRuns();
+    if (options?.hostLossSessionId) {
+      await this.recoverRetainedRuns();
+      await this.publishHostLossResults(options.hostLossSessionId);
+    }
     if (!this.workerUpdateRecovery) {
       this.workerUpdateRecovery = readPendingExecutionRunWorkerUpdates(undefined, this.workerUpdates.values()).then(async (updates) => {
         const retainedIds = new Set(updates.map((update) => update.localId));
@@ -4834,7 +4856,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // terminal state and promotion first owns the one result publication.
       const current = this.captureRetainedState(runId)!;
       if (current.status !== 'running') {
-        await this.sendAcp(this.parentProvider, buildPromotedSideQuestionTranscriptResult(current), {
+        await this.sendAcp(this.parentProvider, buildRetainedExecutionRunTranscriptResult(current), {
           localId: current.terminalOccurrenceId ?? `${current.callId}:result`,
           ...(current.resumeHandle ? { meta: { happierExecutionRun: { resumeHandle: current.resumeHandle } } } : {}),
         });

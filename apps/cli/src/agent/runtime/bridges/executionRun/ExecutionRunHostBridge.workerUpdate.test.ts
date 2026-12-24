@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunState } from './executionRunTypes';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import { acknowledgeExecutionRunWorkerUpdate, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { acknowledgeExecutionRunWorkerUpdate, gcExecutionRunMarkers, isExecutionRunTerminalDeliveredToParent, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import type { RpcHandler } from '@/api/rpc/types';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -22,7 +22,8 @@ import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createTestExecutionRunHostRuntime } from './testkit/runtime';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
-import { createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { buildExecutionRunTranscriptCall, createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import { writeExecutionRunActivityMarker } from './activityMarkers';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { createRuntimeSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import { loadSessionClientDurableMutationOutbox, resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
@@ -291,6 +292,61 @@ describe('Session-owned Run completion and transcript custody', () => {
         registration.dispose();
         await Promise.all([bridge, ...registeredManagers].map(manager => manager.dispose()));
       }
+    }
+  });
+
+  // The guest's Session host signs in as the guest, on a computer that belongs to somebody else.
+  it.each([
+    { person: 'computer owner', accountId: 'owner', notifyParentOnCompletion: true },
+    { person: 'guest', accountId: 'guest', notifyParentOnCompletion: true },
+    { person: 'guest without a parent report', accountId: 'guest', notifyParentOnCompletion: false },
+  ])('ends the call of a Run whose host was lost in the Session of the $person', async ({ accountId, notifyParentOnCompletion }) => {
+    const sessionId = 'lost-run-session';
+    const home = createSessionTranscriptHomeStub();
+    const { session, outbox } = await createCompletionJournal(sessionId, { connected: true, emit() {},
+      emitWithAck: async (event, payload) => home.answer(event, payload) });
+    const rows: { localId: string; body: { type: string; callId?: string; isError?: boolean; output?: unknown } }[] = [];
+    const sendAcp = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
+      enqueueAgentMessageCommitted: async (provider, body, options) => {
+        const admission = await session.enqueueAgentMessageCommitted(provider, body, options);
+        rows.push({ localId: options.localId, body });
+        return admission;
+      } });
+    const results = () => rows.filter(row => row.body.type === 'tool-result');
+    const requesterWorkAttributionV1 = { serverId: 'home', accountId, machineId: 'owner-machine', installationId: 'installation' };
+    const lost = createFinishingRun(sessionId, { runId: 'lost-run', callId: 'lost-call', retentionPolicy: 'resumable',
+      requesterWorkAttributionV1, notifyParentOnCompletion }).runs;
+    // Neither a Run of another Session nor a side question that was never shown has a call here.
+    const elsewhere = createFinishingRun('another-session', { runId: 'other-run', callId: 'other-call', requesterWorkAttributionV1 }).runs;
+    const hidden = createFinishingRun(sessionId, { runId: 'hidden-run', callId: 'hidden-call', intent: 'side_question', requesterWorkAttributionV1 }).runs;
+    const openHost = () => new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: directory, happyHomeDir: directory, sendAcp });
+    const hosts: ExecutionRunHostBridge[] = [];
+    try {
+      await sendAcp('codex', buildExecutionRunTranscriptCall(lost.get('lost-run')!));
+      for (const runs of [lost, elsewhere, hidden]) for (const runId of runs.keys()) {
+        await writeExecutionRunActivityMarker({ runId, nowMs: 10, opts: { force: true }, runs, controllers: new Map(),
+          enqueueMarkerWrite: async (_id, write) => { await write(); } });
+      }
+      await gcExecutionRunMarkers({ nowMs: 20, terminalTtlMs: 1_000, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+
+      hosts.push(openHost());
+      hosts[0]!.setWorkerUpdatePublisher(sessionId, async () => {});
+      await vi.waitFor(() => expect(results()).toEqual([{ localId: expect.any(String), body: expect.objectContaining({
+        callId: 'lost-call', isError: true,
+        output: expect.objectContaining({ status: 'failed', runId: 'lost-run', errorCode: 'execution_run_host_lost' }) }) }]));
+
+      // The next host repeats the same row, which Home stores once.
+      hosts.push(openHost());
+      // While a lost Run is being continued, its old error stays until the Agent answers. Its call is open again.
+      (Reflect.get(hosts[1]!, 'runs') as Map<string, ExecutionRunState>).set('continued-run', {
+        ...createFinishingRun(sessionId).runs.get('finishing-run')!, runId: 'continued-run', callId: 'continued-call',
+        terminalOccurrenceId: 'host-loss:continued-run', error: { code: 'execution_run_host_lost', message: 'Host lost' } });
+      hosts[1]!.setWorkerUpdatePublisher(sessionId, async () => {});
+      await vi.waitFor(() => expect(results()).toHaveLength(2));
+      expect(results()[1]).toEqual(results()[0]);
+    } finally {
+      await Promise.all(hosts.map(host => host.dispose()));
+      await outbox.close();
     }
   });
 

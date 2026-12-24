@@ -146,8 +146,8 @@ export function projectSideQuestionTranscriptMeta(run: ExecutionRunState | undef
   };
 }
 
-/** The tool id groups the marker. The durable row id deduplicates a single observation. */
-export function buildPromotedSideQuestionTranscriptResult(run: ExecutionRunState): ACPMessageData {
+/** The result of a Run read from its retained state. The durable row id deduplicates a single observation. */
+export function buildRetainedExecutionRunTranscriptResult(run: ExecutionRunState): ACPMessageData {
   return {
     type: 'tool-result',
     callId: run.callId,
