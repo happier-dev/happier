@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -52,6 +53,8 @@ const { startManagedMachinePrewarm } = await import('./managedMachinePrewarm');
 const { runNewManagedWorkflowCreation } = await import('./newManagedWorkflowCreation');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -417,7 +420,11 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     /** How the controller records work its person stopped. */
     stopRecordedAs?: 'cancelled' | 'failed';
     /** How the controller's removal ends after Home accepted the Delete; the next one succeeds. */
-    firstDeleteEnds?: 'failed' | 'unreadable' }> = {}) {
+    firstDeleteEnds?: 'failed' | 'unreadable';
+    /** The creation's own work writes the row once more just before the Home reads the first Delete. */
+    changesBeforeDelete?: boolean;
+    /** The Home takes the first Delete, but its answer never arrives. */
+    losesDeleteResponse?: boolean }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
@@ -445,7 +452,8 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     let pendingAcquireCommit: Promise<void> | undefined;
     let acquireCommitted = false;
     let actionFailure = input.actionFailure;
-    let { firstDeleteEnds } = input;
+    let { firstDeleteEnds, changesBeforeDelete, losesDeleteResponse } = input;
+    let deleteRequestId: string | undefined;
     const remove = () => { machine = { ...machine, enrolledMachineId: undefined, resource: undefined, allocation: 'confirmed-absent' }; };
     // The controller's side of one creation, as its operation runtime settles it.
     const work: { state: 'running' | 'cancelled' | 'failed' | 'succeeded'; startsSession: boolean; sessions: string[]; changed: () => void } = {
@@ -526,7 +534,20 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             }
             if (request.actionId === 'machines.managed.delete') {
                 const machineId = machine.enrolledMachineId ?? null;
-                machine = { ...machine, desired: 'delete', intentRevision: machine.intentRevision + 1 };
+                if (changesBeforeDelete) machine = { ...machine, intentRevision: machine.intentRevision + 1 };
+                changesBeforeDelete = false;
+                // Like the Home, one request changes the row once, however often it arrives.
+                if (deleteRequestId !== request.context.actionRequestId) {
+                    if (!('expectedRevision' in request.input) || request.input.expectedRevision !== machine.intentRevision) {
+                        return { ok: false, errorCode: 'intent_changed', error: 'intent_changed' };
+                    }
+                    deleteRequestId = request.context.actionRequestId;
+                    machine = { ...machine, desired: 'delete', intentRevision: machine.intentRevision + 1 };
+                }
+                if (losesDeleteResponse) {
+                    losesDeleteResponse = false;
+                    throw new TypeError('Network request failed');
+                }
                 if (input.accountExecution) remove();
                 return {
                     kind: 'accepted', managedId: machine.id, intentRevision: machine.intentRevision,
@@ -690,7 +711,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     const progress: ManagedMachineCreationProgress[] = [];
     const hostContext = (actionId: Parameters<typeof executor.execute>[0], context: Parameters<typeof executor.execute>[2]) => ({
         ...context, actionsSettings: settings, actionCaller: { kind: 'host' as const }, runtimeAccountId: 'account',
-        actionRequestId: context?.actionRequestId ?? `managed-confirm:${actionId}`,
+        actionRequestId: context?.actionRequestId ?? randomUUID(),
     });
     const executeAsAgent: typeof executor.execute = (actionId, value, context) => executor.execute(actionId, value, { ...context,
         actionsSettings: settings,
@@ -1241,14 +1262,59 @@ describe('ordinary managed creation continuation', () => {
         expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(false);
         expect(boundary.progress).toContainEqual(expect.objectContaining({ kind: 'failed', retrySetupAvailable: true }));
     });
-    it('requires a fresh Delete review when the retained row intent changes during confirmation', async () => {
+    it.each(['during the question', 'on the way to the Home'] as const)('sends the Delete again by itself when only the row changed %s', async changed => {
+        const boundary = transport({ failed: true, ...(changed === 'on the way to the Home' ? { changesBeforeDelete: true } : {}) });
+        await boundary.run();
+        const reviewed: MachineReferenceCensusV1[] = [];
+        expect(await boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'delete', reviewDelete: async census => {
+            reviewed.push(census);
+            if (changed === 'during the question') boundary.changeIntentRevision(2);
+            return true;
+        } })).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+        expect(reviewed).toHaveLength(1);
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete').map(value => value.input))
+            .toMatchObject(changed === 'during the question' ? [{ expectedRevision: 2 }] : [{ expectedRevision: 1 }, { expectedRevision: 2 }]);
+    });
+    it('follows the removal that runs when the answer to Delete was lost', async () => {
+        const boundary = transport({ failed: true, losesDeleteResponse: true });
+        await boundary.run();
+        let asked = 0;
+        expect(await boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'delete', reviewDelete: async () => { asked++; return true; } }))
+            .toEqual({ kind: 'delete_requested', managedId: 'paid' });
+        expect(asked).toBe(1);
+        // The second one is the same request, so the Home answers with the removal it already runs.
+        expect(boundary.readMachine().intentRevision).toBe(2);
+        expect(boundary.progress).toContainEqual(expect.objectContaining({ kind: 'acquiring', removing: true }));
+    });
+    it('asks again when the computer joined during the question', async () => {
+        const boundary = transport({ failed: true });
+        await boundary.run();
+        const reviewed: Array<string | null> = [];
+        const reviewDelete = async (census: MachineReferenceCensusV1) => {
+            reviewed.push(census.machineId);
+            boundary.controllerWork.join();
+            return reviewed.length === 1;
+        };
+        expect(await boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'delete', reviewDelete }))
+            .toMatchObject({ kind: 'failed' });
+        expect(reviewed).toEqual([null, 'guest']);
+        expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(false);
+    });
+    it('asks again when a joined computer got a Session during the question', async () => {
+        const previous = storage.getState();
         const boundary = transport({ enrolled: true,
             machineSetup: { setup: { scripts: [{ body: 'echo ready' }] }, state: 'failed', errorCode: 'setup_failed' } });
-        expect(await boundary.run({ acquisition: { ...initial, managedId: 'paid' }, setupRecovery: 'delete',
-            reviewDelete: async () => { boundary.changeIntentRevision(2); return true; } }))
-            .toEqual({ kind: 'failed', code: 'intent_changed' });
-        expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(false);
-        expect(boundary.progress).toContainEqual(expect.objectContaining({ kind: 'failed', retrySetupAvailable: true }));
+        let asked = 0;
+        try {
+            storage.setState({ profileScope: { serverId: 'server', accountId: 'account' }, sessionListRowsByServerId: { server: {} } });
+            expect(await boundary.run({ acquisition: { ...initial, managedId: 'paid' }, setupRecovery: 'delete', reviewDelete: async () => {
+                asked++;
+                storage.setState({ sessionListRowsByServerId: { server: { made: buildSessionListRenderableFromSession(
+                    createSessionFixture({ id: 'made', metadata: { path: '/work', host: 'guest', machineId: 'guest' } })) } } });
+                return true;
+            } })).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+            expect(asked).toBe(2);
+        } finally { storage.setState(previous); }
     });
     it('rejoins the retained acquisition while an enrolled target awaits setup without a guest operation', async () => {
         const boundary = transport({ enrolled: true, setupSucceeds: true,

@@ -1653,6 +1653,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     });
     it.each(['its answer is lost', 'an earlier press deleted it'] as const)('retires a failed creation only once its computer is gone, although %s', async how => {
         const selection = await createManagedDraft();
+        const deleteRequestIds: Array<string | undefined> = [];
         const failed: ManagedMachineV1 = { id: 'lost-delete', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
             launch: selection.receipt.launch, controller: selection.receipt.controller, enrolledMachineId: 'm1', allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
@@ -1668,7 +1669,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             execute: (input, context) => {
                 managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
                 managedMachine = { ...failed, desired: 'delete', intentRevision: 5 };
-                throw new TypeError('Network request failed');
+                deleteRequestIds.push(context.requestId);
+                if (deleteRequestIds.length === 1) throw new TypeError('Network request failed');
+                return { kind: 'accepted', managedId: 'lost-delete', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId: runtime.serverIdentityId, machineId: 'm1', coverage: 'complete', references: [], unavailable: [] } };
             },
         });
         const inputs = await readCurrentProjection();
@@ -1694,15 +1698,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (how === 'its answer is lost') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
             else managedMachine = removedMachine(failed);
             await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
-            if (how === 'its answer is lost') {
-                // Home took it, but nobody knows whether the computer is gone: the card stays, and the next Delete goes out.
-                await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', managedId: 'lost-delete' }));
-                expect(retired).not.toHaveBeenCalled();
-                managedMachine = removedMachine(failed);
-                await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
-            }
             await vi.waitFor(() => expect(retired, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toHaveBeenCalledOnce());
-            expect(managedDeleteRequests).toHaveLength(how === 'its answer is lost' ? 1 : 0);
+            // Home took it: asked once more under the same request, it answers with the removal that runs.
+            expect(deleteRequestIds).toHaveLength(how === 'its answer is lost' ? 2 : 0);
+            expect(deleteRequestIds[1]).toBe(deleteRequestIds[0]);
             expect(Modal.confirm).toHaveBeenCalledTimes(how === 'its answer is lost' ? 1 : 0);
             expect(acquisitions.at(-1)).toBeNull();
             expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });

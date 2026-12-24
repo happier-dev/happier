@@ -30,14 +30,23 @@ export function describeManagedMachineDeleteEffect(
         getMachineSentenceName(resolveServerScopedMachine(storage.getState(), serverId, machine.controller.machineId)) });
 }
 
-/** Name only Sessions already visible to the exact Account opening this review. */
-export function describeManagedMachineDeleteWork(scope: ServerAccountScope, machineId: string): string {
+/** Only Sessions already visible to the exact Account opening this review. */
+function readManagedMachineSessions(scope: ServerAccountScope, machineId: string) {
     const state = storage.getState();
     const current = state.profileScope;
     const rows = current?.accountId === scope.accountId && areServerProfileIdentifiersEquivalent(current.serverId, scope.serverId)
         ? readSessionListRowsForServerId(state.sessionListRowsByServerId, scope.serverId) : null;
-    const names = Object.values(rows ?? {}).flatMap(row => row.archivedAt == null
-        && hasProjectedActiveTurnV1(row.latestTurnStatus) && resolveSessionMachineId(row.metadata) === machineId
+    return Object.values(rows ?? {}).filter(row => row.archivedAt == null && resolveSessionMachineId(row.metadata) === machineId);
+}
+
+/** What a yes to Delete was about: the Machine it had joined as, with the Sessions there. */
+export function readManagedMachineDeleteSubject(scope: ServerAccountScope, machine: ManagedMachineReadSnapshotV1) {
+    const { enrolledMachineId } = machine;
+    return { enrolledMachineId, sessionIds: enrolledMachineId ? readManagedMachineSessions(scope, enrolledMachineId).map(row => row.id) : [] };
+}
+
+export function describeManagedMachineDeleteWork(scope: ServerAccountScope, machineId: string): string {
+    const names = readManagedMachineSessions(scope, machineId).flatMap(row => hasProjectedActiveTurnV1(row.latestTurnStatus)
         ? [getSessionName(row, scope.serverId, { snapshotOnly: true })] : []);
     return names.length > 0
         ? t('managedMachines.dependencies.busySessions', { sessions: names.join(', ') })
@@ -64,6 +73,10 @@ export function buildReviewedManagedMachineDeleteInput(
 ): ManagedMachineActionInputV1<'machines.managed.delete'> | null {
     if (!sameStrictJsonValue(reviewedTarget(machine), reviewedTarget(review.machine))
         || !qualifyManagedMachineDeleteReview(machine, review.census)) return null;
+    return buildManagedMachineDeleteInput(machine);
+}
+
+export function buildManagedMachineDeleteInput(machine: ManagedMachineReadSnapshotV1): ManagedMachineActionInputV1<'machines.managed.delete'> {
     return ManagedDeleteInputV1Schema.parse({ homeId: machine.homeId, managedId: machine.id,
         when: 'now', expectedRevision: machine.intentRevision, intent: 'delete', reviewedDependencies: true });
 }

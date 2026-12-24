@@ -1,6 +1,7 @@
 import {
     ManagedAcquireInputV1Schema,
     ManagedMachineActionOutputSchemasV1,
+    type ManagedMachineActionOutputV1,
     ManagedMachineBirthResultV1Schema,
     type ManagedAcceptedV1,
     type ManagedAcquireInputV1,
@@ -33,10 +34,11 @@ import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/syn
 import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { randomUUID } from '@/platform/randomUUID';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildManagedInstallationRetryInput, canRetryManagedInstallation, managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
-import { buildReviewedManagedMachineDeleteInput, qualifyManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { buildManagedMachineDeleteInput, qualifyManagedMachineDeleteReview, readManagedMachineDeleteSubject } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
@@ -364,12 +366,12 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         teamCredentialPresentation: input.teamCredentialPresentation,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
     let controller = deferredAuthorPreset ? input.draft.presetOrigin.controller : input.draft.receipt.controller;
-    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string) =>
+    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string, actionRequestId?: string) =>
         awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
                 const result = await dispatch(actionId, actionInput, {
-                    ...context, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}),
+                    ...context, ...(nativeTarget ? { executionRunTargetMachineId: nativeTarget } : {}), ...(actionRequestId ? { actionRequestId } : {}),
                 });
                 const outcome = classifyHomeActionOutcome(result);
                 if (outcome.kind === 'failed') return { kind: 'failed' as const, code: homeDomainFailureCode(outcome.failure),
@@ -616,37 +618,63 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (deletes) {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
         // Cancel removes what the creation allocated (owner ruling 2026-12-05), once the person says so.
-        const census = await executeConfirmed('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
-        if (!current()) return fail('continuation_retired');
-        if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
-        const review = qualifyManagedMachineDeleteReview(machine, census.value);
-        if (!review) return fail('managed_response_invalid');
-        if (!input.reviewDelete) return fail('review_required');
-        // A request nobody submitted made no computer, so there is nothing to ask about.
-        const confirmed = !input.reviewEnrolledDelete && machine.allocation === 'unsubmitted' || await input.reviewDelete(review.census, machine);
-        if (!current()) return fail('continuation_retired');
-        if (!confirmed) {
-            // The person stopped work that ran; only work that had failed before keeps its own cause.
-            const failedBefore = stopped ? undefined : setup?.errorCode ?? bootstrapFailureCode ?? operationError?.errorCode;
-            return fail(failedBefore ?? 'creation_canceled', canRetryManagedInstallation(machine), undefined, undefined,
-                failedBefore ? undefined : 'stoppedByPerson');
-        }
-        const currentMachine = await read();
-        if (!current()) return fail('continuation_retired');
-        if (!currentMachine) return unread(readFailureCode, readFailure);
-        const deleteInput = buildReviewedManagedMachineDeleteInput(currentMachine, review);
-        if (!deleteInput) return fail('intent_changed');
-        const deleted = await executeConfirmed('machines.managed.delete', deleteInput, currentMachine.controller?.machineId);
-        if (!current()) return fail('continuation_retired');
-        if (deleted.kind === 'failed') {
-            // The answer can be lost after Home took the Delete: the row says whether it did.
-            const left = await read();
+        let answered: ReturnType<typeof readManagedMachineDeleteSubject> | undefined;
+        let currentMachine = machine;
+        let result: ManagedMachineActionOutputV1<'machines.managed.delete'>;
+        while (true) {
+            const subject = readManagedMachineDeleteSubject(input.scope, currentMachine);
+            // The yes holds while only the creation's own work changes the row, not once the computer joined or got a Session.
+            const known = answered?.sessionIds;
+            if (!known || answered?.enrolledMachineId !== subject.enrolledMachineId || subject.sessionIds.some(id => !known.includes(id))) {
+                const census = await executeConfirmed('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
+                if (!current()) return fail('continuation_retired');
+                if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
+                const review = qualifyManagedMachineDeleteReview(currentMachine, census.value);
+                if (!review) return fail('managed_response_invalid');
+                if (!input.reviewDelete) return fail('review_required');
+                // A request nobody submitted made no computer, so there is nothing to ask about.
+                const confirmed = !input.reviewEnrolledDelete && currentMachine.allocation === 'unsubmitted'
+                    || await input.reviewDelete(review.census, currentMachine);
+                if (!current()) return fail('continuation_retired');
+                if (!confirmed) {
+                    // The person stopped work that ran; only work that had failed before keeps its own cause.
+                    const failedBefore = stopped ? undefined : setup?.errorCode ?? bootstrapFailureCode ?? operationError?.errorCode;
+                    return fail(failedBefore ?? 'creation_canceled', canRetryManagedInstallation(currentMachine), undefined, undefined,
+                        failedBefore ? undefined : 'stoppedByPerson');
+                }
+                answered = subject;
+                const latest = await read();
+                if (!current()) return fail('continuation_retired');
+                if (!latest) return unread(readFailureCode, readFailure);
+                if (isManagedMachineGone(latest)) return alreadyDeleted(machine.id);
+                currentMachine = latest;
+                continue;
+            }
+            const request = ['machines.managed.delete', buildManagedMachineDeleteInput(currentMachine), currentMachine.controller?.machineId, randomUUID()] as const;
+            let deleted = await executeConfirmed(...request);
             if (!current()) return fail('continuation_retired');
-            return left && isManagedMachineGone(left) ? alreadyDeleted(machine.id)
-                : fail(deleted.code, undefined, undefined, deleted.failure);
+            // The answer can be lost after Home took the Delete: the row says whether it did.
+            let left = deleted.kind === 'failed' ? await read() : null;
+            if (deleted.kind === 'failed' && left?.desired === 'delete' && !isManagedMachineGone(left)
+                && currentMachine.intentRevision < left.intentRevision && deleted.code !== 'intent_changed') {
+                // Home knows this request, so it answers with the removal that runs.
+                deleted = await executeConfirmed(...request);
+                left = null;
+            }
+            if (!current()) return fail('continuation_retired');
+            if (deleted.kind === 'completed') {
+                result = ManagedMachineActionOutputSchemasV1['machines.managed.delete'].parse(deleted.value);
+                if (result.kind !== 'conflict') break;
+            }
+            const refusal = deleted.kind === 'failed' ? deleted : { code: 'intent_changed', failure: undefined };
+            left ??= await read();
+            if (!current()) return fail('continuation_retired');
+            if (left && isManagedMachineGone(left)) return alreadyDeleted(machine.id);
+            if (!left || refusal.code !== 'intent_changed' || left.intentRevision === currentMachine.intentRevision) {
+                return fail(refusal.code, undefined, undefined, refusal.failure);
+            }
+            currentMachine = left;
         }
-        const result = ManagedMachineActionOutputSchemasV1['machines.managed.delete'].parse(deleted.value);
-        if (result.kind === 'conflict') return fail('intent_changed');
         if (result.kind === 'refused') return fail(result.code);
         if (result.managedId !== machine.id) return fail('managed_response_invalid');
         // Accepted is not removed: the controller or the Home still works on it, and the computer may still cost money.
