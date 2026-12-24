@@ -600,38 +600,18 @@ describe('SessionsList pinning + per-group ordering', () => {
         expect(row.props.tagsEnabled).toBe(true);
     });
 
-    it('renders inactive date-grouped rows with updated-at activity timestamps', async () => {
-        const screen = await renderSessionsList();
-
-        const row = expectPresent(
-            findSessionItem(screen, 'sess_a'),
-            'expected sess_a session row',
-        );
-
-        expect(row.props.activityTimeMode).toBe('updatedAt');
-    });
-
-    it('keeps project-grouped rows on meaningful activity timestamps', async () => {
+    it('passes the meaningful activity timestamp to the date-grouped row', async () => {
         mockVisibleSessionListViewData = [
-            {
-                type: 'header',
-                title: 'Project',
-                headerKind: 'project',
-                groupKey: 'project:alpha',
-                groupKind: 'project',
-                serverId: 'server_a',
-                serverName: 'Server A',
-            },
+            ...mockVisibleSessionListViewData.slice(0, 1),
             {
                 type: 'session',
-                session: sessionA,
-                groupKey: 'project:alpha',
-                groupKind: 'project',
+                session: { ...sessionA, meaningfulActivityAt: 2, updatedAt: 3 },
+                groupKey,
+                groupKind: 'date',
                 serverId: 'server_a',
                 serverName: 'Server A',
             },
         ];
-
         const screen = await renderSessionsList();
 
         const row = expectPresent(
@@ -639,7 +619,7 @@ describe('SessionsList pinning + per-group ordering', () => {
             'expected sess_a session row',
         );
 
-        expect(row.props.activityTimeMode).toBeUndefined();
+        expect(row.props.rowModel.activity.timestamp).toBe(2);
     });
 
     it('writes updated session tags through the session organization ops boundary', async () => {

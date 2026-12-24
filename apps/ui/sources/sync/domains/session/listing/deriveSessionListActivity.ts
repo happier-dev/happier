@@ -15,21 +15,6 @@ export type SessionListAttentionState =
     | 'permission_required'
     | 'action_required';
 
-export function resolveSessionListUpdatedAt(params: Readonly<{
-    sessionCreatedAt: number | null | undefined;
-    sessionUpdatedAt: number | null | undefined;
-}>): number {
-    return typeof params.sessionUpdatedAt === 'number'
-        && Number.isFinite(params.sessionUpdatedAt)
-        && params.sessionUpdatedAt > 0
-        ? params.sessionUpdatedAt
-        : typeof params.sessionCreatedAt === 'number'
-            && Number.isFinite(params.sessionCreatedAt)
-            && params.sessionCreatedAt > 0
-            ? params.sessionCreatedAt
-            : 0;
-}
-
 export function deriveSessionListMeaningfulActivityAt(params: Readonly<{
     sessionCreatedAt: number | null | undefined;
     sessionMeaningfulActivityAt?: number | null | undefined;
