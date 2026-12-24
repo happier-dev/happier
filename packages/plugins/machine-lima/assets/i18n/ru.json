@@ -9,6 +9,7 @@
   "machineLima.presentation.qemu_driver_unavailable": "QEMU недоступен",
   "machineLima.presentation.vz_driver_unavailable": "Виртуализация недоступна",
   "machineLima.presentation.agent_session_memory_too_small": "Недостаточно памяти для сессии агента. Выберите не менее {minimumGiB} ГиБ. Рекомендуем {recommendedGiB} ГиБ.",
+  "machineLima.presentation.lima_store_path_too_long": "Путь к этой папке слишком длинный для Lima. Выберите более короткое Хранилище Lima.",
   "plugins.machine.lima.actions.prepare-build": "Собрать базовый образ Lima",
   "plugins.machine.lima.actions.prepare-inspect": "Проверить подготовленный базовый образ Lima",
   "plugins.machine.lima.actions.prepare-destroy": "Удалить подготовленный базовый образ Lima",

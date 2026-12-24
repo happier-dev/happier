@@ -96,7 +96,7 @@ describe.skipIf(process.platform === 'win32')('public Lima process transport', (
     Object.defineProperty(process, 'platform', { value: platform });
     try {
       const capacity = platform === 'linux' ? 108 : 104;
-      const longestInstance = `happier-${'z'.repeat(Math.ceil(256 / Math.log2(36)))}`;
+      const longestInstance = `happier-${'z'.repeat(Math.ceil(128 / Math.log2(36)))}`;
       const suffix = `${longestInstance}/ssh.sock.1234567890123456`;
       for (const overflow of [0, 1]) {
         const store = `/é${'a'.repeat(capacity - 1 + overflow - Buffer.byteLength(`/${suffix}`) - 3)}`;
@@ -108,6 +108,25 @@ describe.skipIf(process.platform === 'win32')('public Lima process transport', (
       }
     } finally { Object.defineProperty(process, 'platform', descriptor); }
   });
+
+  it.each([['firstname.lastname', 'happier-'], ['a-much-longer-first.and-last-name', 'h']])(
+    'keeps the default macOS store of %s within the socket limit', (user, prefix) => {
+      const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      const originalHome = process.env.HOME;
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      process.env.HOME = `/Users/${user}`;
+      try {
+        const store = `/Users/${user}/.lima`;
+        const selected = limaAcquisitionIdentity({ store, managedId: 'test-row' });
+        expect(selected.store).toBe(store);
+        expect(selected.instance.startsWith(prefix)).toBe(true);
+        expect(Buffer.byteLength(`${store}/${selected.instance}/ssh.sock.1234567890123456`)).toBeLessThan(104);
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        Object.defineProperty(process, 'platform', descriptor);
+      }
+    });
 
   it('refuses acquisition before allocation when the durable native home also exceeds the socket boundary', () => {
     const originalHome = process.env.HOME;
@@ -136,11 +155,11 @@ describe.skipIf(process.platform === 'win32')('public Lima process transport', (
     }
   });
 
-  it('keeps different-width full native digests in the same store at the clone boundary', () => {
+  it('keeps different-width native digests in the same store at the clone boundary', () => {
     const capacity = process.platform === 'linux' ? 108 : 104;
-    const longestNameLength = 'happier-'.length + Math.ceil(256 / Math.log2(36));
+    const longestNameLength = 'happier-'.length + Math.ceil(128 / Math.log2(36));
     const store = `/${'a'.repeat(capacity - longestNameLength - '/ssh.sock.1234567890123456'.length - 2)}`;
-    // These opaque ids yield 49- and 50-digit SHA256 base36 digests.
+    // These opaque ids yield 24- and 25-digit base36 digests.
     const shorter = limaAcquisitionIdentity({ store, managedId: 'row-1' });
     const longer = limaAcquisitionIdentity({ store, managedId: 'test-row' });
     expect(shorter.store).not.toBe(store);

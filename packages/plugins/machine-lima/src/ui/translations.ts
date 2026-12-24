@@ -7,6 +7,7 @@ export const MACHINE_PRESENTATION_LABELS = {
   // This title names the size rather than projecting those same dimensions again.
   "en": {"kind":"Machine","description":"Lightweight Linux VMs","ready":"Installed","unavailable":"Not installed","lima_2_required":"Lima 2 required","qemu_unavailable":"QEMU unavailable","qemu_driver_unavailable":"QEMU unavailable","vz_driver_unavailable":"VZ needs macOS 13 or later","customSize":"Custom size",
     "agent_session_memory_too_small": "Too little memory for an agent Session. Choose at least {minimumGiB} GiB. We recommend {recommendedGiB} GiB.",
+    "lima_store_path_too_long": "This folder’s path is too long for Lima. Choose a shorter Lima store.",
   },
 } as const;
 

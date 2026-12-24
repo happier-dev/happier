@@ -8,7 +8,8 @@ import { homedir } from 'node:os';
 
 // Lima v2.2.1 filenames.LongestSock includes OpenSSH's temporary 16-byte suffix.
 const longestLimaSocket = 'ssh.sock.1234567890123456';
-const acquisitionDigestWidth = Math.ceil(256 / Math.log2(36));
+// 128 bits identify an acquisition and leave a macOS account name room in the default store's socket path.
+const acquisitionDigestWidth = Math.ceil(128 / Math.log2(36));
 
 function limaSocketPathsFit(store, instance) {
   const unixPathMax = process.platform === 'linux' ? 108 : 104;
@@ -33,15 +34,15 @@ function resolveLimaStorePath(store) {
 /** Select once for acquisition; retained resource identities are never rewritten. */
 export function limaAcquisitionIdentity({ store, managedId }) {
   const selected = resolveLimaStorePath(validateLimaStore(store));
-  const digest = value => BigInt(`0x${createHash('sha256').update(value).digest('hex')}`).toString(36);
+  const digest = value => BigInt(`0x${createHash('sha256').update(value).digest('hex').slice(0, 32)}`).toString(36);
   const instance = `happier-${digest(managedId)}`;
   // All acquisitions in one launch store, including prepared bases and clones,
-  // choose the same store even when their full digests have different widths.
+  // choose the same store even when their digests have different widths.
   if (limaSocketPathsFit(selected, `happier-${'z'.repeat(acquisitionDigestWidth)}`)) {
     return { store: selected, instance };
   }
   // Lima itself uses ~/.lima specifically to fit Unix socket paths. Preserve
-  // the entire digest and selected-store scope in the shorter native name.
+  // the digest and selected-store scope in the shorter native name.
   const shortStore = resolveLimaStorePath(path.posix.join(homedir(), '.lima'));
   const shortInstance = `h${digest(`${selected}\0${managedId}`)}`;
   if (!limaSocketPathsFit(shortStore, shortInstance)) {

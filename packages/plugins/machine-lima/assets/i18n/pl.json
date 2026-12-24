@@ -9,6 +9,7 @@
   "machineLima.presentation.qemu_driver_unavailable": "QEMU niedostępne",
   "machineLima.presentation.vz_driver_unavailable": "Wirtualizacja niedostępna",
   "machineLima.presentation.agent_session_memory_too_small": "Za mało pamięci na sesję agenta. Wybierz co najmniej {minimumGiB} GiB. Zalecamy {recommendedGiB} GiB.",
+  "machineLima.presentation.lima_store_path_too_long": "Ścieżka tego folderu jest za długa dla Lima. Wybierz krótszy Magazyn Lima.",
   "plugins.machine.lima.actions.prepare-build": "Zbuduj obraz bazowy Lima",
   "plugins.machine.lima.actions.prepare-inspect": "Sprawdź przygotowany obraz bazowy Lima",
   "plugins.machine.lima.actions.prepare-destroy": "Usuń przygotowany obraz bazowy Lima",

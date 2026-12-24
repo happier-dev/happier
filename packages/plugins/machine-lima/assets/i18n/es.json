@@ -9,6 +9,7 @@
   "machineLima.presentation.qemu_driver_unavailable": "QEMU no disponible",
   "machineLima.presentation.vz_driver_unavailable": "Virtualización no disponible",
   "machineLima.presentation.agent_session_memory_too_small": "Memoria insuficiente para una sesión de agente. Elige al menos {minimumGiB} GiB. Recomendamos {recommendedGiB} GiB.",
+  "machineLima.presentation.lima_store_path_too_long": "La ruta de esta carpeta es demasiado larga para Lima. Elige un Almacén de Lima más corto.",
   "plugins.machine.lima.actions.prepare-build": "Generar base preparada de Lima",
   "plugins.machine.lima.actions.prepare-inspect": "Inspeccionar base preparada de Lima",
   "plugins.machine.lima.actions.prepare-destroy": "Eliminar base preparada de Lima",

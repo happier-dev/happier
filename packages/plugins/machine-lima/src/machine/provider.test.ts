@@ -15,7 +15,7 @@ const launch = LimaLaunchSchema.parse({
 const { memoryGiB, diskGiB, ...identity } = launch;
 const resource = { ...identity, instance: 'happier-lima-test', memoryBytes: memoryGiB * 1024 ** 3, diskBytes: diskGiB * 1024 ** 3 };
 const managedId = 'test-row';
-const managedInstance = 'happier-424cfeskscqixzgevqcbc981tdeoxvmc20zpn0akjnbxa3dg35';
+const managedInstance = 'happier-9n313jnbq6farlva49dwbl65c';
 const native = {
   name: resource.instance, dir: `${resource.store}/${resource.instance}`, status: 'Running',
   vmType: launch.vmType, arch: launch.arch, cpus: launch.cpus, memory: resource.memoryBytes, disk: resource.diskBytes,
@@ -64,9 +64,27 @@ describe('public Lima native leaf', () => {
     expect(await provider.inspect(legacy)).toMatchObject({ availability: 'present' });
     expect(await provider.destroy(legacy)).toEqual({ kind: 'confirmed' });
   });
+  it('refuses a store and home too long for native sockets before anything is made', async () => {
+    const originalHome = process.env.HOME;
+    process.env.HOME = `/home/${'long-name-'.repeat(12)}`;
+    try {
+      const boundary = processBoundary(() => ({ exitCode: 0, out: '', err: '' }));
+      const provider = createLimaProvider(boundary.executor);
+      const requested = { ...launch, store: `${process.env.HOME}/.lima` };
+      expect(await provider.acquire({ managedId, launch: requested })).toEqual({ kind: 'rejected', code: 'lima_store_path_too_long' });
+      expect(await provider.reconcile({ managedId, launch: requested })).toMatchObject({ kind: 'rejected' });
+      expect(boundary.effects).toEqual([]);
+      const options = MachineProvisionerOptionsResultV1Schema.parse(await provider.options(requested));
+      expect(projectMachineProvisionerSelectionV1({ options, launchSchema: LimaLaunchSchema.jsonSchema,
+        selection: { size: '2/4/20' } })).toMatchObject({ kind: 'unavailable', code: 'lima_store_path_too_long' });
+    } finally {
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+    }
+  });
   it.each([false, true])('keeps long-store acquisition, recovery and guest lifecycle in one socket-safe native store (prepared=%s)', async prepared => {
     const operationId = 'long-store-base';
-    const selected = { ...launch, store: '/home/happier/.happier/qa/mach-i1-account-a-1116/lima',
+    const selected = { ...launch, store: '/home/no-such-person/.happier/qa/mach-i1-account-a-1116/lima',
       ...(prepared ? { preparedBase: { operationId } } : {}) };
     const target = limaAcquisitionResource(selected, managedId);
     const base = limaAcquisitionResource({ ...selected, mounts: [] }, `prepare:${operationId}`);

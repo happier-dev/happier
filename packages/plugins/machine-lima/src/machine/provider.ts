@@ -31,6 +31,18 @@ function agentSessionMemoryRefusal(memoryGiB: number | undefined) {
   }) };
 }
 
+/** Lima cannot open its sockets under this store or the native home, so nothing is made there. */
+function storePathRefusal(store: string | undefined, managedId = '') {
+  if (store === undefined) return undefined;
+  try { limaAcquisitionIdentity({ store, managedId }); }
+  catch (error) {
+    if (refusalCode(error) !== 'LIMA_STORE_PATH_TOO_LONG') return undefined;
+    const code = 'lima_store_path_too_long';
+    return { code, status: machinePresentationLabel(code), fieldPath: 'store' };
+  }
+  return undefined;
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
@@ -333,14 +345,14 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       const image = launch.image === undefined ? undefined : { id: launch.image, ...describeImage(launch.image) };
       // buildCreateArgs always configures the Ubuntu guest template, independently of the controller OS.
       const nativeRefusalCode = 'code' in availability ? availability.code : undefined;
-      const memoryRefusal = agentSessionMemoryRefusal(launch.memoryGiB);
+      const launchRefusal = storePathRefusal(launch.store) ?? agentSessionMemoryRefusal(launch.memoryGiB);
       const unavailableReason = !availability.available && nativeRefusalCode ? {
         code: nativeRefusalCode,
         status: machinePresentationLabel(nativeRefusalCode === 'lima_driver_unavailable'
           ? launch.vmType === 'vz' ? 'vz_driver_unavailable' : 'qemu_driver_unavailable' : 'qemu_unavailable'),
         ...(nativeRefusalCode === 'lima_driver_unavailable' ? { fieldPath: 'vmType' } : {}),
-      } : memoryRefusal;
-      return { base: { launch, guestPlatform: 'linux', available: availability.available && !memoryRefusal,
+      } : launchRefusal;
+      return { base: { launch, guestPlatform: 'linux', available: availability.available && !launchRefusal,
         nativeFacts: { ...(image ? { image } : {}), ...(launch.arch ? { preparationGuest: {
           target: { os: 'linux', arch: launch.arch === 'aarch64' ? 'arm64' : 'x64' }, remoteHomeDir: '/opt/happier',
         } } : {}) },
@@ -353,8 +365,8 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       if (input.managedId === undefined || input.managedId.length === 0) return { kind: 'rejected' as const, code: 'invalid_request' as const };
       const launch = LimaLaunchSchema.parse(input.launch);
       validateLimaStore(launch.store);
-      const memoryRefusal = agentSessionMemoryRefusal(launch.memoryGiB);
-      if (memoryRefusal) return { kind: 'rejected' as const, code: memoryRefusal.code };
+      const launchRefusal = storePathRefusal(launch.store, input.managedId) ?? agentSessionMemoryRefusal(launch.memoryGiB);
+      if (launchRefusal) return { kind: 'rejected' as const, code: launchRefusal.code };
       if (launch.image.startsWith('template:')) return { kind: 'rejected' as const, code: 'provider_unavailable' as const,
         nativeCause: { localCause: 'native_options_changed' as const } };
       const expected = limaAcquisitionResource(launch, input.managedId);
@@ -425,6 +437,8 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
       return { kind: 'native' as const, transport: { contributionRef, schemaVersion: 1 } };
     },
     async reconcile(target: Readonly<{ managedId: string; launch: LimaLaunch }> | Readonly<{ resource: LimaResource }>) {
+      // The same refusal ended the creation before anything was made.
+      if ('launch' in target && storePathRefusal(target.launch.store, target.managedId)) return { kind: 'rejected' as const, code: 'managed_not_found' as const };
       const expected = 'launch' in target ? limaAcquisitionResource(LimaLaunchSchema.parse(target.launch), target.managedId) : target.resource;
       try {
         const { resource, native } = await inspectExact(requireGuestResource(expected));

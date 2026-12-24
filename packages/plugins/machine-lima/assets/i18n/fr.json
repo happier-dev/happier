@@ -9,6 +9,7 @@
   "machineLima.presentation.qemu_driver_unavailable": "QEMU indisponible",
   "machineLima.presentation.vz_driver_unavailable": "Virtualisation indisponible",
   "machineLima.presentation.agent_session_memory_too_small": "Mémoire insuffisante pour une session d’agent. Choisis au moins {minimumGiB} Gio. Nous recommandons {recommendedGiB} Gio.",
+  "machineLima.presentation.lima_store_path_too_long": "Le chemin de ce dossier est trop long pour Lima. Choisissez un Stockage Lima plus court.",
   "plugins.machine.lima.actions.prepare-build": "Créer une base préconfigurée Lima",
   "plugins.machine.lima.actions.prepare-inspect": "Inspecter une base préconfigurée Lima",
   "plugins.machine.lima.actions.prepare-destroy": "Supprimer une base préconfigurée Lima",
