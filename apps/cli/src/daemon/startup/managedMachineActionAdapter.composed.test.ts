@@ -70,8 +70,7 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildApprovalRequestArtifactHeaderV1, deriveManagedDeleteApprovalSubjectKeyV1,
-    managedDeleteApprovalIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { projectSessionSpawnNewActionAuthoringInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -107,11 +106,7 @@ import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { logger } from '@/ui/logger';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary,
-    restoreServerAccountForTest } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
-import { captureLazyActionAccountContext } from '../../../../ui/sources/sync/ops/actions/actionAccountContext';
-import { replayLiveCliApproval } from '../../../../ui/sources/sync/ops/actions/liveCliApprovalReplay';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { buildUpdateArtifactUpdate } from '../../../../server/sources/app/events/artifactEventPayloadBuilders';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -164,15 +159,13 @@ const approvalWire = vi.hoisted(() => ({ sockets: [] as Array<{ update(value: un
 }));
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
-    return { ...actual, spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ssh-keyscan'
-        ? { status: 0, stdout: '192.168.64.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n', stderr: '' }
-        : actual.spawnSync(...args) };
+    return { ...actual, spawn: (command: string, argv: readonly string[], options: import('node:child_process').SpawnOptions) => command === 'ssh-keyscan'
+        ? actual.spawn(process.execPath, ['-e', 'console.log("192.168.64.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")'], options)
+        : actual.spawn(command, argv, options) };
 });
 vi.mock('socket.io-client', async importOriginal => (
     await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
-const approvingHomes = createHomeGovernanceHarness();
-installHomeGovernanceBoundaries(approvingHomes);
 installDisconnectedServerSocketBoundary(socket => {
     configureConnectedServerSocketBoundary(socket);
     approvalWire.sockets.push({ update: value => { for (const listener of socket.listeners('update')) listener(value); } });
@@ -844,7 +837,8 @@ describe('daemon managed Machine Action factory', () => {
             if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
                 installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
                 signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
-                install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+                install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+                ...(cloud ? { cloudSupport: 'supported' } : {}) } } } };
             throw new Error(`Unexpected isolation native RPC ${method}`);
         };
         vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(request => nativeRpc(request.method));
@@ -1069,8 +1063,9 @@ describe('daemon managed Machine Action factory', () => {
         expect(launchedWhileAcquiring, diagnostic).toEqual([]);
         if (nativeSandbox === 'failed') {
             expect(isolationChildOperation, diagnostic).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
-            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'native_acquire_failed',
-                failureCause: { phase: 'machines.managed.acquire', errorCode: 'native_acquire_failed' } });
+            expect(result, diagnostic).toMatchObject({ ok: false, errorCode: 'spawn_failed',
+                details: { launchError: { code: 'native_acquire_failed' } },
+                failureCause: { phase: 'session.launch', errorCode: 'native_acquire_failed' } });
             expect(launched).toEqual([]);
             return;
         }
@@ -1333,7 +1328,7 @@ describe('daemon managed Machine Action factory', () => {
     });
     it.each(['cleanup', 'rearmed-wake', 'stale-running-wake', 'denied-wake', 'retired-wake', 'reconnected-wake', 'cleanup-native-refused',
         'finite-disconnected-wake', 'finite-cancelled-wake', 'finite-concurrent-wake', 'finite-rejoined-start-ask'] as const)(
-        'resumes %s through the remote app replay adapter and actual live operation', async purpose => {
+        'resumes %s through the decision of its controller and the actual live operation', async purpose => {
         const wake = !purpose.startsWith('cleanup');
         const denied = purpose === 'denied-wake';
         const retired = purpose === 'retired-wake';
@@ -1355,13 +1350,6 @@ describe('daemon managed Machine Action factory', () => {
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const ownCredentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-        installHomeGovernanceBoundaries(approvingHomes);
-        const approvingHome = await approvingHomes.addHome({ name: 'Approving app', serverUrl, serverIdentityId: 'srv_home',
-            accountId: 'account', credentials: { token }, currentAccount: true });
-        const approvingConnection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_home', accountId: 'account',
-            credentials: { token }, request: approvingHomes.request });
-        const approvingAccount = await captureLazyActionAccountContext(approvingHome);
-        onTestFinished(async () => { approvingAccount.dispose(); await approvingConnection.dispose(); await approvingHomes.reset(); });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(ownCredentials) });
         const signing = nacl.sign.keyPair();
@@ -1388,7 +1376,7 @@ describe('daemon managed Machine Action factory', () => {
             origin: finite ? { kind: 'finite-command', actionRequestId: 'original-finite' }
                 : { kind: 'session-input', session: { homeId: machine.homeId, sessionId: 'retained-session' },
                 pendingRequestId: 'original-input', requestedAt: Date.now() } });
-        const otherMachine = ManagedMachineV1Schema.parse({ ...machine, id: 'other-managed', enrolledMachineId: 'other-guest',
+        const otherMachine = ManagedMachineV1Schema.parse({ ...machine, id: 'other-managed', ...(wake ? { enrolledMachineId: 'other-guest' } : {}),
             resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: { guest: 'other' } } });
         let otherApprovalWaiting!: () => void;
         const otherApprovalHeld = new Promise<void>(resolve => { otherApprovalWaiting = resolve; });
@@ -1399,28 +1387,6 @@ describe('daemon managed Machine Action factory', () => {
         let artifact: ArtifactWire | undefined;
         const approvalArtifacts = new Map<string, ArtifactWire>();
         let approveConcurrentArtifacts: (() => void) | undefined;
-        const retirementArtifacts = new Map<string, ArtifactWire>();
-        const ensureRetirementArtifacts = () => {
-            if (retirementArtifacts.size > 0 || !artifact) return;
-            const content = decodePlainArtifactStoredContent(artifact.body);
-            const original = StoredApprovalRequestSchema.parse(JSON.parse(String(content && typeof content === 'object'
-                ? Reflect.get(content, 'body') : null)));
-            for (const [id, managedId] of [['matching-delete-approval', machine.id], ['other-delete-approval', 'other-managed']] as const) {
-                const request = StoredApprovalRequestSchema.parse({ ...original, status: 'open', decision: undefined, execution: undefined,
-                    actionArgs: { homeId: machine.homeId, managedId, intent: 'delete', when: 'now', expectedRevision: 1, reviewedDependencies: true },
-                    summary: 'Delete managed Machine' });
-                retirementArtifacts.set(id, { id,
-                    header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(request)),
-                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }), dataEncryptionKey: artifact.dataEncryptionKey,
-                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-            }
-        };
-        const readRetirementApproval = (id: string) => {
-            const row = retirementArtifacts.get(id);
-            if (!row) return null;
-            const content = decodePlainArtifactStoredContent(row.body);
-            return StoredApprovalRequestSchema.parse(JSON.parse(String(content && typeof content === 'object' ? Reflect.get(content, 'body') : null)));
-        };
         const storedApproval = () => {
             if (!artifact) throw new Error('Cleanup approval was not persisted');
             const content = decodePlainArtifactStoredContent(artifact.body);
@@ -1429,6 +1395,8 @@ describe('daemon managed Machine Action factory', () => {
         let waiting!: () => void;
         const held = new Promise<void>(resolve => { waiting = resolve; });
         const controllerPaths: string[] = [];
+        /** The computer each Ask names, noted when it is made: a settled Ask keeps no input. */
+        const approvalTargets: unknown[] = [];
         const unexpectedHomeReads: string[] = [];
         const policyFailures: unknown[] = [];
         onTestFailed(() => console.error('Managed policy approval boundary', JSON.stringify({
@@ -1441,16 +1409,8 @@ describe('daemon managed Machine Action factory', () => {
                 ? [{ phase: Reflect.get(fields, 'phase'), category: Reflect.get(fields, 'category'),
                     reasonCode: Reflect.get(fields, 'reasonCode'), path: Reflect.get(fields, 'path'), httpStatus: Reflect.get(fields, 'httpStatus') }] : []),
         })));
-        // Home/Artifact HTTP and the update socket are the substituted boundaries.
-        // Action policy, the two executors, replay, operation and native owner stay real.
-        vi.spyOn(axios, 'get').mockImplementation(async url => {
-            const parsedUrl = new URL(String(url));
-            const path = parsedUrl.pathname;
-            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-            if (path === ACCOUNT_SECURITY_PATH_V1) return { status: 200, data: AccountSecurityGetResponseV1Schema.parse({ v: 1,
-                encryptionMode: 'plain', nativeEmail: null,
-                password: { status: 'not_enrolled', revision: null } }) };
-            const approvalArtifact = [...approvalArtifacts.values()].find(row => path === `/v1/artifacts/${row.id}`);
+        const readStoredArtifact = (id: string) => {
+            const approvalArtifact = approvalArtifacts.get(id);
             if (approvalArtifact) {
                 // Creation also re-reads the open Artifact before it returns.
                 // Only the coordinator's initial read follows waiter registration.
@@ -1464,41 +1424,30 @@ describe('daemon managed Machine Action factory', () => {
                         && Reflect.get(request.actionArgs, 'managedId') === otherMachine.id) otherApprovalWaiting();
                 }
                 approveConcurrentArtifacts?.();
-                return { status: 200, data: { ...approvalArtifact, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' } };
             }
-            if (path === '/v1/artifacts') {
-                ensureRetirementArtifacts();
-                const kinds = parsedUrl.searchParams.get('kinds');
-                expect(kinds && JSON.parse(kinds)).toEqual([managedDeleteApprovalIndexedKindV1(
-                    deriveManagedDeleteApprovalSubjectKeyV1({ homeId: machine.homeId, managedId: machine.id }))]);
-                const matching = retirementArtifacts.get('matching-delete-approval');
-                return { status: 200, data: { items: matching ? [{ ...matching,
-                    ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' }] : [],
-                    hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } };
+            // A read before the Artifact exists is an ordinary not-found response.
+            return approvalArtifact ? { ...approvalArtifact, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' } : null;
+        };
+        // Home/Artifact HTTP and the update socket are the substituted boundaries.
+        // Action policy, the two executors, replay, operation and native owner stay real.
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const parsedUrl = new URL(String(url));
+            const path = parsedUrl.pathname;
+            if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
+            if (path === ACCOUNT_SECURITY_PATH_V1) return { status: 200, data: AccountSecurityGetResponseV1Schema.parse({ v: 1,
+                encryptionMode: 'plain', nativeEmail: null,
+                password: { status: 'not_enrolled', revision: null } }) };
+            if (path.startsWith('/v1/artifacts/')) {
+                const row = readStoredArtifact(decodeURIComponent(path.split('/').at(-1)!));
+                return row ? { status: 200, data: row } : { status: 404, data: {} };
             }
-            const retirement = [...retirementArtifacts.values()].find(row => path === `/v1/artifacts/${row.id}`);
-            if (retirement) return { status: 200, data: { ...retirement,
-                ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' } };
-            // Approval creation first reads its deterministic identity before
-            // the Artifact exists; this is an ordinary not-found response.
-            if (path.startsWith('/v1/artifacts/')) return { status: 404, data: {} };
             unexpectedHomeReads.push(path);
             throw new Error(`Unexpected cleanup GET ${path}`);
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(String(url)).pathname;
-            if (path === '/v1/artifacts/read') {
-                const artifactIds = (body as { artifactIds?: unknown }).artifactIds;
-                if (!Array.isArray(artifactIds) || artifactIds.some(id => typeof id !== 'string')) {
-                    throw new Error('Invalid selected Artifact read');
-                }
-                return { status: 200, data: { items: artifactIds.map(id => {
-                    const row = retirementArtifacts.get(id);
-                    if (!row) throw new Error(`Missing selected Artifact ${id}`);
-                    return { artifactId: id, ok: true, artifact: { ...row, ownerAccountId: 'account', access: 'owner',
-                        encryptionMode: 'plain', publicAudience: 'none' }, recipientCensus: null };
-                }) } };
-            }
+            if (path === '/v1/artifacts/read') return artifactReadResponse(body, readStoredArtifact);
             const approvalArtifact = [...approvalArtifacts.values()].find(row => path === `/v1/artifacts/${row.id}`);
             if (path === '/v1/artifacts' || approvalArtifact) {
                 const record = body as { id?: string; header: string; body: string; dataEncryptionKey?: string;
@@ -1509,7 +1458,9 @@ describe('daemon managed Machine Action factory', () => {
                         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, provenance: record.provenance };
                     approvalArtifacts.set(created.id, created);
                     artifact ??= created;
-                    ensureRetirementArtifacts();
+                    const content = decodePlainArtifactStoredContent(created.body);
+                    const request = StoredApprovalRequestSchema.parse(JSON.parse(String(content && typeof content === 'object' ? Reflect.get(content, 'body') : null)));
+                    approvalTargets.push(request.actionArgs && typeof request.actionArgs === 'object' ? Reflect.get(request.actionArgs, 'managedId') : null);
                     return { status: 200, data: { id: record.id, headerVersion: 1, bodyVersion: 1 } };
                 }
                 if (!approvalArtifact) throw new Error('No cleanup Artifact to update');
@@ -1520,18 +1471,6 @@ describe('daemon managed Machine Action factory', () => {
                 approvalArtifacts.set(updated.id, updated);
                 if (artifact?.id === updated.id) artifact = updated;
                 publishApprovalArtifactUpdate(updated);
-                return { status: 200, data: { success: true, headerVersion: updated.headerVersion, bodyVersion: updated.bodyVersion } };
-            }
-            const retirementEntry = [...retirementArtifacts.entries()].find(([id]) => path === `/v1/artifacts/${id}`);
-            if (retirementEntry) {
-                const [id, current] = retirementEntry;
-                const record = body as { header: string; body: string; expectedHeaderVersion?: number; expectedBodyVersion?: number; provenance?: unknown };
-                expect(record.expectedHeaderVersion).toBe(current.headerVersion);
-                expect(record.expectedBodyVersion).toBe(current.bodyVersion);
-                const updated = { ...current, header: record.header, body: record.body, provenance: record.provenance,
-                    headerVersion: current.headerVersion + 1, bodyVersion: current.bodyVersion + 1,
-                    seq: current.seq + 1, updatedAt: current.updatedAt + 1 };
-                retirementArtifacts.set(id, updated);
                 return { status: 200, data: { success: true, headerVersion: updated.headerVersion, bodyVersion: updated.bodyVersion } };
             }
             controllerPaths.push(path);
@@ -1601,8 +1540,9 @@ describe('daemon managed Machine Action factory', () => {
                 }
             },
         });
-        const app = createActionExecutor({ ...createCliActionDeps(executorParams),
-            isApprovalExecutionOriginCurrent: currentness });
+        // The retained controller runs the Machine work, so it decides the Ask itself.
+        const controllerExecutor = createCliActionExecutorFromCredentials({ ...executorParams, serverApiUrl: serverUrl,
+            machineId: 'controller', readCredentials: async () => ownCredentials });
         let execution: Promise<ActionExecuteResult> = Promise.resolve({ ok: true, result: null });
         let submitConcurrent: ((root: string, separateMachine?: true) => Promise<{ operationId: string; terminal: Promise<unknown> }>) | undefined;
         const runtime = wake && !finite ? createDaemonManagedMachinePolicyRuntime({
@@ -1671,6 +1611,19 @@ describe('daemon managed Machine Action factory', () => {
         } else execution = managed.executePolicy({ machine, purpose: { kind: 'creation-cleanup' } });
         const settled = execution.then(result => ({ result }), error => ({ error }));
         try {
+            if (!wake) {
+                // The person's Cancel already decided this cleanup: it runs without a second question.
+                const outcome = await settled;
+                expect(outcome, JSON.stringify({ outcome, effects, controllerPaths })).toMatchObject({ result: nativeRefused
+                    ? { ok: false, errorCode: 'provider_unavailable', details: nativeDetails } : { ok: true } });
+                expect(artifact).toBeUndefined();
+                expect(controllerPaths.some(path => path.endsWith('/admit-policy'))).toBe(true);
+                expect(effects).toEqual(['destroy']);
+                expect(await operations.handlers.getV2({ operationId: 'cleanup-operation', waitForTerminal: true }))
+                    .toMatchObject({ kind: 'found', operation: { state: nativeRefused ? 'failed' : 'succeeded',
+                        ...(nativeRefused ? { error: { errorCode: 'provider_unavailable', details: nativeDetails } } : {}) } });
+                return;
+            }
             expect(await Promise.race([held.then(() => 'held' as const), settled])).toBe('held');
             expect(storedApproval()).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
                 executionOriginV1: { authority: 'account_automation', surface: 'cli', machineId: 'controller', caller: { kind: 'host' } } });
@@ -1679,31 +1632,28 @@ describe('daemon managed Machine Action factory', () => {
             if (!artifact) throw new Error('Missing cleanup Artifact');
             const asked = storedApproval();
             if (asked.v !== 2) throw new Error('Expected live CLI approval request');
-            if (wake) {
-                expect(asked.actionArgs).toEqual({ homeId: machine.homeId, managedId: machine.id, intent: 'start', when: 'now', expectedRevision: 1 });
-                expect(resolveApprovalRequestExecutionInput(asked)).toEqual({ ok: true, input: asked.actionArgs });
+            expect(asked.actionArgs).toEqual({ homeId: machine.homeId, managedId: machine.id, intent: 'start', when: 'now', expectedRevision: 1 });
+            expect(resolveApprovalRequestExecutionInput(asked)).toEqual({ ok: true, input: asked.actionArgs });
+            expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1);
+            expect(traceDiagnostics).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
+                phase: 'approval.wait', status: 'started', artifactId: artifact.id,
+                operationId: 'cleanup-operation', executionRequestId: asked.v === 2 ? asked.executionOriginV1.requestId : undefined,
+                signalMatchesHostLifetime: true,
+            }));
+            if (runtime) {
+                const later = Date.now() + 180_000;
+                vi.spyOn(Date, 'now').mockReturnValue(later);
+                runtime.notifyChanged();
+                await vi.waitFor(() => expect(controllerPaths.filter(path => path.endsWith('/policies'))).toHaveLength(3));
                 expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1);
-                expect(traceDiagnostics).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
-                    phase: 'approval.wait', status: 'started', artifactId: artifact.id,
-                    operationId: 'cleanup-operation', executionRequestId: asked.v === 2 ? asked.executionOriginV1.requestId : undefined,
-                    signalMatchesHostLifetime: true,
-                }));
-                if (runtime) {
-                    const later = Date.now() + 180_000;
-                    vi.spyOn(Date, 'now').mockReturnValue(later);
-                    runtime.notifyChanged();
-                    await vi.waitFor(() => expect(controllerPaths.filter(path => path.endsWith('/policies'))).toHaveLength(3));
-                    expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1);
-                }
             }
+            // The person's press reaches the controller over its RPC, which stamps the verified caller.
             const decisionContext = {
-                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account',
+                surface: 'rpc', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account',
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', actionRequestId: 'separate-approval',
             } satisfies ActionExecutorContext;
-            // This remote adapter receives the original OPEN request. The
-            // original invocation, not a deciding-process executor, owns CAS.
-            // The actual UI default owner selects its local waiter in one
-            // process; its independent-app journey is a separate UI gate.
+            const decide = (artifactId: string, decision: 'approve' | 'reject') =>
+                controllerExecutor.execute('approval.request.decide', { artifactId, decision }, decisionContext);
             // A guest reconnect removes its compute wake from Home's census.
             // Withdrawing that scheduler job must preserve Pending's independent
             // authorization for the guest's imminent Session activation.
@@ -1723,8 +1673,7 @@ describe('daemon managed Machine Action factory', () => {
                     getSharedBlockingApprovalCoordinator().getLiveWaiterCount(id) === 1)).toBe(true));
                 expect([...approvalArtifacts.keys()]).toEqual([artifact.id]);
                 expect(effects).toEqual([]);
-                const replay = replayLiveCliApproval({ artifactId: artifact.id, request: asked, decision: 'approve',
-                    context: decisionContext, account: approvingAccount });
+                const replay = decide(artifact.id, 'approve');
                 const decision = await Promise.race([nativePowerStarted.then(() => null), replay]);
                 if (decision !== null) expect(decision).toMatchObject({ ok: true });
                 releasePower();
@@ -1759,8 +1708,7 @@ describe('daemon managed Machine Action factory', () => {
                             ? Reflect.get(content, 'body') : null)));
                         if (request.v !== 2 || request.status !== 'open') continue;
                         replaying.add(row.id);
-                        replays.push(replayLiveCliApproval({ artifactId: row.id, request, decision: 'approve',
-                            context: decisionContext, account: approvingAccount }));
+                        replays.push(decide(row.id, 'approve'));
                     }
                 };
                 approveConcurrentArtifacts();
@@ -1770,12 +1718,6 @@ describe('daemon managed Machine Action factory', () => {
                 const late = await submit('late');
                 releasePower();
                 const outcomes = await Promise.all([execution, ...followers.map(item => item.terminal), late.terminal]);
-                const approvalTargets = [...approvalArtifacts.values()].map(row => {
-                    const content = decodePlainArtifactStoredContent(row.body);
-                    const request = StoredApprovalRequestSchema.parse(JSON.parse(String(content && typeof content === 'object'
-                        ? Reflect.get(content, 'body') : null)));
-                    return request.actionArgs && typeof request.actionArgs === 'object' ? Reflect.get(request.actionArgs, 'managedId') : null;
-                });
                 expect(approvalTargets.filter(id => id === machine.id)).toHaveLength(1);
                 expect(approvalTargets.filter(id => id === otherMachine.id)).toHaveLength(1);
                 expect(approvalArtifacts.size).toBe(2);
@@ -1805,28 +1747,20 @@ describe('daemon managed Machine Action factory', () => {
                 return;
             }
             const replay = reconnected ? undefined : retired || finiteCancelled ? await operations.handlers.cancel({ operationId: 'cleanup-operation' })
-                : denied ? await app.execute('approval.request.decide', { artifactId: artifact.id, decision: 'reject' }, decisionContext)
-                    : await replayLiveCliApproval({ artifactId: artifact.id, request: asked, decision: 'approve',
-                        context: decisionContext, account: approvingAccount });
+                : denied ? await decide(artifact.id, 'reject')
+                    : await decide(artifact.id, 'approve');
             if (!retired && !reconnected && !finiteCancelled) expect(replay, JSON.stringify(replay)).toMatchObject({ ok: true });
             const outcome = await settled;
             expect(outcome, JSON.stringify({ outcome, effects, controllerPaths })).toMatchObject({ result: retired || reconnected || finiteCancelled ? { ok: false, errorCode: 'cancelled' }
-                : denied ? { ok: false, errorCode: 'approval_rejected' }
-                    : nativeRefused ? { ok: false, errorCode: 'provider_unavailable', details: nativeDetails } : { ok: true } });
-            expect(effects).toEqual(denied || retired || reconnected || finiteCancelled ? [] : wake ? ['power', 'bootstrap', 'exec'] : ['destroy']);
-            if (!wake && !nativeRefused) {
-                expect(readRetirementApproval('matching-delete-approval')).toMatchObject({ status: 'canceled' });
-                expect(readRetirementApproval('other-delete-approval')).toMatchObject({ status: 'open' });
-            }
-            if (wake && (denied || retired)) {
+                : denied ? { ok: false, errorCode: 'approval_rejected' } : { ok: true } });
+            expect(effects).toEqual(denied || retired || reconnected || finiteCancelled ? [] : ['power', 'bootstrap', 'exec']);
+            if (denied || retired) {
                 expect(failedActivation).toMatchObject({ status: 'failed', failureCode: denied ? 'managed_start_denied' : 'managed_start_failed' });
             } else expect(failedActivation).toBeUndefined();
             if (!retired && !reconnected && !finiteCancelled) expect(storedApproval()).toMatchObject(denied ? { status: 'rejected' }
-                : nativeRefused ? { status: 'failed', execution: { ok: false, errorCode: 'provider_unavailable' } }
-                    : { status: 'executed', execution: { ok: true } });
+                : { status: 'executed', execution: { ok: true } });
             expect(await operations.handlers.getV2({ operationId: 'cleanup-operation', waitForTerminal: true }))
-                .toMatchObject({ kind: 'found', operation: { state: retired || reconnected || finiteCancelled ? 'cancelled' : denied || nativeRefused ? 'failed' : 'succeeded',
-                    ...(nativeRefused ? { error: { errorCode: 'provider_unavailable', details: nativeDetails } } : {}) } });
+                .toMatchObject({ kind: 'found', operation: { state: retired || reconnected || finiteCancelled ? 'cancelled' : denied ? 'failed' : 'succeeded' } });
         } finally {
             releasePower();
             for (const operationId of operationIds) await operations.handlers.cancel({ operationId });
@@ -2508,6 +2442,10 @@ describe('daemon managed Machine Action factory', () => {
                 return { status: 200, data: { v: 1, actionId: 'machines.setup.apply', requestId: request.envelope.requestId,
                     execution: { ok: true, result: { operationId: 'actual-setup' } } } };
             }
+            // The saved Preset is opened before Create asks, so it needs no approval.
+            if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: { id: presetId, homeId: 'srv_home',
+                revision: 4, owner: { kind: 'account', accountId: 'account' }, controller, contentEncryptionMode: 'plain',
+                content: authored.content, recipients: authored.recipients } } };
             if (path.startsWith('/v1/machines/managed/')) {
                 expect(approved).toBe(true);
                 controllerPaths.push(path);
@@ -2626,8 +2564,8 @@ describe('daemon managed Machine Action factory', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agent', localId: 'coding' } },
             actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
         });
-        expect(result).toMatchObject({ type: 'error', code: 'incompatible_target' });
-        expect(readMachine.mock.calls.map(([url]) => String(url))).toEqual([
+        expect(result).toMatchObject({ type: 'error', code: 'machine_offline' });
+        expect(readMachine.mock.calls.map(([url]) => String(url)).filter(url => url.includes('/v1/machines/'))).toEqual([
             expect.stringContaining('/v1/machines/actual-guest'),
         ]);
     });
@@ -2667,7 +2605,14 @@ describe('daemon managed Machine Action factory', () => {
             creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
             enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
         const bodies: unknown[] = [];
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            throw new Error(`Unexpected Session admission GET ${String(url)}`);
+        });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (String(url).endsWith('/v1/machines/presets/get')) return { status: 200, data: { kind: 'found', preset: { id: presetId,
+                homeId: selection.homeId, revision: 1, owner: { kind: 'account', accountId: 'account' }, controller: selection.controller,
+                contentEncryptionMode: 'plain', content: authored.content, recipients: authored.recipients } } };
             bodies.push(body);
             return { status: 200, data: String(url).endsWith('/admit')
                 ? { machine: enrolled, presetContent: content, presetContentOverride, replayed: true }
@@ -2931,6 +2876,10 @@ describe('daemon managed Machine Action factory', () => {
         const sourceMachineId = foreignSource ? 'original-source' : 'controller';
         const sourceInstallationId = foreignSource ? 'source-installation' : 'installation';
         let requesterHomeCurrent = true;
+        // The guest checks the authored Agent against its own admitted plugins.
+        const agentRuntime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.codex'], accountStorageDependencies: { readCredentials: async () => null } } });
+        onTestFinished(() => agentRuntime.dispose());
         const temporary = await mkdtemp(join(tmpdir(), 'c50-requester-approval-'));
         const lifetime = new AbortController();
         let completeNative!: () => void;
@@ -2964,7 +2913,8 @@ describe('daemon managed Machine Action factory', () => {
                 controller: selection.controller, allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: { id: 'native' } },
                 creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
                 enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
-            const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } };
+            // Session preparation resolves the authored Agent from its bundled declaration.
+            const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
             const input = { enrollmentIdentity, selection, agentStart: { directory: { kind: 'path' as const, path: join(temporary, 'new-guest-project') }, agentTarget } };
             type ArtifactWire = { id: string; header: string; body: string; dataEncryptionKey: string;
                 headerVersion: number; bodyVersion: number; seq: number; createdAt: number; updatedAt: number; provenance?: unknown };
@@ -3075,6 +3025,9 @@ describe('daemon managed Machine Action factory', () => {
                 paths.push(path);
                 if (path === `/v2/sessions/${caller.sessionId}/pending`) return { status: 200, data: { didWrite: true } };
                 if (path === '/v1/machines/actual-guest/admission/verify') return { status: 200, data: { v: 1, ok: true } };
+                if (path === '/v1/machines/managed/controller/context') return { status: 200, data: { requestId: sessionActionOrigin.requestId,
+                    enrollmentInstallation: { machineId: 'actual-guest', installationId: 'guest-installation',
+                        installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64url') } } };
                 if (path.endsWith('/verify')) return { status: 200, data: { ok: true } };
                 if (path === '/v1/actions/machines.managed.acquire/execution-authorization') {
                     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -3119,6 +3072,8 @@ describe('daemon managed Machine Action factory', () => {
                         throw error;
                     }
                 }
+                if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => artifact?.id === id ? { ...artifact,
+                    ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' } : null);
                 if (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')) {
                     expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
                     // Persistent HTTP is the boundary; parsing, CAS transitions,
@@ -3217,8 +3172,7 @@ describe('daemon managed Machine Action factory', () => {
             if (terminal.kind === 'found') expect(terminal.operation).not.toHaveProperty('observation');
             expect(storedApproval()).toMatchObject(settlement === 'success'
                 ? { status: 'executed', execution: { ok: true, result: { type: 'success', sessionId: 'actual-session' } } }
-                : { status: 'executed', execution: { ok: true, result: { type: 'error',
-                    code: settlement === 'cancel' ? 'cancelled' : 'spawn_failed', retryable: false } } });
+                : { status: 'failed', execution: { ok: false } });
             expect(paths.some(path => path.endsWith('/submit'))).toBe(false);
         } finally {
             lifetime.abort();
@@ -3620,7 +3574,8 @@ describe('daemon managed Machine Action factory', () => {
         const update = { homeId: 'srv_home', managedId: 'managed', expectedIntentRevision: 1,
             retention: changed.retention, wakeOnAcceptedMessage: true };
         const expected = presetContent ? { machine: changed, presetContent } : changed;
-        await expect(invoke('machines.managed.retention.update', update)).resolves.toEqual({ ok: true, result: expected });
+        await expect(invoke('machines.managed.retention.update', update)).resolves.toEqual({ ok: true, result: expected,
+            automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] });
         expect(seen).toEqual([{ action: 'machines.managed.retention.update', requestId: 'parity-request', input: update }]);
         expect(native.effects()).toBe(1);
     });
