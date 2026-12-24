@@ -355,7 +355,8 @@ export function projectPeople(input: Readonly<{
   const requests = input.human.requests.filter(request => request.roundOrdinal === input.round);
   const verdicts = input.human.verdicts.filter(verdict => verdict.roundOrdinal === input.round);
   if (requests.length === 0 && verdicts.length === 0) return null;
-  const waitingForViewer = input.human.roundOrdinal === input.round && input.human.needsYou.requestedVerdict;
+  const current = input.human.roundOrdinal === input.round;
+  const waitingForViewer = current && input.human.needsYou.requestedVerdict;
   const presentPerson = (principal: PrincipalRefV1) => {
     const presented = presentSharePrincipal({ ref: principal, name: input.names?.get(sharePrincipalKey(principal)) ?? null,
       viewerAccountId: input.viewerAccountId });
@@ -399,7 +400,7 @@ export function projectPeople(input: Readonly<{
     title: t('reviewWalkthrough.detail.people'),
     detail: waitingForViewer ? t('reviewWalkthrough.detail.waitingForYou') : null,
     detailTone: waitingForViewer ? 'attention' : null,
-    status: waitingForViewer ? 'waiting' : 'done',
+    status: waitingForViewer || (current && input.human.needsYou.waitingForRequiredPerson) ? 'waiting' : 'done',
     participants,
   };
 }
@@ -1085,6 +1086,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         ...menu,
         ...(operations.canManage ? [{ id: 'delete', testID: 'review-detail:delete', title: t('artifacts.delete'), destructive: true,
           loading: operations.deleting, onSelect: async () => { await operations.remove(); } }] : [])];
+    // Asking someone never shares the Review; the row that says who still needs access leads to where it is given.
+    const shownRounds = operations.canShare && human?.requests.some(request => request.roundOrdinal === lastOrdinal && request.needsAccess)
+      ? rounds.map(item => item.ordinal !== lastOrdinal ? item : { ...item, groups: item.groups.map(group => group.id !== 'people' ? group
+        : { ...group, action: <TextLinkButton size="meta" testID="review-detail:people:share" label={t('artifacts.browser.actions.share')}
+          onPress={() => { void operations.share(); }} /> }) }) : rounds;
     return (
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null
@@ -1131,7 +1137,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
       qualityReviewers={qualityReviewers}
-      rounds={rounds}
+      rounds={shownRounds}
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
       submit={canSubmit && submitOpen ? (

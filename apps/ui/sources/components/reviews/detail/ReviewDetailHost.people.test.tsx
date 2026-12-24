@@ -40,6 +40,10 @@ describe('Review page people', () => {
       ['me-2', null, 'reviewWalkthrough.detail.optional'],
     ]);
     expect(round2?.status).toBe('waiting');
+    // A required person who owes an answer keeps the row waiting for everyone else too.
+    const others = { ...human, needsYou: { ...human.needsYou, needsYou: false, requestedVerdict: false, waitingForRequiredPerson: true as const } };
+    expect(projectPeople({ human: others, round: 2, names: null, viewerAccountId: 'owner' })).toMatchObject({ status: 'waiting', detail: null });
+    expect(projectPeople({ human: others, round: 1, names: null, viewerAccountId: 'owner' })?.status).toBe('done');
     expect(round2?.detail).toBe('reviewWalkthrough.detail.waitingForYou');
   });
 

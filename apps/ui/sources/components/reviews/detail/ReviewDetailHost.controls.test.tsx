@@ -557,6 +557,7 @@ it.each([
     } else {
       expect(screen.findByTestId(archivedNotice)).toBeNull();
       expect(screen.findByType(ReviewDetailView).props.rounds[1].groups.find((group: { id: string }) => group.id === 'people').participants[0].qualifier).toContain(t('reviewWalkthrough.detail.needsAccess'));
+      expect(screen.findHostByTestId('review-detail:people:share'), 'a person without access leads to sharing').not.toBeNull();
       await screen.pressByTestIdAsync('review-detail:tab:changes');
       await act(async () => { edit().onSelect(); });
     }
