@@ -168,8 +168,11 @@ function extensionListing(item: StoreResult): RegistryItemSummaryV1['browserExte
   if (!item.version || !item.manifest) return undefined;
   const strings = (value: unknown) => Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0) : [];
+  // The installed package counts a content script's sites as access too, so the listing says them before Add.
+  const scripts = Array.isArray(item.manifest.content_scripts) ? item.manifest.content_scripts : [];
+  const scriptSites = scripts.flatMap((script: unknown) => strings((script as { matches?: unknown } | null)?.matches));
   return { version: item.version, permissions: strings(item.manifest.permissions),
-    hostPermissions: strings(item.manifest.host_permissions) };
+    hostPermissions: [...new Set([...strings(item.manifest.host_permissions), ...scriptSites])] };
 }
 
 function summary(source: RegistrySourceV1, item: StoreResult): RegistryItemSummaryV1 {

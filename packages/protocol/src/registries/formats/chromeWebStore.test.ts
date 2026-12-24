@@ -10,7 +10,8 @@ const source = { id: 'builtin:chrome-web-store', title: 'Chrome Web Store', form
   kinds: ['browserExtension' as const], url: 'https://chromewebstore.google.com', enabled: true, addedAt: 0 };
 const id = 'a'.repeat(32);
 const tuple = [id, 'https://icon.test/icon.png', 'Fixture extension', 4.5, 12, null, 'A useful extension', 'https://example.test', true, null, null,
-  [['productivity', null]], null, null, JSON.stringify({ manifest_version: 3, version: '1.2.3', author: 'Fixture publisher', permissions: ['storage'], host_permissions: ['https://example.test/*'] })];
+  [['productivity', null]], null, null, JSON.stringify({ manifest_version: 3, version: '1.2.3', author: 'Fixture publisher', permissions: ['storage'], host_permissions: ['https://example.test/*'],
+    content_scripts: [{ matches: ['https://scripts.test/*', 'https://example.test/*'] }] })];
 
 describe('Chrome Web Store registry adapter', () => {
   const recordedSearch = readFileSync(new URL('./fixtures/chromeWebStoreSearch.txt', import.meta.url), 'utf8');
@@ -193,7 +194,7 @@ describe('Chrome Web Store registry adapter', () => {
     expect(page.items[0]).toMatchObject({ itemId: id, title: 'Fixture extension', version: '1.2.3' });
     const item = await chromeWebStoreRegistryAdapterV1.read({ http }, { source, kind: 'browserExtension', itemId: id });
     expect(RegistryItemV1Schema.parse(item).payload).toMatchObject({ kind: 'browserExtension', extension: { extensionId: id },
-      listing: { version: '1.2.3', permissions: ['storage'], hostPermissions: ['https://example.test/*'] } });
+      listing: { version: '1.2.3', permissions: ['storage'], hostPermissions: ['https://example.test/*', 'https://scripts.test/*'] } });
     expect(item.summary.publisher).toEqual({ name: 'Fixture publisher' });
     const latest = await chromeWebStoreRegistryAdapterV1.latest({ http }, [{ sourceId: source.id, sourceUrl: source.url, format: source.format, itemId: id, ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` }, importedAt: 0 }], { source });
     expect(latest.get(id)).toEqual({ kind: 'content', digest: `sha256:${'b'.repeat(64)}` });

@@ -204,7 +204,8 @@ function StoreBrowserExtensionListing({ reference, children }: Readonly<{
             onPress: async () => {
                 if (item.payload.kind !== 'browserExtension') return null;
                 presentBrowserExtensionInstallForm({ title: item.summary.title, description: item.summary.description ?? null,
-                    source: item.payload.extension, execution: { binding, execute, getSignal }, seedMachineId, seedProfileId });
+                    source: item.payload.extension, execution: { binding, execute, getSignal }, seedMachineId, seedProfileId,
+                    ...(item.payload.listing ? { shownPermissions: item.payload.listing } : {}) });
                 return null;
             } } }),
         testID: 'store.browserExtension',
