@@ -25,6 +25,11 @@ vi.mock("@/storage/db", () => ({
     },
 }));
 
+vi.mock("@/storage/prisma", async original => ({
+    ...await original<typeof import("@/storage/prisma")>(),
+    withSqliteReadSnapshot: async <T>(read: (tx: Tx) => Promise<T>): Promise<T> => read(persistence as unknown as Tx),
+}));
+
 import { listDirectoryGroupsForActor, listDirectoryPeopleForActor } from "./directorySourceAdministration";
 
 const team = {
@@ -58,7 +63,10 @@ describe("directory administration read projections", () => {
         vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         persistence.team.findUnique.mockResolvedValue(team);
         persistence.account.findUnique.mockResolvedValue({ id: "owner", homeRole: "member", status: "active" });
-        persistence.teamMembership.findUnique.mockResolvedValue({ id: "owner-membership", role: "owner", status: "active" });
+        persistence.teamMembership.findUnique.mockResolvedValue({
+            id: "owner-membership", role: "owner", status: "active", createdAt: new Date("2026-09-01T00:00:00.000Z"),
+            provisionedIdentity: null, identityConnectionManagement: null,
+        });
         persistence.teamMembership.count.mockResolvedValue(1);
         persistence.teamDirectorySource.findFirst.mockResolvedValue(source);
         persistence.teamExternalGroupBinding.findMany.mockResolvedValue([]);
@@ -185,7 +193,7 @@ describe("directory administration read projections", () => {
         await expect(listDirectoryGroupsForActor(input)).resolves.toMatchObject({
             ok: true,
             value: { items: [
-                { mapping: { state: "bound", teamGroupName: "Platform Engineering" } },
+                { mapping: { state: "bound", teamGroupName: { kind: "available", label: { content: { t: "plain", v: "Platform Engineering" } } } } },
                 { mapping: { state: "bound", teamGroupName: null } },
             ] },
         });

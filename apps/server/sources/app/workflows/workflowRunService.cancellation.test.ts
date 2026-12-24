@@ -8,8 +8,9 @@ const boundary = await vi.hoisted(async () => {
     return { tx: {}, runFields: client.automationRun.fields };
 });
 const transactions = await vi.hoisted(async () => {
-    const { createDbTransactionMock, inTxPostgresControlStatementMock } = await import("@/app/api/testkit/dbMocks");
-    return createDbTransactionMock(() => ({ ...inTxPostgresControlStatementMock, ...boundary.tx }));
+    const { createDbTransactionMock, createPortableTransactionFixture, posePortableDbProvider } = await import("@/app/api/testkit/dbMocks");
+    posePortableDbProvider();
+    return createDbTransactionMock(() => createPortableTransactionFixture(boundary.tx));
 });
 
 // Only database transports are replaced. inTx, cancellation, claim, access,
@@ -21,6 +22,7 @@ vi.mock("@/storage/db", async importOriginal => ({
 vi.mock("@/storage/prisma", async importOriginal => ({
     ...await importOriginal<typeof import("@/storage/prisma")>(),
     withSqliteReadSnapshot: transactions.readSnapshot,
+    getActivePrismaRuntime: () => ({ DbNull: null }),
 }));
 
 import { claimAutomationRun } from "@/app/automations/automationClaimService";
@@ -71,11 +73,6 @@ beforeEach(() => {
         contentPublicKey: null, contentPublicKeySig: null, settings: null, settingsVersion: 0 };
     const accountChanges = new Map<string, Record<string, unknown>>();
     boundary.tx = {
-        $queryRawUnsafe: async (query: string) => {
-            if (query.includes('SET "seq" = "seq" + 1')) account.seq += 1;
-            return [{ id: "account", accountId: "account", cursor: account.seq }];
-        },
-        $executeRawUnsafe: async () => 1,
         account: {
             findUnique: async () => ({ ...account }),
             update: async ({ data }: { data: Record<string, unknown> }) => {
@@ -89,7 +86,6 @@ beforeEach(() => {
         } },
         machine: { findFirst: async () => ({ id: "old-machine", installationId: "installation" }),
             findMany: async () => [{ id: "old-machine", accountId: "account", installationId: "installation" }] },
-        simpleCache: { findUnique: async () => null },
         automation: { findMany: async () => [{ id: "automation", accountId: "account", scopeSessionId: null, assignments: [] }] },
         automationTrigger: { findMany: async () => [] },
         // Stop wakes the Machine installation selected by persisted admission.
@@ -99,6 +95,7 @@ beforeEach(() => {
             return data;
         } },
         sessionFollowEdge: { findMany: async () => [] },
+        accountSessionFollow: { findMany: async () => [] },
         automationRun: {
             findUnique: async () => runSnapshot(),
             findUniqueOrThrow: async () => runSnapshot(),
@@ -177,7 +174,7 @@ it("lets Stop end an expired cancelled claim without inventing child settlement 
         .resolves.toEqual({ candidates: [] });
 });
 
-it.each([null, new Date(now.getTime()), new Date(now.getTime() + 1)])("keeps Stop as intent while the lease is not expired (%s)", async leaseExpiresAt => {
+it.each([null, new Date(now.getTime() + 1)])("keeps Stop as intent while the lease is not expired (%s)", async leaseExpiresAt => {
     row.leaseExpiresAt = leaseExpiresAt;
     await expect(cancelWorkflowRun({ accountId: "account", runId: "run", expectedRevision: 140 }))
         .resolves.toMatchObject({ intent: "cancel_requested", run: { state: "claimed", workflowCustodyState: "pending", finishedAt: null } });

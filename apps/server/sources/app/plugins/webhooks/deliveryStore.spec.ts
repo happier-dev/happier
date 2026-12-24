@@ -43,6 +43,8 @@ vi.mock("@/storage/db", () => ({
             ...inTxPostgresControlStatementMock, ...mocks.tx,
             $queryRawUnsafe: (query: string, ...values: unknown[]) => query.includes('FROM "ManagedMachine"')
                 ? Promise.resolve([])
+                // A Home without saved settings keeps its defaults.
+                : query.includes('"HomeSettings"') ? Promise.resolve([{ revision: null, policyRevision: null }])
                 : createAccountCursorRawQueryTransactionModel(mocks.tx)(query, ...values),
             $queryRaw: async (query: TemplateStringsArray | { sql: string }, ...values: unknown[]) => {
                 if ("raw" in query) return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
@@ -59,6 +61,10 @@ vi.mock("@/storage/db", () => ({
 }));
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: mocks.acquireFence,
+}));
+vi.mock("@/app/encryption/accountRecipientEnvelopeReadiness", async importOriginal => ({
+    ...await importOriginal<typeof import("@/app/encryption/accountRecipientEnvelopeReadiness")>(),
+    readAccountSealRecipientInTx: async () => ({ kind: "plain" }),
 }));
 vi.mock("@/app/plugins/availability/claimableMaterializations", () => ({
     resolveCurrentClaimablePluginMachineMaterializationTx: mocks.resolveTarget,
@@ -115,7 +121,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             webhookContributionId: "github-events",
             handlerActionId: "handle-webhook",
             sourceInstanceId: "source-1",
-            route: { currentCredential: { credentialVersionId: "credential-1" } },
+            route: { privateBrokerCredential: null, previousCredential: null, currentCredential: { credentialVersionId: "credential-1" } },
         });
         mocks.acquireFence.mockResolvedValue({
             status: "ready",
@@ -228,7 +234,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             webhookContributionId: "github-events",
             handlerActionId: "handle-webhook",
             sourceInstanceId: "source-1",
-            route: { currentCredential: { credentialVersionId: "credential-1" } },
+            route: { privateBrokerCredential: null, previousCredential: null, currentCredential: { credentialVersionId: "credential-1" } },
         });
         mocks.acquireFence.mockResolvedValue({
             status: "ready",
@@ -327,6 +333,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             handlerActionId: "handle-webhook",
             sourceInstanceId: "source-1",
             route: {
+                privateBrokerCredential: null,
                 currentCredential: { credentialVersionId: "credential-2" },
                 previousCredential: {
                     credentialVersionId: "credential-1",
@@ -387,6 +394,7 @@ describe("plugin webhook delivery store exact-target admission", () => {
             handlerActionId: "handle-webhook",
             sourceInstanceId: "source-1",
             route: {
+                privateBrokerCredential: null,
                 currentCredential: { credentialVersionId: "credential-2" },
                 previousCredential: null,
             },
