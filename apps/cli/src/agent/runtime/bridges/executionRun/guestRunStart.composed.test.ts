@@ -11,6 +11,7 @@ import { retainExecutionRunState, readRetainedExecutionRunRecord } from '@/daemo
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import { registerOwnPresets } from './testkit/presetHome';
 import { runRequesterAttributionCase } from './testkit/admittedSessionRun.composed';
 
 const home = 'srv_admitted_home';
@@ -84,6 +85,7 @@ it('reopens the guest’s kept Run in their own Session after restarting the dae
     computerOwnerAccountId,
     agentNativeHome: true,
     resume: true,
+    registerHomeRoutes: registerOwnPresets('guest-preset', 'PRESET_CHOICE'),
     tools: { async executeAccountAction() { throw new Error('Unexpected Account Action'); } },
     async run(fixture) {
       const guest = fixture.requesterWorkAttributionV1;
@@ -100,7 +102,7 @@ it('reopens the guest’s kept Run in their own Session after restarting the dae
         runId, callId: 'guest-kept-call', sidechainId: 'guest-kept-sidechain', sessionId: fixture.session.sessionId,
         depth: 0, intent: 'delegate', backendId: agentId, backendTarget, instructions: 'Continue the work.',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
-        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, requesterWorkAttributionV1: guest,
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, requesterWorkAttributionV1: guest, launchProfileId: 'guest-preset',
         admittedAccountId: guest.accountId,
         nativeRequester: { kind: 'isolated', separationRequired: true, requester: guest },
         launch: { cwd: join(fixture.directory, 'child-workspace'), connectedServicesSelection: null,
@@ -116,6 +118,8 @@ it('reopens the guest’s kept Run in their own Session after restarting the dae
       expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
       await native.waitForOpens(1);
       expect(native.opens[0]).toMatchObject({ kind: 'resume', providerSessionId: 'registry-native-session' });
+      // The record names the Preset only; the values are the guest's current ones.
+      expect(native.opens[0]?.launchEnvironment?.values.PRESET_CHOICE).toBe(`${guest.accountId}-value`);
       expect(native.opens[0]?.skills?.items).toEqual(expect.arrayContaining([expect.objectContaining({ skillId: 'skill-child' })]));
       expect(native.opens[0]?.mcpServers?.happier).toBeDefined();
       expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: { admittedAccountId: guest.accountId } });

@@ -4201,7 +4201,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       freshSessionSelection = prepared.freshSessionSelection;
     }
     const admittedRunStart = options?.approvalReplay === true || Boolean(readAdmittedAgentStartV1(actionId, ctx, readRecord(parsed.data)));
-    if (!existingAdmission && hasUnresolvedRunPresetV1(actionId, readRecord(parsed.data), admittedRunStart)) {
+    // A Crew row's start already took its Preset's choices when the row was opened.
+    if (!existingAdmission && !ctx.startedCrewRunRow && hasUnresolvedRunPresetV1(actionId, readRecord(parsed.data), admittedRunStart)) {
       if (options?.approvalReplay || admittedRunStart && actionId === 'execution.run.start') {
         return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
       }

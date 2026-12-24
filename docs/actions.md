@@ -3802,8 +3802,16 @@ through approval, launch and reopen. Its optional `presetId` names the Preset of
 Crew row the start runs on, also when that Preset has no references. The launching
 Machine reads environment values from that Preset under the requester. A Preset the
 start names itself wins, and then `presetId` is absent. The Session's `profileId`
-stays the Preset the person chose. A Run started from a row carries the same
-references as its `secretReferenceOverlay`.
+stays the Preset the person chose.
+
+A Run carries its Preset's `launchProfileId`: the one the start names, the one its
+Crew row uses, or the one an Agent's own Session has. It carries Saved Secrets as
+`secretReferenceOverlay`. The launching Machine reads that Preset's environment values
+for the person who started the Run, on every start and resume, and never stores them
+with the Run. A Preset that is gone ends the Run with `profile_resume_unavailable` when
+the start or its Crew row names it; one the Run only has from its Session is left out.
+If the Machine can't read that person's Account, a Crew row's Run starts without its
+Preset's instructions, and any Run starts without those values.
 
 While native startup is still pending, the receiving host's existing tracked
 operation is returned as optional `operation: {serverId, machineId, operationId}`.

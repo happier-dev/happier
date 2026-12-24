@@ -2085,6 +2085,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.secretReferenceEnvironment
         ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
         : {}),
+      ...(run?.launchProfileId ? { presetId: run.launchProfileId,
+        presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
+          ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),
       accountSettings: opts.accountSettings ?? null,
       ...(happierSessionId ? { happierSessionId } : {}),
       ...(opts.connectedServices !== undefined

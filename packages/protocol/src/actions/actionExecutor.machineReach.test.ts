@@ -7,6 +7,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import { AiLaunchProfileV1Schema } from '../profiles/read.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
@@ -126,6 +128,32 @@ describe('Machine reach through existing Session Action targets', () => {
     });
     expect(remote).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
     expect(effects).toEqual(['tool']);
+  });
+
+  it('keeps another person\u2019s turn on the Session\u2019s computer while the owner\u2019s own turn may use every computer', async () => {
+    const reached: string[] = [];
+    const executor = createActionExecutor({
+      // The terminal on the computer is outside the executor. Record which computer receives the text.
+      machineTerminalAction: async ({ input }) => {
+        if ('machineId' in input && input.machineId) reached.push(input.machineId);
+        return { ok: false, errorCode: 'reached', error: 'reached' };
+      },
+    });
+    const write = (accountId: string, machineId: string) => executor.execute('machines.terminal.write',
+      { machineId, serverId: 'home', terminalId: 'terminal', event: { t: 'text', text: 'pwd' } }, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
+        defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: { kind: 'any' },
+        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
+          persona: { serverId: 'home', sessionId: source }, origin: null },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.terminal.write': ['agent'] } }),
+      });
+
+    expect(await write('guest', 'other')).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    // On the Session's own computer the usual question comes next, without any further fact about the Session.
+    expect(await write('guest', 'own')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(reached).toEqual([]);
+    await write('owner', 'other');
+    expect(reached).toEqual(['other']);
   });
 
   it('refuses from the Home rule even if the encrypted setting says Any', async () => {
@@ -361,7 +389,7 @@ describe('Machine reach through existing Session Action targets', () => {
       const started = await start('check');
       expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
       // The person's secret travels by reference; only the launch can tell whether the Machine has the other one.
-      expect(starts).toEqual([expect.objectContaining({ permissionMode: 'read_only', requiredMachineSecretNames: ['MACHINE_TOKEN'],
+      expect(starts).toEqual([expect.objectContaining({ launchProfileId: presetId, permissionMode: 'read_only', requiredMachineSecretNames: ['MACHINE_TOKEN'],
         secretReferenceOverlay: { v: 1, bindings: { RELEASE_TOKEN: { ref: 'release-token-secret' } } } })]);
 
       // Whoever's turn it is, the row lets them do what naming its Preset does, and no more.
@@ -401,6 +429,59 @@ describe('Machine reach through existing Session Action targets', () => {
         effectAttempted: false, details: { issues: [expect.objectContaining({ path: ['permissionMode'] })] } });
       expect(starts).toHaveLength(1);
     });
+  it('starts a row whose Preset names no permission at a read-only Agent’s own level, at once and after an approval', async () => {
+    const actionId = 'subagents.delegate.start';
+    const starts: unknown[] = [];
+    const presetId = 'b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55';
+    let stored: ApprovalRequestV2 | undefined;
+    let presetReads = 0;
+    const agentStartContext = { ...agent.agentStartContext!, availableAgentTargetKeys: [targetKey],
+      baseline: { ...agent.agentStartContext!.baseline, configuration: {
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+      crew: { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
+        { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', setup: { kind: 'preset' as const, presetId, presetName: 'Release checks' } },
+      ] } };
+    // The Session's own state, the person's saved Presets and approvals, and the Run host are the boundaries.
+    const executor = createActionExecutor({
+      resolveAgentStartContext: async () => agentStartContext,
+      profileActionExecute: async () => {
+        presetReads++;
+        return { ok: true, result: { status: 'present', location: { kind: 'builtin' },
+          profile: AiLaunchProfileV1Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checks', createdAt: 1, updatedAt: 1 }) } };
+      },
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'ask' }; },
+      approvalsGet: async () => stored ?? null,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+        if (transition.ok) stored = ApprovalRequestV2Schema.parse(request);
+        return transition.ok ? { ok: true } : transition;
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (_sessionId, request) => {
+        starts.push(request);
+        return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+      },
+    });
+    const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner' };
+    const start = async (context: Partial<ActionExecutorContext>) => await executor.execute(actionId,
+      { sessionId: source, crewRowId: 'check', instructions: 'Check the release' },
+      { ...agent, ...account, actionRequestId: 'start', agentStartContext, ...context });
+    const expected = [expect.objectContaining({ launchProfileId: presetId, permissionMode: 'read_only' })];
+    const direct = await start({});
+    expect(starts, JSON.stringify(direct)).toEqual(expected);
+
+    starts.length = 0;
+    const asked = await start({ actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }) });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(starts).toEqual([]);
+    const reads = presetReads;
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'ask', decision: 'approve' },
+      { ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'decide' });
+    expect(starts, JSON.stringify([decided, stored?.execution])).toEqual(expected);
+    expect(presetReads).toBe(reads);
+  });
   it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
     const starts: unknown[] = [];
     const executor = createActionExecutor({

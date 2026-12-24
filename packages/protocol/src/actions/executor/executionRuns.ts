@@ -143,7 +143,7 @@ async function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV
   return { ok: true as const, input: { ...required, secretReferenceOverlay: SecretReferenceOverlayV1Schema.parse({ v: 1, bindings: exact }) } };
 }
 
-/** A Crew row's Preset gives its Run the same Saved Secrets as a Run started with that Preset, unless the start names its own. */
+/** A Crew row's Preset gives its Run the same instructions, values and Saved Secrets as a Run started with that Preset, unless the start names its own. */
 export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrewRunStartV1>[0], input: Parameters<typeof openCrewRunStartV1>[1],
   deps: ActionExecutorDeps, context: ActionExecutorContext, start: Parameters<typeof openCrewRunStartV1>[4],
   listSecrets: () => Promise<ActionExecuteResult>) {
@@ -153,7 +153,8 @@ export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrew
     SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data, context);
   if (!captured.ok) return { ...captured, effectAttempted: false };
   const secrets = await projectRunPresetSecretsV1(captured.context.admittedPresetSecretBindingsV1, listSecrets);
-  return secrets.ok ? { ...opened, input: { ...opened.input, ...secrets.input } } : { ...secrets, effectAttempted: false };
+  if (!secrets.ok) return { ...secrets, effectAttempted: false };
+  return { ...opened, input: { ...opened.input, ...secrets.input, launchProfileId: opened.rowPreset.id } };
 }
 
 /** Resolve an authored Preset under the requester before authorization records the start's input. */

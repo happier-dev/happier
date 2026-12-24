@@ -1,0 +1,128 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+
+import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
+import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { projectExecutionRunError } from '../errors';
+import { readPresetHomeAnswers, type PresetVariables } from '../testkit/presetHome';
+import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
+import { createExecutionRunRuntime } from './create';
+
+const PRESET = 'shared-id';
+const tokenFor = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+/** The computer's own Account and the person who started the Run keep different values under the same Preset id. */
+const values: Record<string, PresetVariables | undefined> = {};
+/** The person's Account is encrypted, and its key isn't on this computer. */
+let encrypted = false;
+let base = '';
+let home: ReturnType<typeof createServer>;
+
+// The Home is the boundary. It answers each Account with that Account's own Preset.
+beforeAll(async () => {
+  home = createServer((request, response) => {
+    const path = request.url?.split('?')[0];
+    const accountId = Object.keys(values).find(id => request.headers.authorization === `Bearer ${tokenFor(id)}`);
+    const mode = encrypted && accountId === 'requester' ? 'e2ee' : 'plain';
+    const answer = path === '/v1/account/encryption/currentness' ? { mode, version: 1, settingsVersion: 7,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+      : path === '/v1/account/encryption' ? { mode, updatedAt: 1 }
+      : path === '/v2/account/settings' ? { version: 7, content: { t: 'plain', v: {} } }
+      : path === '/v1/artifacts' ? artifactListResponse(request.url ?? '', [])
+      : readPresetHomeAnswers(PRESET, accountId ? values[accountId] : undefined)[path ?? ''];
+    response.setHeader('Content-Type', 'application/json');
+    response.statusCode = !accountId ? 401 : answer ? 200 : 404;
+    response.end(JSON.stringify(answer ?? { error: 'unsupported' }));
+  });
+  await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+});
+afterAll(async () => { home.closeAllConnections(); await new Promise(resolve => home.close(resolve)); });
+beforeEach(() => {
+  vi.stubEnv('COMPUTER_ONLY', 'from-the-computer');
+  values.owner = [{ name: 'CHOICE', value: 'owner-value' }, { name: 'COPIED', value: '${COMPUTER_ONLY}' }];
+  values.requester = [{ name: 'CHOICE', value: 'requester-value' }, { name: 'COPIED', value: '${COMPUTER_ONLY}' },
+    { name: 'TYPED_SECRET', value: 'typed-secret-value', isSecret: true }];
+  setActiveAccountSettingsSnapshot(snapshotOf('owner'));
+});
+afterEach(() => { encrypted = false; vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); });
+
+const snapshotOf = (accountId: string) => ({ source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+  settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: tokenFor(accountId), encryption: null }) });
+
+function accountReader(accountId: string) {
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: tokenFor(accountId), encryption: null },
+    snapshot: snapshotOf(accountId), serverHttpBaseUrl: base, isCurrent: async () => true });
+  return Object.assign(async () => operation.readSnapshot(), { readOperationContext: () => operation });
+}
+
+/** Stops at the Agent boundary. Returns the environment the Agent would open with, and what its writing would show of a text. */
+async function openRun(input: Readonly<{ accountId?: string; own?: boolean; presetId?: string; inherited?: boolean; secrets?: Readonly<Record<string, string>> }>) {
+  let opened: Readonly<{ launch: ReturnType<typeof buildLaunchEnvironment>; shown: string }> | undefined;
+  const stopped = new Error('Stopped at the Agent boundary');
+  const resolution = { backendId: 'codex', agentId: 'codex', provenance: 'first_party', backend: { id: 'codex', agentId: 'codex' },
+    agent: { id: 'codex', provenance: 'first_party' },
+    engineAdapter: { runtimeCore: { createExecutionRunBackend(options: CreateCliExecutionRunBackendParams) {
+      opened = { launch: buildLaunchEnvironment(options), shown: redactTranscriptSecrets('requester-value typed-secret-value') };
+      throw stopped;
+    } } }, executionSurfaces: {}, diagnostics: [] };
+  const run = createExecutionRunRuntime({ launchAuthority: input.own === false ? 'unattributed' : 'installed_account', cwd: '/repo',
+    scope: 'detached', runId: 'run-preset', backendId: 'codex', permissionMode: 'default', connectedServices: null,
+    start: { intent: 'delegate', retentionPolicy: 'resumable' }, presetId: input.presetId ?? PRESET, presetInherited: input.inherited,
+    ...(input.secrets ? { secretReferenceEnvironment: input.secrets } : {}),
+    ...(input.accountId ? { resolveAccountSettingsSnapshot: accountReader(input.accountId) } : {}),
+    engineRegistry: { resolveForBackendId: async () => resolution, contributions: { agentDefinitionsById: new Map(),
+      providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
+  const failure = await runInExecutionRunTranscriptSecretScope(new Map(), () => run.provisionRuntime()).catch((error: unknown) => error);
+  return { launch: opened?.launch, shown: opened?.shown, error: failure === stopped ? undefined : projectExecutionRunError(failure) };
+}
+
+it("starts a Run with its Preset's values, as a Session start does", async () => {
+  const { launch } = await openRun({ accountId: 'owner' });
+  expect(launch?.values).toMatchObject({ CHOICE: 'owner-value', COPIED: 'from-the-computer' });
+});
+
+it("reads another person's Run from that person's Preset, and gives it nothing of the computer's environment", async () => {
+  const { launch } = await openRun({ accountId: 'requester', own: false });
+  expect(launch?.values).toMatchObject({ CHOICE: 'requester-value', TYPED_SECRET: 'typed-secret-value' });
+  expect(launch?.values.COPIED).not.toBe('from-the-computer');
+});
+
+it('hides only the values marked secret from what the Agent writes', async () => {
+  const { shown } = await openRun({ accountId: 'requester' });
+  expect(shown).toContain('requester-value');
+  expect(shown).not.toContain('typed-secret-value');
+});
+
+it('lets a Saved Secret win over a plain value of the same name', async () => {
+  const { launch } = await openRun({ accountId: 'requester', secrets: { CHOICE: 'from-saved-secret' } });
+  expect(launch?.values.CHOICE).toBe('from-saved-secret');
+});
+
+it('ends with the reason when the Preset is gone', async () => {
+  values.requester = undefined;
+  await expect(openRun({ accountId: 'requester', presetId: 'gone' })).resolves.toMatchObject({ launch: undefined,
+    error: { code: 'profile_resume_unavailable' } });
+});
+
+it("starts without values when the Preset that is gone was only its Session's", async () => {
+  values.requester = undefined;
+  const { launch, error } = await openRun({ accountId: 'requester', presetId: 'gone', inherited: true });
+  expect(error).toBeUndefined();
+  expect(launch?.values).not.toHaveProperty('CHOICE');
+});
+
+it("starts without values when the computer can't read the person's Account", async () => {
+  for (const accountId of [undefined, 'requester']) {
+    encrypted = accountId !== undefined;
+    const { launch, error } = await openRun({ accountId, own: false });
+    expect(error).toBeUndefined();
+    expect(launch?.values).not.toHaveProperty('CHOICE');
+  }
+});

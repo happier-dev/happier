@@ -33,6 +33,7 @@ import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readExecutionRunPresets } from './runtime/presetEnvironment';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
@@ -506,23 +507,25 @@ async function startAdmittedExecutionRunInWorkspace(
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
-    let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
-    if (roleId && !frozenRole) {
+    const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
+      ?? args.params.requesterWorkAttributionV1?.accountId;
+    // The captured Session/Machine reader is the local requester's source only
+    // when the admission did not identify a different Account.
+    const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
+    const resolveSnapshot = args.resolveAccountSettingsSnapshot;
+    const readRequesterOperation = async () => {
       const requester = readRequesterAccountActionContext(executionAuthorization);
-      const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
-        ?? args.params.requesterWorkAttributionV1?.accountId;
       const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
       const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
         ? bootstrap : undefined;
-      let operation = requester?.savedSecretOperationContext ?? requesterBootstrap?.savedSecretOperationContext;
-      // The captured Session/Machine reader is the local requester's source only
-      // when the admission did not identify a different Account.
-      const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
-      const resolveSnapshot = args.resolveAccountSettingsSnapshot;
-      if (!operation && !foreign && resolveSnapshot?.readOperationContext) {
-        await resolveSnapshot({ signal: args.params.signal });
-        operation = resolveSnapshot.readOperationContext() ?? undefined;
-      }
+      const operation = requester?.savedSecretOperationContext ?? requesterBootstrap?.savedSecretOperationContext;
+      if (operation || foreign || !resolveSnapshot?.readOperationContext) return operation;
+      await resolveSnapshot({ signal: args.params.signal });
+      return resolveSnapshot.readOperationContext() ?? undefined;
+    };
+    let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
+    if (roleId && !frozenRole) {
+      const operation = await readRequesterOperation();
       const readAdmittedFacts = operation ? undefined : resolveSnapshot?.readAdmittedFacts;
       const admittedOverrides = readAdmittedFacts
         ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
@@ -555,11 +558,18 @@ async function startAdmittedExecutionRunInWorkspace(
       const agentId = resolveExecutionRunRuntimeBackendId(args.params.runnerAgentTarget ?? args.params.backendTarget);
       const agentCatalog = args.contributions?.agentDefinitionsById
         ?? readAgentCatalogSnapshot({ agentId }).agentDefinitionsById;
+      const { launchProfileId } = args.params;
+      const presetSource = launchProfileId && args.params.admittedRunPromptBehaviorOverrides === undefined ? await readRequesterOperation() : undefined;
+      const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
+        { readOperationContext: () => presetSource }), args.params.signal);
       const plan = await resolveEffectiveCodingPromptPlan({
         toolDelivery: resolveAgentToolsDelivery(agentId, agentCatalog.get(agentId)?.catalogEntry ?? null),
         credentials: args.params.promptCredentials,
         settings: args.params.accountSettings,
-        profileId: args.params.launchProfileId,
+        profileId: launchProfileId,
+        ...(presets ? { currentProfile: presets.visibleProfiles.find(preset => preset.id === launchProfileId) ?? null }
+          // This computer can't read the person's Presets. Their Crew row still starts, without its Preset's instructions.
+          : startedCrewRow ? { currentProfile: null } : {}),
         admittedPromptBehaviorOverrides: args.params.admittedRunPromptBehaviorOverrides,
         baseOverride: null,
         memoryRecallGuidanceEnabled: false,

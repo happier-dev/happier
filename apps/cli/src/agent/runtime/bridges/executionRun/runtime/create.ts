@@ -174,6 +174,9 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
+    /** The Preset this Run started with. Every launch reads its current plain values. */
+    presetId?: string;
+    presetInherited?: boolean;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -523,8 +526,19 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return await failStartup(error);
                 }
             }
-            const diagnosticValues = Object.values(secretReferenceEnvironment);
-            // The admitted overlay values are this Run's secrets: kept out of its process output and,
+            let presetEnvironment: Awaited<ReturnType<typeof import('./presetEnvironment')['readExecutionRunPresetEnvironment']>> = { values: {}, secretValues: [] };
+            if (opts.presetId) {
+                try {
+                    const { readExecutionRunPresetEnvironment } = await import('./presetEnvironment');
+                    presetEnvironment = await readExecutionRunPresetEnvironment({ presetId: opts.presetId, inherited: opts.presetInherited, signal,
+                        resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
+                        ...(opts.launchAuthority === 'installed_account' ? { machineEnvironment: sessionProcessEnvironment() } : {}) });
+                } catch (error) {
+                    return await failStartup(error);
+                }
+            }
+            const diagnosticValues = [...Object.values(secretReferenceEnvironment), ...presetEnvironment.secretValues];
+            // The admitted overlay values and the Preset's own secret values are this Run's secrets: kept out of its process output and,
             // in the Run's own transcript scope, out of what its Agent writes.
             if (diagnosticValues.length > 0) {
                 secretReferenceRedaction = createProviderRedactionLease({
@@ -534,12 +548,12 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     .map(registerSessionTranscriptSecret);
             }
             const composeIsolationEnvironment = async (connected: typeof connectedServicesEnv) => {
-                const prepared = { ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
+                const prepared = { ...presetEnvironment.values, ...requesterHome?.env, ...connected?.env, ...providerLaunch?.environment, ...secretReferenceEnvironment };
                 const agents = [engineResolution.agent, credentialResolution.agent];
                 // An account that signs in something else than the Agent (none of its purposes) picks nothing here.
                 const picked = connected && connected.producedConnectedAccountPurposes?.length !== 0
                     || providerLaunch?.providerBinding
-                    || picksAgentSignIn(agents, { secretNames: Object.keys(secretReferenceEnvironment) });
+                    || picksAgentSignIn(agents, { plain: presetEnvironment.values, secretNames: Object.keys(secretReferenceEnvironment) });
                 const processEnv = sessionProcessEnvironment();
                 const own = opts.launchAuthority === 'installed_account';
                 const { values, unset } = prepareAgentLaunchEnvironment({
@@ -847,6 +861,9 @@ export function createExecutionRunRuntime(opts: Readonly<{
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
+    /** The Preset this Run started with. Every launch reads its current plain values. */
+    presetId?: string;
+    presetInherited?: boolean;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
@@ -954,6 +971,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.secretReferenceEnvironment
                 ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
                 : {}),
+            ...(opts.presetId ? { presetId: opts.presetId, presetInherited: opts.presetInherited } : {}),
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }
                 : {}),

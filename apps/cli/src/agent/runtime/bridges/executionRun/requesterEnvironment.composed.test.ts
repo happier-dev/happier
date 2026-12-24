@@ -1,3 +1,4 @@
+import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -15,17 +16,23 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
 }));
 
-import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
-import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { isInstalledAccountExecutionRun, isUnnamedOwnerExecutionRun } from './requesterScope';
+import { registerOwnPresets } from './testkit/presetHome';
 import { runRequesterAttributionCase, withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const SAMPLE_NAMES = ['EXAMPLE_HOST_VALUE', 'OPENAI_API_KEY'] as const;
@@ -52,15 +59,30 @@ function stubEnvironment() {
     env: { EXAMPLE_AGENT_HOME: '/requester' }, connectedServicesBindings: input.connectedServices } }) as never);
 }
 
+const PRESET = 'my-preset';
+/** A first start imports the Agent's runtime. */
+const SLOW = { timeout: 30_000 };
+
 const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
 const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
 
 it.each([
-  { requesterKind: 'requester B', installedAccountId: 'account-a', expected: filtered },
-  { requesterKind: 'requester A', installedAccountId: undefined, expected: inherited },
-])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, expected }) => {
+  { requesterKind: 'requester B', installedAccountId: 'account-a', encrypted: false, expected: filtered },
+  // Their Account's key never reaches this computer, so nothing here can read the Preset their Crew row names.
+  { requesterKind: 'requester B with an encrypted Account, from a Crew row', installedAccountId: 'account-a', encrypted: true, expected: filtered },
+  { requesterKind: 'requester A', installedAccountId: undefined, encrypted: false, expected: inherited },
+])('resolves the launch environment of a detached Run for $requesterKind', async ({ installedAccountId, encrypted, expected }) => {
   stubEnvironment();
-  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
+  let answersEncrypted = false;
+  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, registerHomeRoutes: home => {
+      registerOwnPresets(PRESET, 'PRESET_CHOICE')(home);
+      home.addHook('preValidation', async (request, reply) => {
+        if (!answersEncrypted) return;
+        if (request.url === '/v1/account/encryption') return reply.send({ mode: 'e2ee', updatedAt: 1 });
+        if (request.url.startsWith('/v1/account/encryption/currentness')) return reply.send({ mode: 'e2ee', version: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      });
+    },
     // The launch runs without Agent isolation.
     machineRunAgentIsolation: requester => ({
       requesterIdentity: { kind: 'isolated', requester, separationRequired: installedAccountId !== undefined },
@@ -70,39 +92,71 @@ it.each([
     const custodianAccountId = installedAccountId ?? requester.accountId;
     const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
       fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+    // The daemon signs in as the computer's own Account, whose Preset of the same id holds another value.
+    const custodianToken = `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
+    const custodianCredentials = { token: custodianToken, encryption: null };
+    if (installedAccountId) setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!,
+      scopeKey: resolveAccountSettingsScopeKey(custodianCredentials) });
+    answersEncrypted = encrypted;
+    const accountSettings = createExecutionRunAccountSettingsSnapshotResolver({ machineId: requester.machineId,
+      serverHttpBaseUrl: fixture.serverHttpBaseUrl, isOwnerCurrent: () => true, onSettings: () => {},
+      readCredentials: async () => installedAccountId ? custodianCredentials : fixture.credentials });
     const bridge = new ExecutionRunHostBridge({ parentProvider: agentId, cwd: fixture.directory, machineId: requester.machineId,
       sendAcp: async () => {}, runtimeAccountId: custodianAccountId,
+      resolveAccountSettingsSnapshot: accountSettings,
       resolveExecutionRunProfileCatalog: () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: requester.machineId }) });
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
+    const installation = await readOrCreateInstallationIdentity();
+    const purpose = { kind: 'external_action' } as const;
+    const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
       accountId: requester.accountId, custodianAccountId, admittedMachineRole: installedAccountId ? 'use' : 'manage',
-      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home',
-      machineId: requester.machineId, installationId: requester.installationId, actionId: 'execution.run.start',
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: encrypted ? 'e2ee' : 'plain', serverIdentityId: 'fixture-home',
+      machineId: requester.machineId, installationId: installation.installationId, actionId: 'execution.run.start',
       requestId: 'detached-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: requester.machineId },
     } });
-    const custody = await admitRequesterAccountActionContext({ authorization, credentials: fixture.credentials,
+    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
+      ...(encrypted ? { transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) },
+        invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const, requesterPolicy: {
+          actionId: 'execution.run.start' as const, requestId: 'detached-start', approvalRequired: false } } } : {}),
+      installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
+    const custody = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
+      installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
       serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
-      isCurrent: async () => true });
+      isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+      createExecutor: () => createActionExecutor({}) });
     if (!custody) throw new Error('The signed requester was not admitted');
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       context: { cwd: fixture.directory, sessionId: null, serverId: requester.serverId, serverUrl: fixture.serverHttpBaseUrl,
-        runtimeAccountId: custodianAccountId, readPromptCredentials: () => fixture.credentials } });
+        runtimeAccountId: custodianAccountId, readPromptCredentials: () => fixture.credentials,
+        // As the Machine host does: the launch keeps the signed starter.
+        resolveProjectLaunchContext: async context => context.signal ? {
+          ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
+          resolveRuntime: async () => { throw new Error('This Run has no Project'); } } : null } });
     const result = await actions.execute('execution.run.start', {
       sessionId: null, intent: 'plan', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
-      ioMode: 'request_response', modelSelection: null, connectedServices: null,
+      ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
-      callerAuthority: 'present_user', callerInputAuthorization: custody.authorization, localActionContext: { surface: 'rpc' } }));
-    if (!result.ok) throw new Error(`Start refused: ${result.errorCode}`);
+      callerAuthority: 'present_user', callerInputAuthorization: custody.authorization, localActionContext: { surface: 'rpc',
+        ...(encrypted ? { startedCrewRunRow: { rowId: 'build', title: 'Build', job: 'Build it.' } } : {}) },
+      signal: new AbortController().signal, machineAdmission: { actorAccountId: requester.accountId, custodianAccountId, machineId: requester.machineId,
+        installationId: installation.installationId, role: installedAccountId ? 'use' : 'manage', encryptionMode: encrypted ? 'e2ee' : 'plain' },
+      verifyMachineAdmissionCurrent: async () => true }));
+    if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
-      await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
       expect(bridge.get(runId)?.requesterWorkAttributionV1?.accountId).toBe(requester.accountId);
-      expect(readNames(fixture.nativeDetachedOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
+      const { launchEnvironment } = fixture.nativeDetachedOpen.mock.calls[0]![0];
+      expect(readNames(launchEnvironment)).toEqual(expected);
+      expect(launchEnvironment?.values.PRESET_CHOICE).toBe(encrypted ? undefined : `${requester.accountId}-value`);
+      expect(JSON.stringify(bridge.get(runId))).not.toContain(`${requester.accountId}-value`);
     } finally {
       await bridge.stop(runId);
       await bridge.waitForTerminal(runId);
       await bridge.dispose();
+      await custody.dispose();
+      await accountSettings.dispose();
     }
   } });
 });
@@ -119,7 +173,7 @@ it.each([
     const requester = other ? { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } : fixture.requesterWorkAttributionV1;
     const { runId } = await fixture.start({ requesterWorkAttributionV1: requester });
     try {
-      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
       expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
     } finally {
       await fixture.bridge!.stop(runId);
@@ -140,6 +194,39 @@ it.each([
     try {
       await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1));
       expect(readNames(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment)).toEqual(expected);
+    } finally {
+      await fixture.bridge!.stop(runId);
+      await fixture.bridge!.waitForTerminal(runId);
+    }
+  } });
+});
+
+it.each([
+  { person: 'a guest', source: 'protected child', computerOwnerAccountId: 'computer-owner', value: 'bob-value' },
+  { person: 'the computer\'s owner', source: 'ordinary accepted marker', computerOwnerAccountId: undefined, value: 'alice-value' },
+] as const)('opens a Session Run of $person with the values of their own Preset', async ({ source, computerOwnerAccountId, value }) => {
+  stubEnvironment();
+  await runRequesterAttributionCase(source, false, { directOwner: true, registerHomeRoutes: registerOwnPresets(PRESET, 'PRESET_CHOICE'),
+    ...(computerOwnerAccountId ? { computerOwnerAccountId } : {}), run: async fixture => {
+      const { runId } = await fixture.start({ requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, launchProfileId: PRESET });
+      try {
+        await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
+        expect(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment?.values.PRESET_CHOICE).toBe(value);
+      } finally {
+        await fixture.bridge!.stop(runId);
+        await fixture.bridge!.waitForTerminal(runId);
+      }
+    } });
+});
+
+it('never gives another person\'s Run the values of this Session\'s Account', async () => {
+  stubEnvironment();
+  await withAdmittedSessionRun({ directOwner: true, registerHomeRoutes: registerOwnPresets(PRESET, 'PRESET_CHOICE'), run: async fixture => {
+    const { runId } = await fixture.start({ launchProfileId: PRESET,
+      requesterWorkAttributionV1: { ...fixture.requesterWorkAttributionV1, accountId: 'account-b' } });
+    try {
+      await vi.waitFor(() => expect(fixture.nativeOpen, JSON.stringify(fixture.bridge!.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);
+      expect(fixture.nativeOpen.mock.calls[0]![0].launchEnvironment?.values).not.toHaveProperty('PRESET_CHOICE');
     } finally {
       await fixture.bridge!.stop(runId);
       await fixture.bridge!.waitForTerminal(runId);
