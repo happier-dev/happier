@@ -443,6 +443,7 @@ export async function runReleaseOperation(input, {
   const writeEnv = async () => ({ ...allowlistReleaseBuildEnv(process.env), GH_TOKEN: await token() });
   const resolveCommand = async () => createGitHubCommand(await writeEnv());
   const hostedRunnerRetry = { readChecks: createGitHubCommand(process.env) };
+  const ciRunnerRetry = { ...hostedRunnerRetry, resolveRerunCommand: resolveCommand, ciSummary: true };
   const dispatchSourceValidation = async ({ sourceSha, sourceBranch, profile, needs, reuse, onRun }) => {
     const inputs = {
       source_sha: sourceSha, source_branch: sourceBranch, validation_profile: profile,
@@ -458,7 +459,7 @@ export async function runReleaseOperation(input, {
     });
     console.log(`[release] Source validation ${run.url}`);
     return async () => {
-      await awaitHostedRun(run, { repository: input.repository, resolveCommand });
+      await awaitHostedRun(run, { repository: input.repository, resolveCommand, runnerRetry: ciRunnerRetry });
       return { hostedRun: run, validatedSourceSha: sourceSha, sourceContractsResult: needs.contracts ? 'success' : reuse.source_contracts_production,
         gates: { mysql: needs.mysql ? 'success' : reuse.mysql_result,
           platform: needs.platform ? 'success' : reuse.platform_result,
@@ -531,7 +532,7 @@ export async function runReleaseOperation(input, {
         controlSha: input.controlSha || (mode === 'hosted' && resume?.controlSha) || git(repoRoot, 'rev-parse', 'HEAD'),
       }, {
         dispatchSourceValidation, deferSourceEvidence: true, devPlanningRefs,
-        canonicalCiRunnerRetry: { ...hostedRunnerRetry, resolveRerunCommand: resolveCommand, ciSummary: true },
+        canonicalCiRunnerRetry: ciRunnerRetry,
       });
       if (mode === 'hosted') {
         const identity = hostedRunIdentity(input, process.env);

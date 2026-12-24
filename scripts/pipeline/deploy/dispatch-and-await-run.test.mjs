@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-test('reruns a confirmed hosted acquisition failure once and keeps real job failures terminal', async (t) => {
+test('reruns jobs that never got a hosted runner and keeps real job failures terminal', async (t) => {
   const { awaitHostedRun, dispatchAndAwaitRun, HostedRunFailedError } = await import('./dispatch-and-await-run.mjs');
   const repository = 'happier-dev/happier';
   const unacquired = {
     id: 42, run_id: 123, status: 'completed', conclusion: 'cancelled',
     runner_id: 0, steps: [], check_run_url: 'https://api.github.com/repos/happier-dev/happier/check-runs/42',
   };
+  const alsoUnacquired = { ...unacquired, id: 43, check_run_url: unacquired.check_run_url.replace('42', '43') };
   const reportFailure = {
     name: 'CI result summary (all lanes)', conclusion: 'failure', runner_id: 17,
     steps: [
@@ -15,55 +16,60 @@ test('reruns a confirmed hosted acquisition failure once and keeps real job fail
       { name: 'Upload machine-readable CI summary', conclusion: 'success' },
     ],
   };
+  const nestedReport = { ...reportFailure, name: `Source binary and platform validation / ${reportFailure.name}` };
+  const realFailure = { ...unacquired, conclusion: 'failure', runner_id: 8, steps: [{ name: 'Smoke' }] };
+  // Each entry lists the unsuccessful jobs of one attempt; an attempt after the last one succeeds.
   const cases = [
-    { name: 'release build succeeds on its second attempt', success: true },
-    { name: 'second attempt also abandons the runner', secondConclusion: 'failure' },
-    { name: 'CI reporter re-runs with its installer', reporter: reportFailure, success: true },
-    { name: 'an ordinary failure stays red', jobs: [{ ...unacquired, conclusion: 'failure', runner_id: 8, steps: [{ name: 'Smoke' }] }] },
-    { name: 'a cancelled job that started stays red', jobs: [{ ...unacquired, runner_id: 8, steps: [{ name: 'Smoke' }] }] },
-    { name: 'manual cancellation with no runner stays red', annotations: [] },
-    { name: 'a real failure next to the no-runner job stays red', jobs: [unacquired, { ...reportFailure, name: 'Installer Smoke (Windows)' }], reporter: reportFailure },
-    { name: 'a completed run already at attempt two stays red', startAttempt: 2 },
-    { name: 'a refused rerun keeps the original terminal outcome', denyRerun: true },
+    { name: 'release build succeeds on its second attempt', attempts: [[unacquired]], reruns: 1 },
+    { name: 'GitHub has no runner twice in a row', attempts: [[unacquired], [unacquired]], reruns: 2 },
+    { name: 'two jobs miss a runner in one attempt', attempts: [[unacquired, alsoUnacquired]], reruns: 1 },
+    { name: 'CI reporter re-runs with its installer', attempts: [[unacquired, reportFailure]], ciSummary: true, reruns: 1 },
+    { name: 'source validation reports through a nested CI summary', attempts: [[unacquired, alsoUnacquired, nestedReport]], ciSummary: true, reruns: 1 },
+    { name: 'a run joined at its second attempt is still retried', startAttempt: 2, attempts: [[], [unacquired]], reruns: 1 },
+    { name: 'the rerun fails for real', attempts: [[unacquired], [realFailure]], reruns: 1, red: true },
+    { name: 'an ordinary failure stays red', attempts: [[realFailure]], red: true },
+    { name: 'a cancelled job that started stays red', attempts: [[{ ...realFailure, conclusion: 'cancelled' }]], red: true },
+    { name: 'manual cancellation with no runner stays red', attempts: [[unacquired]], annotations: [], red: true },
+    { name: 'a real failure next to the no-runner job stays red', attempts: [[unacquired, { ...reportFailure, name: 'Installer Smoke (Windows)' }, reportFailure]], ciSummary: true, red: true },
+    { name: 'a failed reporter alone stays red', attempts: [[reportFailure]], ciSummary: true, red: true },
+    { name: 'a refused rerun keeps the original terminal outcome', attempts: [[unacquired]], denyRerun: true, reruns: 1, red: true },
   ];
   for (const fixture of cases) await t.test(fixture.name, async () => {
     let reruns = 0;
     let attempt = fixture.startAttempt ?? 1;
-    let readSecondAttempt = false;
-    const jobs = fixture.jobs ?? [unacquired, ...(fixture.reporter ? [fixture.reporter] : [])];
     const command = async (args, body) => {
       if (body) return '{"workflow_run_id":123}';
-      const path = args.at(-1);
-      if (path.endsWith('/actions/jobs/42/rerun')) {
+      const path = args.find((arg) => arg.startsWith('repos/'));
+      if (path.endsWith('/actions/runs/123/rerun-failed-jobs')) {
         reruns++;
         if (fixture.denyRerun) throw new Error('HTTP 403');
-        attempt = 2;
+        attempt++;
         return '';
       }
-      if (args.some((arg) => arg.includes('/attempts/1/jobs'))) return JSON.stringify([{ jobs }]);
-      readSecondAttempt ||= args.some((arg) => arg.endsWith('/actions/runs/123/attempts/2'));
-      const conclusion = attempt === 2 && reruns ? fixture.secondConclusion ?? 'success' : 'failure';
-      return JSON.stringify({ status: 'completed', conclusion, run_attempt: attempt });
+      const listed = /\/attempts\/(\d+)\/jobs/u.exec(path);
+      if (listed) return JSON.stringify([{ jobs: fixture.attempts[Number(listed[1]) - 1] }]);
+      const pinned = /\/attempts\/(\d+)$/u.exec(path);
+      if (pinned) assert.equal(Number(pinned[1]), attempt);
+      return JSON.stringify({ status: 'completed', conclusion: attempt > fixture.attempts.length ? 'success' : 'failure', run_attempt: attempt });
     };
     const options = {
       repository, command,
       runnerRetry: {
         readChecks: async (args) => {
-          assert.ok(args.some((arg) => arg.includes('/check-runs/42/annotations')));
+          assert.ok(args.some((arg) => /\/check-runs\/4[23]\/annotations/u.test(arg)));
           return JSON.stringify([fixture.annotations ?? [
             { message: 'The job was not acquired by Runner of type hosted even after multiple attempts' },
           ]]);
         },
-        ...(fixture.reporter && { ciSummary: true, resolveRerunCommand: async () => command }),
+        ...(fixture.ciSummary && { ciSummary: true, resolveRerunCommand: async () => command }),
       },
     };
-    const result = fixture.reporter
+    const result = fixture.ciSummary || fixture.startAttempt
       ? awaitHostedRun({ id: 123, url: `https://github.com/${repository}/actions/runs/123` }, options)
       : dispatchAndAwaitRun('release.yml', { nodes: 'desktop:build-darwin-aarch64' }, { ...options, ref: 'dev' });
-    if (fixture.success) assert.equal((await result).conclusion, 'success');
-    else await assert.rejects(result, (error) => error instanceof HostedRunFailedError && error.conclusion === 'failure');
-    assert.equal(reruns, fixture.success || fixture.secondConclusion || fixture.denyRerun ? 1 : 0);
-    assert.equal(readSecondAttempt, Boolean(fixture.success || fixture.secondConclusion));
+    if (fixture.red) await assert.rejects(result, (error) => error instanceof HostedRunFailedError && error.conclusion === 'failure');
+    else assert.equal((await result).conclusion, 'success');
+    assert.equal(reruns, fixture.reruns ?? 0);
   });
 });
 
