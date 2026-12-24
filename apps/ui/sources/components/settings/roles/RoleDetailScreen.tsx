@@ -293,7 +293,7 @@ const RoleDetail = React.memo(function RoleDetail(
         onSelect: async () => {
           const result = await roleActions.create({
             ...resolvedRoleToArtifact(role),
-            name: t('roles.settings.duplicateName', { name: role.name }),
+            name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }),
           });
           if (!(await reportFailure(result)) || !result.ok) return;
           const createdRoleId = readCreatedRoleId(result.result);
@@ -310,7 +310,7 @@ const RoleDetail = React.memo(function RoleDetail(
           if (!scope) return;
           showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
             const body = await prepareTeamArtifactDraft({
-              body: { ...resolvedRoleToArtifact(role), name: t('roles.settings.duplicateName', { name: role.name }) },
+              body: { ...resolvedRoleToArtifact(role), name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }) },
               owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
               isCurrent: action.isCurrent, signal: action.getSignal(),
             });

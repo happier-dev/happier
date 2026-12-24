@@ -14,6 +14,7 @@ import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { withItemGroupDividers } from '@/components/ui/lists/ItemGroup';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { t } from '@/text';
 
@@ -79,7 +80,7 @@ function AllowListField(props: Readonly<{
 
 function RoleAllowListMenu(props: MenuProps) {
     const catalog = useRoleCatalog();
-    return <AllowListMenu {...props} choices={catalog.entries.map((entry) => ({ id: entry.roleId, title: entry.role.name }))}
+    return <AllowListMenu {...props} choices={catalog.entries.map((entry) => ({ id: entry.roleId, title: roleDisplayName(entry.role) }))}
         choicesComplete={catalog.status === 'ready'}
         emptyLabel={catalog.status === 'loading' ? t('common.loading') : catalog.status === 'failed' ? t('roles.settings.loadFailed') : null}
         onRetry={catalog.status === 'failed' ? catalog.refresh : undefined} />;

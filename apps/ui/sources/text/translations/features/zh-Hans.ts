@@ -16165,6 +16165,17 @@ const rolesTranslations = { 'zh-Hans': {
             second_opinion: "继续之前的一次独立检查",
             scout: "浏览代码并回答东西在哪里",
             approval_reviewer: "处理低风险的权限请求，其余的交给你决定",
+            assistant: "处理文档并回答问题",
+        },
+        builtInNames: {
+            orchestrator: "编排者",
+            planner: "规划者",
+            builder: "构建者",
+            reviewer: "审阅者",
+            judge: "裁决者",
+            scout: "侦察者",
+            approval_reviewer: "审批审阅者",
+            assistant: "助手",
         },
         settings: {
             duplicate: '创建副本',

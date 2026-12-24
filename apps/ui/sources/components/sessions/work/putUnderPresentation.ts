@@ -1,3 +1,4 @@
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 import { readSessionLiveManagedSessionCountV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -30,7 +31,7 @@ export function readPutUnderCandidatePresentation(input: SessionRelationRecord):
     return {
         agentId: readSessionPresentationAgentId(readSessionPresentationInputDisplay(input)),
         roleId,
-        roleName: role?.ok ? role.selection.name : null,
+        roleName: role?.ok ? roleDisplayName(role.selection) : null,
         leadsCount: reports ? readSessionLiveManagedSessionCountV1(reports) : null,
         workingCount: reports?.working ?? null,
         updatedAt: readSessionFullPublicationUpdatedAt({ id: session.id,

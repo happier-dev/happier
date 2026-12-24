@@ -16185,6 +16185,17 @@ const rolesTranslations = { 'zh-Hant': {
             second_opinion: "繼續之前的一次獨立檢查",
             scout: "瀏覽程式碼並回答東西在哪裡",
             approval_reviewer: "處理低風險的權限請求，其餘交給你決定",
+            assistant: "處理文件並回答問題",
+        },
+        builtInNames: {
+            orchestrator: "編排者",
+            planner: "規劃者",
+            builder: "建置者",
+            reviewer: "審閱者",
+            judge: "裁決者",
+            scout: "偵察者",
+            approval_reviewer: "核准審閱者",
+            assistant: "助理",
         },
         settings: {
             duplicate: '建立副本',

@@ -29,7 +29,7 @@ import { describeBrowserAction } from '@/components/sessions/transcript/referenc
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
-import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
+import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
 import { presentLocalServiceControlApproval, readLocalServiceControlSubject } from './localServiceControlApprovalPresentation';
@@ -392,7 +392,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const roleKind = role ? role.source === 'built_in' ? t('roles.settings.sourceBuiltIn')
         : role.source === 'user' ? t('roles.settings.sourceYours')
         : role.source === 'shared' ? t('roles.settings.sourceShared') : t('roles.settings.groupPlugins') : null;
-    const roleIdentity = role && roleKind ? { name: role.role.name, kind: roleKind } : undefined;
+    const roleIdentity = role && roleKind ? { name: roleDisplayName(role.role), kind: roleKind } : undefined;
     const english = getPreferredLanguage() === 'en';
     // A draft Action names its draft by the draft's own identity: a Bot draft reads as one, a named draft by its
     // name (QA-RERUN-1113 F5; COPY-NOUN-HUNT-1113 open, folder and model).

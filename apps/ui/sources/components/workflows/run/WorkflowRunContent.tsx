@@ -4,6 +4,7 @@ import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
 import { useWorkflowPageNavigationShown, WorkflowPageNavigation } from '../navigation/WorkflowNavigationViews';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -1925,7 +1926,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             : walkWorkflowBlocks(definition.blocks).find((candidate) => candidate.id === entry.blockId);
         const agentTarget = leaf?.selection.agentTarget;
         const targetKey = agentTarget == null ? null : resolveBackendTargetKeyV2(agentTarget);
-        const identity = leaf?.role?.name ?? (targetKey === null ? null : presentEngine({ agentTargetKey: targetKey }).label ?? targetKey);
+        const identity = (leaf?.role ? roleDisplayName(leaf.role) : null) ?? (targetKey === null ? null : presentEngine({ agentTargetKey: targetKey }).label ?? targetKey);
         const attempt = selectedInvocation?.attempt ?? props.selectedInvocationProgress?.attempt;
         // The state and its execution time are said once, here (DESIGN-16 D5): "Attempt 1 · Completed · 5 min".
         // The time is the opened progress's own execution timing, never the index's admission timestamps.

@@ -57,7 +57,7 @@ function isBuiltInRoleIdV1(roleId: string): roleId is BuiltInRoleIdV1 {
     return BUILT_IN_ROLE_IDS.has(roleId);
 }
 
-const BUILT_IN_ROLE_PURPOSE_KEYS: Partial<Record<BuiltInRoleIdV1, Parameters<typeof t>[0]>> = {
+const BUILT_IN_ROLE_PURPOSE_KEYS: Record<BuiltInRoleIdV1, Parameters<typeof t>[0]> = {
     orchestrator: 'roles.builtIn.orchestrator',
     planner: 'roles.builtIn.planner',
     builder: 'roles.builtIn.builder',
@@ -66,11 +66,25 @@ const BUILT_IN_ROLE_PURPOSE_KEYS: Partial<Record<BuiltInRoleIdV1, Parameters<typ
     second_opinion: 'roles.builtIn.second_opinion',
     scout: 'roles.builtIn.scout',
     approval_reviewer: 'roles.builtIn.approval_reviewer',
+    assistant: 'roles.builtIn.assistant',
+};
+const BUILT_IN_ROLE_NAME_KEYS: Record<BuiltInRoleIdV1, Parameters<typeof t>[0]> = {
+    orchestrator: 'roles.builtInNames.orchestrator',
+    planner: 'roles.builtInNames.planner',
+    builder: 'roles.builtInNames.builder',
+    reviewer: 'roles.builtInNames.reviewer',
+    judge: 'roles.builtInNames.judge',
+    second_opinion: 'roles.settings.secondOpinionTitle',
+    scout: 'roles.builtInNames.scout',
+    approval_reviewer: 'roles.builtInNames.approval_reviewer',
+    assistant: 'roles.builtInNames.assistant',
 };
 const PLUGIN_ROLE_ID = /^plugin:([^/]+)\/(.+)$/u;
 
+/** A built-in role reads in the App's language; the stored name, and what agents read, stays as it is. */
 export function roleDisplayName(role: Pick<ResolvedRoleV1, 'roleId' | 'name'>): string {
-    return role.roleId === 'second_opinion' ? t('roles.settings.secondOpinionTitle') : role.name;
+    return isBuiltInRoleIdV1(role.roleId) && role.name === BUILT_IN_ROLES_V1[role.roleId].name
+        ? t(BUILT_IN_ROLE_NAME_KEYS[role.roleId]) : role.name;
 }
 
 function classify(item: RolesListItem): Readonly<{ source: RoleSourceKind; pluginId?: string }> {
@@ -153,9 +167,8 @@ export function resolvedRoleToArtifact(role: ResolvedRoleV1): RoleArtifactV1 {
  */
 export function describeRolePurpose(role: Pick<ResolvedRoleV1, 'roleId' | 'instructions'>): string {
     if (isBuiltInRoleIdV1(role.roleId)) {
-        const purpose = BUILT_IN_ROLE_PURPOSE_KEYS[role.roleId];
-        if (purpose && sameStrictJsonValue(role.instructions, BUILT_IN_ROLES_V1[role.roleId].instructions)) {
-            return t(purpose);
+        if (sameStrictJsonValue(role.instructions, BUILT_IN_ROLES_V1[role.roleId].instructions)) {
+            return t(BUILT_IN_ROLE_PURPOSE_KEYS[role.roleId]);
         }
     }
     const firstLine = readRoleInlineInstructionsV1(role.instructions).trim().split('\n')[0]?.trim() ?? '';

@@ -31,6 +31,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
@@ -137,7 +138,7 @@ const readRoles = (draft: WorkflowEditorDraft) => draft.roles;
 
 function roleNames(roles: WorkflowEditorDraft['roles']): string {
   return (roles ?? [])
-    .map((role) => ('name' in role ? role.name : role.roleId))
+    .map((role) => findRoleDisplayName(role.roleId, roles) ?? role.roleId)
     .join(', ');
 }
 

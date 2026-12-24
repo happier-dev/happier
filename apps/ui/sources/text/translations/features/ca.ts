@@ -16274,6 +16274,17 @@ const rolesTranslations = { ca: {
             second_opinion: "Una comprovació independent abans de continuar",
             scout: "Explora el codi i respon on són les coses",
             approval_reviewer: "Respon les sol·licituds de permís de poc risc i et pregunta la resta",
+            assistant: "Treballa amb documents i respon preguntes",
+        },
+        builtInNames: {
+            orchestrator: "Orquestrador",
+            planner: "Planificador",
+            builder: "Desenvolupador",
+            reviewer: "Revisor",
+            judge: "Àrbitre",
+            scout: "Explorador",
+            approval_reviewer: "Revisor d’aprovacions",
+            assistant: "Assistent",
         },
         settings: {
             duplicate: 'Duplica',

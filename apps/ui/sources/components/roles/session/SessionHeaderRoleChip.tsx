@@ -9,6 +9,7 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { SESSION_HEADER_ICON_SIZE_PX } from '@/components/sessions/actions/sessionHeaderIconMetrics';
 import { SessionHeaderTitleAccessoryCompactContext } from '@/components/sessions/shell/view/sessionHeaderTitleCompact';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
 import { SessionRolePopover, useSessionRoleSelection } from './sessionRole';
@@ -21,7 +22,7 @@ export const SessionHeaderRoleChip = React.memo(function SessionHeaderRoleChip(p
 }>) {
     const { theme } = useUnistyles();
     const { selection } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId, false);
-    const roleName = selection?.name ?? t('roles.session.refusal.roleUnavailableTitle');
+    const roleName = selection ? roleDisplayName(selection) : t('roles.session.refusal.roleUnavailableTitle');
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
     const toggle = React.useCallback(() => setOpen((current) => !current), []);

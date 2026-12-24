@@ -18,6 +18,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSettingMutable } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -158,7 +159,7 @@ function RoleRow(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollVie
     const choices = catalog.entries.filter((entry) => entry.role.enabled || entry.roleId === roleId);
     const selected = choices.find((entry) => entry.roleId === roleId);
     const items: DropdownMenuItem[] = [
-        ...choices.map((entry) => ({ id: entry.roleId, title: entry.role.name, icon: mark(entry.role, 20, entry.roleId) })),
+        ...choices.map((entry) => ({ id: entry.roleId, title: roleDisplayName(entry.role), icon: mark(entry.role, 20, entry.roleId) })),
         ...(catalog.status === 'loading' ? [{ id: 'status', title: t('common.loading'), disabled: true }] : []),
         ...(catalog.status === 'failed' ? [{ id: 'status', title: t('roles.settings.loadFailed'), disabled: true }, { id: 'retry', title: t('common.retry') }] : []),
     ];
@@ -180,7 +181,7 @@ function RoleRow(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollVie
                     title: t(SETTINGS.newCoordinatorRole.titleKey),
                     subtitle: t('settingsCoordination.roleDescription'),
                     showSelectedSubtitle: false,
-                    detailFormatter: () => selected?.role.name ?? (
+                    detailFormatter: () => selected ? roleDisplayName(selected.role) : (
                         catalog.status === 'loading' ? t('common.loading')
                             : catalog.status === 'failed' ? t('roles.settings.loadFailed')
                                 : t('common.unavailable')

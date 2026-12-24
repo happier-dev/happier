@@ -17,6 +17,7 @@ import { CoordinatorKeepListPreview } from '@/components/settings/coordination/C
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useInboxSessionHandoff } from '@/hooks/inbox/useInboxSessionHandoff';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -310,7 +311,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
     const mark = useRoleMark();
     const choices = catalog.entries.filter((entry) => entry.role.enabled || entry.roleId === props.roleId);
     const selected = choices.find((entry) => entry.roleId === props.roleId);
-    const items: DropdownMenuItem[] = choices.map((entry) => ({ id: entry.roleId, title: entry.role.name, icon: mark(entry.role, 20, entry.roleId) }));
+    const items: DropdownMenuItem[] = choices.map((entry) => ({ id: entry.roleId, title: roleDisplayName(entry.role), icon: mark(entry.role, 20, entry.roleId) }));
     return (
         <DropdownMenu
             testID="make-coordinator-role"
@@ -327,7 +328,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
                 title: t('sessionCoordinator.make.role'),
                 subtitle: t('sessionCoordinator.make.roleDescription'),
                 showSelectedSubtitle: false,
-                detailFormatter: () => selected?.role.name ?? (catalog.status === 'ready' ? t('common.unavailable') : t('common.loading')),
+                detailFormatter: () => selected ? roleDisplayName(selected.role) : (catalog.status === 'ready' ? t('common.unavailable') : t('common.loading')),
                 field: selected ? { leading: mark(selected.role, 16, selected.roleId) } : undefined,
                 itemProps: { subtitleLines: 0 },
             }}

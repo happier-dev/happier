@@ -221,6 +221,7 @@ import { applyNewSessionDraftAgentIntent, useNewSessionAgentPickerEngineSelectio
 import { useNewSessionProfileSelectionPresentation } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileSelectionPresentation';
 import { BUILT_IN_SESSION_PRESETS, DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { projectSessionStartPresetV1, resolveSessionStartV1, type SessionStartRoutingV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleCatalogEntryValue, useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { useNewSessionProfileActions } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileActions';
@@ -5350,7 +5351,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 dotColor: theme.colors.status.connecting, isPulsing: true };
     }, [agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
         launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
-    const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
+    const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),

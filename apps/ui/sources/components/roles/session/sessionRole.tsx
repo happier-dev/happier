@@ -6,7 +6,7 @@ import { readSessionRoleIdV1, readSessionRolesV1 } from '@happier-dev/protocol/p
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { resolvedRoleToArtifact } from '@/sync/domains/roles/roleCatalog';
+import { resolvedRoleToArtifact, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -295,7 +295,7 @@ export const SessionRoleValueRow = React.memo(function SessionRoleValueRow(props
     const closePopover = React.useCallback(() => setPopoverOpen(false), []);
     const testID = props.testID ?? 'session-role.value';
 
-    const roleName = selection?.name ?? roleId;
+    const roleName = selection ? roleDisplayName(selection) : roleId;
     const value = roleName === null
         ? t('sessionWork.role.none')
         : selection?.workspaceWrites === 'deny'

@@ -19,6 +19,7 @@ import {
     type WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
@@ -85,8 +86,7 @@ function readableText(
 }
 
 function roleName(definition: WorkflowDefinitionV1, roleId: string): string {
-    const role = definition.roles?.find(entry => entry.roleId === roleId);
-    return role !== undefined && 'name' in role ? role.name : formatWorkflowFieldLabel(roleId);
+    return findRoleDisplayName(roleId, definition.roles) ?? formatWorkflowFieldLabel(roleId);
 }
 
 function agentName(identity: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>['identity']): string {

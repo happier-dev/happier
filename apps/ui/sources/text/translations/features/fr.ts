@@ -16310,6 +16310,17 @@ const rolesTranslations = { fr: {
             second_opinion: "Un contrôle indépendant avant d’aller plus loin",
             scout: "Parcourt le code et répond où se trouvent les choses",
             approval_reviewer: "Répond aux demandes d’autorisation à faible risque et te consulte pour le reste",
+            assistant: "Travaille sur des documents et répond aux questions",
+        },
+        builtInNames: {
+            orchestrator: "Orchestrateur",
+            planner: "Planificateur",
+            builder: "Développeur",
+            reviewer: "Relecteur",
+            judge: "Arbitre",
+            scout: "Éclaireur",
+            approval_reviewer: "Relecteur des autorisations",
+            assistant: "Assistant",
         },
         settings: {
             duplicate: 'Dupliquer',

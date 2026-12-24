@@ -16317,6 +16317,17 @@ const rolesTranslations = { ru: {
             second_opinion: "Независимая проверка, прежде чем идти дальше",
             scout: "Просматривает код и отвечает, где что находится",
             approval_reviewer: "Отвечает на запросы разрешений с низким риском, а остальное спрашивает у вас",
+            assistant: "Работает с документами и отвечает на вопросы",
+        },
+        builtInNames: {
+            orchestrator: "Оркестратор",
+            planner: "Планировщик",
+            builder: "Разработчик",
+            reviewer: "Рецензент",
+            judge: "Арбитр",
+            scout: "Разведчик",
+            approval_reviewer: "Рецензент разрешений",
+            assistant: "Помощник",
         },
         settings: {
             duplicate: 'Дублировать',

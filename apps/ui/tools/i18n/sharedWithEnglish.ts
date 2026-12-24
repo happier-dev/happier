@@ -64,7 +64,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'issue', 'kernel', 'label', 'laptop', 'launcher', 'launchpad', 'layout', 'layouts', 'limit', 'limits',
         'linear', 'link', 'links', 'literal', 'live', 'lock', 'lockfile', 'logo', 'logs', 'manager', 'material',
         'maximum', 'median', 'merge', 'migration', 'min', 'minimal', 'minimum', 'mounts', 'name', 'navigation',
-        'normal', 'offline', 'online', 'option', 'optional', 'orange', 'original', 'overlays', 'passkey', 'passkeys',
+        'normal', 'offline', 'online', 'option', 'optional', 'orange', 'orchestrator', 'original', 'overlays', 'passkey', 'passkeys',
         'pause', 'payload', 'performance', 'person', 'phase', 'pixel', 'plan', 'planet', 'plugin', 'plugins', 'pool',
         'pools', 'port', 'ports', 'position', 'preset', 'promotion', 'prompt', 'prompts', 'provider', 'pull', 'push',
         'radar', 'reasoner', 'reasoning', 'rebase', 'region', 'registries', 'registry', 'relay', 'release', 'remote',

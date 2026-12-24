@@ -10,6 +10,7 @@ import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } 
 import { useWorkflowAuthoringComposerCustody } from '@/components/sessions/authoring/authoringComposerCustody';
 import { resolveSessionAuthoringAgentId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { WorkflowBlockListEditor, type WorkflowDocumentPresentation } from '@/components/workflows/editor/WorkflowBlockListEditor';
@@ -305,9 +306,10 @@ export function WorkflowRunSteps(props: Readonly<{
                 // Its exact execution correspondence can still name the conversation that ran.
                 const sessionLabel = participantSessionLabel ?? (choice.role === undefined && target == null && sessionId !== null
                     ? props.sessionDisplayLabelsById?.get(sessionId) : null);
-                const name = sessionLabel ?? choice.role?.name ?? engine?.label ?? t('workflows.input.unavailable');
+                const roleName = choice.role ? roleDisplayName(choice.role) : undefined;
+                const name = sessionLabel ?? roleName ?? engine?.label ?? t('workflows.input.unavailable');
                 return { target, modelId, name,
-                    label: sessionLabel ?? ([choice.role?.name, engine?.label].filter(Boolean).join(' · ') || name) };
+                    label: sessionLabel ?? ([roleName, engine?.label].filter(Boolean).join(' · ') || name) };
             });
             const enginePresentation = leaf === undefined ? undefined : {
                 agentType: identities.length === 1 ? resolveSessionAuthoringAgentId({ agentTarget: identities[0]!.target }) ?? undefined : undefined,

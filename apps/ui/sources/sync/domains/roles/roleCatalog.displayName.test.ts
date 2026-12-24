@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { t } from '@/text';
+import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
 import {
   buildRoleCatalog,
   findRoleDisplayName,
   parseRolesListOutput,
   resolveRoleDisplayName,
+  roleDisplayName,
 } from './roleCatalog';
 
 const accountRoleId = 'ebc13380-d940-41e8-a6c4-403145c4b056';
@@ -19,7 +23,7 @@ const [accountEntry] = buildRoleCatalog({
           roleId: accountRoleId,
           role: {
             name: 'Security reviewer',
-            instructions: 'Review for security issues.',
+            instructions: roleInstructionsFromTextV1('Review for security issues.'),
             runsAs: { kind: 'session' },
             workspaceWrites: 'deny',
             secondOpinion: 'off',
@@ -70,5 +74,22 @@ describe('a role as people read it', () => {
         status: 'failed',
       }),
     ).toBe(t('common.unavailable'));
+  });
+
+  it("names a built-in in the App's language and keeps the name a person gave it", async () => {
+    await preloadTranslationsForSettings('de');
+    setPreferredLanguageFromSettings('de');
+    try {
+      const names = BUILT_IN_ROLE_IDS_V1.map((roleId) => roleDisplayName({ roleId, name: BUILT_IN_ROLES_V1[roleId].name }));
+      expect(names[BUILT_IN_ROLE_IDS_V1.indexOf('reviewer')]).toBe('Prüfer');
+      expect(names[BUILT_IN_ROLE_IDS_V1.indexOf('second_opinion')]).toBe('Unabhängige Prüfung');
+      expect(new Set(names).size).toBe(BUILT_IN_ROLE_IDS_V1.length);
+      expect(names.every((name) => name && !name.includes('.'))).toBe(true);
+      expect(roleDisplayName({ roleId: 'reviewer', name: 'Security desk' })).toBe('Security desk');
+      expect(roleDisplayName({ roleId: accountRoleId, name: 'Reviewer' })).toBe('Reviewer');
+      expect(findRoleDisplayName('reviewer', [{ roleId: 'reviewer', name: 'My reader', instructions: roleInstructionsFromTextV1('Read.'), runsAs: { kind: 'session' } }])).toBe('My reader');
+    } finally {
+      setPreferredLanguageFromSettings('en');
+    }
   });
 });

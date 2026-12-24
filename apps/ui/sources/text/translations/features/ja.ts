@@ -16225,6 +16225,17 @@ const rolesTranslations = { ja: {
             second_opinion: "先に進む前の独立したチェック",
             scout: "コードを調べ、どこに何があるかを答えます",
             approval_reviewer: "低リスクの権限リクエストに答え、それ以外はあなたに確認します",
+            assistant: "ドキュメントを扱い、質問に答えます",
+        },
+        builtInNames: {
+            orchestrator: "オーケストレーター",
+            planner: "プランナー",
+            builder: "ビルダー",
+            reviewer: "レビュアー",
+            judge: "ジャッジ",
+            scout: "スカウト",
+            approval_reviewer: "承認レビュアー",
+            assistant: "アシスタント",
         },
         settings: {
             duplicate: '複製',

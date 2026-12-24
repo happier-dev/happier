@@ -17,7 +17,9 @@ export type RolesTranslations = Readonly<{
         unavailableRole: string;
     }>;
     /** What each built-in role is for, in one line, for the person choosing it. */
-    builtIn: Readonly<Record<'orchestrator' | 'planner' | 'builder' | 'reviewer' | 'judge' | 'second_opinion' | 'scout' | 'approval_reviewer', string>>;
+    builtIn: Readonly<Record<'orchestrator' | 'planner' | 'builder' | 'reviewer' | 'judge' | 'second_opinion' | 'scout' | 'approval_reviewer' | 'assistant', string>>;
+    /** A built-in role's own name; `second_opinion` is `settings.secondOpinionTitle`. */
+    builtInNames: Readonly<Record<'orchestrator' | 'planner' | 'builder' | 'reviewer' | 'judge' | 'scout' | 'approval_reviewer' | 'assistant', string>>;
     settings: Readonly<{
         description: string;
         count: (params: Readonly<{ count: number }>) => string;
@@ -182,6 +184,17 @@ export const rolesTranslationsEnglish = { en: {
             second_opinion: "An independent check before you go ahead",
             scout: "Looks through the code and answers with where things are",
             approval_reviewer: "Answers low-risk permission requests and asks you about the rest",
+            assistant: "Works with documents and answers questions",
+        },
+        builtInNames: {
+            orchestrator: "Orchestrator",
+            planner: "Planner",
+            builder: "Builder",
+            reviewer: "Reviewer",
+            judge: "Judge",
+            scout: "Scout",
+            approval_reviewer: "Approval reviewer",
+            assistant: "Assistant",
         },
         settings: {
             duplicate: 'Duplicate',
