@@ -23,6 +23,7 @@ import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/prot
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import {
     admitAutomationEventV1,
+    prepareSep3415WebhookPoolSelections,
     type VerifiedSep3415WebhookEventAdmissionResultV1,
 } from "@/app/automations/automationEventAdmissionService";
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
@@ -31,6 +32,7 @@ import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefini
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
+import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -151,6 +153,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     endpoint: ActivePluginWebhookEndpointV1;
     rawBody: Uint8Array;
     now?: Date;
+    io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
     const now = params.now ?? new Date();
     const payload = parseSep3415WebhookPayload(params.rawBody);
@@ -177,10 +180,13 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         event: parsedEvent,
         receivedAtMs: now.getTime(),
     });
+    const presetPoolSelections = params.io ? await prepareSep3415WebhookPoolSelections({ accountId: params.endpoint.accountId,
+        endpointId: params.endpoint.endpointId, eventId: untrustedEvent.eventId, io: params.io }) : undefined;
     const admit = async (tx?: Tx): Promise<Sep3415WebhookEndpointResult> => {
         const admitted = await admitAutomationEventV1({
             kind: "verifiedSep3415Webhook",
             ...(tx ? { tx } : {}),
+            presetPoolSelections,
             accountId: params.endpoint.accountId,
             event: {
                 endpointId: params.endpoint.endpointId,

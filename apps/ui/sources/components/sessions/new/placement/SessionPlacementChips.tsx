@@ -230,6 +230,8 @@ export function SessionPlacementChips(
     /** `fields`: the row's label and its consequence. */
     title?: string;
     subtitle?: string;
+    /** `fields`: what the chosen machine means, right under its field. */
+    machineNote?: React.ReactNode;
     rowTestID?: string;
     /** What follows the Machine and folder in the same row (a workflow's checkout picker). */
     trailing?: React.ReactNode;
@@ -368,6 +370,7 @@ export function SessionPlacementChips(
             <PlacementField anchorRef={machineAnchor} testID="agent-input-machine-chip"
               label={t('newSession.wizardSection.machine')} value={machineLabel} placeholder={t('agentInput.runOn')}
               open={open === 'machine'} disabled={!machineChoosable} onPress={() => setOpen('machine')} />
+            {props.machineNote}
             <PlacementField anchorRef={folderAnchor} testID="agent-input-path-chip"
               label={codeTitle} value={folderLabel} placeholder={folderLabel}
               open={open === 'folder'} disabled={!canChooseCode} onPress={() => setOpen('folder')} />

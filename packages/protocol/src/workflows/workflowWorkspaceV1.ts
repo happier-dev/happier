@@ -99,7 +99,8 @@ export type WorkflowTriggerProjectV1 = z.infer<typeof WorkflowTriggerProjectV1Sc
 /** Saved Machine placement chooses the Run host before its workspace is admitted. */
 export function resolveWorkflowProjectTargetMachineV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1;
 export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerProjectV1): WorkflowTriggerProjectV1;
-export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerProjectV1): WorkflowTriggerProjectV1 {
+export function resolveWorkflowProjectTargetMachineV1(project: WorkflowRunsOnTargetV1): WorkflowRunsOnTargetV1;
+export function resolveWorkflowProjectTargetMachineV1(project: WorkflowRunsOnTargetV1): WorkflowRunsOnTargetV1 {
   const selected = project.sessionPlacement;
   if (selected?.kind !== 'machine' || selected.target.machineId === project.machineId) return project;
   const { workspaceRefId: _previousMachineWorkspace, ...intent } = project;
@@ -117,7 +118,7 @@ export const WorkflowPoolPlacementV1Schema = lazyZodSchema(() => z.strictObject(
 export type WorkflowPoolPlacementV1 = z.infer<typeof WorkflowPoolPlacementV1Schema>;
 
 /**
- * What a person picks for "Runs on": a Machine, a saved cloud computer, or a Machine Pool that the existing Pool
+ * What a person picks for "Runs on", for a Run now or for a trigger set: a Machine, a saved cloud computer, or a Machine Pool that the existing Pool
  * placement owner (`machines.pools.resolve`) resolves once, when the Run starts, to one computer or a new one.
  * Every step then runs on that Run's computer.
  */
@@ -130,6 +131,14 @@ export const WorkflowRunsOnTargetV1Schema = lazyZodSchema(() => z.union([
   }),
 ]));
 export type WorkflowRunsOnTargetV1 = z.infer<typeof WorkflowRunsOnTargetV1Schema>;
+
+/** Where a Run works on the exact computer its Pool gave it, with the files the placement brings. */
+export function placeWorkflowPoolRunV1(target: Readonly<{ serverId: string; machineId: string }>,
+  { projectFiles, projectFilesSource }: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'>): WorkflowProjectTargetV1 {
+  return { machineId: target.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1,
+    ...(projectFiles ? { sessionPlacement: { kind: 'machine', target: { serverId: target.serverId, machineId: target.machineId }, projectFiles,
+      ...(projectFilesSource ? { projectFilesSource } : {}) } } : {}) };
+}
 
 export const WorkflowResolvedInvocationRefV1Schema = lazyZodSchema(() => z.strictObject({
   producer: WorkflowAuthoredProducerRefSchema,

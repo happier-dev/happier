@@ -1,11 +1,17 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2,
     type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { ManagedMachineError } from '@/app/machines/managed/managedRows';
 
-export type AutomationPresetPoolSelection = Readonly<{
+/** A Run whose computer is chosen or made when it starts, so its definition assigns none. */
+export function choosesComputerAtAdmission(recipe: Pick<AutomationStoredWorkflowDefinitionRecipeV2, 'presetTarget' | 'poolTarget'>): boolean {
+    return recipe.presetTarget !== undefined || recipe.poolTarget !== undefined;
+}
+
+type PresetControllerSelection = Readonly<{
     kind: 'resolved';
     homeId: string;
     presetId: string;
@@ -20,7 +26,31 @@ export type AutomationPresetPoolSelection = Readonly<{
     code: ManagedMachineError['code'];
 }>;
 
-/** Read current preset topology and select a live Pool controller before entering Run admission's write transaction. */
+type PoolIdentity = Readonly<{ homeId: string; poolId: string }>;
+
+/** What the Pool itself answers, where a setup's own refusal would name the wrong thing. */
+const MACHINE_POOL_REFUSAL_CODES = ['pool_not_found', 'maximum_reached'] as const;
+export type AutomationMachinePoolRefusalCode = ManagedMachineError['code'] | (typeof MACHINE_POOL_REFUSAL_CODES)[number];
+
+export function isMachinePoolRefusalCode(code: string): boolean {
+    return (MACHINE_POOL_REFUSAL_CODES as readonly string[]).includes(code);
+}
+
+/** What the person's own Machine Pool chose for a Run: a computer it has, a setup to make one from, or why neither. */
+export type AutomationMachinePoolSelection = PoolIdentity & (
+    | Readonly<{ kind: 'pool_computer'; machineId: string }>
+    | Readonly<{ kind: 'pool_start'; presetId: string; controller?: PresetControllerSelection }>
+    | Readonly<{ kind: 'pool_unavailable'; code: AutomationMachinePoolRefusalCode }>);
+
+export type AutomationPresetPoolSelection = PresetControllerSelection | AutomationMachinePoolSelection;
+
+export function readAutomationMachinePoolSelection(selection: AutomationPresetPoolSelection | undefined,
+    target: PoolIdentity): AutomationMachinePoolSelection | undefined {
+    return selection && 'poolId' in selection && selection.kind !== 'resolved'
+        && selection.homeId === target.homeId && selection.poolId === target.poolId ? selection : undefined;
+}
+
+/** Read current preset or Pool topology and select a live Machine before entering Run admission's write transaction. */
 export async function resolveAutomationPresetPoolSelections(params: Readonly<{
     accountId: string;
     requests: readonly Readonly<{ automationId: string; requestKey: string;
@@ -43,32 +73,57 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
         const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext);
         return parsed.kind === 'available' ? [[automation.id, parsed.recipe] as const] : [];
     }));
-    if (![...requestKeys].some(([automationId, request]) =>
-        (request.executionRecipe ?? recipes.get(automationId))?.presetTarget !== undefined)) return selected;
+    if (![...requestKeys].some(([automationId, request]) => {
+        const recipe = request.executionRecipe ?? recipes.get(automationId);
+        return recipe !== undefined && choosesComputerAtAdmission(recipe);
+    })) return selected;
     // Machine admission imports the Automation lifecycle. Defer this owner import
     // until preflight runs so Session birth can import the selector without a cycle.
-    const [{ getMachinePreset }, { resolveManagedPresetPool }] = await Promise.all([
+    const [{ getMachinePreset }, { resolveManagedPresetPool }, { resolveMachinePool }] = await Promise.all([
         import('@/app/machines/managed/machinePresetService'),
         import('@/app/machines/managed/machinePresetPool'),
+        import('@/app/machines/pools/machinePoolService'),
     ]);
-    for (const [automationId, request] of requestKeys) {
-        const recipe = request.executionRecipe ?? recipes.get(automationId);
-        if (!recipe?.presetTarget) continue;
-        const { homeId, presetId } = recipe.presetTarget;
+    const presence = 'io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence };
+    const selectController = async ({ homeId, presetId }: Readonly<{ homeId: string; presetId: string }>,
+        requestKey: string): Promise<PresetControllerSelection | undefined> => {
         const found = await getMachinePreset({ accountId: params.accountId, input: { homeId, id: presetId } });
-        if (found.kind !== 'found' || !found.preset.controllerPoolId) continue;
+        if (found.kind !== 'found' || !found.preset.controllerPoolId) return undefined;
         const poolId = found.preset.controllerPoolId;
         const resolved = await resolveManagedPresetPool({ accountId: params.accountId,
-            input: { purpose: 'managed-preset', poolId, requestKey: request.requestKey,
+            input: { purpose: 'managed-preset', poolId, requestKey,
                 preset: { homeId, id: presetId, revision: found.preset.revision } },
-            ...('io' in params ? { io: params.io } : { readMachinePresence: params.readMachinePresence }) });
+            ...presence });
         const value = resolved.value;
-        selected.set(automationId, value.kind === 'resolved' && value.managedPreset
+        return value.kind === 'resolved' && value.managedPreset
             ? { kind: 'resolved', homeId, presetId, presetRevision: found.preset.revision,
                 poolId, controllerMachineId: value.machineId,
                 controllerInstallationId: value.managedPreset.controller.installationId }
             : { kind: 'unavailable', homeId, presetId,
-                code: value.kind === 'unavailable' ? value.code ?? 'controller_unavailable' : 'controller_unavailable' });
+                code: value.kind === 'unavailable' ? value.code ?? 'controller_unavailable' : 'controller_unavailable' };
+    };
+    /** Only this Account's own Pool: another person's, also one a Team shares, is not found. */
+    const selectFromPool = async ({ homeId, poolId }: PoolIdentity, requestKey: string): Promise<AutomationMachinePoolSelection> => {
+        const unavailable = (code: AutomationMachinePoolRefusalCode) => ({ kind: 'pool_unavailable', homeId, poolId, code } as const);
+        if (await readCurrentServerIdentityId(process.env) !== homeId) return unavailable('pool_no_available_machine');
+        const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { encryptionMode: true } });
+        // An encrypted Account's new computer needs one of the person's devices to sign it in.
+        const resolved = await resolveMachinePool({ accountId: params.accountId, input: { poolId, requestKey },
+            existingOnly: encryptionMode !== 'plain', ...presence });
+        if (!resolved.ok) return unavailable(resolved.error.code === 'pool_not_found' ? 'pool_not_found' : 'pool_no_available_machine');
+        const { value } = resolved;
+        if (value.kind === 'resolved') return { kind: 'pool_computer', homeId, poolId, machineId: value.machineId };
+        if (value.kind === 'unavailable') return unavailable(value.reason === 'maximum_reached' ? 'maximum_reached'
+            : value.code ?? 'pool_no_available_machine');
+        const presetId = value.preset.id;
+        const controller = await selectController({ homeId, presetId }, requestKey);
+        return { kind: 'pool_start', homeId, poolId, presetId, ...(controller ? { controller } : {}) };
+    };
+    for (const [automationId, { executionRecipe, requestKey }] of requestKeys) {
+        const recipe = executionRecipe ?? recipes.get(automationId);
+        const selection = recipe?.poolTarget ? await selectFromPool(recipe.poolTarget, requestKey)
+            : recipe?.presetTarget ? await selectController(recipe.presetTarget, requestKey) : undefined;
+        if (selection) selected.set(automationId, selection);
     }
     return selected;
 }

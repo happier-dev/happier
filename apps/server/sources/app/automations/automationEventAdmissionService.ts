@@ -65,6 +65,7 @@ import { appendAutomationTriggerDispositionsInTx, type AutomationTriggerDisposit
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { db } from '@/storage/db';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
@@ -115,6 +116,7 @@ export async function admitHomeMonitorFailureInTx(params: {
         id: string; automationId: string; kind: string; eventPluginId: string | null;
         eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
     }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; due: Date; now: Date;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }) {
     const { tx, accountId, trigger, definition, due, now } = params;
     if (!isHomeMonitorTrigger(trigger)) throw new Error('Home monitor failure requires a Home trigger');
@@ -127,7 +129,7 @@ export async function admitHomeMonitorFailureInTx(params: {
         occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, 'failed'),
     });
     const [result] = await admitAutomationRunsTx({
-        tx, accountId, admissions: [{ automationId: trigger.automationId, now,
+        tx, accountId, presetPoolSelections: params.presetPoolSelections, admissions: [{ automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
                 triggerKind: 'pluginEvent', scopeSessionId: params.scopeSessionId, activeRuns: [],
             }).queuedRunDisposition,
@@ -1084,10 +1086,27 @@ export type VerifiedSep3415WebhookEventAdmissionResultV1 =
     | Readonly<{ kind: "refused"; reason: "accountUnavailable" | "occurrenceConflict" }>
     | Readonly<{ kind: "ineligible"; reason: AutomationRunAdmissionIneligibleReason }>;
 
+/** Computers for the Workflows on a Machine Pool that listen to this endpoint, chosen before the event's transaction. */
+export async function prepareSep3415WebhookPoolSelections(params: Readonly<{
+    accountId: string;
+    endpointId: string;
+    eventId: string;
+    io: MachineDaemonPresenceSocketServer;
+}>): Promise<ReadonlyMap<string, AutomationPresetPoolSelection>> {
+    const triggers = await db.automationTrigger.findMany({
+        where: { webhookEndpointId: params.endpointId, kind: "pluginEvent", enabled: true, deletedAt: null,
+            automation: { accountId: params.accountId, enabled: true, deletedAt: null } },
+        select: { id: true, automationId: true },
+    });
+    return await resolveAutomationPresetPoolSelections({ accountId: params.accountId, io: params.io,
+        requests: triggers.map(trigger => ({ automationId: trigger.automationId, requestKey: `${trigger.id}:${params.eventId}` })) });
+}
+
 async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     event: VerifiedSep3415WebhookEventInputV1;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<VerifiedSep3415WebhookEventAdmissionResultV1> {
     const { tx, accountId, event } = params;
     if (!event.endpointId) return { kind: "noMatchingTrigger" };
@@ -1310,6 +1329,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             tx,
             accountId,
             accountFence,
+            presetPoolSelections: params.presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
             admissions: admissibleCandidates.map((candidate) => ({
@@ -1386,6 +1406,7 @@ export async function admitAutomationEventV1(params: Readonly<{
     tx?: Tx;
     accountId: string;
     event: VerifiedSep3415WebhookEventInputV1;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<VerifiedSep3415WebhookEventAdmissionResultV1>;
 export async function admitAutomationEventV1(
     params:
@@ -1400,6 +1421,7 @@ export async function admitAutomationEventV1(
             tx?: Tx;
             accountId: string;
             event: VerifiedSep3415WebhookEventInputV1;
+            presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
         }>,
 ): Promise<AutomationEventAdmitHttpResultV1 | VerifiedSep3415WebhookEventAdmissionResultV1> {
     if ("kind" in params) {
@@ -1408,6 +1430,7 @@ export async function admitAutomationEventV1(
                 tx: params.tx,
                 accountId: params.accountId,
                 event: params.event,
+                presetPoolSelections: params.presetPoolSelections,
             });
         }
         return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => (
@@ -1415,6 +1438,7 @@ export async function admitAutomationEventV1(
                 tx,
                 accountId: params.accountId,
                 event: params.event,
+                presetPoolSelections: params.presetPoolSelections,
             })
         ), { transactionClass: "automation-event-admit-webhook-ingress" }));
     }

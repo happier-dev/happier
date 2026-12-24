@@ -24036,6 +24036,7 @@ const fr: WorkflowTriggersCopy = {
         needsMachine: 'Choisissez une machine pour exécuter cette automatisation.',
         needsCloudRuns: 'Ce préréglage ne peut pas démarrer quand vos appareils sont éteints. Autorisez-y les exécutions dans le cloud ou choisissez une autre machine.',
         startsFromYourDevices: 'Si cette machine est en pause au moment d’une exécution, celle-ci ne peut pas la démarrer. Démarrez-la d’abord depuis l’un de vos appareils ou choisissez une autre machine.',
+        poolOnlyExisting: 'Votre compte est chiffré, ces exécutions n’utilisent donc que les machines que le groupe a déjà : une nouvelle ne peut pas recevoir vos clés en votre absence.',
         needsAgent: 'Choisissez un agent pour créer cette automatisation.',
         editorCannotOpen: 'L’éditeur de workflow ne peut pas encore ouvrir ce brouillon.',
         summaryNew: ({ when }: { when: string }) => `Crée une automatisation : une nouvelle session démarre avec ce prompt ${when}. Rien ne démarre maintenant.`,

@@ -250,6 +250,7 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
     workflow, triggerEvidence: null, visibleTeamId: payload.visibleTeamId ?? null,
     ...(payload.workspace === undefined ? { placement: 'action_invocation' } : {}),
     ...(placement?.kind === 'preset' ? { presetTarget: { homeId: placement.homeId, presetId: placement.presetId } } : {}),
+    ...(placement?.kind === 'pool' ? { poolTarget: { homeId: placement.homeId, poolId: placement.poolId } } : {}),
     ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
     managedTarget: managed ? { homeId: managed.input.homeId, managedId: managed.input.managedId } : null });
   return { recipe, context: payload, current };

@@ -450,9 +450,15 @@ function resolveWorkflowProblemCopy(
     if (code !== null) return describeWorkflowOperationProblem(code);
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
-        ? error.rawCode === 'pool_not_found' ? t('machinePools.poolNotFound')
-            : presentSessionStartupFailureCause(error.rawCode) ?? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
+        ? describeMachinePoolRefusal(error.rawCode)
+            ?? presentSessionStartupFailureCause(error.rawCode) ?? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
     return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}) };
+}
+
+/** The Pool's own answer, never the limit of a preset in it. */
+function describeMachinePoolRefusal(code: string): string | undefined {
+    return code === 'pool_not_found' ? t('machinePools.poolNotFound')
+        : code === 'maximum_reached' ? describeMachinePoolUnavailable({ reason: code }) : undefined;
 }
 
 /** A known private-read reason from the metadata owner uses the same presentation as an Action failure. */
@@ -552,7 +558,7 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
     if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowTriggerTargetSaveRequired',
     });
-    const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
+    const cause = describeMachinePoolRefusal(code) ?? presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
         // The Run waited for a computer that could not be made ready.
         ?? describeManagedCreationFailureCode({ code });
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;

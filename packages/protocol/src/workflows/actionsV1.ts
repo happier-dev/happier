@@ -59,7 +59,7 @@ import {
   WorkflowRunMockOutputsV1Schema,
   WorkflowTriggerEventValuesV1Schema,
 } from './workflowDefinitionV1.js';
-import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowTriggerProjectV1Schema } from './workflowWorkspaceV1.js';
+import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowRunsOnTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
   WorkflowDefinitionV1Schema,
   WorkflowIngressSchema,
@@ -918,7 +918,7 @@ export const WorkflowDefinitionGetActionResultV1Schema = lazyZodSchema(() => z.u
 export const WorkflowDefinitionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: z.string().check(z.uuid()), owner: z.optional(ArtifactOwnerV1Schema), definition: WorkflowIngressCarrierV1Schema, metadata: WorkflowDefinitionMetadataV1Schema,
   intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
   schedule: z.optional(z.strictObject({
-    project: WorkflowTriggerProjectV1Schema,
+    project: WorkflowRunsOnTargetV1Schema,
     // Empty saves only where the Workflow runs: a check the Home watches adds its own trigger next.
     triggers: z.array(z.strictObject({
       triggerId: AutomationTriggerIdSchema,

@@ -200,6 +200,9 @@ type WorkflowProjectTargetControlProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     purpose?: 'workflow' | 'trigger' | 'background';
     target: WorkflowAuthoringTarget | null | undefined;
+    /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
+    pool?: WorkflowPoolProject | null;
+    onChangePool?: (target: WorkflowPoolProject) => void;
     /** The display name of the target Machine; `null` stays visibly unresolved. */
     machineName: string | null;
     /** Supplying `machines` or `machineEditable` makes the Machine editable; omitting both shows it read-only. */
@@ -241,6 +244,8 @@ type WorkflowProjectTargetControlProps = Readonly<{
     title?: string;
     /** The field row's description (its consequence), wrapping; `field` only. */
     subtitle?: string;
+    /** What the chosen machine or Pool means, right under its field; `field` only. */
+    machineNote?: React.ReactNode;
     /** Explicit field layout for a narrow desktop popover; defaults to the settings row's stack. */
     accessoryLayout?: ItemProps['accessoryLayout'];
     testIDPrefix: string;
@@ -259,7 +264,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         ? undefined
         : props.machines?.find((candidate) => candidate.id === target.machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? props.machineHomeDir ?? undefined;
-    const place = useWorkflowPlace({ target, machineName: props.machineName, machineHomeDir });
+    const place = useWorkflowPlace({ target: props.pool ?? target, machineName: props.machineName, machineHomeDir });
     const machineEditable = props.machines !== undefined || props.machineEditable === true;
     const editable = props.onChange !== undefined && (machineEditable || props.directoryEditable === true);
     // Machine and folder are New Session's two chips and pickers (owner 2026-11-12); the checkout follows.
@@ -271,9 +276,11 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             accountLifetime={props.accountLifetime}
             purpose={props.purpose}
             target={target ?? null}
+            pool={props.pool}
+            onChangePool={props.onChangePool}
             machines={props.machines}
             machineEditable={props.machineEditable}
-            machineName={props.machineName}
+            machineName={props.pool ? place.machineName : props.machineName}
             machineHomeDir={machineHomeDir ?? null}
             onChange={props.onChange}
             testIDPrefix={testIDPrefix}
@@ -288,6 +295,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                 presentation: 'fields' as const,
                 title: props.title ?? t('workflows.page.sections.machineAndProject'),
                 ...(props.subtitle === undefined ? {} : { subtitle: props.subtitle }),
+                machineNote: props.machineNote,
                 rowTestID: `${testIDPrefix}-machine-row`,
             } : props.presentation === 'sentence' && props.renderChip !== undefined ? { renderChip: props.renderChip }
                 : props.presentation === 'chip' || props.presentation === 'value' ? { chipVariant: 'bordered' as const } : {})}
@@ -640,7 +648,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
 }
 
 /** The Machine and folder (New Session's), then the checkout picker, with the workflow rules. */
-function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
+function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     handleRef: React.Ref<SessionPlacementChipsHandle>;
     currentUiContextCommandScope?: string;
     testIDPrefix: string;
@@ -649,13 +657,14 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
     part?: 'machine' | 'folder';
     title?: string;
     subtitle?: string;
+    machineNote?: React.ReactNode;
     rowTestID?: string;
     renderRow?: WorkflowWhereRowRenderer;
     renderChip?: (chip: SessionPlacementChipTrigger) => React.ReactNode;
     workspace?: WorkflowWhereWorkspace;
 }>): React.ReactElement {
     const { target } = props;
-    const { choice, serverId, machineHomeDir, machinePlatform, moveToDirectory, latest, projectFiles } = useWorkflowWhereChoices(props);
+    const { choice, serverId, machineHomeDir, machinePlatform, moveToDirectory, latest, projectFiles, pool, choosePool } = useWorkflowWhereChoices(props);
     // An agent browses folders with the Machine path browser under `${scope}.browser`, as before the chips.
     const scope = props.currentUiContextCommandScope;
     const CommandBridge = useCurrentUiContextCommandBridge();
@@ -684,6 +693,9 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
     return (
         <SessionPlacementChips
             {...choice}
+            // The open picker reads this Home's Pools itself, beside its Machines.
+            {...(props.onChangePool === undefined ? {} : { machinePoolChoice: { groups: NO_POOL_GROUPS, onChoose: choosePool,
+                selected: pool && serverId ? { serverId, poolId: pool.sessionPlacement.poolId } : null } })}
             handleRef={props.handleRef}
             testIDPrefix={props.testIDPrefix}
             {...(scope === undefined ? {} : { currentUiContextCommandScope: scope })}
@@ -692,6 +704,7 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
             {...(props.part === undefined ? {} : { part: props.part })}
             {...(props.title === undefined ? {} : { title: props.title })}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
+            machineNote={props.machineNote}
             {...(props.rowTestID === undefined ? {} : { rowTestID: props.rowTestID })}
             isolationWorkKind={WORKFLOW_ISOLATION_WORK_KIND}
             {...(projectFiles ? { projectFiles } : {})}
@@ -750,6 +763,7 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
 }
 
 const EMPTY_RECENT_PATHS: readonly string[] = [];
+const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];
 
 /** The canonical checkout picker for the selected project folder, when it is a Git repository. */
 function ProjectCheckoutPicker(props: Readonly<{

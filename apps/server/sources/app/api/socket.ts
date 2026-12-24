@@ -1292,6 +1292,7 @@ export function startSocket(app: Fastify, options: Readonly<{
                 socket,
                 connection,
                 ephemeralRunnerAdmission?.kind === "session-runtime" ? ephemeralRunnerAdmission.principal : null,
+                { io },
             );
         }
         const sessionBinding = connection.connectionType === "session-scoped"

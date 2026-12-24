@@ -7,7 +7,7 @@ import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 
 import { rejoinAutomationOccurrenceInsertRace } from './automationOccurrencePersistence';
-import { admitSessionLifecycleAutomationRunsTx } from './automationSessionLifecycleAdmission';
+import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from './automationSessionLifecycleAdmission';
 import { hasEnabledAutomationSessionLifecycleDemandInTx, readAutomationSessionLifecycleCandidatesInTx } from './automationSessionLifecycleSubjects';
 
 type CostOccurrence = Extract<AutomationSessionLifecycleOccurrenceEvidenceV1, { event: 'costThresholdReached' | 'sessionIdle' }>;
@@ -19,7 +19,7 @@ function buildCostOccurrence(sessionId: string, facts?: Readonly<{ costUsd: numb
 }
 
 /** After newly recorded usage: starts the cost triggers whose amount this Session has now reached. */
-export async function admitSessionCostAutomationRuns(accountId: string, sessionId: string): Promise<void> {
+export async function admitSessionCostAutomationRuns(accountId: string, sessionId: string, transport?: SessionLifecyclePoolTransport): Promise<void> {
     const pending = await inReadSnapshot(async tx => {
         if (!await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'costThresholdReached')) return null;
         const sourceSession = await tx.session.findFirst({
@@ -43,7 +43,9 @@ export async function admitSessionCostAutomationRuns(accountId: string, sessionI
         costMode: 'auto', filters: { sessionIds: [sessionId] }, includeSeries: false,
     })), 'auto');
     if (amountUsd === null) return;
+    const presetPoolSelections = transport
+        ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'costThresholdReached', transport }) : undefined;
     await rejoinAutomationOccurrenceInsertRace(() => inTx(tx => admitSessionLifecycleAutomationRunsTx({
-        tx, accountId, ...pending, occurrence: buildCostOccurrence(sessionId, { costUsd: amountUsd }),
+        tx, accountId, ...pending, presetPoolSelections, occurrence: buildCostOccurrence(sessionId, { costUsd: amountUsd }),
     })));
 }

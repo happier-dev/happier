@@ -7,7 +7,7 @@ import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -787,7 +787,7 @@ function isViewOnlySubjectTrigger(trigger: unknown, when: TriggerWhenValue | nul
  * inputs a trigger starts with, Roles and who can watch the runs.
  */
 function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
-    runsOn: WorkflowTriggerProjectV1 | null;
+    runsOn: WorkflowRunsOnTargetV1 | null;
 }>) {
     const change = props.onChangeDraft;
     const setContext = (context: WorkflowTriggerSetContextDraft) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context }));
@@ -911,7 +911,7 @@ function WorkflowTriggerInputRow(props: Readonly<{
 type WorkflowTriggerCustodyProps = Readonly<{
     testIDPrefix: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
-    target: WorkflowTriggerProjectV1 | null;
+    target: WorkflowRunsOnTargetV1 | null;
     arming?: AutomationArmingReadbackV1;
     off: boolean;
 }>;
@@ -964,10 +964,10 @@ function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
 function WorkflowTriggerRunsOnRow(props: Readonly<{
     testIDPrefix: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
-    runsOn: WorkflowTriggerProjectV1 | null;
+    runsOn: WorkflowRunsOnTargetV1 | null;
     whereTarget: WorkflowTriggerProjectV1 | null;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
-    onChange: (project: WorkflowTriggerProjectV1) => void;
+    onChange: (project: WorkflowRunsOnTargetV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""

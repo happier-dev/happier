@@ -275,7 +275,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const { subject, ...event } = request.body;
         const outcome = await ingestUsageEvent(request.userId, subject?.kind === 'account_runtime'
-            ? event : { ...event, subject });
+            ? event : { ...event, subject }, app.machineDaemonPresence && { io: app.machineDaemonPresence });
         return reply.code(outcome.status).send(outcome.body);
     });
 

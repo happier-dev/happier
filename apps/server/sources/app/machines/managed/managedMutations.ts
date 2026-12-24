@@ -59,6 +59,7 @@ import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWak
 import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAudienceInTx,
     readInstalledMachinePublisherSessionIdsInTx, type InstalledMachinePublisher,
     type InstalledMachinePublisherScope } from '@/app/presence/sessionPublisherPresence';
+import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
@@ -748,6 +749,10 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             ] as const))
             : [],
     );
+    const endedMachineId = poolTransport && (canonical.observation?.availability === 'absent' || canonical.observation?.power === 'stopped')
+        ? (await inReadSnapshot(tx => readManagedMachineInTx(tx, canonical))).enrolledMachineId : null;
+    const lifecyclePoolSelections = poolTransport && endedMachineId
+        ? await prepareMachineRunsEndPoolSelections({ machineId: endedMachineId, ...poolTransport }) : undefined;
     let fencedPublishers: Readonly<{
         tx: Tx;
         scope: InstalledMachinePublisherScope;
@@ -783,7 +788,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
                 await revokeManagedGuestSignInInTx(tx, row);
             }
-            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date() });
+            await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date(), lifecyclePoolSelections });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };

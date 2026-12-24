@@ -11,7 +11,7 @@ import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnR
 import { TriggerArmCustodyRow } from '@/components/workflows/triggers/TriggerArmCustodyRow';
 import type { HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -140,7 +140,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
   const anchorRef = React.useRef<View>(null);
   const [open, setOpen] = React.useState(true);
   // The Account host's Runs on row, on this Account's real Machines (AccountTriggersSection).
-  const [project, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(null);
+  const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
   const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(
     { ...initialHostedScheduleDelivery, ...(props.scene === 'alert' || props.scene === 'digest' ? { outcome: props.scene } : {}) });
   const sends = props.scene === 'alert' || props.scene === 'digest';

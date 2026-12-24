@@ -27,6 +27,7 @@ import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMac
 import { lockMachinePresenceInTx, markMachinePresenceInactive, type MachinePresenceRow } from './persistMachinePresence';
 import { inTx, type Tx } from '@/storage/inTx';
 import { resolveCurrentMachineRecipientAccountIdsInTx } from '@/app/machines/machineAccess';
+import type { MachineDaemonPresenceSource, ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { PresenceDeadlineNotification } from './presenceDeadlineNotification';
 import { retainMachinePresenceTransitionInTx } from './machinePresenceTransitions';
 import { withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
@@ -80,6 +81,9 @@ type TimedOutPresenceCandidate = {
 type MachinePresenceObservation = Readonly<{ accountId: string; machineId: string; lastActiveAt: Date }>;
 export type MachineOfflinePublication = TimedOutPresenceCandidate & { recipientAccountIds: string[]; wentOfflineAt: Date };
 
+/** Which computers answer, for a Workflow on a Machine Pool that an expiry here starts. */
+let poolTransport: MachineDaemonPresenceSource | undefined;
+
 export async function publishInactiveMachines(machines: readonly MachineOfflinePublication[]): Promise<void> {
     for (const machine of machines) {
         // Runner presence belongs to its Session, not broad Machine inventory.
@@ -94,7 +98,7 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
         submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })), phase: 'offline' }),
         ...machines.map(machine => settleDeploymentsOnControllerOffline(machine.id, machine.wentOfflineAt)),
         ...(machines.length ? [import('@/app/workflows/workflowRunService').then(async ({ settleWorkflowCleanupOnMachineOffline }) => {
-            await Promise.all(machines.filter(isPersistentMachine).map(machine => settleWorkflowCleanupOnMachineOffline(machine.id)));
+            await Promise.all(machines.filter(isPersistentMachine).map(machine => settleWorkflowCleanupOnMachineOffline(machine.id, poolTransport)));
         })] : []),
     ]);
 }
@@ -283,6 +287,7 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
                     sessionId: session.id,
                     observedFence: session.lastActiveAt,
                 })),
+                poolTransport,
             });
             const expiredIds = expiryResults.flatMap(result => result.status === 'expired' ? [result.sessionId] : []);
             if (expiredIds.length > 0) for (const listener of expiredSessionListeners) listener(expiredIds);
@@ -434,11 +439,14 @@ export function scheduleHomePublisherRetirement(): void {
 }
 
 /** Prepare before listening; seed only after the realtime transport is ready. */
-export function preparePresenceTimeouts(): { start(): Promise<void>; stop(): Promise<void> } {
+export function preparePresenceTimeouts(): { start(readMachinePresence?: ReadMachineDaemonPresence): Promise<void>; stop(): Promise<void> } {
     const machines = localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
     const sessions = sessionDeadlineOwner ??= createSessionPresenceDeadlineOwner();
     return {
-        start: () => sessions.start(machines.start),
+        start(readMachinePresence) {
+            poolTransport = readMachinePresence && { readMachinePresence };
+            return sessions.start(machines.start);
+        },
         async stop() {
             await Promise.all([stopLocalMachinePresenceTimeout(), sessions.stop()]);
             if (sessionDeadlineOwner === sessions) sessionDeadlineOwner = null;

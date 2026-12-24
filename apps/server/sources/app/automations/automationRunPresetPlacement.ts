@@ -5,6 +5,8 @@ import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managed
 
 const presetPlacement = z.object({
     homeId: z.string(), presetId: z.string(), templateVersion: z.number().int().nonnegative().optional(),
+    /** The Machine Pool this Run's computer is made for. */
+    poolId: z.string().optional(),
 });
 const storedPlacement = z.discriminatedUnion('kind', [
     presetPlacement.extend({ kind: z.literal('hosted') }),
@@ -42,8 +44,8 @@ export function updateAdmittedTriggerDefinition(
     return withAdmittedTriggerDefinition(document as Prisma.JsonObject, triggerDefinitionEnvelope);
 }
 
-export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number) {
-    const placement = { homeId: target.homeId, presetId: target.presetId, templateVersion };
+export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number, poolId?: string) {
+    const placement = { homeId: target.homeId, presetId: target.presetId, templateVersion, ...(poolId ? { poolId } : {}) };
     return 'hostedAccountId' in target ? { kind: 'hosted' as const, ...placement } : {
         kind: 'controller' as const, ...placement,
         controllerMachineId: target.controller.machineId,

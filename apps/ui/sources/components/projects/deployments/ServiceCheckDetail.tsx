@@ -44,6 +44,7 @@ import { updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerA
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappyError } from '@/utils/errors/errors';
+import { useMachinePoolName } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -99,7 +100,8 @@ function HomeCheckWhenFailsRow({ row }: Readonly<{ row: ManagedConfiguredCheckRo
   const placement = set?.project?.sessionPlacement;
   const preset = useMachinePreset(placement?.kind === 'preset' ? serverId : '', placement?.kind === 'preset' ? placement.presetId : '');
   const machine = useServerScopedMachineLabel(serverId, set?.project?.machineId ?? null);
-  const place = placement?.kind === 'preset' ? preset.state.value?.name : machine;
+  const poolName = useMachinePoolName(serverId, placement?.kind === 'pool' ? placement.poolId : null);
+  const place = placement?.kind === 'preset' ? preset.state.value?.name : placement?.kind === 'pool' ? poolName : machine;
   return (
     <Item
       testID="services.check.settings.whenFails"

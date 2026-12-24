@@ -809,7 +809,8 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     throw new ManagedMachineControllerError('source_unavailable');
                 }
                 const acquisition = ManagedAcquireInputV1Schema.parse({
-                    selection: { kind: 'preset', homeId: wake.homeId, id: configuredPreset.id, revision: configuredPreset.revision },
+                    selection: { kind: 'preset', homeId: wake.homeId, id: configuredPreset.id, revision: configuredPreset.revision,
+                        ...(wake.poolId ? { poolId: wake.poolId } : {}) },
                     controller: wake.controller,
                 });
                 const observed = await observe({ actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input: acquisition,

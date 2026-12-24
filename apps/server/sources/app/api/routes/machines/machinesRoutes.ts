@@ -84,6 +84,7 @@ import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServer
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
+import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { MachineInstallationBindingV2Schema, MachineInstallationKeySelfBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { confirmHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
@@ -1280,6 +1281,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             readAccountStoredContentCompatibilityForHttpRequest(request)
                 .supportsCurrentProtocol;
 
+        const lifecyclePoolSelections = app.machineDaemonPresence
+            ? await prepareMachineRunsEndPoolSelections({ machineId: id, io: app.machineDaemonPresence }) : undefined;
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({
                 where: {
@@ -1301,6 +1304,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             const revoked = await revokeMachineInTx(tx, {
                 accountId: userId,
                 machineId: id,
+                lifecyclePoolSelections,
             });
             return revoked.ok
                 ? { kind: 'ok' as const, machine: await serializeMachineRowForRequestInTx(tx, revoked.machine, request) }

@@ -36,7 +36,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationObservationOnlyDraftV1Schema, AutomationStoredWorkflowDefinitionV2Schema, AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
-import { WorkflowProjectTargetV1Schema, WorkflowTriggerProjectV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
+import { WorkflowProjectTargetV1Schema, WorkflowRunsOnTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
@@ -316,7 +316,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
     workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
     target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
-    project: z.ZodMiniOptional<typeof WorkflowTriggerProjectV1Schema>;
+    project: z.ZodMiniOptional<typeof WorkflowRunsOnTargetV1Schema>;
     cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
     lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
     observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
@@ -331,7 +331,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   ...workflowTriggerDispatchFields(),
   workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
-  project: z.optional(WorkflowTriggerProjectV1Schema),
+  project: z.optional(WorkflowRunsOnTargetV1Schema),
   cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
   observationOnly: z.optional(z.never()),
@@ -444,7 +444,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   armingIssuer: z.optional(privateProvisionIssuerSchema),
   patch: z.strictObject({
     ...workflowTriggerDispatchFields(),
-    project: zMini.optional(WorkflowTriggerProjectV1Schema),
+    project: zMini.optional(WorkflowRunsOnTargetV1Schema),
     cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
     intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
@@ -545,7 +545,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
     placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
   }, z.core.$strict>>;
   target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
-  project: zMini.ZodMiniOptional<typeof WorkflowTriggerProjectV1Schema>;
+  project: zMini.ZodMiniOptional<typeof WorkflowRunsOnTargetV1Schema>;
   context: zMini.ZodMiniOptional<typeof AutomationStoredWorkflowDefinitionV2Schema>;
   destinations: zMini.ZodMiniOptional<typeof WorkflowDestinationsV1Schema>;
   placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
@@ -596,7 +596,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),
   })),
   target: zMini.optional(TriggerTargetV1Schema),
-  project: zMini.optional(WorkflowTriggerProjectV1Schema),
+  project: zMini.optional(WorkflowRunsOnTargetV1Schema),
   context: zMini.optional(AutomationStoredWorkflowDefinitionV2Schema),
   destinations: zMini.optional(WorkflowDestinationsV1Schema),
   /** Current enabled assignments; plural/empty predecessor placement is preserved on conversion. */

@@ -9,7 +9,7 @@ import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
@@ -182,7 +182,7 @@ type TriggerPopoverBaseProps = Readonly<{
      */
     machineId?: string | null;
     /** Where the chosen project's Runs start, when that isn't its own computer. */
-    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
+    sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     directory?: string | null;
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -1024,7 +1024,7 @@ export function ThenRows(props: Readonly<{
     sendToFailure: SendToFailure | null;
     scope: 'session' | 'account';
     machineId: string | null;
-    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
+    sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
     directory: string | null;
     workflowFields: readonly WorkflowRunInputFieldState[];
@@ -1148,7 +1148,7 @@ export function PromptAgentRows(props: Readonly<{
     then: Extract<TriggerThenValue, { kind: 'sendPrompt' }>;
     onChange: (next: TriggerThenValue) => void;
     machineId: string | null;
-    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
+    sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
     directory: string | null;
 }>) {

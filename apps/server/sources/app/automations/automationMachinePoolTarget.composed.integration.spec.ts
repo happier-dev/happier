@@ -1,0 +1,318 @@
+import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { MachinePoolMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
+
+import { registerMachinePresetRoutes } from '@/app/api/routes/machines/managed/registerMachinePresetRoutes';
+import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from '@/app/workers/hostedPresetWorker';
+import { revokeMachineInTx } from '@/app/machines/machineMutations';
+import { admitVerifiedSep3415WebhookEndpointV1 } from '@/app/plugins/webhooks/sep3415WebhookIngress';
+import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
+import { ingestUsageEvent } from '@/app/usage/ingestUsageEvent';
+import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
+import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { AutomationRunTargetUnavailableError, createAutomation, runAutomationNow } from './automationCrudService';
+import { prepareMachineRunsEndPoolSelections } from './automationRunLifecycleAdmission';
+import { cancelAutomationRun } from './automationRunService';
+import { encodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
+import { emitHostedPresetWake } from './automationScheduleWake';
+import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
+
+const homeId = `srv_${'d'.repeat(32)}`;
+const dueAt = new Date(Date.now() + 60_000);
+
+/** Real storage, routes, schedule pass and Home worker. Socket presence and the cloud provider are the boundaries. */
+describe('a schedule that runs on a Machine Pool', () => {
+    let harness: LightSqliteHarness;
+    let app: ReturnType<typeof createAuthenticatedTestApp>;
+    let owner: string;
+    const online = new Set<string>();
+    const io = { in: () => ({ fetchSockets: async () => [...online].map(machineId =>
+        ({ data: { clientType: 'machine-scoped', userId: owner, machineId } })) }) };
+
+    beforeEach(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-pool-schedule-', initAuth: true, initEncrypt: true,
+            env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' } });
+        app = createAuthenticatedTestApp();
+        registerMachinePresetRoutes(app);
+        registerMachinePoolRoutes(app, { io });
+        await app.ready();
+        online.clear();
+        owner = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+    }, 120_000);
+    afterEach(async () => { await app?.close(); await harness?.close(); });
+
+    const post = async (path: string, payload: object, userId = owner) => {
+        const reply = await app.inject({ method: 'POST', url: path, headers: { 'x-test-user-id': userId }, payload });
+        expect(reply.statusCode, reply.body).toBe(200);
+        return reply.json();
+    };
+    const savePreset = async (accountId = owner) => {
+        const id = randomUUID();
+        await post('/v1/machines/presets/create', { homeId, id, owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain',
+            retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true, recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Cloud', launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Cloud', choices: {} } } } }, accountId);
+        return id;
+    };
+    const savePool = async (members: MachinePoolMemberInputV1[], accountId = owner) => {
+        const poolId = randomUUID();
+        await post('/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Builders'), members }, accountId);
+        return poolId;
+    };
+    const presetMember = (presetId: string, maximumMachines = 1) =>
+        ({ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines });
+    const computer = async (extra: object = {}, accountId = owner) => {
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), active: true,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), ...extra } });
+        online.add(machine.id);
+        return machine.id;
+    };
+    /** A computer this Pool already made from its setup. */
+    const poolComputer = async (poolId: string, presetId: string, accessClass: 'full' | 'restricted') => {
+        const machineId = await computer({ accessClass });
+        const preset = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+        await db.managedMachine.create({ data: { homeId, custodianAccountId: owner, admittedActionRequestId: randomUUID(), admittedInput: {},
+            presetId, presetRevision: preset.revision, presetConfigurationRevision: preset.configurationRevision, machinePoolId: poolId,
+            launch: {}, retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
+            enrolledMachineId: machineId, creationState: 'active', allocation: 'bound', desired: 'start',
+            observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } } });
+        return machineId;
+    };
+    /** A saved Workflow on this Pool, without the trigger yet. */
+    const poolSet = async (poolId: string, triggers: Parameters<typeof createAutomation>[0]['input']['triggers'] = []) =>
+        (await createAutomation({ accountId: owner, input: {
+            automationId: randomUUID(), name: 'On the Pool', enabled: true, assignments: [], triggers,
+            executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '~', prompt: 'Check' }),
+                poolTarget: { homeId, poolId } },
+        } })).id;
+    const schedule = async (poolId: string) => (await createAutomation({ accountId: owner, input: {
+        automationId: randomUUID(), name: 'Nightly', enabled: true, assignments: [],
+        executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '~', prompt: 'Check' }),
+            poolTarget: { homeId, poolId } },
+        triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
+    } })).id;
+    const fire = async (automationId: string) => {
+        const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId } });
+        await runAutomationScheduleWorkerPass({ now: nextRunAt!, io });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId, causeScheduledFor: nextRunAt }, include: { assignments: true } });
+        const after = await db.automationTrigger.findFirstOrThrow({ where: { automationId } });
+        return { run, movedOn: after.nextRunAt!.getTime() > nextRunAt!.getTime() };
+    };
+
+    it('passes over a restricted computer the Pool already made and runs on the next one', async () => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId, 2)]);
+        await poolComputer(poolId, presetId, 'restricted');
+        const full = await poolComputer(poolId, presetId, 'full');
+        const { run } = await fire(await schedule(poolId));
+        expect(run).toMatchObject({ state: 'queued', assignments: [{ machineId: full }], admittedPresetPlacement: { kind: 'none' } });
+    });
+
+    it('asks for one new computer for the Pool, and a retry finds the same one also when the Pool is full', async () => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        // Free, from the same setup, but not this Pool's.
+        const outside = await poolComputer(poolId, presetId, 'full');
+        await db.managedMachine.updateMany({ where: { enrolledMachineId: outside }, data: { machinePoolId: null } });
+        await db.machine.update({ where: { id: outside }, data: { managedActivityKind: 'idle', lastActiveAt: new Date() } });
+        const [first, second] = [await schedule(poolId), await schedule(poolId)];
+        const { run } = await fire(first);
+        expect(run).toMatchObject({ state: 'queued', assignments: [], admittedPresetPlacement: { kind: 'hosted', homeId, presetId, poolId } });
+        // Due in the same moment: both were promised a place before either computer existed.
+        const waiting = await db.automationRun.findFirst({ where: { automationId: second } }) ?? (await fire(second)).run;
+
+        const made: string[] = [];
+        let broken = true;
+        const provisionSandbox: HostedPresetSandboxProvisioner = async ({ managed }) => {
+            made.push(managed.id);
+            if (broken) throw new Error('The provider did not answer');
+            return { nativeResource: { vmId: randomUUID() }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+        };
+        const interrupted = startHostedPresetWorker({ redisEnabled: false, provisionSandbox, onError: () => undefined });
+        await vi.waitFor(() => expect(made.length).toBeGreaterThan(0));
+        await interrupted.stop();
+        broken = false;
+        const worker = startHostedPresetWorker({ redisEnabled: false, provisionSandbox, onError: () => undefined });
+        try {
+            await vi.waitFor(async () => {
+                for (const { id } of await db.machine.findMany({ where: { active: false } })) {
+                    await db.machine.update({ where: { id }, data: { active: true, lastActiveAt: new Date() } });
+                    emitHostedPresetWake({ kind: 'machine', machineId: id });
+                }
+                expect(await db.automationRunAssignment.count({ where: { runId: { in: [run.id, waiting.id] } } })).toBe(1);
+            }, { timeout: 15_000 });
+            await worker.settled();
+        } finally { await worker.stop(); }
+        const own = await db.managedMachine.findMany({ where: { machinePoolId: poolId } });
+        expect(own).toHaveLength(1);
+        expect(new Set(made)).toEqual(new Set([own[0]!.id]));
+        const settled = await db.automationRun.findMany({ where: { id: { in: [run.id, waiting.id] } }, include: { assignments: true } });
+        expect(settled.map(row => row.assignments.map(assignment => assignment.machineId)).flat()).toEqual([own[0]!.enrolledMachineId]);
+        expect(settled.find(row => row.assignments.length === 0)).toMatchObject({ state: 'queued', errorCode: 'preset_limit_reached' });
+    }, 60_000);
+
+    it('shows a Run that names the reason when the Pool has no computer, and goes on with the next time', async () => {
+        const offline = await computer();
+        online.clear();
+        const poolId = await savePool([{ machineId: offline, priorityTier: 0, enabled: true }]);
+        const automationId = await schedule(poolId);
+        expect(await fire(automationId)).toMatchObject({ movedOn: true, run: { state: 'failed', errorCode: 'pool_no_available_machine', assignments: [] } });
+        await expect(runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() }))
+            .rejects.toBeInstanceOf(AutomationRunTargetUnavailableError);
+
+        online.add(offline);
+        expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: offline }] });
+    });
+
+    it('says that the most computers are made when the Pool\'s only one takes no Run', async () => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        await poolComputer(poolId, presetId, 'restricted');
+        const automationId = await schedule(poolId);
+        expect((await fire(automationId)).run).toMatchObject({ state: 'failed', errorCode: 'maximum_reached' });
+        await expect(runAutomationNow({ accountId: owner, automationId, io, idempotencyKey: randomUUID() }))
+            .rejects.toMatchObject({ code: 'maximum_reached' });
+        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(1);
+    });
+
+    it('never uses another person\'s Pool, also when a Team shares it', async () => {
+        const other = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+        const presetId = await savePreset(other);
+        const foreign = await savePool([presetMember(presetId)], other);
+        const team = await db.team.create({ data: { name: 'Builders' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: other, role: 'owner' }, { teamId: team.id, accountId: owner, role: 'admin' }] });
+        await db.machinePool.update({ where: { id: foreign }, data: { teamId: team.id } });
+        expect((await fire(await schedule(foreign))).run).toMatchObject({ state: 'failed', errorCode: 'pool_not_found', assignments: [] });
+        expect(await db.managedMachine.count()).toBe(0);
+    });
+
+    it('makes no computer for an encrypted Account and uses one that is there', async () => {
+        const presetId = await savePreset();
+        const poolId = await savePool([presetMember(presetId)]);
+        const automationId = await schedule(poolId);
+        await createRotatedE2eeAccount({ existingAccountId: owner });
+        await db.automation.update({ where: { id: automationId }, data: { templateCiphertext: JSON.stringify({ v: 2, templateVersion: 1,
+            workflow: { t: 'encrypted', c: 'sealed-fixture-workflow' }, triggerEvidence: null, visibleTeamId: null, poolTarget: { homeId, poolId } }) } });
+        expect((await fire(automationId)).run).toMatchObject({ state: 'failed', errorCode: 'pool_no_available_machine' });
+        const existing = await poolComputer(poolId, presetId, 'full');
+        expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: existing }] });
+    });
+
+    describe('started by the Home itself', () => {
+        const readMachinePresence = async () => ({ state: 'known' as const, machineIds: online });
+        const ownPool = async () => {
+            const machineId = await computer();
+            return { machineId, poolId: await savePool([{ machineId, priorityTier: 0, enabled: true }]) };
+        };
+        const started = async (automationId: string) => await db.automationRun.findMany({ where: { automationId },
+            select: { state: true, errorCode: true, assignments: { select: { machineId: true } } } });
+        const onPool = (machineId: string) => [{ state: 'queued', errorCode: null, assignments: [{ machineId }] }];
+        const session = async (extra: object = {}) => await db.session.create({ data: { accountId: owner, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', ...extra } });
+        const watchSession = async (automationId: string, sessionId: string, event: 'costThresholdReached' | 'sessionIdle') => {
+            const definition: AutomationSessionLifecycleTrigger = { kind: 'sessionLifecycle', subject: { kind: 'session', serverId: homeId, sessionId },
+                events: [event], policy: { kind: 'everyMatch' } };
+            const id = randomUUID();
+            await db.automationTrigger.create({ data: { id, automationId, kind: 'sessionLifecycle', revision: 1, enabled: true,
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', definition,
+                    binding: { v: 1, automationId, triggerId: id, triggerRevision: 1, triggerKind: 'sessionLifecycle' } })),
+                ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition)) } });
+        };
+        /** Another Run on its own computer, whose end starts the Workflow on the Pool. */
+        const watchRun = async (automationId: string) => {
+            const machineId = await computer();
+            const { id } = await fire(await schedule((await savePool([{ machineId, priorityTier: 0, enabled: true }])))).then(({ run }) => run);
+            await db.automationTrigger.create({ data: { automationId, kind: 'runLifecycle', enabled: true, sourceRunId: id, remainingOccurrences: 1,
+                runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source: { kind: 'workflow_run', runId: id }, condition: 'terminal' }) } });
+            return { runId: id, machineId };
+        };
+
+        it('a Home check that fails', async () => {
+            const { machineId, poolId } = await ownPool();
+            const automationId = await poolSet(poolId);
+            let now = Date.now();
+            expect(await setHomeMonitor({ accountId: owner, now: new Date(now), input: { placement: 'server', automationId,
+                triggerId: AutomationTriggerIdSchema.parse(randomUUID()), expectedRevision: null, definition: { kind: 'http',
+                    target: { endpoint: 'https://example.com/pool', expectStatus: 200 }, intervalSeconds: 60, timeoutMs: 30_000,
+                    consecutiveFailuresBeforeAlerting: 2 } } })).toMatchObject({ ok: true });
+            for (let look = 0; look < 2; look += 1) {
+                const worker = startHomeMonitorWorker({ now: () => now, arm: () => () => {}, http: async () => 500, readMachinePresence });
+                try { await worker.settled(); } finally { await worker.stop(); }
+                now += 60_000;
+            }
+            expect(await started(automationId)).toEqual(onPool(machineId));
+        });
+
+        it('a Session that reached its cost', async () => {
+            const { machineId, poolId } = await ownPool();
+            const automationId = await poolSet(poolId);
+            const { id: sessionId } = await session();
+            await watchSession(automationId, sessionId, 'costThresholdReached');
+            const saved = await ingestUsageEvent(owner, UsageEventIngestRequestSchema.parse({ sessionId, observedAt: Date.now(), agentId: 'claude', modelId: 'claude-sonnet-4',
+                scope: 'session_cumulative', source: 'session_runtime', isCumulative: true, externalKey: randomUUID(),
+                tokens: { total: 10, input: 7, output: 3, reasoning: null, cacheRead: null, cacheWrite: null },
+                cost: { currency: 'USD', reportedUsd: 7, estimatedUsd: null } }), { io });
+            expect(saved.status).toBe(200);
+            await vi.waitFor(async () => expect(await started(automationId)).toEqual(onPool(machineId)), { timeout: 5_000 });
+        });
+
+        it('a Session that stalled', async () => {
+            const { machineId, poolId } = await ownPool();
+            const automationId = await poolSet(poolId);
+            const lastActiveAt = new Date(Date.now() - 600_000);
+            const { id } = await session({ active: true, lastActiveAt, latestTurnId: randomUUID(), latestTurnStatus: 'in_progress' });
+            await watchSession(automationId, id, 'sessionIdle');
+            await expireSessionPublisherCandidates({ candidates: [{ sessionId: id, observedFence: lastActiveAt }], poolTransport: { io } });
+            expect(await started(automationId)).toEqual(onPool(machineId));
+        });
+
+        it('an MCP event the Home receives', async () => {
+            const { machineId, poolId } = await ownPool();
+            const automationId = await poolSet(poolId);
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+            const eventRef = { pluginId: 'happier.mcp.events', localId: 'mcp-event' };
+            const endpointId = `wh_ep_${randomUUID()}`;
+            await db.automationTrigger.create({ data: { id: triggerId, automationId, kind: 'pluginEvent', enabled: true, revision: 1,
+                eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId, sourceContractVersion: 1,
+                observationTransport: 'durablePush', webhookEndpointId: endpointId, observationStartsAt: new Date(0),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+                    definition: { v: 1, sourceInstanceId: 'mcp:linear', sourceConfig: {}, displayLabel: 'MCP event', filter: null,
+                        maximumObservationAgeMs: null } })) } });
+            await admitVerifiedSep3415WebhookEndpointV1({ io, endpoint: { accountId: owner, endpointId, sourceInstanceId: 'mcp:linear',
+                targetMaterialization: { machineId: null } } as never, rawBody: Buffer.from(JSON.stringify({ eventId: 'evt-1',
+                name: 'issues.opened', timestamp: new Date().toISOString(), data: { issueId: 'ENG-1' } })) });
+            expect(await started(automationId)).toEqual(onPool(machineId));
+        });
+
+        it.each(['is stopped by its owner', 'lost its computer for good'])('another Run that %s', async (how) => {
+            const { machineId, poolId } = await ownPool();
+            const automationId = await poolSet(poolId);
+            const watched = await watchRun(automationId);
+            if (how === 'is stopped by its owner') await cancelAutomationRun({ accountId: owner, runId: watched.runId, io });
+            else {
+                const lifecyclePoolSelections = await prepareMachineRunsEndPoolSelections({ machineId: watched.machineId, io });
+                await inTx(tx => revokeMachineInTx(tx, { accountId: owner, machineId: watched.machineId, lifecyclePoolSelections }));
+            }
+            expect(await started(automationId)).toEqual(onPool(machineId));
+        });
+    });
+});

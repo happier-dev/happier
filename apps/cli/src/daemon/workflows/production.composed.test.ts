@@ -4974,6 +4974,41 @@ describe('production workflow coordinator', () => {
     expect(pathIsDirectory.mock.calls).toEqual(looked.map(path => [path]));
   });
 
+  const clonedProjectFiles = { kind: 'git_clone', source: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+    repository: { nameWithOwner: 'org/repo' }, protocol: 'https' }, branch: 'main' };
+  it.each([
+    { name: 'its home folder', files: {}, placement: {} },
+    { name: 'the repository the set names', files: { projectFiles: clonedProjectFiles },
+      placement: { sessionPlacement: { kind: 'machine', target: { serverId: 'srv_home', machineId },
+        projectFiles: clonedProjectFiles } } },
+  ])('starts a scheduled Run of a Machine Pool on the computer that got it, in $name', async ({ files, placement }) => {
+    const prepareAcceptedWorkspaceTarget = vi.fn(async () => ({ ok: false as const, code: 'workspace_unavailable' as const }));
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      execution: { ...productionExecution(), serverId: 'local-profile', serverIdentityId: 'srv_home' },
+      prepareAcceptedWorkspaceTarget,
+      onCommittedTransition: vi.fn(),
+      storage: { observeChanges: quietStorageChanges, execute: vi.fn() },
+    });
+    await expect(coordinate({
+      runId, attempt: 0, expectedRevision: 0,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      automationId: 'automation-1', automationCause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [onlyStep] },
+        workspace: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_home',
+          poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f', ...files } },
+        executionTarget: { kind: 'session' },
+      } }),
+      automationEvidenceEnvelope: null,
+    })).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+    expect(prepareAcceptedWorkspaceTarget).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      projectTarget: { machineId, directory: '~', ...placement } }));
+  });
+
   it('resolves an Automation workspace reference from current settings at claim admission', async () => {
     const oldRef: import('@happier-dev/protocol').WorkspaceRefV1 = {
       id: 'workspace-1', serverId: 'server-1', machineId,

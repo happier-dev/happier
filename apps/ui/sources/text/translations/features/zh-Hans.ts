@@ -23835,6 +23835,7 @@ const zhHans: WorkflowTriggersCopy = {
         needsMachine: '请选择运行此自动化的机器。',
         needsCloudRuns: '你的设备关闭时，此预设无法启动。请为它允许云端运行，或选择其他机器。',
         startsFromYourDevices: '如果到运行时间时此机器处于暂停状态，运行无法启动它。请先从你的某台设备启动它，或选择其他机器。',
+        poolOnlyExisting: '你的账户已加密，这些运行只会使用池中已有的机器，因为你不在时新机器无法获得你的密钥。',
         needsAgent: '请选择代理以创建此自动化。',
         editorCannotOpen: '工作流编辑器暂时无法打开此草稿。',
         summaryNew: ({ when }: { when: string }) => `创建一个自动化：${when}以此提示开始一个新会话。现在不会开始任何内容。`,

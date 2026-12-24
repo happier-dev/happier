@@ -419,7 +419,7 @@ Promise<ManagedAcquireAdmissionResult> {
                         throw new ManagedMachineError('preset_limit_reached');
                     }
                 }
-                const machinePoolId = params.hostedPreset ? undefined : (request.input.selection as PresetAcquireInput['selection']).poolId;
+                const machinePoolId = (request.input.selection as PresetAcquireInput['selection']).poolId;
                 if (machinePoolId) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
                     poolId: machinePoolId, presetId: preset.id });
                 if (params.hostedPreset || homeCreation) {

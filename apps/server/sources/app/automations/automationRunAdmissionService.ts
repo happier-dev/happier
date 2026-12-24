@@ -21,7 +21,7 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+import { choosesComputerAtAdmission, readAutomationMachinePoolSelection, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -87,7 +87,7 @@ import {
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedDataViewAdmissionRefusal } from './automationValidation';
 
 export type AutomationRunAdmissionIneligibleReason =
-    | ManagedMachineError['code']
+    | AutomationMachinePoolRefusalCode
     | "automationNotFound"
     | "automationDisabled"
     | "noEnabledAssignment"
@@ -391,10 +391,12 @@ type PreparedAutomationRunAdmission = Readonly<{
             machine: Readonly<{ accountId: string; installationId: string | null }> }>[];
     }>;
     presetTarget?: AdmittedManagedPresetTarget;
+    /** The Machine Pool the preset's new computer is made for. */
+    presetPoolId?: string;
     terminal: { state: "skipped"; errorCode: "bot_paused" | "no_work" | "overlap_coalesced" | "source_unavailable"
         | HostedGrowthPlacementPlanError['code'] }
         | { state: "missed"; errorCode: "machine_offline" | "machine_presence_at_due_unavailable" }
-        | { state: "failed"; errorCode: "data_view_revision_invalidated" }
+        | { state: "failed"; errorCode: "data_view_revision_invalidated" | AutomationRunAdmissionIneligibleReason }
         | null;
 }>;
 
@@ -456,7 +458,7 @@ export async function readAutomationRunNowMachineReachRefusalInTx(tx: Tx, input:
     if (!automation) return null;
     const parsed = parseAutomationTemplateOnce(automation.templateCiphertext);
     const policy = await readEffectiveMachineDriveReachInTx(tx, input.callerMachineId);
-    if (parsed.kind === "workflow" && parsed.recipe.presetTarget) {
+    if (parsed.kind === "workflow" && choosesComputerAtAdmission(parsed.recipe)) {
         return projectMachineDriveReachDenial(policy, input.callerMachineId, null);
     }
     const targets = automation.assignments.map((assignment: Readonly<{ machineId: string }>) => assignment.machineId);
@@ -606,6 +608,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget }
         | { kind: "unavailable"; reason: AutomationRunAdmissionIneligibleReason }>;
+    /** The Machine Pool that chooses this Run's computer. Its refusal is a Run the person can see. */
+    poolId?: string;
     cloudLearning: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>> | undefined;
     cloudPlacementRefusal: 'target_unavailable' | 'data_view_revision_invalidated' | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE | null;
 }>): PreparedAutomationRunAdmissionResult {
@@ -742,6 +746,10 @@ function prepareAutomationRunAdmission(params: Readonly<{
         ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
             machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
     const usePresetTarget = params.request.runTargetMachineId === undefined && params.presetPlacement !== undefined;
+    // Nobody waits for a schedule or trigger, so its Run says what the Pool did. A person's own start is refused at once.
+    const poolRefusal = params.poolId === undefined || cause.kind === "manual" ? null
+        : params.presetPlacement?.kind === "unavailable" ? params.presetPlacement.reason
+        : !usePresetTarget && targetAssignments.length === 0 ? "pool_no_available_machine" as const : null;
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
         ...automation,
         assignments: usePresetTarget ? [] : params.request.runTargetMachineId === undefined
@@ -755,7 +763,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     // is permanently unclaimable unless an admitted preset target will acquire
     // a sandbox for this Run.
     const terminalSkippedReason = params.request.terminalSkippedReason;
-    if (!cloud && !botPaused && !terminalSkippedReason && admissionAutomation.assignments.length === 0) {
+    if (!cloud && !botPaused && !terminalSkippedReason && poolRefusal === null && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
                 return { kind: "ineligible", reason: params.presetPlacement?.kind === 'unavailable'
@@ -816,10 +824,12 @@ function prepareAutomationRunAdmission(params: Readonly<{
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
-            ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset } : {}),
+            ...(usePresetTarget && admittedPreset ? { presetTarget: admittedPreset,
+                ...(params.poolId ? { presetPoolId: params.poolId } : {}) } : {}),
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
                 : cloudPlacementRefusal === 'data_view_revision_invalidated' ? { state: "failed", errorCode: cloudPlacementRefusal }
+                : poolRefusal !== null ? { state: "failed", errorCode: poolRefusal }
                 : missedReason !== null && params.request.runTargetMachineId === undefined ? { state: "missed", errorCode: missedReason }
                 : null,
         },
@@ -979,7 +989,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
                 presetTarget
-                    ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion)
+                    ? projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId)
                     : { kind: 'none' },
                 terminal === null ? params.admission.triggerDefinitionEnvelope : null,
             ),
@@ -1155,6 +1165,9 @@ export async function admitAutomationRunsTx(params: Readonly<{
             ?? (cause.kind === "trigger" && cause.triggerKind === "action" ? cause.evidence.machineId : undefined);
         return machineId === undefined ? [] : [machineId];
     });
+    for (const selection of params.presetPoolSelections?.values() ?? []) {
+        if (selection.kind === 'pool_computer') machineIds.push(selection.machineId);
+    }
     const sessionIds = parsedAdmissions.flatMap(({ cause }) => {
         const sourceSessionId = getSessionReviewProjectionIdForRun(encodeAutomationRunCause(cause));
         return sourceSessionId === null ? [] : [sourceSessionId];
@@ -1370,7 +1383,11 @@ export async function admitAutomationRunsTx(params: Readonly<{
         const invocationPlacement = workflowRecipes.get(request.automationId)?.placement === "action_invocation";
         const machineId = invocationPlacement && cause.kind === "trigger" && cause.triggerKind === "action"
             ? cause.evidence.machineId : request.runTargetMachineId;
-        return { request: { ...request, runTargetMachineId: machineId }, cause, invocationPlacement, position };
+        const pool = machineId === undefined ? workflowRecipes.get(request.automationId)?.poolTarget : undefined;
+        const poolSelection = pool && (readAutomationMachinePoolSelection(params.presetPoolSelections?.get(request.automationId), pool)
+            ?? { kind: 'pool_unavailable' as const, ...pool, code: 'pool_no_available_machine' as const });
+        return { request: { ...request, runTargetMachineId: poolSelection?.kind === 'pool_computer' ? poolSelection.machineId : machineId },
+            cause, invocationPlacement, position, poolSelection };
     });
     const pausedSessionRows = await collectTxChunks(
         automationPortableQueryChunks({ values: scopedSessionIds, bindingsPerValue: 1, fixedBindings: 0 }),
@@ -1446,13 +1463,16 @@ export async function admitAutomationRunsTx(params: Readonly<{
             scopedConversationMatches[pendingConversationChecks[i]!.position] = batchMatches[i] ?? false;
         }
     }
-    const managedPresetOwner = [...workflowRecipes.values()].some(recipe => recipe.presetTarget !== undefined)
+    const managedPresetOwner = [...workflowRecipes.values()].some(recipe => choosesComputerAtAdmission(recipe))
         ? await import('@/app/machines/managed/machinePresetService') : null;
     const presetPlacements = new Map<string, NonNullable<Parameters<typeof prepareAutomationRunAdmission>[0]['presetPlacement']>>();
     for (const [automationId, recipe] of workflowRecipes) {
-        const target = recipe.presetTarget;
+        const chosen = params.presetPoolSelections?.get(automationId);
+        const pool = recipe.poolTarget && readAutomationMachinePoolSelection(chosen, recipe.poolTarget);
+        const target = pool?.kind === 'pool_start' ? { homeId: pool.homeId, presetId: pool.presetId } : recipe.presetTarget;
         if (!target || !managedPresetOwner) continue;
-        const selection = params.presetPoolSelections?.get(automationId);
+        const selection = pool?.kind === 'pool_start' ? pool.controller
+            : chosen?.kind === 'resolved' || chosen?.kind === 'unavailable' ? chosen : undefined;
         if (selection?.kind === 'unavailable' && selection.homeId === target.homeId
             && selection.presetId === target.presetId) {
             presetPlacements.set(automationId, { kind: 'unavailable', reason: selection.code });
@@ -1489,13 +1509,15 @@ export async function admitAutomationRunsTx(params: Readonly<{
         .filter(row => row.cloudJobKind === 'workflow_template')
         .map(async row => [row.id, await freezeCloudGrowthLearningOccurrence({ automationId: row.id,
             workflow: row.workflowDefinitionId, target: row.cloudGrowthTarget })] as const)));
-    const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
+    const prepared = placedAdmissions.map(({ request, cause, invocationPlacement, poolSelection }, index) => {
         const cloudAutomation = automationsById.get(request.automationId);
         const cloudSiteId = cloudAutomation?.cloudSiteId;
         const cloudDataViewId = cloudAutomation?.cloudDataViewId;
         const dataViewAdmission = cloudDataViewId ? dataViewAdmissionsById.get(cloudDataViewId) : undefined;
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
-        const presetPlacement = !presetTarget ? undefined
+        const presetPlacement = poolSelection?.kind === 'pool_unavailable'
+            ? { kind: 'unavailable' as const, reason: poolSelection.code }
+            : !presetTarget && poolSelection?.kind !== 'pool_start' ? undefined
             : presetPlacements.get(request.automationId) ?? { kind: 'unavailable' as const, reason: 'target_unavailable' as const };
         return prepareAutomationRunAdmission({
             request,
@@ -1510,6 +1532,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,
+            poolId: poolSelection?.poolId,
             cloudLearning: cloudLearningByAutomation.get(request.automationId) ?? undefined,
             cloudPlacementRefusal: cloudSiteId
                 ? cloudPlacementReadyBySite.get(cloudSiteId) ? null : 'target_unavailable'

@@ -116,6 +116,8 @@ export type HostedPresetControllerJobCapability = Readonly<{
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    /** The Machine Pool the Run's computer belongs to. */
+    poolId?: string;
     hostedEscrowArmingGrantId?: string;
     privateProvisionArm?: PrivateProvisionBrokerArmV1;
 }>;
@@ -125,6 +127,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
     requesterAccountId: string;
     requestId: string;
     presetId: string;
+    poolId?: string;
 }>): Promise<HostedPresetControllerJobCapability> {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) {
         throw new ManagedMachineError('admission_unavailable');
@@ -168,6 +171,7 @@ export async function issueHostedPresetControllerJobCapabilityInTx(tx: Tx, input
         requesterAccountId: input.requesterAccountId,
         requestId: input.requestId,
         presetId: input.presetId,
+        ...(input.poolId ? { poolId: input.poolId } : {}),
         ...(hostedEscrowArmingGrantId ? { hostedEscrowArmingGrantId } : {}),
         ...(privateProvisionArm ? { privateProvisionArm } : {}),
     });
@@ -225,6 +229,7 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
             templateVersion: placement.templateVersion,
             requesterAccountId: row.accountId,
             presetId: placement.presetId,
+            ...(placement.poolId ? { poolId: placement.poolId } : {}),
             revision: row.revision,
             errorCode: row.errorCode,
         }];
@@ -354,6 +359,7 @@ export async function admitHostedPresetSandbox(input: Readonly<{
                     kind: 'preset',
                     homeId: job.homeId,
                     id: job.presetId,
+                    ...(job.poolId ? { poolId: job.poolId } : {}),
                 },
             },
         },
@@ -1018,6 +1024,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
     homeId: string;
     requesterAccountId: string;
     presetId: string;
+    /** Only computers of this Machine Pool. */
+    poolId?: string;
     runId: string;
     managedId?: string;
 }>) {
@@ -1052,6 +1060,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             homeId: input.homeId,
             custodianAccountId: input.requesterAccountId,
             presetId: input.presetId,
+            ...(input.poolId ? { machinePoolId: input.poolId } : {}),
             presetRevision,
             presetConfigurationRevision,
             controllerMachineId: null,
@@ -1145,6 +1154,7 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
     homeId: string;
     requesterAccountId: string;
     presetId: string;
+    poolId?: string;
     runId: string;
 }>): Promise<HostedReusableMachineCandidate | null> {
     const selection = await selectReusableHostedPresetCandidatesInTx(tx, input);
@@ -1176,6 +1186,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     homeId: string;
     requesterAccountId: string;
     presetId: string;
+    poolId?: string;
     runId: string;
     managedId?: string;
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
@@ -1223,6 +1234,7 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
             kind: 'preset',
             homeId: input.homeId,
             id: input.presetId,
+            ...(input.poolId ? { poolId: input.poolId } : {}),
             revision: selection.presetRevision,
         },
     });

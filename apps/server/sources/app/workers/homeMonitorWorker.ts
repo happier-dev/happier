@@ -7,8 +7,10 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { submitHomeCheckAlert } from '@/app/activity/remoteAlerts/submitHomeCheckAlert';
 import { markAutomationChangedTx } from '@/app/automations/automationCrudService';
 import { admitHomeMonitorFailureInTx } from '@/app/automations/automationEventAdmissionService';
+import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
@@ -75,6 +77,7 @@ export function startHomeMonitorWorker(options: Readonly<{
     now?: () => number;
     arm?: (at: number, wake: () => void) => () => void;
     http?: Parameters<typeof probeHomeMonitor>[1]['http'];
+    readMachinePresence?: ReadMachineDaemonPresence;
 }> = {}) {
     if (!readServerConfig(process.env, SERVER_CONFIG.HAPPIER_HOME_MONITOR_WORKER_ENABLED)) {
         return { settled: async () => {}, stop: async () => {} };
@@ -170,6 +173,9 @@ export function startHomeMonitorWorker(options: Readonly<{
             // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.
             const pending = { dueMs: due.getTime(), ...state.pending, status };
             // The person hears of a failure once, unless it started a Run that tells the rest.
+            const presetPoolSelections = options.readMachinePresence ? await resolveAutomationPresetPoolSelections({ accountId,
+                readMachinePresence: options.readMachinePresence,
+                requests: [{ automationId: trigger.automationId, requestKey: `${trigger.id}:${pending.dueMs}` }] }) : undefined;
             const tellsPerson = await inTx(async tx => {
                 await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
                 const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
@@ -178,7 +184,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0) return false;
                 if (fence.status !== 'ready') return !state.pending;
-                const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
+                const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 // A check that starts nothing keeps its result and has nothing to wait for.
                 const observed = result?.kind === 'ineligible' && result.reason === 'observationOnly';

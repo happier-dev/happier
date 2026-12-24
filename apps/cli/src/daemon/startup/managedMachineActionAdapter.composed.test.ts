@@ -1856,11 +1856,11 @@ describe('daemon managed Machine Action factory', () => {
     });
 
     it.each([
-        { signInKind: 'terminal', status: 403, code: 'permission_denied' },
+        { signInKind: 'terminal', status: 403, code: 'permission_denied', poolId: 'pool-1' },
         // A recovery-key or password login wakes Machines too, as automation.
         { signInKind: 'account', status: 403, code: 'permission_denied' },
         { signInKind: 'terminal', status: 503, code: 'database_transaction_timeout' },
-    ] as const)('keeps the refusal of a preset admission ($code) with a $signInKind sign-in', async ({ signInKind, status, code }) => {
+    ] as const)('keeps the refusal of a preset admission ($code) with a $signInKind sign-in', async ({ signInKind, status, code, ...pool }) => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
             features: {},
             capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
@@ -1902,7 +1902,7 @@ describe('daemon managed Machine Action factory', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 expect(request).toMatchObject({ machineId: controller.machineId,
                     envelope: { v: 1, requestId: runId, target,
-                        input: { selection: { kind: 'preset', homeId: preset.homeId, id: presetId, revision: preset.revision }, controller } },
+                        input: { selection: { kind: 'preset', homeId: preset.homeId, id: presetId, revision: preset.revision, ...pool }, controller } },
                 });
                 return { status: 200, data: { v: 1, token: receipt, binding: { accountId, custodianAccountId: accountId,
                     authentication: { kind: signInKind, tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: preset.homeId,
@@ -1914,13 +1914,13 @@ describe('daemon managed Machine Action factory', () => {
                 signature: config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] });
             return { status, data: { code } };
         });
-        await expect(managed.acquirePresetForRun({ homeId: preset.homeId, presetId, runId, runAccountId: accountId,
+        await expect(managed.acquirePresetForRun({ homeId: preset.homeId, presetId, ...pool, runId, runAccountId: accountId,
             revision: 1, reason: 'admitted-work', controller,
         }, new AbortController().signal)).rejects.toMatchObject({ code });
         expect(admissions).toHaveLength(1);
         const [admission] = admissions;
         expect(ManagedAdmissionInputV1Schema.parse(admission.body)).toMatchObject({ requestId: runId, continuationPresent: false,
-            originalActionEnvelope: { requestId: runId, target } });
+            input: { selection: pool }, originalActionEnvelope: { requestId: runId, target } });
         expect(admission.authorization).toBe(receipt);
         expect(verifyExternalActionMachineRequestV1({ authorizationToken: receipt, effectActionId: actionId, target,
             installationId: controller.installationId, requestId: runId, method: 'POST',

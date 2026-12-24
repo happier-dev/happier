@@ -2,12 +2,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { useDeploymentProject } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from '@/components/projects/deployments/useDeploymentReads';
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -19,8 +20,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { isMachineStartedOnlyByOwnDevices } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useActiveServerAccountScope, useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { isWorkflowPoolProject, isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -31,6 +32,8 @@ import { FieldSelect } from './TriggerPopover';
 
 const styles = StyleSheet.create((theme) => ({
     valueRow: { paddingVertical: theme.space.s8 },
+    // What the choice means stands under it, in the value's own column: beside it, it would squeeze the chips.
+    runsOnColumn: { minWidth: 0, rowGap: theme.space.s8 },
     runsOnValue: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
     controllerValue: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));
@@ -67,15 +70,15 @@ export function EnvironmentTriggerController({ environment, label, testID }: Rea
 
 /**
  * Runs on (04 §5.4, INT §3.1 #9; 07 S4): one machine and folder per trigger set — the set's
- * Automation assignment — chosen through the Where owner's own field. One row, one field select
+ * Automation assignment — or one Machine Pool, chosen through the Where owner's own field. One row, one field select
  * with the where-summary as its value, its consequence as the description; never per trigger.
  */
 export function TriggerRunsOnRow(props: Readonly<{
     currentUiContextCommandScope?: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
     testID: string;
-    target: WorkflowTriggerProjectV1 | null;
-    onChange: (next: WorkflowTriggerProjectV1) => void;
+    target: WorkflowRunsOnTargetV1 | null;
+    onChange: (next: WorkflowRunsOnTargetV1) => void;
     description: string;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     presentation?: 'field' | 'value';
@@ -111,25 +114,37 @@ function TriggerStartsFromYourDevices(props: Pick<React.ComponentProps<typeof Tr
         title={t('workflows.triggers.composerSentence.startsFromYourDevices')} /> : null;
 }
 
+/** Said before the save: nobody can hand a new machine an encrypted account's keys while the person is away. */
+function TriggerPoolOnEncryptedAccount(props: Pick<React.ComponentProps<typeof TriggerRunsOnRow>, 'testID' | 'accountLifetime'>) {
+    const activeLifetime = useActiveServerAccountScopeLifetime(!props.accountLifetime);
+    const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: props.accountLifetime ?? activeLifetime });
+    return account.status === 'ready' && account.mode === 'e2ee' ? <SurfaceStateCard kind="warning" size="line" testID={`${props.testID}-pool-only-existing`}
+        title={t('workflows.triggers.composerSentence.poolOnlyExisting')} /> : null;
+}
+
 function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof TriggerRunsOnRow>, 'cloudPlacement'> & Readonly<{ showTitle: boolean }>) {
     const viewportClass = useViewportClass();
+    const pool = props.target && isWorkflowPoolProject(props.target) ? props.target : null;
+    const target = props.target && !isWorkflowPoolProject(props.target) ? props.target : null;
+    const poolNote = pool ? <TriggerPoolOnEncryptedAccount testID={props.testID} accountLifetime={props.accountLifetime} /> : null;
     const machineLabel = useServerScopedMachineLabel(
         props.accountLifetime?.scope.serverId,
         props.target?.machineId ?? null,
     );
     if (props.presentation === 'value') return <View style={[workflowEditorStyles.actionFieldRow, styles.valueRow]} testID={props.testID}>
         <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
-            <View style={styles.runsOnValue}>
+            <View style={styles.runsOnColumn}><View style={styles.runsOnValue}>
                 <WorkflowProjectTargetControl accountLifetime={props.accountLifetime} purpose="trigger" presentation="value"
-                    target={props.target} machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
+                    target={target} pool={pool} onChangePool={props.onChange} machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
                     machineEditable onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
                     testIDPrefix={props.testID} />
                 {props.onUseSame ? <TextLinkButton testID={`${props.testID}-use-same`} tone="quiet"
                     label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
             </View>
+            <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
+            <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
+            {poolNote}</View>
         </WorkflowFieldPair>
-        <WorkflowRequesterDisclosure machineId={props.target?.machineId} accountLifetime={props.accountLifetime} retention="trigger" />
-        <TriggerStartsFromYourDevices testID={props.testID} target={props.target} accountLifetime={props.accountLifetime} />
     </View>;
     return (
         <>
@@ -141,7 +156,10 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             accessoryLayout={viewportClass === 'compact' ? 'stacked' : 'inline'}
             title={t(props.showTitle ? 'workflows.triggers.editor.runsOn' : 'contextBar.machine')}
             subtitle={props.description}
-            target={props.target}
+            machineNote={poolNote}
+            target={target}
+            pool={pool}
+            onChangePool={props.onChange}
             machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
             machineEditable
             onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}

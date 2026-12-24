@@ -13,7 +13,7 @@ import {
   UsageCoachUndoResultSchema,
 } from '@happier-dev/protocol/usage/coach/coachActions';
 import type { UsageCoachDigestSuggestion, UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationScheduleTriggerInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerAddRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -72,7 +72,7 @@ export type UsageCoachController = Readonly<{
     evidenceKey: string,
     untilMs: number | null,
   ): Promise<ActionExecuteResult>;
-  createDigest(suggestion: UsageCoachDigestSuggestion, project: WorkflowTriggerProjectV1,
+  createDigest(suggestion: UsageCoachDigestSuggestion, project: WorkflowRunsOnTargetV1,
     trigger: AutomationScheduleTriggerInput, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
   dispose(): void;
 }>;

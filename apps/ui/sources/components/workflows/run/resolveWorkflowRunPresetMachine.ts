@@ -1,5 +1,5 @@
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowPoolPlacementV1, type WorkflowProjectTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { placeWorkflowPoolRunV1, type WorkflowPoolPlacementV1, type WorkflowProjectTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { randomUUID } from '@/platform/randomUUID';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
@@ -40,14 +40,6 @@ async function readRunPreset({ homeId, id }: PresetIdentity, { scope }: ActiveSe
     if (read.kind !== 'succeeded') refuse(read.kind === 'failed' ? read.code : 'approval_required');
     if (read.value.kind !== 'found') refuse(read.value.code);
     return read.value.preset;
-}
-
-/** The files a placement brings, on the exact computer the Run got. */
-function onRunComputer(machineId: string, { projectFiles, projectFilesSource }: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'>,
-    { scope }: ActiveServerAccountScopeLifetime): WorkflowProjectTargetV1 {
-    return { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1,
-        ...(projectFiles ? { sessionPlacement: { kind: 'machine', target: { serverId: scope.serverId, machineId }, projectFiles,
-            ...(projectFilesSource ? { projectFilesSource } : {}) } } : {}) };
 }
 
 /** A placement owner's refusal under its own code. */
@@ -115,7 +107,7 @@ async function makeRunComputer(preset: RunPreset, pool: Readonly<{ poolId: strin
         acquisition: { requestId, selection: draft.selection, ...(managedId ? { managedId } : {}), ...(operation ? { operation } : {}) },
         onAcquisitionChange: keep, onProgress: () => {}, onApprovalPending: () => refuse('approval_required') }));
     if (made.kind !== 'enrolled') refuse(made.kind === 'failed' ? made.code : 'computer_still_being_made');
-    return onRunComputer(made.machine.enrolledMachineId, placement, lifetime);
+    return placeWorkflowPoolRunV1({ serverId: lifetime.scope.serverId, machineId: made.machine.enrolledMachineId }, placement);
 }
 
 /**
@@ -157,7 +149,7 @@ export async function resolveWorkflowRunPoolMachine(placement: WorkflowPoolPlace
         if (!start) {
             const resolved = await resolveMachinePool(scope.serverId, { poolId, requestKey: computer.requestId, purpose: 'session' },
                 { expectedAccountId: scope.accountId });
-            if (resolved.kind === 'resolved') return onRunComputer(resolved.machineId, placement, lifetime);
+            if (resolved.kind === 'resolved') return placeWorkflowPoolRunV1({ serverId: scope.serverId, machineId: resolved.machineId }, placement);
             if (resolved.kind === 'unavailable') refuse('target_unavailable', resolved);
             start = resolved.preset;
         }

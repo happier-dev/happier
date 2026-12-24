@@ -209,6 +209,50 @@ it('schedules a Role step only when the Role or this Machine names an Agent for 
   expect(reads).toBe(0);
 });
 
+it.each([
+  { kind: 'pool' as const, homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f', projectFiles: { kind: 'none' as const } },
+  { kind: 'preset' as const, homeId: 'home-one', presetId: 'preset-one', projectFiles: { kind: 'none' as const } },
+])('leaves the Agent of a scheduled Role step to the Run where no computer exists yet ($kind)', async (sessionPlacement) => {
+  const { deps } = fixture();
+  const scout = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { roleId: 'scout' } });
+  // Only a computer can say which Agents it has; the id of a Pool or a setup is none.
+  const actions = createWorkflowTriggerActions({ ...deps, resolveMaterializer: async () => ({ effects: {
+    resolveTargetAvailability: async () => true,
+    readScheduledRoleAgentInventory: async () => { throw new Error('Forbidden'); } } }) });
+  const saved = await actions.add({ target: { kind: 'inline', definition: scout }, trigger, project: { directory: '~', sessionPlacement } },
+    { surface: 'ui', authority: 'present_user' });
+  expect(saved.set).toMatchObject({ enabled: true, project: { sessionPlacement } });
+});
+
+it.each([
+  { place: 'pool', steps: 'role' }, { place: 'pool', steps: 'agent' }, { place: 'pool', steps: 'action' },
+  { place: 'preset', steps: 'role' }, { place: 'preset', steps: 'agent' }, { place: 'preset', steps: 'action' },
+] as const)('lets an Agent schedule a $steps step where no computer exists yet ($place)', async ({ place, steps }) => {
+  const { createWorkflowMaterializationHostV1 } = await import('./workflowMaterializationHost.js');
+  const { deps, rows } = fixture();
+  const files = { projectFiles: { kind: 'none' as const } };
+  const sessionPlacement = place === 'pool'
+    ? { kind: 'pool' as const, homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f', ...files }
+    : { kind: 'preset' as const, homeId: 'home-one', presetId: 'preset-one', ...files };
+  const source = steps === 'agent' ? definition : steps === 'role' ? WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { roleId: 'scout' } })
+    : WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'policy', actionId: 'actions.policy.get',
+      input: { profiles: { kind: 'literal', value: true } } }] });
+  // The Home answers for real computers only.
+  const resolveMaterializer = createWorkflowMaterializationHostV1({ serverId: 'home', isHomeEquivalent: () => true,
+    readAuthorizedSession: async () => null, readRoleSelection: async () => ({}), readLaunchProfile: async () => null,
+    readWorkflowDefinition: async () => null, readDefaultSessionAgentTarget: async () => definition.defaults!.agentTarget!,
+    readHostActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    callMachineAction: async () => { throw new Error('Forbidden'); } });
+  const caller = { ...ownCaller, agentStartContext: { ...ownCaller.agentStartContext, roles: {} } };
+  const add = (context: ActionExecutorContext) => createWorkflowTriggerActions({ ...deps, resolveMaterializer })
+    .add({ target: { kind: 'inline', definition: source }, trigger, project: { directory: '~', sessionPlacement } }, context);
+  expect((await add(caller)).set).toMatchObject({ enabled: true, project: { sessionPlacement } });
+  // An Agent held to its own computer gets no other one through a Pool or a setup.
+  if (steps !== 'action') await expect(add({ ...caller, agentStartContext: { ...caller.agentStartContext, machineDriveReach: { kind: 'own_machine' } } }))
+    .rejects.toMatchObject({ code: 'definition_exceeds_authority' });
+  expect(rows.size).toBe(1);
+});
+
 it('retains the saved trigger identity when the Home refuses a webhook subscription', async () => {
   const { deps } = fixture();
   const pluginId = 'happier.mcp.events';
@@ -2145,6 +2189,23 @@ describe('person-saved exact-input trigger consent', () => {
     expect(f.rows.get(id)!.assignments).toMatchObject([{ machineId: project.machineId, enabled: true }]);
     const back = await f.actions.update({ automationId: id, expectedRevision: moved.set.revision, patch: { project: cloud } });
     expect(back.set.project).toEqual(cloud);
+    expect(f.rows.get(id)!.assignments).toEqual([]);
+  });
+
+  it('saves, reopens and moves a set that runs on a Machine Pool, which names no computer before a Run starts', async () => {
+    const f = fixture();
+    const pool = { directory: '~' as const, sessionPlacement: { kind: 'pool' as const, homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
+      projectFiles: { kind: 'none' as const } } };
+    const saved = await f.actions.add({ workflow, project: pool, trigger });
+    const id = saved.set.automationId;
+    expect(f.rows.get(id)).toMatchObject({ enabled: true, assignments: [] });
+    expect(saved.set.project).toEqual(pool);
+    const [reopened] = (await f.actions.list({ workflow })).sets;
+    expect(reopened).toMatchObject({ health: 'available', project: pool, placements: [] });
+    const moved = await f.actions.update({ automationId: id, expectedRevision: reopened!.revision, patch: { project } });
+    expect(f.rows.get(id)!.assignments).toMatchObject([{ machineId: project.machineId, enabled: true }]);
+    const back = await f.actions.update({ automationId: id, expectedRevision: moved.set.revision, patch: { project: pool } });
+    expect(back.set.project).toEqual(pool);
     expect(f.rows.get(id)!.assignments).toEqual([]);
   });
 

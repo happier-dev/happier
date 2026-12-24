@@ -5,6 +5,7 @@ import type { Fastify } from '@/app/api/types';
 import type { startVoiceBridgeInternalApi } from '@/app/api/voiceBridgeInternalApi';
 import { emitHostedVoiceMintWake, startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
 import type { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseSweeper';
+import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import type { HostedWorkerRole, ServerRole } from '@/config/backends';
 import { log } from '@/utils/logging/log';
 import { shutdownSignal } from '@/utils/process/shutdown';
@@ -69,6 +70,12 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                 }
                 : voiceReady,
             onHostedVoiceLeaseCommitted,
+        },
+        /** Which computers answer: this process's own sockets, or the API's over the private socket. */
+        async machinePresenceReader(api?: ApiRuntime): Promise<ReadMachineDaemonPresence> {
+            const { automationWorkerRuntimeFromApi, connectAutomationWorkerRuntime } = await import('@/app/api/socket/workerSocket');
+            return (api ? automationWorkerRuntimeFromApi(api)
+                : connectAutomationWorkerRuntime(automationPaths.filter(validSocketPath), shutdownSignal)).readMachinePresence;
         },
         async start(api?: ApiRuntime): Promise<Stop> {
             const stops: Stop[] = [];

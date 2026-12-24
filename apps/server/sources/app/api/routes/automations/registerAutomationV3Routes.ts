@@ -1393,6 +1393,7 @@ export function registerAutomationV3Routes(
         const run = await cancelAutomationRun({
             accountId: request.userId,
             runId: request.params.runId,
+            ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
         });
         if (!run) return reply.code(404).send({ error: "automation_run_not_found" });
         return reply.send({

@@ -382,14 +382,32 @@ export async function retryHomePublisherRetirements(): Promise<void> {
     if (failures.length > 0) throw new AggregateError(failures, 'Home publisher retirement failed');
 }
 
+/** Computers for Workflows on a Machine Pool that a stalled Session starts, chosen before the expiry transaction. */
+async function prepareStalledSessionPoolSelections(sessionIds: readonly string[],
+    transport: SessionLifecyclePoolTransport | undefined): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
+    const selections = new Map<string, SessionLifecyclePoolSelections>();
+    if (!transport || !await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'))) return selections;
+    for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+        const rows = await db.session.findMany({ where: { id: { in: [...ids] }, latestTurnId: { not: null } },
+            select: { id: true, latestTurnStatus: true } });
+        for (const row of rows) {
+            if (!isProjectedSessionStalledV1({ ...row, active: false })) continue;
+            selections.set(row.id, await prepareSessionLifecyclePoolSelections({ sessionId: row.id, event: 'sessionIdle', transport }));
+        }
+    }
+    return selections;
+}
+
 /**
  * Owns timeout's exact-fence reachability transition. Activity is deliberately not
  * selected or written: timeout only discovers and disseminates a committed close.
  */
 export async function expireSessionPublisherCandidates(params: Readonly<{
     candidates: readonly ExpireSessionPublisherCandidate[];
+    poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
+    const stalledPoolSelections = await prepareStalledSessionPoolSelections(params.candidates.map(candidate => candidate.sessionId), params.poolTransport);
     return await inTx(async (tx) => {
         const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
         await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
@@ -457,6 +475,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                     const occurredAt = Date.now();
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
+                        presetPoolSelections: stalledPoolSelections.get(session.id),
                         occurrence: {
                             v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
                             sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),

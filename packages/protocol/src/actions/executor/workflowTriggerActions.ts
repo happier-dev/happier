@@ -72,7 +72,7 @@ import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materi
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowDefinitionCreateRequestV1 } from '../../workflows/actionsV1.js';
-import { resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1, type WorkflowTriggerProjectV1 } from '../../workflows/workflowWorkspaceV1.js';
+import { placeWorkflowPoolRunV1, resolveWorkflowProjectTargetMachineV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { collectWorkflowLeavesV1, resolveWorkflowDestinationsV1 } from '../../workflows/workflowDestinationsV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { ActionExecutorDeps, WorkflowActionExecuteArgs } from './types.js';
@@ -681,27 +681,30 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       storedContext,
     };
   };
-  /** The saved place, or none where the set names neither a Machine nor a cloud computer. */
-  const savedProject = (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1): WorkflowTriggerProjectV1 | undefined => {
+  /** The saved place, or none where the set names neither a Machine, a cloud computer nor a Pool. */
+  const savedProject = (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1): WorkflowRunsOnTargetV1 | undefined => {
     const [assignment] = row.assignments;
     if (row.assignments.length === 1 && assignment) {
       if (!context.workspace) refuse('source_unavailable');
       return { machineId: assignment.machineId, ...context.workspace };
     }
     const placement = context.workspace?.sessionPlacement;
-    return !assignment && placement?.kind === 'preset'
-      ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: placement } : undefined;
+    if (assignment || !placement) return undefined;
+    if (placement.kind === 'preset') return { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: placement };
+    return placement.kind === 'pool' ? { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: placement } : undefined;
   };
   const project = (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1) =>
     savedProject(row, context) ?? refuse('source_unavailable');
-  const machineProject = (project: WorkflowTriggerProjectV1 | undefined) => project?.machineId === undefined ? undefined : project;
-  /** What a save reviews runs on the cloud computer itself; until the Run makes it, its setup stands for it. */
-  const reviewProject = (project: WorkflowTriggerProjectV1): WorkflowProjectTargetV1 =>
-    project.machineId === undefined ? { ...project, machineId: project.sessionPlacement.presetId } : project;
-  const projectAssignments = (project: WorkflowTriggerProjectV1 | undefined, current?: AutomationDefinitionDetail['assignments'][number]) =>
+  const machineProject = (project: WorkflowRunsOnTargetV1 | undefined) => project?.machineId === undefined ? undefined : project;
+  /** What a save reviews runs on the Run's own computer; until there is one, its setup or its Pool stands for it. */
+  const reviewProject = (project: WorkflowRunsOnTargetV1): WorkflowProjectTargetV1 =>
+    project.machineId !== undefined ? project : project.sessionPlacement.kind === 'pool'
+      ? placeWorkflowPoolRunV1({ serverId: project.sessionPlacement.homeId, machineId: project.sessionPlacement.poolId }, project.sessionPlacement)
+      : { directory: project.directory, machineId: project.sessionPlacement.presetId, sessionPlacement: project.sessionPlacement };
+  const projectAssignments = (project: WorkflowRunsOnTargetV1 | undefined, current?: AutomationDefinitionDetail['assignments'][number]) =>
     project?.machineId === undefined ? [] : [{ machineId: project.machineId, enabled: current?.enabled ?? true,
       ...(current?.priority === undefined ? {} : { priority: current.priority }) }];
-  const resolveSelectedWorkflow = (project: WorkflowTriggerProjectV1 | undefined, caller: Caller | undefined) =>
+  const resolveSelectedWorkflow = (project: WorkflowRunsOnTargetV1 | undefined, caller: Caller | undefined) =>
     (ref: string) => deps.resolveWorkflow(ref, { project: machineProject(project), caller });
   const readTriggerEventDeclarations = async (
     events: readonly (WorkflowTriggerEventDeclarationV1 | WorkflowIntendedPluginEventV1)[],
@@ -820,7 +823,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     writes.some(({ trigger }) => trigger.kind === 'schedule' && 'enabled' in trigger && trigger.enabled);
   const assertTargetAccess = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1,
     triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites: readonly TriggerWrite[] = [],
-    caller?: Caller, targetProject?: WorkflowTriggerProjectV1, sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1,
+    caller?: Caller, targetProject?: WorkflowRunsOnTargetV1, sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1,
     savedAudience?: string | null) => {
     for (const { trigger, authoredFilterPath } of triggerWrites) {
       if (trigger.kind !== 'action' || 'consentFor' in trigger) continue;
@@ -888,11 +891,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     return resolved;
   };
-  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowTriggerProjectV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null) => {
+  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null) => {
     const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition, savedAudience);
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     if (!runNow) await bindSavedPreset(context, caller);
-    const useScheduledRoleAgentDefaults = hasEnabledSchedule(triggerWrites);
+    const useScheduledRoleAgentDefaults = targetProject?.machineId !== undefined && hasEnabledSchedule(triggerWrites);
     const managed = readManagedMachineTriggerAction(target);
     if (managed) {
       if (targetProject?.machineId === undefined) refuse('invalid_input');
@@ -906,13 +909,17 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     if (isWorkflowTriggerAgentCallerV1(caller)) {
       if (!targetProject) refuse('invalid_input');
       const reviewed = reviewProject(targetProject);
+      const { sessionPlacement, ...reviewedProject } = reviewed;
       const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(caller?.sessionAgentSpawnPolicyV1);
       if (!caller || !policy.success || !deps.resolveMaterializer) refuse('target_unavailable');
       const definition = source.definition;
       const materializer = await deps.resolveMaterializer(reviewed, caller);
       const materialization = { definition, ...materializer,
         useScheduledRoleAgentDefaults,
-        effects: { ...materializer.effects, admitSessionAuthority: async (target: Parameters<NonNullable<typeof materializer.effects.admitSessionAuthority>>[0]) => {
+        effects: { ...materializer.effects,
+          // What a computer has is the Run's question once it has one; what this Agent may do is decided here.
+          ...(targetProject.machineId === undefined ? { resolveTargetAvailability: async () => true } : {}),
+          admitSessionAuthority: async (target: Parameters<NonNullable<typeof materializer.effects.admitSessionAuthority>>[0]) => {
           if (caller.serverId && !areServerProfileIdentifiersEquivalent(target.address.serverId, caller.serverId,
             identifier => identifier === caller.serverId || identifier === caller.serverIdentityId
               ? caller.serverIdentityId : deps.resolveServerProfileScopeId?.(identifier))) return false;
@@ -935,7 +942,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         } },
         roleOverrides: context.roleOverrides,
         context: { actionCaller: caller.actionCaller, source: { kind: 'inline' as const }, inputs: context.inputs ?? {}, machineId: reviewed.machineId,
-          executionTarget: context.executionTarget, workspaceTarget: { project: { ...reviewed, checkoutRootPath: reviewed.directory } },
+          executionTarget: context.executionTarget, workspaceTarget: { project: { ...reviewedProject, checkoutRootPath: reviewed.directory }, ...(sessionPlacement ? { sessionPlacement } : {}) },
           origin: { kind: 'direct' as const, ...(sessionId ? { originSessionId: sessionId } : {}) }, authorization: { principal: { kind: 'host' as const } } },
       };
       // Birth has no origin id or first turn yet. The existing definition-authority
@@ -973,7 +980,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           leaves: materialized.agentStartLeaves.filter((leaf) => (leaf.sourceKey ?? '$root') === sourceKey) }, { ...authority, roles });
         if (!admitted.ok) refuse(admitted.refusal.code, admitted.refusal);
       }
-    } else if (caller && targetProject && deps.resolveMaterializer && triggerWrites?.some(({ trigger }) => 'enabled' in trigger && trigger.enabled)) {
+    // Which Agents there are is a computer's own answer: without one yet, the Run asks the computer it gets.
+    } else if (caller && targetProject?.machineId !== undefined && deps.resolveMaterializer && triggerWrites?.some(({ trigger }) => 'enabled' in trigger && trigger.enabled)) {
       const { resolveMaterializer } = deps;
       const reviewed = reviewProject(targetProject);
       const resolveWorkflow = resolveSelectedWorkflow(targetProject, caller);
@@ -986,7 +994,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return source;
   };
   const triggerContext = (input: Partial<Omit<WorkflowTriggerContextV1, 'workspace' | 'inlineDefinition'>>, target: TriggerTargetV1,
-    targetProject: WorkflowTriggerProjectV1 | undefined, caller?: Caller) => {
+    targetProject: WorkflowRunsOnTargetV1 | undefined, caller?: Caller) => {
     const { machineId: _machineId, ...workspace } = targetProject ?? {};
     const approvalProfileId = input.approvalProfileId === undefined && caller?.approvalProfileId === undefined
       ? undefined : resolveInheritedApprovalProfileIdV1(input.approvalProfileId, caller?.approvalProfileId);
@@ -1110,13 +1118,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
   };
   type ActionConsentSource = Readonly<{
-    context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowTriggerProjectV1 | undefined; target: TriggerTargetV1;
+    context: WorkflowTriggerContextV1; definition: WorkflowDefinitionV1; project: WorkflowRunsOnTargetV1 | undefined; target: TriggerTargetV1;
   }>;
   const readActionConsent = async ({ context, definition, project, target }: ActionConsentSource, triggerId: string,
     triggerKind: AutomationTriggerDefinition['kind'] | undefined, caller: Caller) => {
     const reviewed = reviewProject(project ?? refuse('invalid_input'));
     return readWorkflowTriggerActionConsent({
-      definition, context, project: reviewed, triggerId, useScheduledRoleAgentDefaults: triggerKind === 'schedule',
+      definition, context, project: reviewed, triggerId, useScheduledRoleAgentDefaults: triggerKind === 'schedule' && project?.machineId !== undefined,
       resolveWorkflow: async ref => (await deps.resolveWorkflow(ref, { project: machineProject(project), caller })).definition,
       ...(target.kind === 'workflow' ? { workflowRef: target.ref } : {}),
       materializer: await deps.resolveMaterializer?.(reviewed, caller),
@@ -1446,7 +1454,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     ...(input.maxActiveRuns === undefined ? {} : { maxConcurrentRuns: input.maxActiveRuns }),
   });
   const reconcile = async (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1, target: TriggerTargetV1,
-    targetProject: WorkflowTriggerProjectV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
+    targetProject: WorkflowRunsOnTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
       & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth' | 'termsAcceptance' | 'restrictedArmingGrant'>>,
     enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller) => deps.automations.reconcile(row.id, {
       expectedTemplateVersion: row.templateVersion,
@@ -2110,7 +2118,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.patch.cloudDataView !== undefined) refuse('invalid_input');
       await requireStrangerChoice(patch.trigger);
       let current: Awaited<ReturnType<typeof opened>>;
-      let reviewedProject: WorkflowTriggerProjectV1 | undefined;
+      let reviewedProject: WorkflowRunsOnTargetV1 | undefined;
       if (input.confirmLegacyConversion) {
         if (!row.templateCiphertext || !await deps.requiresLegacyReview?.(row)
           || input.patch.target?.kind !== 'inline' || !input.patch.project) refuseInput('legacy_conversion_review_invalid');

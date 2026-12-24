@@ -1695,20 +1695,21 @@ export function startHostedPresetWorker(options: Readonly<{
             const { job, reusableCandidate, claimed } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
                     homeId, requesterAccountId: candidate.requesterAccountId,
-                    requestId: candidate.runId, presetId: candidate.presetId,
+                    requestId: candidate.runId, presetId: candidate.presetId, poolId: candidate.poolId,
                 });
                 const reusable = issuedJob.hostedEscrowArmingGrantId || issuedJob.privateProvisionArm ? null
                     : await findReusableHostedPresetMachineCandidateInTx(tx, {
                         homeId,
                         requesterAccountId: candidate.requesterAccountId,
                         presetId: candidate.presetId,
+                        poolId: candidate.poolId,
                         runId: candidate.runId,
                     });
                 // Once claimed, the computer belongs to this Run: admission below replays onto it.
                 const claim = reusable && reusable.fundingSource !== 'home_provider'
                     ? await findAndClaimStoppedHostedPresetMachineInTx(tx, {
                         homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
-                        runId: candidate.runId, selection: reusable.selection,
+                        poolId: candidate.poolId, runId: candidate.runId, selection: reusable.selection,
                     }) : null;
                 return { job: issuedJob, reusableCandidate: reusable, claimed: claim };
             });
@@ -1716,7 +1717,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (claimed) await powering.get(claimed.enrolledMachineId);
             if (signal.aborted) return;
             if (!reusableCandidate && !job.hostedEscrowArmingGrantId && !job.privateProvisionArm && await waitsForSilentComputer({
-                homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, runId: candidate.runId })) {
+                homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId, poolId: candidate.poolId, runId: candidate.runId })) {
                 retryPending = true;
                 scheduleRecovery();
                 return;
@@ -1731,6 +1732,7 @@ export function startHostedPresetWorker(options: Readonly<{
                             homeId,
                             requesterAccountId: candidate.requesterAccountId,
                             presetId: candidate.presetId,
+                            poolId: candidate.poolId,
                             runId: candidate.runId,
                             managedId: reusableCandidate.managedId,
                             fundedLease: { leaseId: held.id, fenceToken: held.fenceToken },

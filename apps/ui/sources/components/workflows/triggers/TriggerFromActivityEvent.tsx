@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { Item } from '@/components/ui/lists/Item';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -54,7 +54,7 @@ export function ActivityEventTriggerPopover(props: Readonly<{
     testID?: string;
     newTitle?: string;
 }>) {
-    const [project, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(null);
+    const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
     const thenOptions = useTriggerThenOptions({ accountLifetime: props.lifetime });
     const { source } = props;
     const testID = props.testID ?? 'activity-event-trigger';

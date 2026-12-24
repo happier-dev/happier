@@ -59,7 +59,7 @@ import {
 import { resolveMachinePickerPresence } from '../resolveMachinePickerPresence';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { MachinePoolViewV1} from '@happier-dev/protocol/machines/pools/v1';
@@ -955,7 +955,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 ? managedMachines.find(offer => offer.homeId === managedPlacementPreset.homeId
                     && offer.presetId === managedPlacementPreset.presetId)?.id ?? null
                 : null;
-        const heldOptionId = params.selectedPool ? poolOptionId(params.selectedPool.serverId, params.selectedPool.poolId) : managedOptionId;
+        const heldPool = params.selectedPool;
+        // A host may name this Home by another of its identifiers than the listed group does.
+        const heldOptionId = heldPool ? poolOptionId(params.poolGroups?.find(group => areServerProfileIdentifiersEquivalent(group.serverId, heldPool.serverId))?.serverId
+            ?? heldPool.serverId, heldPool.poolId) : managedOptionId;
         // Provenance sits on the inherited preset's row only (owner ruling 2026-11-16), never on the chip.
         const inheritedPresetOptionId = !params.selectedManagedMachine && params.managedPlacementSourceLabel ? managedOptionId : null;
         // "Connect a computer…" closes the New machine group (lab m-pick): the other way to add a machine.

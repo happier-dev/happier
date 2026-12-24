@@ -1283,6 +1283,7 @@ export async function readAdmittedManagedWakeTargetsInTx(tx: Tx, input: Readonly
                 presetAcquisitionCandidates.push({
                     homeId: request.homeId,
                     presetId: placement.presetId,
+                    ...(placement.poolId ? { poolId: placement.poolId } : {}),
                     runId: run.id,
                     runAccountId: run.accountId,
                     revision: run.revision,

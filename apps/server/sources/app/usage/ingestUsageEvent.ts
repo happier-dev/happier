@@ -10,6 +10,7 @@ import {
 import { log } from '@/utils/logging/log';
 import { isSameNativeUsageCoverageSource } from './nativeUsageSourceCoverage';
 import { admitSessionCostAutomationRuns } from '@/app/automations/automationSessionCostAdmission';
+import type { SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
 
 export type UsageEventIngestOutcome =
@@ -18,12 +19,13 @@ export type UsageEventIngestOutcome =
     | Readonly<{ status: 500; body: Readonly<{ error: 'Failed to save usage event' }> }>;
 
 /** The one v2 usage-event ingest owner behind the HTTP route and the Session-socket event. */
-export async function ingestUsageEvent(accountId: string, request: UsageEventIngestRequest): Promise<UsageEventIngestOutcome> {
+export async function ingestUsageEvent(accountId: string, request: UsageEventIngestRequest,
+    poolTransport?: SessionLifecyclePoolTransport): Promise<UsageEventIngestOutcome> {
     try {
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
             // The Agent's computer need not wait for what a reached cost starts.
-            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, request.sessionId).catch(error => log(
+            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, request.sessionId, poolTransport).catch(error => log(
                 { module: 'automation-session-lifecycle', level: 'error' }, `Session cost triggers failed: ${error}`));
             return { status: 200, body: { success: true, eventId: result.event.id, createdAt: result.event.createdAt.getTime() } };
         }

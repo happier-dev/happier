@@ -4,7 +4,7 @@ import { createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEven
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { resolveWorkflowProjectTargetMachineV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { resolveWorkflowProjectTargetMachineV1, type WorkflowRunsOnTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTriggerRemoveRequestV1, WorkflowTriggerSetV1, WorkflowTriggerUpdateRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -29,7 +29,7 @@ export type WorkflowTriggerDraftUpdate = Readonly<{ trigger?: AutomationTriggerD
  * automation slot (Priority; Concurrency limit, where `null` clears the cap).
  */
 export type WorkflowTriggerSetContextDraft = Readonly<{
-    project?: WorkflowTriggerProjectV1;
+    project?: WorkflowRunsOnTargetV1;
     inputs?: Readonly<Record<string, JsonValue>>;
     roleOverrides?: readonly RoleOverrideV1[];
     visibleTeamId?: string | null;
@@ -137,15 +137,15 @@ export function captureWorkflowTriggerSnapshot(
         ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }) };
 }
 
-function readTriggerPlace(project: WorkflowTriggerProjectV1) {
+function readTriggerPlace(project: WorkflowRunsOnTargetV1) {
     const { machineId = null, directory, sessionPlacement } = resolveWorkflowProjectTargetMachineV1(project);
     // A plain Machine choice says no more than the Machine id beside it.
     const plainMachine = sessionPlacement?.kind === 'machine' && sessionPlacement.projectFiles === undefined;
     return { machineId, directory, placement: sessionPlacement === undefined || plainMachine ? null : sessionPlacement };
 }
 
-/** Whether Runs start in the same place: Machine, folder and any saved cloud computer. */
-export function isSameWorkflowTriggerPlace(left: WorkflowTriggerProjectV1, right: WorkflowTriggerProjectV1): boolean {
+/** Whether Runs start in the same place: Machine, folder and any saved cloud computer or Machine Pool. */
+export function isSameWorkflowTriggerPlace(left: WorkflowRunsOnTargetV1, right: WorkflowRunsOnTargetV1): boolean {
     return sameStrictJsonValue(readTriggerPlace(left), readTriggerPlace(right));
 }
 

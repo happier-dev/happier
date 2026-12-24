@@ -30,6 +30,7 @@ import {
 import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { decidePluginWebhookSenderV1, requiresProviderInstallationIdV1 } from "./routingKind";
+import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -259,6 +260,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     headers: Readonly<Record<string, unknown>>;
     signal?: AbortSignal;
     now?: Date;
+    io?: MachineDaemonPresenceSocketServer;
     deadlineAtMs?: number;
     onCommittedWake?: (wake: PluginWebhookCommittedDeliveryWakeV1) => void;
     reserveResolvedEndpoint?: (endpoint: ActivePluginWebhookEndpointV1) => Promise<Readonly<{
@@ -340,6 +342,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 endpoint,
                 rawBody: params.rawBody,
                 now,
+                ...(params.io ? { io: params.io } : {}),
             });
             const afterSep3415 = unavailableIfAborted();
             if (afterSep3415) return afterSep3415;
@@ -458,6 +461,7 @@ export async function ingestPluginWebhookV1(params: Readonly<{
     headers: Readonly<Record<string, unknown>>;
     signal?: AbortSignal;
     now?: Date;
+    io?: MachineDaemonPresenceSocketServer;
     deadlineAtMs?: number;
     onCommittedWake?: (wake: PluginWebhookCommittedDeliveryWakeV1) => void;
     reserveResolvedEndpoint?: (endpoint: ActivePluginWebhookEndpointV1) => Promise<Readonly<{
@@ -490,6 +494,7 @@ export async function ingestPluginWebhookV1(params: Readonly<{
         headers: params.headers,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.now ? { now: params.now } : {}),
+        ...(params.io ? { io: params.io } : {}),
         ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
         ...(params.onCommittedWake ? { onCommittedWake: params.onCommittedWake } : {}),
         ...(params.reserveResolvedEndpoint ? { reserveResolvedEndpoint: params.reserveResolvedEndpoint } : {}),

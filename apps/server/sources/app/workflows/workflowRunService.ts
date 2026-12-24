@@ -93,7 +93,8 @@ import { log } from '@/utils/logging/log';
 import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
 import { workflowRunAttentionWhere, workflowRunSqlIdentifier, workflowRunFailureUnseen,
     readWorkflowRunInvocationAttentionInTx, readWorkflowRunInvocationHoldIndexInTx, workflowRunAttentionSql, workflowRunFailureUnseenSql, workflowRunInvocationAttentionSql } from "./workflowRunAttention";
-import { admitWorkflowRunLifecycleAutomationRunsTx, type WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
+import type { MachineDaemonPresenceSource } from "@/app/machines/machineDaemonPresence";
+import { admitWorkflowRunLifecycleAutomationRunsTx, prepareWorkflowRunLifecyclePoolSelections, type WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import {
     WorkflowRunAccessError, resolveWorkflowRunAccessInTx, readWorkflowRunKeyProjectionInTx, readWorkflowRunWithKeyProjectionInTx,
     readWorkflowRunControlAccessInTx, workflowRunAccessFactsSelect, workflowRunKeyFactsSelect,
@@ -4567,7 +4568,7 @@ const workflowRunCancellationTransaction = {
 } as const;
 
 /** A disconnected Machine has no executor for outstanding authored cleanup. */
-export async function settleWorkflowCleanupOnMachineOffline(machineId: string): Promise<void> {
+export async function settleWorkflowCleanupOnMachineOffline(machineId: string, presence?: MachineDaemonPresenceSource): Promise<void> {
     const runs = await db.automationRun.findMany({
         where: {
             assignments: { some: { machineId } },
@@ -4579,10 +4580,12 @@ export async function settleWorkflowCleanupOnMachineOffline(machineId: string): 
     });
     for (const run of runs) {
         try {
+            const lifecyclePoolSelections = presence
+                ? await prepareWorkflowRunLifecyclePoolSelections({ runId: run.id, ...presence }) : undefined;
             await inTx(async tx => {
                 const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, run.id);
                 await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId: run.id, expectedRevision: run.revision,
-                    accountEncryptionMode, machineId, whenCleanupOffline: true });
+                    accountEncryptionMode, machineId, whenCleanupOffline: true, lifecyclePoolSelections });
             }, workflowRunCancellationTransaction);
         } catch (error) {
             if (!(error instanceof WorkflowRunServiceError && error.code === "currentness_conflict")) throw error;

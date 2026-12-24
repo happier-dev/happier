@@ -87,3 +87,21 @@ it('seals a repository-backed managed preset as an Automation target without a s
   expect(prepared?.executionRecipe).toMatchObject({ presetTarget: { homeId: 'home-one', presetId: 'cloud' },
     workflow: { t: 'plain', v: { workspace: { directory: '~', sessionPlacement: project.sessionPlacement } } } });
 });
+
+it.each(modes)('names the Pool outside the sealed content, so the Home can choose a computer (%#)', async mode => {
+  let created: Parameters<WorkflowTriggerAccountHostParams['automations']['create']>[0] | undefined;
+  const refuse = async (): Promise<never> => { throw new Error('Only the create is expected'); };
+  let nextId = 0;
+  const actions = createAccountWorkflowTriggerActions({
+    resolveEncryption: async () => mode, randomBytes: length => new Uint8Array(length).fill(3),
+    newId: () => `pool-${++nextId}`, resolveWorkflow: async () => ({ definition }),
+    automations: { list: async () => ({ automations: [], nextCursor: null }),
+      listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => null,
+      create: async input => { created = input; throw new Error('captured'); }, reconcile: refuse, delete: refuse },
+  });
+  const refusal = await actions.add({ target: { kind: 'inline', definition },
+    project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f' } },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null } } }).catch((error: unknown) => error);
+  expect(created, String(refusal)).toMatchObject({ assignments: [], executionRecipe: { poolTarget: { homeId: 'home-one', poolId: '8f1c2d34-5a6b-4c7d-8e9f-0a1b2c3d4e5f' } } });
+  expect(created?.executionRecipe).not.toHaveProperty('presetTarget');
+});

@@ -17,6 +17,8 @@ import {
 import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import { acquireWorkflowPublicationLocksInTx, acquireWorkflowRunOwnerPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
+import { prepareWorkflowRunLifecyclePoolSelections } from './automationRunLifecycleAdmission';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 
 import { emitAutomationRunTransition, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
@@ -1431,8 +1433,10 @@ export async function failAutomationRun(params: {
 export async function cancelAutomationRun(params: {
     accountId: string;
     runId: string;
-
+    io?: MachineDaemonPresenceSocketServer;
 }): Promise<AutomationRunItem | null> {
+    const lifecyclePoolSelections = params.io
+        ? await prepareWorkflowRunLifecyclePoolSelections({ runId: params.runId, io: params.io }) : undefined;
     return await inTx(async (tx) => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: [params.runId] });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
@@ -1455,6 +1459,7 @@ export async function cancelAutomationRun(params: {
                 runId: params.runId,
                 expectedRevision: previousRun.revision,
                 accountEncryptionMode: accountFence.account.currentness.encryptionMode,
+                lifecyclePoolSelections,
             });
         } catch (error) {
             if (error instanceof WorkflowRunServiceError && error.code === "currentness_conflict") return null;

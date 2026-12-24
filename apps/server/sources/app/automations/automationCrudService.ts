@@ -99,7 +99,7 @@ import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecy
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence, prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
 import { resolveAutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
-import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
+import { choosesComputerAtAdmission, isMachinePoolRefusalCode, resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
@@ -5405,7 +5405,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         }
         return;
     }
-    const hasPresetTarget = recipe.kind === "available" && recipe.recipe.presetTarget !== undefined;
+    const hasPresetTarget = recipe.kind === "available" && choosesComputerAtAdmission(recipe.recipe);
     assertAutomationAssignmentLiveness({ ...params, observationOnly, hasPresetTarget });
     if (observationOnly) {
         if (params.targetType !== null || params.workflowDefinitionId !== null || params.scopeSessionId !== null
@@ -5912,7 +5912,7 @@ export async function createAutomation(params: AutomationCrudPoolPreflight & {
     const needsPresetPoolPreflight = currentInput !== null
         && currentInput.enabled
         && currentInput.executionRecipe?.v === 2
-        && currentInput.executionRecipe.presetTarget !== undefined
+        && choosesComputerAtAdmission(currentInput.executionRecipe)
         && triggerInputs.some(({ trigger }) =>
             trigger.enabled && (trigger.kind === "schedule" || trigger.kind === "runLifecycle"),
         );
@@ -6050,7 +6050,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
     const skipPresetPoolPreflight = params.retainedPreviewEnrollment !== undefined || params.input.enabled === false
         || params.input.observationOnly !== undefined
         || params.input.executionRecipe?.v === 1
-        || (params.input.executionRecipe?.v === 2 && params.input.executionRecipe.presetTarget === undefined);
+        || (params.input.executionRecipe?.v === 2 && !choosesComputerAtAdmission(params.input.executionRecipe));
     const presetPoolSelections = skipPresetPoolPreflight
         ? undefined
         : await prepareAutomationCrudPoolSelections({ ...params,
@@ -6570,7 +6570,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
     const skipPresetPoolPreflight = !params.input.enabled
         || params.input.observationOnly !== undefined
         || params.input.executionRecipe?.v === 1
-        || (params.input.executionRecipe?.v === 2 && params.input.executionRecipe.presetTarget === undefined);
+        || (params.input.executionRecipe?.v === 2 && !choosesComputerAtAdmission(params.input.executionRecipe));
     const presetPoolSelections = skipPresetPoolPreflight
         ? undefined
         : await prepareAutomationCrudPoolSelections({ ...params,
@@ -7892,7 +7892,7 @@ export async function runAutomationNow(params: {
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
             if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
-                || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
+                || isMachinePoolRefusalCode(admitted.reason) || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
                 throw new AutomationRunTargetUnavailableError(admitted.reason);
             }
             throw new AutomationValidationError(`Cannot admit manual Automation Run: ${admitted.reason}`);

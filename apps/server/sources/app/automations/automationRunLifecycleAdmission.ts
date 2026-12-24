@@ -14,8 +14,8 @@ import { AutomationValidationError } from "./automationValidation";
 import { automationRunCauseSelect } from "./automationPersistenceSelect";
 import { admitAutomationRunsTx } from "./automationRunAdmissionService";
 import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
-import { resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
-import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { choosesComputerAtAdmission, resolveAutomationPresetPoolSelections } from './automationPresetPoolSelection';
+import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import {
     isAutomationOriginRunPublisherTx,
@@ -376,17 +376,16 @@ async function admitWorkflowRunLifecycleWatchersTx(
 }
 
 /** Prepare readable watcher targets before a workflow write; the write transaction still matches the retained fact. */
-export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly<{
+export async function prepareWorkflowRunLifecyclePoolSelections({ runId, ...presence }: Readonly<{
     runId: string;
-    io: MachineDaemonPresenceSocketServer;
-}>): Promise<WorkflowLifecyclePoolSelections> {
+}> & MachineDaemonPresenceSource): Promise<WorkflowLifecyclePoolSelections> {
     // Fast-path outside inReadSnapshot: one single-statement read avoids opening a
     // RepeatableRead transaction on every workflow invocation fact and transition
     // when zero runLifecycle watchers exist for this Run.
     const candidateRows = await db.automationTrigger.findMany({
         where: {
             kind: 'runLifecycle',
-            sourceRunId: params.runId,
+            sourceRunId: runId,
             sourceRunMachineId: null,
             deletedAt: null,
             enabled: true,
@@ -403,7 +402,7 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
 
     const watchers = await inReadSnapshot(async tx => {
         const source = await tx.automationRun.findUnique({
-            where: { id: params.runId },
+            where: { id: runId },
             select: {
                 id: true,
                 accountId: true,
@@ -429,9 +428,9 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
         const requests = requestsByAccount.get(watcher.automation.accountId) ?? [];
         requests.push({
             automationId: watcher.automationId,
-            requestKey: `${watcher.id}:${params.runId}`,
+            requestKey: `${watcher.id}:${runId}`,
             ...(executionRecipe ? { executionRecipe } : {}),
-            hasPresetTarget: executionRecipe?.presetTarget !== undefined,
+            hasPresetTarget: executionRecipe !== undefined && choosesComputerAtAdmission(executionRecipe),
         });
         requestsByAccount.set(watcher.automation.accountId, requests);
     }
@@ -451,7 +450,7 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
                     requestKey,
                     ...(executionRecipe ? { executionRecipe } : {}),
                 })),
-                io: params.io,
+                ...presence,
             }).then((resolved) => [accountId, resolved] as const),
         );
     }
@@ -461,6 +460,21 @@ export async function prepareWorkflowRunLifecyclePoolSelections(params: Readonly
         }
     }
     return selections;
+}
+
+/** The same for every open Run on a computer that is about to be lost for good. */
+export async function prepareMachineRunsEndPoolSelections({ machineId, ...presence }: Readonly<{
+    machineId: string;
+}> & MachineDaemonPresenceSource): Promise<WorkflowLifecyclePoolSelections> {
+    const runs = await db.automationRun.findMany({ where: { assignments: { some: { machineId } },
+        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: { id: true } });
+    const merged = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
+    for (const { id: runId } of runs) {
+        for (const [accountId, selections] of await prepareWorkflowRunLifecyclePoolSelections({ runId, ...presence })) {
+            merged.set(accountId, new Map([...merged.get(accountId) ?? [], ...selections]));
+        }
+    }
+    return merged;
 }
 
 /** FIN transition and registration catch-up both re-read the same retained facts and attention predicate. */

@@ -5,6 +5,7 @@ import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/
 import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
+import type { WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -491,7 +492,7 @@ export type RevokeMachineInTxResult =
 
 export async function revokeMachineInTx(
     tx: Tx,
-    params: Readonly<{ accountId: string; machineId: string }>,
+    params: Readonly<{ accountId: string; machineId: string; lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }>,
 ): Promise<RevokeMachineInTxResult> {
     const machine = await tx.machine.findFirst({
         where: { accountId: params.accountId, id: params.machineId },
@@ -519,6 +520,7 @@ export async function revokeMachineInTx(
         tx,
         accountId: params.accountId,
         machineId: params.machineId,
+        lifecyclePoolSelections: params.lifecyclePoolSelections,
         ...(withdrawsContentReader ? { accountFenceIntent: "exclusive" as const } : {}),
         markMachineUnavailableTx: async (fencedTx) => {
             invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(fencedTx, {

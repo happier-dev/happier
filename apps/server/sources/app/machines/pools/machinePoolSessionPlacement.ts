@@ -46,6 +46,8 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
     availableMachineIds: ReadonlySet<string>;
     presets: readonly PoolPreset[];
     repositoryPresentMachineIds?: ReadonlySet<string>;
+    /** Nobody can sign a new computer in for this work, so only those that exist count. */
+    existingOnly?: boolean;
 }>): Promise<MachinePoolResolveResultV1> {
     const { poolId, presets } = params;
     const sessionCounts = await readActiveSessionCountsInTx(tx, params.accountId);
@@ -72,6 +74,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         wakeable ??= await readWakeableMachineIdsInTx(tx, stoppedIds);
         const stopped = select(params.computers.filter(member => inTier(member) && wakeable!.has(member.machineId) && hasRoom(member)));
         if (stopped) return { kind: 'resolved', poolId, ...stopped };
+        if (params.existingOnly) continue;
         for (const { presetId, maximumMachines } of tierPresets) {
             const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines });
             if (start === 'maximum_reached') maximumReached = true;

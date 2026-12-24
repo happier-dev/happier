@@ -23898,6 +23898,7 @@ const es: WorkflowTriggersCopy = {
         needsMachine: 'Elige una máquina donde ejecutar esta automatización.',
         needsCloudRuns: 'Este ajuste predefinido no puede iniciarse con tus dispositivos apagados. Permite ejecuciones en la nube o elige otra máquina.',
         startsFromYourDevices: 'Si esta máquina está en pausa cuando toca una ejecución, la ejecución no puede iniciarla. Iníciala antes desde uno de tus dispositivos o elige otra máquina.',
+        poolOnlyExisting: 'Tu cuenta está cifrada, así que estas ejecuciones solo usan máquinas que el grupo ya tiene: una nueva no puede recibir tus claves mientras no estás.',
         needsAgent: 'Elige un agente para crear esta automatización.',
         editorCannotOpen: 'El editor de flujos aún no puede abrir este borrador.',
         summaryNew: ({ when }: { when: string }) => `Crea una automatización: una sesión nueva empieza con este prompt ${when}. Ahora no empieza nada.`,

@@ -23855,6 +23855,7 @@ const zhHant: WorkflowTriggersCopy = {
         needsMachine: '請選擇執行此自動化的機器。',
         needsCloudRuns: '你的裝置關閉時，此預設組合無法啟動。請為它允許雲端執行，或選擇其他機器。',
         startsFromYourDevices: '如果到執行時間時此機器處於暫停狀態，執行無法啟動它。請先從你的某台裝置啟動它，或選擇其他機器。',
+        poolOnlyExisting: '你的帳戶已加密，這些執行只會使用集區中已有的機器，因為你不在時新機器無法取得你的金鑰。',
         needsAgent: '請選擇代理以建立此自動化。',
         editorCannotOpen: '工作流程編輯器暫時無法開啟此草稿。',
         summaryNew: ({ when }: { when: string }) => `建立一個自動化：${when}以此提示開始一個新工作階段。現在不會開始任何內容。`,

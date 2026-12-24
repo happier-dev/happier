@@ -136,8 +136,17 @@ describe('workflowProblemPresentation', () => {
         'automation_resource_consent_required', 'credential_unavailable', 'terms_acceptance_required', 'no_trusted_machine_online',
         'insufficient_credits', 'spend_limit_reached', 'plan_lapsed', 'lease_unavailable', 'provider_unavailable',
         'broker_operation_unavailable',
+        // Nothing the Run's Machine Pool could give it.
+        'pool_no_available_machine', 'preset_limit_reached', 'controller_unavailable',
     ])('says why a Run waiting for a cloud computer failed with %s', (errorCode) => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
+    });
+
+    it('names the Machine Pool that is full or gone, on a failed Run and on a refused start', () => {
+        for (const [code, message] of [['maximum_reached', 'machinePools.resolveMaximumReached'], ['pool_not_found', 'machinePools.poolNotFound']] as const) {
+            expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: code })?.message).toBe(message);
+            expect(resolveWorkflowProblemPresentation(new WorkflowActionError({ message: code, rawCode: code })).message).toBe(message);
+        }
     });
 
     it('sends a person whose own provider account is out of credit to that provider, not to their Happier plan', () => {

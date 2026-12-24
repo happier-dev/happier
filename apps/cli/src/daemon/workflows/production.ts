@@ -58,7 +58,7 @@ import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/wo
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -2679,7 +2679,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
-          projectTarget: { machineId: params.machineId, ...claimWorkspace },
+          projectTarget: claimWorkspace.sessionPlacement?.kind === 'pool'
+            ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, claimWorkspace.sessionPlacement)
+            : { machineId: params.machineId, ...claimWorkspace },
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
           currentServerId: workspaceServerId,

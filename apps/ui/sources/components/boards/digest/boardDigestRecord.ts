@@ -1,7 +1,7 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
-import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { widgetBodyFreezesV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
@@ -28,7 +28,7 @@ export type BoardDigestValue = Readonly<{
     channels: readonly NotificationSendTo[];
     /** Empty sends the Action's default line. */
     message: string;
-    project: WorkflowTriggerProjectV1 | null;
+    project: WorkflowRunsOnTargetV1 | null;
     /** Board widget instance ids, always saved, so a widget added later is never sent unchosen. */
     widgets: readonly string[];
     /** Only offered on an end-to-end encrypted Account; plain Homes already read what they render. */

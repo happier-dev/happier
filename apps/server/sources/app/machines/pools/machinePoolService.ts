@@ -16,6 +16,7 @@ import {
     classifyMachineDaemonPresence,
     type MachineDaemonPresenceInventory,
     type MachineDaemonPresenceSocketServer,
+    type MachineDaemonPresenceSource,
 } from "../machineDaemonPresence";
 import { listProjectAccountRowsInTx } from '@/app/projects/projectAccountRowService';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
@@ -758,8 +759,8 @@ export async function resolveMachinePool(params: Readonly<{
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
     input: MachinePoolResolveInputV1;
-    io: MachineDaemonPresenceSocketServer;
-}>): Promise<PoolResult<MachinePoolResolveResultV1>> {
+    existingOnly?: boolean;
+}> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
     // Worker selection needs exact target status at the Action caller, not server presence alone.
     if (params.input.purpose === "finite" || params.input.purpose === "service-start" || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "invalid_request", message: "Worker placement requires the Action resolver." } };
@@ -779,8 +780,9 @@ export async function resolveMachinePool(params: Readonly<{
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
     ].filter(({ machine }) => takesMachinePoolWork(params.accountId, machine));
     const inventory: MachineDaemonPresenceInventory = computers.length === 0 ? { state: 'known', machineIds: new Set() }
-        : await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
-            machineIds: computers.map(member => member.machineId) });
+        : await ('io' in params ? getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
+            machineIds: computers.map(member => member.machineId) })
+            : params.readMachinePresence({ accountId: params.accountId, machineIds: computers.map(member => member.machineId) }));
     const availableMachineIds = new Set(computers.flatMap(member =>
         classifyPoolMemberState(member, inventory) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
@@ -804,6 +806,7 @@ export async function resolveMachinePool(params: Readonly<{
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
         computers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds,
+        existingOnly: params.existingOnly,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
     return { ok: true, value: { ...selected,

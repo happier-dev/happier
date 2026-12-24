@@ -95,6 +95,8 @@ export type ManagedWakeTargetV1 = Readonly<z.infer<typeof ManagedWakeTargetV1Sch
 export const ManagedPresetAcquisitionWakeV1Schema = lazyDefinition(() => {
   return z.strictObject({ homeId: id(), presetId: id(), revision: revision(), controller: managedControllerSchema,
     reason: z.literal('admitted-work'), runId: id(), runAccountId: id(),
+    /** The Machine Pool the new computer belongs to. */
+    poolId: z.optional(id()),
     /** The Run's frozen Trigger context. An E2EE controller opens it to confirm the Preset a person chose. */
     definitionEnvelope: z.optional(z.string()) });
 });

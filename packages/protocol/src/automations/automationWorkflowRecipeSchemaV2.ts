@@ -18,6 +18,7 @@ import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { AutomationActionTriggerSchema } from './automationActionTriggerV1.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { SessionPlacementSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { PrivateGscOAuthEnrollmentSchema, PrivateGscOAuthTriggerScopeSchema } from '../growth/privateGscOAuth.js';
 import { PrivateProvisionBrokerArmReferenceV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
@@ -152,7 +153,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   workspace: z.optional(z.strictObject({
     directory: z.string().check(z.minLength(1)),
     workspaceRefId: zMini.optional(preservedBoundedNfcString(191, 'Workspace reference ids')),
-    sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
+    sessionPlacement: z.optional(z.union([SessionPlacementSelectionV1Schema, WorkflowPoolPlacementV1Schema])),
   })),
   inlineDefinition: zMini.optional(WorkflowDefinitionV1Schema),
   /** Named target selected when this Trigger was saved. Catalog entries have no Artifact owner. */
@@ -203,6 +204,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
       presetId: preservedBoundedNfcString(191, 'Preset ids'),
       controllerMachineId: z.optional(preservedBoundedNfcString(191, 'Controller machine ids')),
     })),
+    /** Content-free Machine Pool of the trigger's own Account. The Pool chooses the Run's computer at admission. */
+    poolTarget: z.optional(lazyZodSchema(() => zMini.pick(WorkflowPoolPlacementV1Schema, { homeId: true, poolId: true }))),
     /** Selected Run audience, readable without opening the private trigger context. */
     visibleTeamId: visibleTeamIdSchema,
     deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),

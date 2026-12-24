@@ -28,6 +28,7 @@ import { publishHomeMonitorWake } from "@/app/workers/homeMonitorWake";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
+import type { WorkflowLifecyclePoolSelections } from './automationRunLifecycleAdmission';
 import { AUTOMATION_RUN_CANCELLED_AFTER_DISPATCH_PERMITTED_CAUSE_V1 } from "@happier-dev/protocol/plugins/events/hostReferencesV1";
 import {
     projectAutomationActionIndexRows,
@@ -75,6 +76,8 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
      */
     markMachineUnavailableTx: (tx: Tx) => Promise<void>;
     accountFenceIntent?: "exclusive";
+    /** Computers chosen before this transaction for Workflows that start when a stranded Run ends. */
+    lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
 }>;
 
 async function machineAssignmentRemovalPublicationScope(tx: Tx,
@@ -661,6 +664,7 @@ export async function removeAutomationMachineAssignmentsTx(
         machineId: params.machineId,
         now,
         knownMaxConcurrentRunsByAutomationId,
+        lifecyclePoolSelections: params.lifecyclePoolSelections,
     });
     await settleAutomationReplyHandoffsForRevokedMachineBatchTx({
         tx: params.tx,
@@ -702,7 +706,8 @@ export async function readEndedManagedMachineRunAccountIdsInTx(tx: Tx, input: En
 }
 
 /** Called in the transaction that commits the confirmed end; temporary offline never reaches it. */
-export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMachine & Readonly<{ now: Date }>): Promise<void> {
+export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedManagedMachine & Readonly<{ now: Date;
+    lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }>): Promise<void> {
     const runs = await readRunsOfEndedManagedMachineInTx(tx, input);
     if (runs.length === 0) return;
     await acquireWorkflowPublicationLocksInTx(tx, endedManagedMachineRunScope(runs));
@@ -713,6 +718,7 @@ export async function settleRunsOfEndedManagedMachineInTx(tx: Tx, input: EndedMa
         now: input.now,
         knownMaxConcurrentRunsByAutomationId: new Map(),
         machineEnded: true,
+        lifecyclePoolSelections: input.lifecyclePoolSelections,
     });
 }
 
@@ -785,6 +791,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
     knownMaxConcurrentRunsByAutomationId: ReadonlyMap<string, number | null>;
     /** The managed owner proved that this Machine's computer ended, without revoking its registration. */
     machineEnded?: true;
+    lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
 }>): Promise<void> {
     const accountIds = [...params.accountModes.keys()];
     if (accountIds.length === 0) return;
@@ -1193,6 +1200,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                     expectedRevision: previousRun.revision,
                     accountEncryptionMode,
                     cause: "permanent_target_loss",
+                    lifecyclePoolSelections: params.lifecyclePoolSelections,
                 });
             } catch (error) {
                 if (error instanceof WorkflowRunServiceError && error.code === "currentness_conflict") continue;
@@ -1210,6 +1218,7 @@ async function settleRunsStrandedByDurableMachineLossTx(params: Readonly<{
                 expectedRevision: previousRun.revision,
                 accountEncryptionMode,
                 cause: "permanent_target_loss",
+                lifecyclePoolSelections: params.lifecyclePoolSelections,
             });
         } catch (error) {
             if (error instanceof WorkflowRunServiceError && error.code === "currentness_conflict") continue;

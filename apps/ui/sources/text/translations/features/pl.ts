@@ -23987,6 +23987,7 @@ const pl: WorkflowTriggersCopy = {
         needsMachine: 'Wybierz maszynę, na której ma działać ta automatyzacja.',
         needsCloudRuns: 'Ten preset nie uruchomi się, gdy Twoje urządzenia są wyłączone. Zezwól mu na uruchomienia w chmurze albo wybierz inną maszynę.',
         startsFromYourDevices: 'Jeśli ta maszyna jest wstrzymana, gdy przypada uruchomienie, nie może ono jej włączyć. Włącz ją wcześniej z jednego ze swoich urządzeń albo wybierz inną maszynę.',
+        poolOnlyExisting: 'Twoje konto jest szyfrowane, więc te uruchomienia korzystają tylko z maszyn, które pula już ma: nowa nie może otrzymać twoich kluczy pod twoją nieobecność.',
         needsAgent: 'Wybierz agenta, aby utworzyć tę automatyzację.',
         editorCannotOpen: 'Edytor przepływów nie może jeszcze otworzyć tego szkicu.',
         summaryNew: ({ when }: { when: string }) => `Tworzy automatyzację: nowa sesja zaczyna się od tego promptu ${when}. Teraz nic się nie uruchamia.`,

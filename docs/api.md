@@ -3182,8 +3182,12 @@ When a new computer is needed the result is `{ kind: 'start_preset', preset:
 with that preset and sets `poolId` in its placement or acquire selection. Managed
 acquisition then checks once, under the requester's existing lock, that the person
 owns the Pool, that the preset is an enabled member, and that `maximumMachines` isn't
-reached. Schedules, Triggers, Workflows and project jobs don't start a computer from
-a Pool. When every computer is full and no other may start, Resolve returns the least
+reached. A Workflow Run started now does the same. For a schedule or Trigger with a
+Pool target, the Home asks the same resolver at each admission, for the Automation's
+own Account only: an existing computer becomes the Run's Machine, a new one is
+acquired for the Run with `poolId`, and a refusal is recorded as a failed Run with its
+code. On an encrypted Account it never offers a new computer, because nobody is there
+to hand it the Account's keys. Project jobs don't start a computer from a Pool. When every computer is full and no other may start, Resolve returns the least
 busy one with `overfull: true`; with none running it returns `maximum_reached`, or
 `no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
 limit is what is full.

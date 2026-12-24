@@ -555,7 +555,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
 
         const needsServerRoleWork = role !== 'worker'
             || workerRoles.has('runtime_worker')
-            || workerRoles.has('connection_worker');
+            || workerRoles.has('connection_worker')
+            || workerRoles.has('monitor_worker');
         let roleWork: ReturnType<(typeof import('@/app/workers/serverRoleWork'))['prepareServerRoleWork']> | null = null;
         if (needsServerRoleWork) {
             const { prepareServerRoleWork } = await import('@/app/workers/serverRoleWork');
@@ -606,7 +607,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
 
         // Realtime delivery is ready. The presence owner drains bootstrap on shutdown
         // and recovers failed enrollment on its normal deadline wake.
-        if (presenceTimeouts) void presenceTimeouts.start();
+        if (presenceTimeouts) void presenceTimeouts.start(await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined));
 
         if (workerRoles.has('connection_worker')) {
             const { startHomeDiscordGateway } = await import('@/app/plugins/webhooks/homeDiscordGateway');
@@ -616,7 +617,8 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
 
         if (workerRoles.has('monitor_worker')) {
             const { startHomeMonitorWorker } = await import('@/app/workers/homeMonitorWorker');
-            const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter });
+            const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter,
+                readMachinePresence: await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined) });
             onShutdown('home-monitor-worker', homeMonitorWorker.stop);
         }
         if (workerRoles.has('growth_worker')) {
