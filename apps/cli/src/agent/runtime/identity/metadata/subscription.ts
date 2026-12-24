@@ -39,7 +39,7 @@ export function isSavedNativeSessionIdentity(input: Readonly<{
 }
 
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
-  session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
+  session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'> & Partial<Pick<ApiSessionClient, 'subscribeToSessionConnectionState'>>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
   runtime: Pick<RuntimeTurnOperations, 'readSessionIdentity' | 'describeExternalTranscriptSource' | 'subscribeRuntimeIdentityPublication'>;
   providerSessionMetadataKey?: string | null;
@@ -67,6 +67,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   // A failed write rolls back to the last acknowledged value, never to an unacknowledged earlier attempt.
   let acknowledgedNativeIdentity: PublishedNativeIdentity | null = null;
   let nativeIdentityPublication: NativeSessionIdentityPublication | null = null;
+  // An identity Home could not be reached for is written again on the next connection.
+  let writeNativeIdentityAgain: (() => void) | undefined;
+  let unsubscribeConnection: (() => void) | undefined;
   let initialProviderIdentity: Promise<string> | undefined;
   let resolveInitialProviderIdentity: ((providerSessionId: string) => void) | undefined;
   let openingPublicationLifetime: AbortController | undefined;
@@ -149,6 +152,16 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     const nativeIdentityKey = { providerSessionId, nativeSessionLogPath, nativeExternalTranscriptSource };
     if (isDeepStrictEqual(lastPublishedNativeIdentity, nativeIdentityKey)) return;
     lastPublishedNativeIdentity = nativeIdentityKey;
+    writeNativeIdentityAgain = undefined;
+    const rollBack = (homeUnavailable: boolean): void => {
+      if (lastPublishedNativeIdentity !== nativeIdentityKey) return;
+      lastPublishedNativeIdentity = acknowledgedNativeIdentity;
+      if (!homeUnavailable || disposed) return;
+      writeNativeIdentityAgain = () => publishProviderSessionId(rawProviderSessionId, rawNativeSessionLogPath);
+      unsubscribeConnection ??= params.session.subscribeToSessionConnectionState?.(state => {
+        if (state.phase === 'online') writeNativeIdentityAgain?.();
+      });
+    };
     const result = params.sessionState.writeHappierField({
       sessionId: params.session.sessionId,
       fieldId: 'identity.providerSessionId',
@@ -165,14 +178,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     observeNativeIdentityPublication({ providerSessionId, result });
     void result.then((result) => {
       if (result.ok) acknowledgedNativeIdentity = nativeIdentityKey;
-      else if (lastPublishedNativeIdentity === nativeIdentityKey) {
-        lastPublishedNativeIdentity = acknowledgedNativeIdentity;
-      }
-    }).catch(() => {
-      if (lastPublishedNativeIdentity === nativeIdentityKey) {
-        lastPublishedNativeIdentity = acknowledgedNativeIdentity;
-      }
-    });
+      else rollBack(result.reason === 'unknown_error');
+    }).catch(() => rollBack(true));
   };
 
   // The Session lifecycle feeds this observer from its canonical event watch.
@@ -276,6 +283,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     disposed = true;
     openingPublicationLifetime?.abort(createNativeSessionIdentityPublicationError('Native Session identity publisher retired'));
     unsubscribeIdentityPublication?.();
+    unsubscribeConnection?.();
   };
   return Object.assign(unsubscribe, {
     observeRuntimeEvent,

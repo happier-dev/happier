@@ -1748,6 +1748,16 @@ result. Session retirement before publication fails admission closed. A refused
 follow binding stops the launched terminal through its existing cancellation
 signal; waiting for identity adds no timer.
 
+If the Home is away when a fresh terminal's follow binds, the terminal stays open.
+The committed-rows read waits for the Session's next connection
+(`fetchCommittedTranscriptLocalIdBaseline`, `waitForHome`) and then the follow
+binds from the start of the native transcript, so earlier messages are imported
+once. The native identity write is repeated on the same connection signal. Until
+then the next Claude hook reply shows one waiting line in the terminal. An answer
+from the Home that refuses access still stops the terminal. If the terminal ends
+before the Home is back, it keeps its own exit result and prints the native
+conversation ID, because that conversation is not in the Session.
+
 Claude terminal replies enter the same correlated committed-text channel as SDK
 replies before the host settles a child turn. The codec publishes only current
 primary reply facts admitted by ordered source follow, with their native fact

@@ -10,6 +10,7 @@ import { createTerminalLauncherFixture } from '@/testkit/process/terminalLaunche
 import { launchBorrowedTerminalProcess } from '@/terminal/host/borrowedTerminalProcess';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -184,6 +185,7 @@ import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestReque
 import { isRuntimeTurnFailureAlreadySurfaced, nativePendingVerifiedPresentOwner, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
+import { ApiSessionClient } from '@/api/session/sessionClient';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import {
@@ -16200,10 +16202,11 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         providerSessionId?: string;
         openSession?: (request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => AgentSessionRuntime | Promise<AgentSessionRuntime>;
         declaresTerminalFollow?: boolean;
-        loadCommittedBaseline?: () => Promise<Readonly<{
+        loadCommittedBaseline?: (input?: Parameters<NonNullable<SessionClientPort['fetchCommittedTranscriptLocalIdBaseline']>>[0]) => Promise<Readonly<{
             localIds: Set<string>;
             complete: boolean;
         }>>;
+        enqueueAgentMessageCommitted?: SessionClientPort['enqueueAgentMessageCommitted'];
         providerSessionFollow: (
             request: Readonly<{
                 providerSessionId: string;
@@ -16365,6 +16368,8 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
                         complete: true,
                     })),
                 getMetadataSnapshot: () => sessionMetadata,
+                ...(options.enqueueAgentMessageCommitted
+                    ? { enqueueAgentMessageCommitted: options.enqueueAgentMessageCommitted } : {}),
             },
         );
         const runWithTerminalModelSelection = async <T>(
@@ -16397,7 +16402,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             >((mode) => mode.permissionMode),
             messageBuffer: {},
             mcpServers: {},
-            permissionHandler: {},
+            permissionHandler: { cancelByPluginTurn: async () => undefined },
             getPermissionMode: () => 'default',
             setThinking: () => undefined,
             memoryRecallGuidanceEnabled: false,
@@ -16414,6 +16419,10 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
     async function createFreshClaudeTerminalHarness(options: Readonly<{
         launch: (request: HostTerminalLaunchRequest, publishIdentity: () => Promise<void>, followedIds: readonly string[]) => Promise<unknown>;
         followUnavailableCode?: string;
+        loadCommittedBaseline?: NonNullable<SessionClientPort['fetchCommittedTranscriptLocalIdBaseline']>;
+        /** Recorded by the Agent before the follow starts; the follow replays it. */
+        recordedReply?: string;
+        enqueueAgentMessageCommitted?: SessionClientPort['enqueueAgentMessageCommitted'];
     }>) {
         const directory = await mkdtemp(join(tmpdir(), 'claude-terminal-bind-'));
         const transcriptPath = join(directory, 'native.jsonl');
@@ -16434,6 +16443,9 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         harness = await createTerminalFollowHarness({
             agentId: 'claude-fresh-required-follow',
             declaresTerminalFollow: true,
+            ...(options.loadCommittedBaseline ? { loadCommittedBaseline: options.loadCommittedBaseline } : {}),
+            ...(options.enqueueAgentMessageCommitted
+                ? { enqueueAgentMessageCommitted: options.enqueueAgentMessageCommitted } : {}),
             openSession(request, context) {
                 const operations = createClaudeAgentSdkTurnOperations({
                     ctx, directory, launchEnv: {}, happierSessionId: request.sessionId,
@@ -16448,6 +16460,11 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             providerSessionFollow: async request => {
                 followedIds.push(request.providerSessionId);
                 if (options.followUnavailableCode) return { status: 'unavailable', code: options.followUnavailableCode };
+                if (options.recordedReply) await request.listener({
+                    kind: 'data', phase: 'initial_replay', fromCursor: null, nextCursor: 'cursor-0',
+                    items: [{ id: 'recorded-reply', timestampMs: 1, kind: 'agent',
+                        data: { role: 'agent', content: { type: 'message', message: options.recordedReply } } }],
+                });
                 return { status: 'following', startingCursor: 'cursor-0',
                     subscription: { dispose: async () => undefined } };
             },
@@ -16539,6 +16556,146 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         });
         expect(launchSignal?.aborted).toBe(true);
         expect(harness.followedIds).toEqual([harness.providerSessionId]);
+    });
+
+    /** The real Session client reads from a Home that can be away; only its HTTP and socket state are stand-ins. */
+    async function createInterruptibleHome() {
+        let status = 503;
+        let reads = 0;
+        const server = createHttpServer((_request, response) => {
+            reads += 1;
+            response.writeHead(status, { 'content-type': 'application/json' });
+            response.end(JSON.stringify(status === 200 ? { messages: [], hasMore: false, nextBeforeSeq: null } : { error: 'unavailable' }));
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        onTestFinished(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+        const state = (phase: string, lastConnectedAt: number) => ({ phase, reason: null, attempt: 0, nextRetryAt: null,
+            lastConnectedAt, lastDisconnectedAt: null, lastErrorMessage: null });
+        let connection = state('offline', 1);
+        const client = Object.assign(Object.create(ApiSessionClient.prototype) as ApiSessionClient, {
+            token: 'home-token', sessionId: 'session-claude-fresh-required-follow', closed: false,
+            transport: { serverUrl: `http://127.0.0.1:${address.port}` }, storedContentCrypto: { mode: 'plain', ctx: null },
+            currentConnectionState: connection, terminalPendingSettlementOperationAbortController: new AbortController(),
+            sessionConnectionSupervisor: { getState: () => connection, start: async () => undefined },
+        });
+        const connect = (phase: string, lastConnectedAt: number) => {
+            connection = state(phase, lastConnectedAt);
+            Object.assign(client, { currentConnectionState: connection });
+            client.emit('session-connection-state', connection);
+        };
+        return {
+            load: client.fetchCommittedTranscriptLocalIdBaseline.bind(client),
+            reads: () => reads,
+            answer: (next: number) => { status = next; },
+            connect,
+        };
+    }
+
+    it('keeps a fresh Claude terminal open while Home is away and follows it once Home is back', async () => {
+        const home = await createInterruptibleHome();
+        let stoppedWhileAway: boolean | undefined;
+        const harness = await createFreshClaudeTerminalHarness({
+            loadCommittedBaseline: home.load,
+            launch: async (request, publishIdentity, followedIds) => {
+                await publishIdentity();
+                await vi.waitFor(() => expect(home.reads()).toBeGreaterThan(0));
+                await new Promise<void>(resolve => setImmediate(resolve));
+                stoppedWhileAway = request.signal?.aborted;
+                if (stoppedWhileAway) return { type: 'process_exited', exitCode: 0 };
+                // Another outage before the first complete answer is still the same wait.
+                const readsWhileAway = home.reads();
+                home.connect('online', 2);
+                await vi.waitFor(() => expect(home.reads()).toBeGreaterThan(readsWhileAway));
+                home.connect('offline', 2);
+                expect(followedIds).toEqual([]);
+                home.answer(200);
+                home.connect('online', 3);
+                await vi.waitFor(() => expect(followedIds).toEqual(['fresh-claude-terminal-native']));
+                return { type: 'process_exited', exitCode: 0 };
+            },
+        });
+        const outcome = await harness.modeLoop.runTerminal({ entry: 'initial' }).catch((error: unknown) => error);
+        expect(stoppedWhileAway).toBe(false);
+        expect(outcome).toEqual({ type: 'exit', code: 0 });
+        expect(harness.followedIds).toEqual([harness.providerSessionId]);
+    });
+
+    it('ends normally and names the conversation when the person closes Claude before Home is back', async () => {
+        const home = await createInterruptibleHome();
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        onTestFinished(() => consoleError.mockRestore());
+        const harness = await createFreshClaudeTerminalHarness({
+            loadCommittedBaseline: home.load,
+            launch: async (_request, publishIdentity) => {
+                await publishIdentity();
+                await vi.waitFor(() => expect(home.reads()).toBeGreaterThan(0));
+                return { type: 'process_exited', exitCode: 0 };
+            },
+        });
+        await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).resolves.toEqual({ type: 'exit', code: 0 });
+        expect(harness.followedIds).toEqual([]);
+        expect(consoleError.mock.calls.flat().join('\n')).toContain(harness.providerSessionId);
+    });
+
+    it('brings the conversation into the Session when Home answers again only as the terminal ends', async () => {
+        const home = await createInterruptibleHome();
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        onTestFinished(() => consoleError.mockRestore());
+        const committed: unknown[] = [];
+        const harness = await createFreshClaudeTerminalHarness({
+            loadCommittedBaseline: home.load,
+            recordedReply: 'typed while Home was away',
+            enqueueAgentMessageCommitted: async (_provider, body) => {
+                committed.push(body);
+                return { persisted: true, delivered: true };
+            },
+            launch: async (_request, publishIdentity) => {
+                await publishIdentity();
+                await vi.waitFor(() => expect(home.reads()).toBeGreaterThan(0));
+                await new Promise<void>(resolve => setImmediate(resolve));
+                // Home answers over HTTP, but the Session's connection has not come back.
+                home.answer(200);
+                return { type: 'process_exited', exitCode: 0 };
+            },
+        });
+        await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).resolves.toEqual({ type: 'exit', code: 0 });
+        expect(home.reads()).toBe(2);
+        expect(harness.followedIds).toEqual([harness.providerSessionId]);
+        expect(committed).toEqual([expect.objectContaining({ message: 'typed while Home was away' })]);
+        expect(consoleError.mock.calls.flat().join('\n')).not.toContain('not in the Session');
+    });
+
+    it.each([
+        { when: 'at once', away: false },
+        { when: 'after it was away', away: true },
+    ])('stops a fresh Claude terminal when Home refuses access $when', async ({ away }) => {
+        const home = await createInterruptibleHome();
+        if (!away) home.answer(403);
+        let launchSignal: AbortSignal | undefined;
+        const harness = await createFreshClaudeTerminalHarness({
+            loadCommittedBaseline: home.load,
+            launch: async (request, publishIdentity) => {
+                launchSignal = request.signal;
+                await publishIdentity();
+                await vi.waitFor(() => expect(home.reads()).toBeGreaterThan(0));
+                await new Promise<void>(resolve => setImmediate(resolve));
+                if (away) {
+                    if (!request.signal?.aborted) home.answer(403);
+                    home.connect('online', 2);
+                }
+                await new Promise<void>(resolve => request.signal?.aborted
+                    ? resolve() : request.signal?.addEventListener('abort', () => resolve(), { once: true }));
+                return { type: 'process_exited', exitCode: 0 };
+            },
+        });
+        await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).rejects.toMatchObject({
+            followCode: 'plugin_external_follow_unavailable', phase: 'bind', retryable: false,
+        });
+        expect(launchSignal?.aborted).toBe(true);
+        expect(home.reads()).toBe(away ? 2 : 1);
+        expect(harness.followedIds).toEqual([]);
     });
 
     it('keeps the remote session loop alive across a native runtime reopen', async () => {

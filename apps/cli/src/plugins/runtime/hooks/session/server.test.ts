@@ -630,6 +630,21 @@ describe('startSessionHookServer', () => {
     }));
   });
 
+  it('shows a waiting terminal notice once, through the hook the Agent runs next', async () => {
+    let notice: string | null = 'Home is away.';
+    const server = await startTestHookServer({
+      sessionHookSecret: 'session-forwarder-secret',
+      takeTerminalNotice: () => { const taken = notice; notice = null; return taken; },
+    });
+    servers.push(server);
+    const secretFile = await createSecretFile('session-forwarder-secret');
+    const forward = () => runSessionForwarder({ port: server.port, hookEventName: 'UserPromptSubmit', secretFile,
+      body: { session_id: 'sess_notice', prompt: 'typed in terminal' } });
+
+    expect(JSON.parse((await forward()).stdout)).toEqual({ systemMessage: 'Home is away.' });
+    expect(await forward()).toMatchObject({ code: 0, stdout: '', stderr: '' });
+  });
+
   it.each(['PostToolUse', 'SessionStart'])('keeps %s non-controlling when the hook server rejects delivery', async hookEventName => {
     const server = await startTestHookServer({
       sessionHookSecret: 'expected-session-forwarder-secret',

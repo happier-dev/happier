@@ -113,6 +113,9 @@ export interface SessionClientPort {
     opts?: {
       signal?: AbortSignal;
       deadlineAtMs?: number;
+      /** While this lives, a Home that is away is waited for; its end allows one last read. */
+      waitForHome?: AbortSignal;
+      onWaitingForHome?: () => void;
     },
   ): Promise<CommittedTranscriptLocalIdBaseline>;
 

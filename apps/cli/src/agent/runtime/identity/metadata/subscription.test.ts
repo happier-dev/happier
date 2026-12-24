@@ -730,6 +730,39 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     }
   });
 
+  it.each([
+    { cause: 'Home is away', reason: 'unknown_error', writes: ['native-1', 'native-1'] },
+    { cause: 'Home refuses it', reason: 'forbidden', writes: ['native-1'] },
+  ] as const)('writes the native identity again when the Session is connected again if $cause', async ({ reason, writes }) => {
+    const harness = createHarness();
+    const connection = new Set<(state: Readonly<{ phase: string }>) => void>();
+    const written: unknown[] = [];
+    harness.sessionState.writeHappierField.mockImplementation((async (input: { value: { value: unknown } }) => {
+      written.push(input.value.value);
+      return written.length === 1 ? { ok: false, reason } : { ok: true, version: 2 };
+    }) as never);
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session: { ...harness.session, subscribeToSessionConnectionState: listener => {
+        connection.add(listener);
+        return () => { connection.delete(listener); };
+      } },
+      sessionState: harness.sessionState,
+      runtime: harness.runtime as never,
+      providerSessionMetadataKey: 'claudeSessionId',
+    });
+    const connect = async (phase: string) => { for (const listener of [...connection]) listener({ phase }); await setImmediate(); };
+    publication.observeRuntimeEvent({ kind: 'provider-session-id', sequence: 1, sessionId: 'session-1', emittedAtMs: 1,
+      providerSessionId: 'native-1' });
+    await setImmediate();
+    await connect('offline');
+    expect(written).toEqual(['native-1']);
+    await connect('online');
+    await connect('online');
+    expect(written).toEqual(writes);
+    publication();
+    expect(connection.size).toBe(0);
+  });
+
   it('republishes an earlier runtime descriptor after its write and a later overlapping write both fail', async () => {
     const harness = createHarness();
     const writes: Array<(result: { ok: false; reason: 'unknown_error' }) => void> = [];

@@ -89,6 +89,8 @@ export type StartSessionHookServerOptions = Readonly<{
      */
     onStatuslineUpdate?: (data: StatuslineHookPayload) => void | Promise<void>;
     defaultPermissionHookResponse?: (data: PermissionHookPayload) => unknown | Promise<unknown>;
+    /** One line for the person at an Agent that owns the whole screen; taken once, shown by the Agent. */
+    takeTerminalNotice?: () => string | null;
     sessionHookSecret?: string;
     permissionHookSecret?: string;
     permissionRequestTimeoutMs?: number | null;
@@ -461,7 +463,9 @@ async function handleSessionHook(
         }
 
         if (!res.headersSent) {
-            res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok');
+            const systemMessage = options.takeTerminalNotice?.();
+            if (systemMessage) writeJson(res, { systemMessage });
+            else res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok');
         }
     } catch (error) {
         clearTimeout(readTimeout);

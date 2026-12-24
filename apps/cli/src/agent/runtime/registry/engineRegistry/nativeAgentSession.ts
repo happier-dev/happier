@@ -680,6 +680,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
         readCodec: () => NonNullable<AgentRuntime['sessions']>['transcriptIdentity'] | null;
     }>;
     requireTurnPublication?: boolean;
+    takeTerminalNotice?: () => string | null;
     publications: NativeAgentSessionPublications['services'];
     readToolExecutionCapability: () => NonNullable<AgentRuntime['toolExecution']>['capability'] | null;
     beforeToolExecution?: (toolName: string) => void | Promise<void>;
@@ -733,6 +734,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
             params.signal.throwIfAborted();
             return await params.owners.sessionHooks.startServer({
                 ...request,
+                ...(params.takeTerminalNotice ? { takeTerminalNotice: params.takeTerminalNotice } : {}),
                 providerId: params.agentId,
                 sessionId: params.sessionId,
                 lifecycle: { kind: 'session', sessionId: params.sessionId },
@@ -2511,7 +2513,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         const serverIdentityId = await resolveServerProfileHomeIdentityId(activeServerId);
                         return createExternalSessionsForHome(activeServerId, serverIdentityId);
                     })();
-                    const lifecycle = await lifecyclePromise.catch(() => undefined);
+                    const opening = lifecyclePromise;
+                    const lifecycle = await opening.catch(() => {
+                        // Home may have been away: the next demand opens the sources again.
+                        if (lifecyclePromise === opening) lifecyclePromise = null;
+                        return undefined;
+                    });
                     return externalSessionsDisposed || signal.aborted || !identity.isCurrent()
                         ? undefined : lifecycle?.compositionPort;
                 };
@@ -2534,7 +2541,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 // its native id is known, so Browse opens it instead of linking a
                 // second Session. A linked Session already carries its identity.
                 let identityRecordedFor: string | null = null;
-                observeProviderSessionId = (nativeSessionId) => {
+                const recordIdentity = (nativeSessionId: string) => {
                     // The identity index belongs to an Account; a Session without one has nowhere to record it.
                     if (isSessionAccountWithheld() || boundExternalSessionSource || identityRecordedFor === nativeSessionId) return;
                     identityRecordedFor = nativeSessionId;
@@ -2547,9 +2554,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         signal,
                         resolveSourceIdentity: async (request) => {
                             const configuredExternalSessions = await readExternalSessions();
-                            return configuredExternalSessions
-                                ? await configuredExternalSessions.resolveSourceIdentity(request)
-                                : { status: 'unavailable' as const, code: 'plugin_external_sources_unavailable' };
+                            if (!configuredExternalSessions) throw new Error('plugin_external_sources_unavailable');
+                            return await configuredExternalSessions.resolveSourceIdentity(request);
                         },
                         resolveSourceKeyOwner: (agentId, source) => createExternalSessionSourceKeyOwnerFromAgentProjection(
                             { agents: [params.agent] }, agentId, source,
@@ -2558,6 +2564,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         if (identityRecordedFor === nativeSessionId) identityRecordedFor = null;
                     });
                 };
+                observeProviderSessionId = recordIdentity;
                 const accountingPolicy = getAgentCatalogDefinition(normalizeBundledAgentRoutingId(params.agent.id))?.nativeUsageAccounting;
                 resolveAccountingSourceKey = async (nativeSessionId) => {
                     const resolveRoot = boundExternalSessionSource
@@ -2610,6 +2617,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 signal: request.signal,
                             });
                     if (target.status === 'unavailable') return target;
+                    // Home answers here; record an identity it was away for.
+                    recordIdentity(request.providerSessionId);
                     return await configuredExternalSessions
                         .followTranscript(
                             target,
@@ -3026,11 +3035,22 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let session: AgentSessionRuntime;
             let operations: ReturnType<typeof createNativeAgentSessionOperations>;
             const fetchCommittedTranscriptLocalIdBaseline = hostRuntimeParams.session.fetchCommittedTranscriptLocalIdBaseline;
+            let terminalNotice: string | null = null;
             const terminalTranscriptFollowService = followProviderSession
                 ? createHostTerminalTranscriptFollowService({
                     followProviderSession,
                     ...(fetchCommittedTranscriptLocalIdBaseline ? {
-                        loadCommittedLocalIdBaseline: (input) => fetchCommittedTranscriptLocalIdBaseline.call(hostRuntimeParams.session, input),
+                        loadCommittedLocalIdBaseline: async (input) => {
+                            try {
+                                return await fetchCommittedTranscriptLocalIdBaseline.call(hostRuntimeParams.session, { ...input,
+                                    ...(input.waitForHome ? { onWaitingForHome: () => {
+                                        input.onWaitingForHome?.();
+                                        terminalNotice ??= 'Waiting for your Home. You can go on; this conversation appears in the Session when the Home is back.';
+                                    } } : {}) });
+                            } finally {
+                                terminalNotice = null;
+                            }
+                        },
                     } : {}),
                     signal,
                     publish: createExternalSessionTerminalFollowProjector({
@@ -3129,6 +3149,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     session: hostRuntimeParams.session,
                     publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                     requireTurnPublication: liveTeamCredentialOpen?.deliveryMode === 'brokered',
+                    takeTerminalNotice: () => {
+                        const notice = terminalNotice;
+                        terminalNotice = null;
+                        return notice;
+                    },
                     transcriptIdentity: {
                         session: hostRuntimeParams.session,
                         readProviderSessionId: () => operations ? operations.readSessionIdentity().sessionId : resumeId,

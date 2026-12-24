@@ -30,7 +30,7 @@ type AgentSessionHooksService = AgentSessionHostServices['sessionHooks'];
 type HostSessionHookLifecycle =
     | Readonly<{ kind: 'runner' }>
     | Readonly<{ kind: 'session'; sessionId: string }>;
-type HostSessionHookServerStartRequest = Parameters<AgentSessionHooksService['startServer']>[0] & (
+type HostSessionHookServerStartRequest = Parameters<AgentSessionHooksService['startServer']>[0] & Readonly<{ takeTerminalNotice?: () => string | null }> & (
     | Readonly<{
         providerId: string;
         sessionId: string;
@@ -522,6 +522,7 @@ export function createSessionHooksService(
                     defaultPermissionHookResponse: request.defaultPermissionHookResponse
                         ? (data: PermissionHookPayload) => request.defaultPermissionHookResponse?.(data)
                         : undefined,
+                    takeTerminalNotice: request.takeTerminalNotice,
                     sessionHookSecret: secretFiles.sessionHookSecret,
                     permissionHookSecret: secretFiles.permissionHookSecret,
                     permissionRequestTimeoutMs: request.permissionRequestTimeoutMs,

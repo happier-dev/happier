@@ -61,6 +61,9 @@ export class HostTerminalModelSelectionBlockedError extends Error {
     }
 }
 
+/** Home could not be reached; every other bind failure is a refusal or an unusable source. */
+export const TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE = 'plugin_external_follow_home_unavailable';
+
 type TerminalTranscriptFollowFailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
 
 export function createTerminalTranscriptFollowFailureCause(
@@ -256,6 +259,8 @@ export type HostTerminalTranscriptFollowService = Readonly<{
         agentId: string;
         providerSessionId: string;
         admissionDeadlineAtMs?: number;
+        /** While this lives, a Home that is away is waited for. */
+        waitForHome?: AbortSignal;
         signal?: AbortSignal;
     }>): Promise<HostTerminalTranscriptFollowBindResult>;
     releaseActiveBindings(): Promise<void>;

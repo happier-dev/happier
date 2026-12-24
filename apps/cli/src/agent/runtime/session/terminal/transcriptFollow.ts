@@ -10,8 +10,10 @@ import {
 } from '@/session/external/agentExternalSessionsInvocation';
 import type { ExternalSessionTerminalFollowProjectionAdmission } from '@/session/external/terminalFollowProjection';
 
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import {
     createTerminalTranscriptFollowFailureCause,
+    TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE,
     type HostTerminalTranscriptFollowBinding,
     type HostTerminalTranscriptFollowBindResult,
     type HostTerminalTranscriptFollowService,
@@ -50,6 +52,7 @@ function readTerminalFollowUnavailableCode(error: unknown): string | null {
         return 'plugin_external_follow_resync_required';
     }
     return code === 'plugin_external_follow_resync_required'
+        || code === TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE
         || code === 'plugin_external_follow_unavailable'
         || code === 'plugin_operation_aborted'
         || code === 'plugin_generation_retired'
@@ -61,6 +64,8 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
     loadCommittedLocalIdBaseline?(input: Readonly<{
         signal: AbortSignal;
         deadlineAtMs?: number;
+        waitForHome?: AbortSignal;
+        onWaitingForHome?: () => void;
     }>): Promise<CommittedTranscriptLocalIdBaseline>;
     followProviderSession(
         request: Readonly<{
@@ -141,16 +146,28 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                     );
                     return unavailableResult;
                 }
+                let homeUnavailable = false;
                 const baselineResult = await invokeBoundedExternalSessionsOperation({
                     signal,
                     retirementSignal: params.signal,
                     isCurrent: () => !params.signal.aborted,
                     deadlineAtMs: admissionDeadlineAtMs,
-                    operation: (baselineSignal, deadlineAtMs) => loadCommittedLocalIdBaseline({ signal: baselineSignal, deadlineAtMs }),
+                    operation: async (baselineSignal, deadlineAtMs) => {
+                        try {
+                            return await loadCommittedLocalIdBaseline({ signal: baselineSignal, deadlineAtMs,
+                                ...(request.waitForHome ? { waitForHome: request.waitForHome,
+                                    onWaitingForHome: () => { homeUnavailable = true; } } : {}) });
+                        } catch (error) {
+                            homeUnavailable = isRetryableHomeOperationError(error);
+                            throw error;
+                        }
+                    },
                 });
                 if (baselineResult.status !== 'fulfilled') {
                     throw terminalFollowFailure(
                         baselineResult.status === 'timeout' ? 'plugin_external_follow_resync_required'
+                            // A wait that ends with its Session still ended because Home was away.
+                            : homeUnavailable ? TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE
                             : baselineResult.status === 'cancelled' || baselineResult.status === 'retired'
                                 ? 'plugin_operation_aborted' : 'plugin_external_follow_unavailable',
                         'Committed transcript baseline could not be loaded',
@@ -275,7 +292,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                 bindingAbort.abort();
                 const code = readTerminalFollowUnavailableCode(error);
                 if (code) {
-                    return unavailable(code);
+                    return unavailable(code, code === TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE);
                 }
                 throw error;
             }

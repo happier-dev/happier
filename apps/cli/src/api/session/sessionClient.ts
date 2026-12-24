@@ -141,6 +141,7 @@ import {
 } from './client/transport/initializeSessionClientConnection';
 import type { SessionClientConnectionContractResult } from './client/transport/sessionClientConnectionContract';
 import { ensureSessionConnectionSupervisionActive } from './connection/ensureSessionConnectionSupervisionActive';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import {
     createSessionClientInteractionApi,
     type ExecutionRunPendingInputBinding,
@@ -513,6 +514,7 @@ const EXECUTION_RUN_WORKER_UPDATE_SOURCE_EVENT = 'execution-run-worker-update-so
 type SessionSocketAckWriteEvent =
     | 'session-publisher-authority-check'
     | 'session-runtime-activity-snapshot'
+    | 'transcript-baseline'
     | 'update-metadata'
     | 'update-state';
 
@@ -1122,9 +1124,10 @@ export class ApiSessionClient extends EventEmitter {
     private async waitForSessionSocketOnlineForAckWrite(
         event: SessionSocketAckWriteEvent,
         operationSignal?: AbortSignal,
+        isReady: () => boolean = () => this.isSessionSocketOnlineForAckWrite(),
     ): Promise<void> {
         operationSignal?.throwIfAborted();
-        if (this.isSessionSocketOnlineForAckWrite()) return;
+        if (isReady()) return;
         const signal = this.terminalPendingSettlementOperationAbortController.signal;
         if (this.closed || signal.aborted) {
             throw createSessionSocketNotReadyError({
@@ -1159,7 +1162,7 @@ export class ApiSessionClient extends EventEmitter {
                     settle(() => reject(operationSignal.reason));
                     return;
                 }
-                if (this.isSessionSocketOnlineForAckWrite()) {
+                if (isReady()) {
                     settle(() => resolve());
                     return;
                 }
@@ -3746,6 +3749,8 @@ export class ApiSessionClient extends EventEmitter {
         signal?: AbortSignal;
         deadlineAtMs?: number;
         observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
+        waitForHome?: AbortSignal;
+        onWaitingForHome?: () => void;
     }) {
         const request = async () => await this.runSessionRequest(async () => fetchCommittedTranscriptLocalIdBaseline({
             token: this.token, sessionId: this.sessionId, ...this.getTranscriptQueryContext(),
@@ -3757,14 +3762,31 @@ export class ApiSessionClient extends EventEmitter {
                 : { deadlineAtMs: opts.deadlineAtMs }),
         }));
         const supervisor = this.sessionConnectionSupervisor;
-        return supervisor
-            ? await runSupervisedRequest({
-                supervisor,
-                requireAuth: true,
-                requireOnline: false,
-                request,
-            })
-            : await request();
+        if (!supervisor) return await request();
+        let readAgainOnline = true;
+        while (true) {
+            const connectedAt = this.currentConnectionState.lastConnectedAt;
+            try {
+                return await runSupervisedRequest({ supervisor, requireAuth: true, requireOnline: false, request });
+            } catch (error) {
+                const waitForHome = opts?.waitForHome;
+                if (!waitForHome || waitForHome.aborted || opts?.signal?.aborted || !isRetryableHomeOperationError(error)) throw error;
+                // HTTP can fail on a live connection: read once more before waiting for the next one.
+                if (readAgainOnline && this.isSessionSocketOnlineForAckWrite()) {
+                    readAgainOnline = false;
+                    continue;
+                }
+                readAgainOnline = true;
+                opts?.onWaitingForHome?.();
+                try {
+                    await this.waitForSessionSocketOnlineForAckWrite('transcript-baseline',
+                        opts?.signal ? AbortSignal.any([waitForHome, opts.signal]) : waitForHome,
+                        () => this.isSessionSocketOnlineForAckWrite() && this.currentConnectionState.lastConnectedAt !== connectedAt);
+                } catch (waitError) {
+                    if (!waitForHome.aborted || opts?.signal?.aborted) throw waitError;
+                }
+            }
+        }
     }
 
     enqueueSessionEventCommitted(

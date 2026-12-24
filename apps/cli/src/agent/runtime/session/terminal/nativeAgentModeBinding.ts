@@ -5,8 +5,9 @@ import type { HostSessionRuntimeFactoryParams, HostSessionRuntimeHookRuntime } f
 import type { HostSessionTerminalRemoteModeLoop } from '@/agent/runtime/session/loop/terminalRemoteModeRuntime';
 import type { RuntimeTurnOperations, RuntimeTurnDisposeReason, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { logger } from '@/ui/logger';
+import { writeConsoleErrorBestEffort } from '@/utils/writeConsoleBestEffort';
 import type { HostTerminalOrchestration, HostTerminalRunResult, HostTerminalTranscriptFollowBindResult, HostTerminalTranscriptFollowBinding } from './contract';
-import { HostTerminalModelSelectionBlockedError, HostTerminalTranscriptFollowAdmissionError } from './contract';
+import { HostTerminalModelSelectionBlockedError, HostTerminalTranscriptFollowAdmissionError, TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE } from './contract';
 import { waitForNativeAgentTerminalRemoteDisposition } from './providerCliAttachMode';
 
 type NativeAgentTerminalExecutionSurface = NonNullable<BackendExecutionSurfaces['terminalRuntime']>;
@@ -36,6 +37,12 @@ function readNativeAgentTerminalRunResult(value: unknown): HostTerminalRunResult
     throw new Error('Native Agent terminal execution owner returned an invalid result');
 }
 
+
+function readTerminalModeResult(result: HostTerminalRunResult) {
+    return result.type === 'process_exited'
+        ? { type: 'exit' as const, code: result.exitCode }
+        : { type: 'switch' as const };
+}
 
 /**
  * For an Agent that does not declare explicit terminal follow, transcript follow
@@ -175,7 +182,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
             let transcriptFollowBinding: HostTerminalTranscriptFollowBinding | null = null;
             let identityObservation: ReturnType<typeof observeProviderSessionIdentity> | null = null;
             const disposeIdentityObservation = () => identityObservation?.dispose();
-            const bindRequiredFollow = async (providerSessionId: string, bindingSignal: AbortSignal) => {
+            const bindRequiredFollow = async (providerSessionId: string, bindingSignal: AbortSignal, waitForHome?: AbortSignal) => {
                 if (!transcriptFollow) {
                     throw new HostTerminalTranscriptFollowAdmissionError(
                         'plugin_external_follow_unavailable', 'bind', false,
@@ -185,6 +192,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                 try {
                     follow = await transcriptFollow.bindProviderSession({
                         agentId: params.agentId, providerSessionId, signal: bindingSignal,
+                        ...(waitForHome ? { waitForHome } : {}),
                     });
                 } catch (error) {
                     throw new HostTerminalTranscriptFollowAdmissionError(readTranscriptFollowFailureCode(error), 'bind');
@@ -292,6 +300,9 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                             ...(params.host ? { host: params.host } : {}),
                         })).then(readNativeAgentTerminalRunResult);
                         if (identityObservation) {
+                            const terminalEnded = new AbortController();
+                            const endWait = () => terminalEnded.abort();
+                            void launchPromise.then(endWait, endWait);
                             try {
                                 // The Agent publishes its identity with the first message.
                                 // A terminal that ends before that has no conversation to follow.
@@ -300,9 +311,20 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                                     launchPromise.then(() => null),
                                 ]);
                                 if (providerSessionId) {
-                                    transcriptFollowBinding = await bindRequiredFollow(providerSessionId, launchSignal);
+                                    // The Agent keeps its own record, so a Home that is away
+                                    // delays the binding; only a refusal stops the terminal.
+                                    transcriptFollowBinding = await bindRequiredFollow(providerSessionId, launchSignal, terminalEnded.signal);
                                 }
                             } catch (error) {
+                                // The wait for Home ends only with the terminal or its Session.
+                                if (error instanceof HostTerminalTranscriptFollowAdmissionError
+                                    && error.followCode === TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE) {
+                                    const ended = await launchPromise;
+                                    reportDegradedTranscriptFollow(error.followCode, 'bind');
+                                    writeConsoleErrorBestEffort('Your Home could not be reached, so this conversation is not in the Session.'
+                                        + ` The Agent still has it under the ID ${providerSessionId}.`);
+                                    return readTerminalModeResult(ended);
+                                }
                                 runAbort?.abort(error);
                                 await launchPromise.catch(() => undefined);
                                 throw error;
@@ -357,9 +379,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                             }
                             result = await launchPromise;
                         }
-                        return result.type === 'process_exited'
-                            ? { type: 'exit' as const, code: result.exitCode }
-                            : { type: 'switch' as const };
+                        return readTerminalModeResult(result);
                     },
                 );
                 activeTerminalRun = terminalRun;

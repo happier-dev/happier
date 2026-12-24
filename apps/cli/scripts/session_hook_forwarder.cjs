@@ -184,10 +184,15 @@ process.stdin.on('end', async () => {
             : '/hook/session-start',
         headers
     }, (res) => {
-        res.resume(); // Drain response
+        const reply = [];
+        res.on('data', (chunk) => reply.push(chunk));
         res.on('end', () => {
             if (res.statusCode < 200 || res.statusCode >= 300) {
                 reportFailure(`Hook server returned HTTP ${res.statusCode}`);
+            } else if (!qualifiedExternalSession && String(res.headers['content-type']).startsWith('application/json')) {
+                // The Agent reads this hook output and shows its systemMessage to the person.
+                process.stdout.write(Buffer.concat(reply), finish);
+                return;
             }
             finish();
         });
