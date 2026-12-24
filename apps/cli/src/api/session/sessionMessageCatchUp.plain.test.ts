@@ -1,13 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/configuration', () => ({
-  configuration: { serverUrl: 'http://example.test', apiServerUrl: 'http://example.test' },
-}));
-
-vi.mock('../client/loopbackUrl', () => ({
-  resolveLoopbackHttpUrl: (url: string) => url,
-}));
-
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
