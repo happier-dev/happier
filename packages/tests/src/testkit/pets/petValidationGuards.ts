@@ -184,7 +184,7 @@ export function collectDesktopPetOverlayContractDriftIssues(
     if (!sources.tsBridgeSource.includes(contract.rustCommand)) {
       issues.push(`TypeScript bridge missing command ${contract.rustCommand}`);
     }
-    if (!new RegExp(`\\bpub\\s+fn\\s+${escapeRegExp(contract.rustCommand)}\\b`, 'u').test(sources.rustOverlaySource)) {
+    if (!new RegExp(`\\bpub\\s+(?:async\\s+)?fn\\s+${escapeRegExp(contract.rustCommand)}\\b`, 'u').test(sources.rustOverlaySource)) {
       issues.push(`Rust overlay missing command fn ${contract.rustCommand}`);
     }
     if (!new RegExp(`\\bpet_overlay::${escapeRegExp(contract.rustCommand)}\\b`, 'u').test(sources.rustLibSource)) {
