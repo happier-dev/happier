@@ -6503,6 +6503,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       noClipboardImageTitle: "Nenhuma imagem na área de transferência",
       noClipboardImageBody: "Copie uma imagem e cole-a como anexo.",
       sourceMissingBody: "O ficheiro de origem está em falta. Remova este anexo e volte a anexar o ficheiro.",
+      uploadGoneBody: "O ficheiro carregado já não está nesse computador. Envie novamente para o voltar a carregar.",
       recoveryFailedBody: "Não foi possível restaurar os anexos do rascunho. Os seus dados foram preservados. Reabra o rascunho quando o armazenamento estiver disponível.",
     },
     upload: {

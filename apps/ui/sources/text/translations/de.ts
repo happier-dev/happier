@@ -6012,6 +6012,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             noClipboardImageTitle: 'Kein Bild in der Zwischenablage',
             noClipboardImageBody: 'Kopiere ein Bild und füge es dann als Anhang ein.',
             sourceMissingBody: "Die Quelldatei fehlt. Entferne diesen Anhang und hänge die Datei erneut an.",
+            uploadGoneBody: "Die hochgeladene Datei ist nicht mehr auf diesem Computer. Sende erneut, um sie noch einmal hochzuladen.",
             recoveryFailedBody: "Die Entwurfsanhänge konnten nicht wiederhergestellt werden. Deine gespeicherten Daten wurden beibehalten. Öffne den Entwurf erneut, sobald der Speicher verfügbar ist.",
         },
         upload: {

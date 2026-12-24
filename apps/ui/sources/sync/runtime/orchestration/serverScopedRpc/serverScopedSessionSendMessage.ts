@@ -1,5 +1,5 @@
-import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -37,6 +37,9 @@ import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
 type ScopedSessionEncryptionLike = Readonly<{
   encryptRawRecord: (record: RawRecord) => Promise<string>;
 }>;
+
+/** The runner that issued these file handles is gone, so nothing can resolve them any more. */
+export const STALE_SESSION_ATTACHMENTS = 'session_attachment_upload_checkpoint_stale';
 
 export type ServerScopedSessionSendMessageResult =
   | Readonly<{ ok: true; ack?: unknown }>
@@ -114,10 +117,11 @@ function resolveServerScopedPendingRequestedAction(params: Readonly<{
  * canonical ingress-envelope owner answers the question this gate actually asks, and still
  * rejects a selection it cannot read rather than sending an empty turn.
  */
-function hasSubmittableComposerAttachmentSelection(
+function hasSubmittableAttachmentSelection(
   metaOverrides: Record<string, unknown> | null | undefined,
 ): boolean {
-  return (readIngressComposerAttachmentSelectionV1(metaOverrides) ?? []).length > 0;
+  return (readIngressComposerAttachmentSelectionV1(metaOverrides) ?? []).length > 0
+    || hasRawSessionAttachmentSelectionV1(metaOverrides);
 }
 
 export function createServerScopedSessionSendMessage(deps?: Partial<ServerScopedSessionSendMessageDeps>): Readonly<{
@@ -158,7 +162,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
       const localId = normalizeServerScopeId(args.messageLocalId) || randomUUID();
       if (
         !sessionId
-        || (!message.trim() && !hasSubmittableComposerAttachmentSelection(args.metaOverrides))
+        || (!message.trim() && !hasSubmittableAttachmentSelection(args.metaOverrides))
       ) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
@@ -318,6 +322,10 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         },
       };
       } catch (error) {
+        // The Session that took the files no longer runs. Nothing was sent, and the sender uploads them again.
+        if (readActionErrorCodeV1(error) === STALE_SESSION_ATTACHMENTS) {
+          return { ok: false, errorCode: STALE_SESSION_ATTACHMENTS, error: STALE_SESSION_ATTACHMENTS };
+        }
         const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
           error && typeof error === 'object' && 'code' in error
             ? (error as Readonly<{ code?: unknown }>).code

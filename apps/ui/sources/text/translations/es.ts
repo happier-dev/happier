@@ -6393,6 +6393,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       noClipboardImageTitle: "No hay imagen en el portapapeles",
       noClipboardImageBody: "Copia una imagen y pégala como adjunto.",
       sourceMissingBody: "Falta el archivo de origen. Elimina este adjunto y vuelve a adjuntar el archivo.",
+      uploadGoneBody: "El archivo subido ya no está en ese ordenador. Vuelve a enviar para subirlo de nuevo.",
       recoveryFailedBody: "No se pudieron restaurar los adjuntos del borrador. Se han conservado tus datos. Vuelve a abrir el borrador cuando el almacenamiento esté disponible.",
     },
     upload: {

@@ -18,6 +18,7 @@ import {
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
@@ -594,11 +595,13 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
-  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'reply', 'files', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const isText = kind.startsWith('text') || composer;
-    const afterStop = kind.startsWith('text after Stop') || kind === 'text queued after Stop' || composer;
+    const hasFiles = kind.startsWith('files');
+    const filesWait = kind === 'files' || kind === 'files in the composer';
+    const afterStop = kind.startsWith('text after Stop') || kind === 'files after Stop' || kind === 'text queued after Stop' || composer;
     const ended = afterStop || kind === 'text after a crash';
     const queued = kind === 'text queued after Stop';
     const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
@@ -628,39 +631,83 @@ describe('default Action executor mode and catalog contracts', () => {
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const pendingPath = `/v2/sessions/${sessionId}/pending`;
     const waitingInputs: unknown[] = [];
+    const sessionCalls: string[] = [];
     homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
       waitingInputs.push(input);
+      sessionCalls.push('waits');
       return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in' } } };
     } });
     homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
-    // Text goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
-    if (isText) storage.setState({ sessions: {} });
+    // A message goes out through the Home's own copy of the Session, so it doesn't depend on a mounted one.
+    if (isText || hasFiles) storage.setState({ sessions: {} });
     const send = { sessionId, message: 'Go on', localId: 'without-sign-in',
       ...(ended && !queued && !composer ? {} : { requestedAction: { v: 1, kind: queued ? 'enqueue' : 'send_now' } }) };
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     let execute = createFrontDoorActionExecute(createDefaultActionExecutor());
-    if (kind === 'files') {
+    // The running Session itself, which takes a file and answers what the message then says about it.
+    const handle = { v: 1 as const, sessionId, id: 'issued-note' };
+    let draftFiles = (): readonly AttachmentDraft[] => [];
+    const previousAnswer = daemonAnswer;
+    if (hasFiles) {
+      const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+      const recipient = createTransferRecipientKeyPair();
+      daemonAnswer = ({ method, params }) => {
+        const call = method.startsWith(`${sessionId}:`) ? method.slice(sessionId.length + 1) : method;
+        sessionCalls.push(call);
+        switch (call) {
+          case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT: return { success: true, uploadId: 'upload', chunkSizeBytes: 64,
+            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: Date.now() + 60_000 };
+          case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK: return { success: true };
+          case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE: return { success: true, path: '/repo/.happier/uploads/note.txt',
+            sizeBytes: 2, sha256: 'a'.repeat(64), attachmentHandle: handle };
+          case SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1:
+            expect(params).toMatchObject({ localId: 'without-sign-in', structuredInput: { sessionAttachments: [handle] } });
+            return kind === 'files gone' ? { ok: false, error: 'session_attachment_upload_checkpoint_stale', errorCode: 'session_attachment_upload_checkpoint_stale' }
+              : { ok: true, text: 'Go on', structuredInput: { v: 1 }, stagedMediaHandles: [], sessionAttachmentMetadata: { key: 'happier',
+                envelope: { kind: 'attachments.v1', payload: { attachments: [{ name: 'note.txt', path: '.happier/uploads/note.txt', sizeBytes: 2 }] } } } };
+          default: throw new Error(`Unexpected call: ${method}`);
+        }
+      };
+    }
+    if (hasFiles && kind !== 'files in the composer') {
       const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
+      const drafts = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+      const draftScope = drafts.resolveSessionAttachmentDraftScope({ serverId, accountId: 'alice', sessionId });
+      drafts.writeSessionAttachmentDrafts(draftScope, [{ id: 'note', status: 'pending',
+        source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array(2) } }]);
+      draftFiles = () => drafts.readSessionAttachmentDrafts(draftScope);
       execute = createSessionDraftMessageExecute({ sessionTarget: { serverId, accountId: 'alice', sessionId },
-        sourceComposerRef: { kind: 'session', sessionId }, originalMessage: 'Go on', isCurrent: () => true,
-        drafts: [{ id: 'note', status: 'pending', source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array(2) } }],
+        sourceComposerRef: { kind: 'session', sessionId }, originalMessage: 'Go on', isCurrent: () => true, drafts: draftFiles(),
         config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
           vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 } });
     }
     const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
       : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
-        ...(kind === 'files' ? { structuredInput: { v: 1, sessionAttachments: [] } } : {}) }, context());
-    expect(result, JSON.stringify(result)).toMatchObject(isText || kind === 'delete' ? { ok: true } : { ok: false, effectAttempted: false,
-      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
-    if (kind === 'files' || kind === 'reply') {
+        ...(hasFiles ? { structuredInput: { v: 1, sessionAttachments: kind === 'files in the composer' ? [handle] : [] } } : {}) }, context());
+    daemonAnswer = previousAnswer;
+    expect(result, JSON.stringify(result)).toMatchObject(isText || filesWait || kind === 'delete' ? { ok: true }
+      : kind === 'files gone' ? { ok: false, errorCode: 'session_attachment_upload_checkpoint_stale' }
+      : { ok: false, effectAttempted: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    if (kind === 'files after Stop' || kind === 'files gone' || kind === 'reply') {
       // The Session still runs, so only this request is unavailable: nothing tells the person to start another.
       const { resolveActionExecutionFailureMessage } = await import('./resolveActionExecutionFailureMessage');
       const { t } = await import('@/text');
-      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(t('errors.sessionOnOthersMachineUnavailable'));
+      expect(resolveActionExecutionFailureMessage(result, t('common.requestFailed'))).toBe(kind === 'files gone' ? t('attachments.alerts.uploadGoneBody') : t('errors.sessionOnOthersMachineUnavailable'));
     }
-    expect(waitingInputs).toHaveLength(isText ? 1 : 0);
+    // The file goes to the Session itself, and the message waits only once it names the file for good.
+    const prepare = SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1;
+    if (filesWait) expect(sessionCalls[sessionCalls.indexOf('waits') - 1]).toBe(prepare);
+    if (kind === 'files after Stop') {
+      expect(sessionCalls).toEqual([]);
+      expect(draftFiles(), 'the file stays attached').toMatchObject([{ id: 'note', source: { name: 'note.txt' } }]);
+    }
+    expect(sessionCalls.includes(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE)).toBe(kind === 'files' || kind === 'files gone');
+    // The file stays attached, and sending again uploads it once more instead of naming the lost one.
+    if (kind === 'files gone') expect(draftFiles().map(draft => draft.targetUploadedCheckpoints)).toEqual([[]]);
+    if (filesWait) expect(waitingInputs[0]).toMatchObject({ content: { t: 'plain', v: { meta: { happier: { payload: { attachments: [{ name: 'note.txt' }] } } } } } });
+    expect(waitingInputs).toHaveLength(isText || filesWait ? 1 : 0);
     // The person's message starts a Session that no longer runs; one they only queued doesn't.
-    if (ended && !queued) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
+    if (ended && !queued && !hasFiles) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
     if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);

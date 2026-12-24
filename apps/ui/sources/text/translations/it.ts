@@ -6590,6 +6590,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       noClipboardImageTitle: "Nessuna immagine negli appunti",
       noClipboardImageBody: "Copia un'immagine e incollala come allegato.",
       sourceMissingBody: "Il file di origine non è disponibile. Rimuovi questo allegato e allega di nuovo il file.",
+      uploadGoneBody: "Il file caricato non è più su quel computer. Invia di nuovo per ricaricarlo.",
       recoveryFailedBody: "Non è stato possibile ripristinare gli allegati della bozza. I dati salvati sono stati conservati. Riapri la bozza quando l’archiviazione sarà disponibile.",
     },
     upload: {

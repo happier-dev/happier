@@ -6239,6 +6239,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       noClipboardImageTitle: "Brak obrazu w schowku",
       noClipboardImageBody: "Skopiuj obraz, a potem wklej go jako załącznik.",
       sourceMissingBody: "Brakuje pliku źródłowego. Usuń ten załącznik i dołącz plik ponownie.",
+      uploadGoneBody: "Przesłanego pliku nie ma już na tym komputerze. Wyślij ponownie, aby przesłać go jeszcze raz.",
       recoveryFailedBody: "Nie udało się przywrócić załączników szkicu. Zapisane dane zostały zachowane. Otwórz szkic ponownie, gdy pamięć będzie dostępna.",
     },
     upload: {

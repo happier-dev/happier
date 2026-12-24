@@ -291,7 +291,8 @@ export type ExecutionRunLaunchFailureCode =
     | 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING'
     | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 
-export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode;
+export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
+    | 'session_attachment_upload_checkpoint_stale';
 
 /**
  * The single code → copy owner for target-admission and Run-launch failures. Producers throw errors
@@ -306,6 +307,7 @@ const sessionInputFailureLabelKeys = {
     session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
     team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
+    session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',
     session_input_unauthorized: 'session.pendingMessages.admissionRejected.unauthorized',
     session_access_forbidden: 'session.pendingMessages.admissionRejected.steerAccessRequired',

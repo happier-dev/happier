@@ -6037,6 +6037,7 @@ const enAttachments = {
     noClipboardImageTitle: 'No clipboard image',
     noClipboardImageBody: 'Copy an image, then paste it as an attachment.',
     sourceMissingBody: 'The source file is missing. Remove this attachment and re-attach the file.',
+    uploadGoneBody: 'The uploaded file is no longer on that computer. Send again to upload it once more.',
     recoveryFailedBody: 'Draft attachments could not be restored. Your saved data has been kept. Re-open the draft when storage is available.',
   },
   upload: {

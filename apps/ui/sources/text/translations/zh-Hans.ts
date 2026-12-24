@@ -6151,6 +6151,7 @@ export const zhHans: TranslationStructure = {
       noClipboardImageTitle: "剪贴板中没有图片",
       noClipboardImageBody: "请先复制图片，然后将其粘贴为附件。",
       sourceMissingBody: "源文件丢失。请移除此附件并重新添加文件。",
+      uploadGoneBody: "已上传的文件已不在那台电脑上。重新发送即可再次上传。",
       recoveryFailedBody: "无法恢复草稿附件。已保存的数据已保留。存储可用后，请重新打开草稿。",
     },
     upload: {

@@ -1,5 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
@@ -22,7 +24,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { storage } from '@/sync/domains/state/storage';
 import type { readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { executeAccountHomeCloudAction, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
@@ -164,6 +166,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const pendingWithoutSignIn = isMachineStartedByWaitingInput(machine) && args.requestedAction?.kind !== 'reset_start';
+      // While it runs there, it takes its person's files itself and names them in the message before that waits.
+      const takesFiles = pendingWithoutSignIn && !target.stopped;
       // The Home may have stopped showing that Machine to the person since the Session stopped. An exact miss can't say
       // why, so a message that may wait goes to the Home's own input admission, which can.
       const hiddenByHome = params.authoredInApp === true && args.context.surface === 'ui' && target.stopped && !isRecipient
@@ -192,14 +196,56 @@ export function createSessionMessageDelivery(params: Readonly<{
           : args.context.authority !== 'account_automation' && !args.context.actionRequestAttributionV1)
         && args.context.externalActionTarget?.kind !== 'machine'
         && !args.context.externalActionExecutionAuthorization
-        && !args.sessionInputSource && !composerSubmission?.legacyAttachments
+        && !args.sessionInputSource && (takesFiles || !composerSubmission?.legacyAttachments)
         && 'message' in args.authoredInput
         && (allowsForgeEvidence || args.authoredInput.forgeEvidence === undefined)
         && supportsAccountPendingForSessionInput({ ...args.authoredInput,
+          ...(takesFiles && args.authoredInput.structuredInput
+            ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });
-      const waitAtHome = (resumeWhenAvailable?: true) => withActionAccountRequestSignal(account, signal, pendingSignal =>
-        deliverSessionMessageToAccountPending({ ...args, serverId: account.serverId, signal: pendingSignal,
+      const waitAtHome = (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => withActionAccountRequestSignal(account, signal, pendingSignal =>
+        deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
           ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
+      // The Session takes the person's files; the message then names each by the handle it got for it.
+      const uploadFiles = async (executionMachineId: string, structuredInput: RawIngressStructuredInputV1 | undefined) => {
+        const files = composerSubmission?.legacyAttachments;
+        if (!files) return null;
+        if (!localId) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+        const { uploadSessionMessageAttachmentDrafts } = await import('@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts');
+        const uploaded = await uploadSessionMessageAttachmentDrafts({
+          target: { serverId: account.serverId, accountId: account.accountId, sessionId },
+          executionTarget: { serverId: account.serverId, machineId: executionMachineId },
+          drafts: files.drafts, config: files.config,
+          onUploadedDraftCheckpoint: files.onUploadedDraftCheckpoint,
+          messageLocalId: localId, ...(signal ? { signal } : {}),
+          isCurrent: () => account.accountLifetime.isCurrent() && composerSubmission.isCurrent(),
+        });
+        if (!uploaded) return rejectUnavailableSessionInputV1('session.message.composer_attachment_upload');
+        if ('ok' in uploaded) return uploaded;
+        const { reconcileBrowserContextPictures } = await import('@/sync/domains/session/input/browserContext');
+        const { appendPictureStepNotes } = await import('@/components/sessions/attachments/pictureStepNotes');
+        return { message: appendPictureStepNotes(files.originalMessage, files.drafts),
+          structuredInput: { v: 1 as const, ...structuredInput, sessionAttachments: uploaded.map(attachment => attachment.attachmentHandle),
+            ...(structuredInput?.browserContext ? { browserContext: reconcileBrowserContextPictures(structuredInput.browserContext, uploaded) } : {}) } };
+      };
+      const forgetStaleFiles = (executionMachineId: string, handles: readonly SessionAttachmentHandleV1[]) => {
+        if (localId) composerSubmission?.legacyAttachments?.onUploadedDraftCheckpointStale({
+          target: { serverId: account.serverId, accountId: account.accountId, sessionId },
+          executionTarget: { serverId: account.serverId, machineId: executionMachineId }, messageLocalId: localId, handles,
+        });
+      };
+      // The running Session takes the files first, so the waiting message no longer depends on their upload.
+      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: true) => {
+        const structuredInput = args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined;
+        const files = await uploadFiles(executionMachineId, structuredInput);
+        if (files && !('message' in files)) return files;
+        const waiting = await waitAtHome(resumeWhenAvailable, files ? { message: files.message,
+          messageMeta: { ...args.messageMeta, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: files.structuredInput } } : undefined);
+        if (files && 'ok' in waiting && waiting.errorCode === STALE_SESSION_ATTACHMENTS) {
+          forgetStaleFiles(executionMachineId, files.structuredInput.sessionAttachments);
+        }
+        return waiting;
+      };
       const queueApprovalResult = async () => {
         const queued = await waitAtHome();
         if (!('ok' in queued) || queued.errorCode !== 'session_input_idempotency_conflict' || !localId) return queued;
@@ -215,6 +261,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         && (isRecipient || pendingDuringStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
         // Home owns exact placement and activation for guest Start and ordinary
         // offline enqueue. Managed sleep and immediate input keep their Action routes.
+        if (takesFiles && machineId) return await waitWithFiles(machineId, pendingDuringStart || asksForStart ? true : undefined);
         return await waitAtHome(pendingDuringStart || (pendingWhileOffline || pendingWithoutSignIn) && asksForStart ? true : undefined);
       }
       if (!machineId || hiddenByHome) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -281,31 +328,15 @@ export function createSessionMessageDelivery(params: Readonly<{
           return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
         }
       }
-      if (composerSubmission?.legacyAttachments && 'message' in input) {
-        if (!localId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-        // Only a running Session takes files; the message alone would start it, but the files go first.
-        if (target.stopped) {
-          const refused = await params.startStoppedSession(account, await readAccountSessionControlTarget(account, sessionId, signal),
-            { ...context, ...(signal ? { signal } : {}) });
-          if (refused) return refused;
-        }
-        const { uploadSessionMessageAttachmentDrafts } = await import('@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts');
-        const uploaded = await uploadSessionMessageAttachmentDrafts({
-          target: { serverId: account.serverId, accountId: account.accountId, sessionId },
-          executionTarget: { serverId: account.serverId, machineId },
-          drafts: composerSubmission.legacyAttachments.drafts, config: composerSubmission.legacyAttachments.config,
-          onUploadedDraftCheckpoint: composerSubmission.legacyAttachments.onUploadedDraftCheckpoint,
-          messageLocalId: localId, ...(signal ? { signal } : {}),
-          isCurrent: () => account.accountLifetime.isCurrent() && composerSubmission.isCurrent(),
-        });
-        if (!uploaded) return rejectUnavailableSessionInputV1('session.message.composer_attachment_upload');
-        if ('ok' in uploaded) return uploaded;
-        const { reconcileBrowserContextPictures } = await import('@/sync/domains/session/input/browserContext');
-        const { appendPictureStepNotes } = await import('@/components/sessions/attachments/pictureStepNotes');
-        input = { ...input, message: appendPictureStepNotes(composerSubmission.legacyAttachments.originalMessage, composerSubmission.legacyAttachments.drafts),
-          structuredInput: { v: 1, ...input.structuredInput, sessionAttachments: uploaded.map(attachment => attachment.attachmentHandle),
-            ...(input.structuredInput?.browserContext ? { browserContext: reconcileBrowserContextPictures(input.structuredInput.browserContext, uploaded) } : {}) } };
+      // Only a running Session takes files; the message alone would start it, but the files go first.
+      if (localId && composerSubmission?.legacyAttachments && 'message' in input && target.stopped) {
+        const refused = await params.startStoppedSession(account, await readAccountSessionControlTarget(account, sessionId, signal),
+          { ...context, ...(signal ? { signal } : {}) });
+        if (refused) return refused;
       }
+      const files = 'message' in input ? await uploadFiles(machineId, input.structuredInput) : null;
+      if (files && !('message' in files)) return files;
+      if (files) input = { ...input, ...files };
       let preparedAttachments: Awaited<ReturnType<typeof import('@/sync/domains/transfers/ops/prepareTargetComposerAttachments').prepareTargetComposerAttachments>> = null;
       if (composerSubmission && 'message' in input && input.structuredInput?.composerAttachments?.length) {
         if (!localId || !composerSubmission.isCurrent() || signal?.aborted) {
@@ -356,13 +387,9 @@ export function createSessionMessageDelivery(params: Readonly<{
           return await waitAtHome(asksForStart ? true : undefined);
         }
       }
-      if (failure.success && failure.data.errorCode === 'session_attachment_upload_checkpoint_stale'
+      if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
-        composerSubmission.legacyAttachments.onUploadedDraftCheckpointStale({
-          target: { serverId: account.serverId, accountId: account.accountId, sessionId },
-          executionTarget: { serverId: account.serverId, machineId }, messageLocalId: localId,
-          handles: input.structuredInput?.sessionAttachments ?? [],
-        });
+        forgetStaleFiles(machineId, input.structuredInput?.sessionAttachments ?? []);
         await preparedAttachments?.releaseOnRejection();
         return result;
       }

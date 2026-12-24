@@ -6225,6 +6225,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       noClipboardImageTitle: "Aucune image dans le presse-papiers",
       noClipboardImageBody: "Copie une image, puis colle-la comme pièce jointe.",
       sourceMissingBody: "Le fichier source est introuvable. Supprimez cette pièce jointe et joignez à nouveau le fichier.",
+      uploadGoneBody: "Le fichier envoyé n’est plus sur cet ordinateur. Renvoyez pour le téléverser à nouveau.",
       recoveryFailedBody: "Les pièces jointes du brouillon n’ont pas pu être restaurées. Vos données ont été conservées. Rouvrez le brouillon lorsque le stockage est disponible.",
     },
     upload: {
