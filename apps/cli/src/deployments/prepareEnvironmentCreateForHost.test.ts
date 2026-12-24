@@ -163,7 +163,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     });
     const sourceDataArtifact = await runWithServerHttpBaseUrl('https://home.test', () => createDeploymentArtifactForHost({
         artifacts: createArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' },
-        environmentId: template.environment.id,
+        projectSourceId: template.environment.projectSourceId, environmentId: template.environment.id,
         async assertCurrent() {}, content: { header: { kind: 'deployment-target-link.v1', title: 'Parent data' },
             body: JSON.stringify(providerContent) } }));
     const sourceDataLink = createDeploymentTargetLinkHeaderV1({ id: 'template-data', environmentId: template.environment.id,
@@ -176,6 +176,8 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     template.content.bindings = [createDeploymentSecretVariableBindingV1({ name: 'PRODUCTION_SECRET', phase: 'runtime',
         resourceId: 'production-secret', resourceRevision: 1 })];
     template.content.ingress = { kind: 'cloudflareTunnel' };
+    const confirmedSecretRecipients = [{ accountId: 'owner', c: 'sealed-list' }];
+    template.content.confirmedSecretRecipients = confirmedSecretRecipients;
     const provenance = { v: 1 as const, templateEnvironmentId: template.environment.id,
         runtimeTargetLinkId: template.environment.runtimeTargetLinkId, repository, headRepository: repository,
         pullRequestId: 'pr-identity', pullRequestNumber: 44, author: { id: 'contributor', login: 'contributor' } };
@@ -231,7 +233,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     // Explicit blueprints join the admitted bindings writer after child creation;
     // this private candidate cannot bypass its installation-grant admission.
     expect(opened).toMatchObject({ ok: true, content: { name: 'pr-44', bindings: [], previewProvenance: provenance,
-        previewCreationRunId: 'preview-creation-run',
+        previewCreationRunId: 'preview-creation-run', confirmedSecretRecipients,
         definition: { kind: 'repository', ref: 'a'.repeat(40), compose: template.content.definition.compose } } });
     if (!opened.ok) throw new Error(opened.error);
     for (const key of ['backup', 'ingress', 'previewTemplate']) expect(opened.content).not.toHaveProperty(key);

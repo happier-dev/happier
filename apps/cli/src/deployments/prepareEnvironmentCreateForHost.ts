@@ -20,6 +20,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import type { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { createDeploymentArtifactForHost, prepareDeploymentEnvironmentId } from './createArtifactForHost';
 import { projectDeploymentException, projectDeploymentFailure } from './deploymentFailure';
 import type { EnvironmentCreateCopyResolution } from './resolveEnvironmentCreateCopyForHost';
@@ -58,6 +59,8 @@ export type EnvironmentCreatePreviewResolution = Readonly<{
     input: DeploymentEnvironmentCreateIntentInputV1; provenance?: DeploymentPreviewProvenanceV1;
     templateEnvironmentName?: string;
     fork?: boolean;
+    /** The Team computers a person already sent the template's secrets to; a fork gets none of either. */
+    confirmedSecretRecipients?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
     sourceEnrollment?: AutomationEventAdmitDefinitionSelectorV1;
     domain?: NonNullable<import('@happier-dev/protocol/deployments/deploymentPreviewTemplateV1').DeploymentPreviewTemplateV1['domain']>;
     nativeTemplate?: PreviewTemplateCreationPlanForHost;
@@ -92,6 +95,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
             || runtime.source.id !== 'own-server' || runtime.targetKind !== 'ownServer') return refuse('unsupported_action');
         if (admission.fork && (input.protection !== 'nonProduction' || input.purpose !== 'preview' || input.copyFrom))
             return refuse('deployment_access_denied');
+        const confirmed = !admission.fork && template.content.confirmedSecretRecipients
+            ? { confirmedSecretRecipients: template.content.confirmedSecretRecipients } : {};
         const nativeSelections = admission.fork ? [] : template.content.previewTemplate!.data.filter(selection => selection.kind === 'template');
         if (nativeSelections.length && (runtime.members.length !== 1
             || runtime.members[0]!.machineId !== controllerMachineId)) return refuse('unsupported_action');
@@ -111,7 +116,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                 firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
                 controllerMachineId,
                 ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
-                provenance: preview.provenance, nativeTemplate };
+                provenance: preview.provenance, nativeTemplate, ...confirmed };
         }
         const explicitBindings = template.content.previewTemplate!.bindingBlueprints.filter(binding => !admission.fork
             || binding.source.kind === 'value' || binding.source.kind === 'deploymentFact');
@@ -164,7 +169,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
             firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
             controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
-            provenance: preview.provenance, templateEnvironmentName: template.content.name, fork: admission.fork, dataTargetLinks,
+            provenance: preview.provenance, templateEnvironmentName: template.content.name, fork: admission.fork, dataTargetLinks, ...confirmed,
             ...(template.content.previewTemplate!.domain ? { domain: template.content.previewTemplate!.domain } : {}),
             ...(nativeTemplate ? { nativeTemplate } : {}) };
     } catch (error) {
@@ -225,6 +230,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     : copy?.content?.ownServer ?? createOwnServerEnvironmentConfigurationV1(),
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,
+                    ...(preview.confirmedSecretRecipients ? { confirmedSecretRecipients: preview.confirmedSecretRecipients } : {}),
                     ...(preview.sourceEnrollment ? { previewSourceEnrollment: preview.sourceEnrollment } : {}),
                     ...(input.preview?.templateOwner ? { previewTemplateOwner: input.preview.templateOwner } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
@@ -262,6 +268,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
                             artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
                             publication: 'create', assertCurrent: () => host.assertCurrent(context), content: {
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,

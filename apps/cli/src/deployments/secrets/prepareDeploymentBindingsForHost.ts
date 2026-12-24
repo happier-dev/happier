@@ -142,9 +142,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const storageServerId = context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId;
             const issuingAccountId = context.externalActionExecutionAuthorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
             const issuer = { homeId: storageServerId, accountId: issuingAccountId };
-            const proofFor = (machineIds: readonly string[], ownOnly?: true) => createSecretRecipientProof({ accountId: issuingAccountId, credentials,
+            const proofFor = (machineIds: readonly string[], options: Pick<Parameters<typeof createSecretRecipientProof>[0], 'ownOnly' | 'environment'>) => createSecretRecipientProof({ accountId: issuingAccountId, credentials,
                 installedCredentials: host.credentials, serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds,
-                ...(authorization ? { homeId: authorization.binding.serverIdentityId } : {}), ...(ownOnly ? { ownOnly } : {}),
+                ...(authorization ? { homeId: authorization.binding.serverIdentityId } : {}), ...options,
                 context, signal: context.signal });
             const readMetadata = async () => {
                 const transport = getActionSpec('deployments.environments.get').serverTransport;
@@ -207,7 +207,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 };
                 const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
-                    recipientProof: proofFor([recipient.machineId], true),
+                    recipientProof: proofFor([recipient.machineId], { ownOnly: true }),
                     runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
                         xWingPublicKey: decodeBase64(recipient.xWingPublicKey, 'base64url') }],
                     ...(operation ? { materializer: async () => {
@@ -307,7 +307,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                         && (child.role === 'backup.bindings' || child.role === 'template.bindings' || telemetryChild || databaseReadAccessChild)
                         ? createDeploymentEnvironmentContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                             environmentId: input.environmentId }) : undefined;
-                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, environmentId: input.environmentId, assertCurrent,
+                const created = await createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
+                    environmentId: input.environmentId, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}),
                     content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: candidate.content.name },
@@ -352,7 +353,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const artifactId = binding && (binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || telemetryChild)
                     ? createDeploymentLinkContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                         deploymentLinkAdmission: { environmentId: input.environmentId } }) : undefined;
-                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner,
+                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
                     environmentId: input.environmentId, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}), content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: candidate.content.name },
@@ -470,7 +471,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const recipientProof = proofFor([...bindingPreparation.runtimeInstallations, ...(buildInstallation ? [buildInstallation] : []),
                 ...(controllerInstallation ? [controllerInstallation] : []),
                 ...(domainDestinations?.domains.flatMap(domain => domain.installations) ?? []),
-                ...operationalDestinations.flatMap(destination => destination.installations)].map(item => item.machineId));
+                ...operationalDestinations.flatMap(destination => destination.installations)].map(item => item.machineId),
+                { environment: { id: input.environmentId, content: current.content } });
             const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
                 bindings: preparedBindings, previousBindings, recipientProof,
                 runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
@@ -493,6 +495,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 .map(grant => [machineSecretGrantSubjectKey(grant), grant]));
             await dataRolePreparation?.complete([...grants.values()]);
             const secretRecipients = recipientProof.recipients();
+            const confirmed = await recipientProof.confirmed();
+            if (confirmed) candidate.content.confirmedSecretRecipients = confirmed;
             return { ...await complete([...grants.values()]), ...(providerVariables ? { providerVariables } : {}),
                 ...(secretRecipients.length ? { secretRecipients } : {}),
                 ...(targetLinkContent ? { targetLinkContent } : {}),

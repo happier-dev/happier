@@ -106,20 +106,30 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 && (candidate.content.bindings.length > 0 || candidate.content.backup !== undefined
                     || candidate.content.ingress !== undefined || candidate.content.eventsPublicKey !== undefined))
                 return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+            let confirmedInTemplate: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
             if (request.actionId === 'deployments.environments.create' && 'purpose' in request.input
                 && request.input.purpose === 'preview') {
                 const preview = request.input.preview;
                 if (!preview) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                 const expectedOwner = candidate.content.previewTemplateOwner;
-                await admitPreviewEnvironmentForHost({ content: candidate.content,
+                const { fork } = await admitPreviewEnvironmentForHost({ content: candidate.content,
                     templateEnvironmentId: preview.templateEnvironmentId, expectedTemplateRevision: preview.expectedTemplateRevision }, {
-                    readTemplate: environmentId => readDeploymentEnvironmentForHost({ environmentId, context: request.context,
-                        ...(expectedOwner ? { expectedOwner } : {}) }, {
-                        open: id => open(id, expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
-                        readMetadata: () => readMetadata(environmentId),
-                    }),
+                    readTemplate: async environmentId => {
+                        const template = await readDeploymentEnvironmentForHost({ environmentId, context: request.context,
+                            ...(expectedOwner ? { expectedOwner } : {}) }, {
+                            open: id => open(id, expectedOwner), assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
+                            readMetadata: () => readMetadata(environmentId),
+                        });
+                        confirmedInTemplate = template.content.confirmedSecretRecipients;
+                        return template;
+                    },
                 });
+                if (fork) confirmedInTemplate = undefined;
             }
+            // A new Environment only knows the Team computers its template knows.
+            if (request.actionId === 'deployments.environments.create' && candidate.content.confirmedSecretRecipients
+                && !isDeepStrictEqual(candidate.content.confirmedSecretRecipients, confirmedInTemplate))
+                return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
             const updateInput = request.actionId === 'deployments.environments.update' && 'environmentId' in request.input
                 ? request.input : undefined;
             const storagePatch = updateInput ? omitDeploymentEnvironmentPrivateContentPatchV1(updateInput.patch ?? {}) : undefined;
@@ -130,7 +140,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             const definitionInput = updateInput?.patch?.definition;
             const serviceEditInput = updateInput?.patch?.serviceEdit;
             let preparedContent: Readonly<{ input: DeploymentEnvironmentUpdateInputV1;
-                owner: Awaited<ReturnType<typeof readMetadata>>['environment']['owner'] }> | undefined;
+                environment: Awaited<ReturnType<typeof readMetadata>>['environment'] }> | undefined;
             if (request.actionId === 'deployments.environments.update' && 'environmentId' in request.input) {
                 const loaded = request.loaded ?? await readMetadata(request.input.environmentId);
                 loadedUpdate = loaded;
@@ -158,7 +168,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     if (!isDeepStrictEqual(existing, watcherPin)) {
                         desiredSavedHealthWatcherPins = [...pins.filter(pin => pin !== existing), watcherPin];
                         candidate = { ...candidate, content: { ...candidate.content, savedHealthWatcherPins: desiredSavedHealthWatcherPins } };
-                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                        preparedContent = { input: request.input, environment: loaded.environment };
                     }
                 }
                 const funnelPatch = request.input.patch?.telemetryFunnel;
@@ -168,7 +178,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                     desiredTelemetryFunnel = updated;
                     candidate = { ...candidate, content: { ...candidate.content, telemetryFunnel: desiredTelemetryFunnel } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 const bindingPatch = request.input.patch?.bindings;
                 if (bindingPatch?.set.some(binding => binding.source.kind === 'secret' && binding.source.ref === 'person_selects'))
@@ -180,7 +190,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 if (bindingPatch) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     candidate = { ...candidate, content: { ...candidate.content, bindings: desiredBindings } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 const railpack = request.input.patch?.railpack;
                 if (railpack !== undefined) {
@@ -188,7 +198,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         || previousDefinition.kind !== 'repository' || previousDefinition.railpack === undefined)
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     candidate = { ...candidate, content: { ...candidate.content, definition: { ...previousDefinition, railpack } } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 const ingress = request.input.patch?.ingress;
                 const desiredIngress = ingress === undefined ? previous.content.ingress : ingress ?? undefined;
@@ -197,14 +207,14 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         error: 'deployment_invalid (deployment.environment.ingress_content_mismatch)',
                         details: { requiredFact: 'preparedEnvironmentIngress' } };
                     candidate = { ...candidate, content: { ...candidate.content, ingress: desiredIngress } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 if (definitionInput?.from === 'repository' || definitionInput?.from === 'folder') {
                     // Another branch, file or build of the same code; the Environment keeps its kind of Source.
                     if (!currentReference || previousDefinition.kind !== definitionInput.from)
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     candidate = { ...candidate, content: { ...candidate.content, definition: storedDeploymentCodeDefinitionV1(definitionInput) } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 let resolvedDefinitionInput = definitionInput?.from === 'repository' || definitionInput?.from === 'folder'
                     ? undefined : definitionInput;
@@ -233,7 +243,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         candidate = { ...candidate, content: await reconcileDeploymentRemovedDataServicesV1(candidate.content, desiredDefinition) };
                         desiredTemplate = candidate.content.template;
                         desiredOwnServer = candidate.content.ownServer;
-                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                        preparedContent = { input: request.input, environment: loaded.environment };
                     }
                 }
                 const desiredBackup = resolvedDefinitionInput === undefined ? previous.content.backup : candidate.content.backup;
@@ -243,21 +253,21 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     if (!isDeepStrictEqual(candidate.content.ownServer, desiredOwnServer)) {
                         if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                         candidate = { ...candidate, content: { ...candidate.content, ownServer: desiredOwnServer } };
-                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                        preparedContent = { input: request.input, environment: loaded.environment };
                     }
                 }
                 const retainedDeployments = request.input.patch?.retainPreviousDeployments;
                 if (retainedDeployments !== undefined && candidate.content.retainPreviousDeployments !== retainedDeployments) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     candidate = { ...candidate, content: { ...candidate.content, retainPreviousDeployments: retainedDeployments } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 const previewTemplate = request.input.patch?.previewTemplate;
                 if (previewTemplate !== undefined) {
                     if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                     desiredPreviewTemplate = previewTemplate ?? undefined;
                     candidate = { ...candidate, content: { ...candidate.content, previewTemplate: desiredPreviewTemplate } };
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
                 if (desiredPreviewTemplate?.enabled && desiredPreviewTemplate.forkPreviews === 'approveEachCommit') {
                     const forkEligibility = readAdmittedPreviewForkEligibilityForHost(request.context, loaded.environment)
@@ -273,6 +283,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
                     || !isDeepStrictEqual(desiredSavedHealthWatcherPins, candidate.content.savedHealthWatcherPins)
+                    || !isDeepStrictEqual(previous.content.confirmedSecretRecipients, candidate.content.confirmedSecretRecipients)
                     || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
@@ -281,7 +292,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 // Signed private authoring must publish its invocation's Artifact,
                 // including when the selected content is already current.
                 if (request.context.externalActionExecutionAuthorization && hasPrivatePatch) {
-                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    preparedContent = { input: request.input, environment: loaded.environment };
                 }
             }
             // Authored source already passed the same admission and revision owners above.
@@ -320,7 +331,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         })
                         : undefined;
                 const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                    artifacts, owner: prepared.owner, environmentId: prepared.input.environmentId, publication: 'create',
+                    artifacts, owner: prepared.environment.owner, projectSourceId: prepared.environment.projectSourceId, environmentId: prepared.input.environmentId, publication: 'create',
                     assertCurrent: async () => { request.context.signal?.throwIfAborted(); },
                     content: { ...(candidateArtifactId ? { artifactId: candidateArtifactId } : {}),
                         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name },

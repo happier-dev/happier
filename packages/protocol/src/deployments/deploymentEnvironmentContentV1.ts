@@ -1,7 +1,9 @@
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '../automations/automationEventAdmissionSelectorV1.js';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { canonicalMachineInstallationKeySchema, MachineInstallationIdentifierSchema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -27,6 +29,15 @@ export const DeploymentEnvironmentDefinitionV1Schema = lazyZodSchema(() => z.dis
 ]));
 export type DeploymentEnvironmentDefinitionV1 = z.infer<typeof DeploymentEnvironmentDefinitionV1Schema>;
 
+export const DEPLOYMENT_SECRET_RECIPIENTS_ACCOUNT_SCOPED_BLOB_KIND_V1 = 'deployment_secret_recipients' as const;
+/** Other people's computers that one person sent this Environment's secrets to, with the exact key that was used. */
+export const DeploymentConfirmedSecretRecipientsV1Schema = lazyZodSchema(() => z.strictObject({
+    homeId: text, environmentId: text,
+    recipients: z.array(z.strictObject({ machineId: text, installationId: MachineInstallationIdentifierSchema,
+        installationXWingPublicKey: canonicalMachineInstallationKeySchema(XWING_DRAFT11_PUBLIC_KEY_BYTES) })),
+}));
+export type DeploymentConfirmedSecretRecipientsV1 = z.infer<typeof DeploymentConfirmedSecretRecipientsV1Schema>;
+
 const environmentContentShape = () => ({
     name: text, retainPreviousDeployments: DeploymentRetainPreviousDeploymentsV1Schema,
     definition: DeploymentEnvironmentDefinitionV1Schema, bindings: z.array(EnvironmentSecretBindingV1Schema),
@@ -42,6 +53,11 @@ const environmentContentShape = () => ({
     eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
     /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */
     telemetryCollector: z.optional(DeploymentTelemetryCollectorPinV1Schema),
+    /**
+     * Lets a Workflow send to the same computers. Only the bindings writer adds to it, when a person saves. Everyone
+     * who holds this content's key can write here, so each list is sealed with its own Account's secret.
+     */
+    confirmedSecretRecipients: z.optional(z.array(z.strictObject({ accountId: text, c: text }))),
     savedHealthWatcherPins: z.optional(z.array(DeploymentSavedHealthWatcherPinV1Schema)),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
     previewTemplate: z.optional(DeploymentPreviewTemplateV1Schema),

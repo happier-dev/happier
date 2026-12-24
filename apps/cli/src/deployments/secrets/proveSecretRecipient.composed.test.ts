@@ -11,6 +11,9 @@ import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployment
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import type { DeploymentEnvironmentContentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
@@ -50,7 +53,10 @@ const testComputer = async (name: string, fill: number) => {
 };
 
 /** The Home over HTTP: its admission and Machine rows are the inputs under test; everything above HTTP is real. */
-async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[] }> = {}) {
+async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBindingV1[]; environmentId?: string;
+    /** A Team Environment: its other members, and the Home, can write content for this person. */
+    team?: true; confirmed?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
+    previewOf?: string }> = {}) {
     const mine = await testComputer('my-computer', 61);
     const machineKey = new Uint8Array(32).fill(62);
     const contentRoot = deriveAccountContentRootV2(machineKey);
@@ -59,15 +65,21 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const credentials: StoredCredentials = { token, encryption: { type: 'dataKey', machineKey, contentRoot,
         publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
     const detail = createDeploymentEnvironmentDetailV1();
-    const environment = { ...detail.environment, serverId: homeId, buildMachineId: undefined };
-    const content = { ...detail.content, bindings: options.bindings ?? [] };
+    const environment = { ...detail.environment, serverId: homeId, buildMachineId: undefined,
+        ...(options.environmentId ? { id: options.environmentId } : {}),
+        ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team' } } : {}) };
+    const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
+    const content = { ...detail.content, bindings: options.bindings ?? [],
+        ...(options.confirmed ? { confirmedSecretRecipients: options.confirmed } : {}),
+        ...(options.previewOf ? { previewProvenance: { v: 1 as const, templateEnvironmentId: options.previewOf, runtimeTargetLinkId: 'link',
+            repository, headRepository: repository, pullRequestId: 'pr', pullRequestNumber: 1, author: { id: 'person', login: 'person' } } } : {}) };
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode: 'e2ee' });
     const document = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee' || document.mode !== 'e2ee') throw new Error('Expected encrypted fixtures');
     const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, document.dataKey), 'base64');
     const documents = new Map<string, unknown>([[environment.contentArtifactId, { id: environment.contentArtifactId,
         ownerAccountId: me.accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
-        dataEncryptionKey: document.dataEncryptionKey, header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging' }),
+        dataEncryptionKey: document.dataEncryptionKey, header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging', environmentId: environment.id }),
         body: encode({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]]);
     const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
     const state = {
@@ -106,7 +118,10 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
         }
         expect(new URL(url).pathname).toBe('/v1/artifacts');
         state.artifactWrites++;
-        return { status: 200, data: { id: (body as { id: string }).id, headerVersion: 1, bodyVersion: 1 } };
+        const written = body as { id: string };
+        documents.set(written.id, { ...written, ownerAccountId: me.accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'e2ee',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        return { status: 200, data: { id: written.id, headerVersion: 1, bodyVersion: 1 } };
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
         if (config.url?.endsWith('/secret-launch-admission'))
@@ -120,11 +135,23 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, async isCurrent() { return true; },
         snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
             scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+    const accountArtifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
     const prepare = createPrepareDeploymentBindingsForHost({ credentials, serverId: homeId, serverHttpBaseUrl, machineId: mine.wire.machineId,
-        accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId }), savedSecretOperationContext: operation,
+        accountArtifacts, savedSecretOperationContext: operation,
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
     const scope = { serverId: homeId, environmentId: environment.id, expectedRevision: environment.revision };
     return { ...state, state, mine, credentials, contentRoot, scope,
+        /** The Home commits the prepared content, so the next save reads it back. */
+        commit(prepared: Awaited<ReturnType<typeof prepare>>) {
+            if (!('contentArtifactId' in prepared)) throw new Error(JSON.stringify(prepared));
+            environment.contentArtifactId = prepared.contentArtifactId;
+        },
+        /** What the committed content remembers, as everybody who opens the Environment sees it. */
+        async remembered() {
+            const opened = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => accountArtifacts.read(environment.contentArtifactId,
+                { prepareRecipients: false, includeSharedAudience: false }));
+            return (JSON.parse(opened?.body ?? '{}') as DeploymentEnvironmentContentV1).confirmedSecretRecipients;
+        },
         save: (context: ActionExecutorContext = { surface: 'cli', authority: 'present_user' }) => prepare({ context, input: { ...scope,
             set: [{ purpose: 'variable', phase: 'runtime', name: 'SECRET', source: secret }], remove: [] } }),
         run: (input: DeploymentBindingsSetInputV1) => prepare({ context: { surface: 'cli', authority: 'present_user' }, input }) };
@@ -176,6 +203,95 @@ it('names another person’s computer when a person saves, and refuses it in a W
     expect(shown(await f.save(workflowStep))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required',
         details: remedy('a computer of Grace') });
     expect(f.state.artifactWrites).toBe(writes);
+});
+
+it('lets a Workflow use the Team computer the person saved for, and asks again when that computer changed', async () => {
+    const f = await home();
+    const theirs = await testComputer('team-server', 65);
+    f.state.preparation = { runtimeInstallations: [f.mine.wire, theirs.wire] };
+    f.state.rows.set('team-server', publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }));
+    f.commit(await f.save());
+    const byWorkflow = await f.save(workflowStep);
+    expect(byWorkflow).toMatchObject({ secretRecipients: [{ machineId: 'my-computer', owner: 'you' }, { machineId: 'team-server', owner: teammate }] });
+    f.commit(byWorkflow);
+    // The Home names another key under the same computer and installation.
+    const { wire: swapped } = await testComputer('team-server', 69);
+    f.state.preparation = { runtimeInstallations: [f.mine.wire, { ...theirs.wire, xWingPublicKey: swapped.xWingPublicKey }] };
+    const writes = f.state.artifactWrites;
+    expect(shown(await f.save(workflowStep))).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required',
+        details: remedy('a computer of Grace') });
+    expect(f.state.artifactWrites).toBe(writes);
+    f.commit(await f.save());
+    expect(await f.save(workflowStep)).toMatchObject({ grants: [{}, {}] });
+});
+
+const teamServer = async () => {
+    const { wire } = await testComputer('team-server', 65);
+    const connect = (f: Awaited<ReturnType<typeof home>>) => {
+        f.state.preparation = { runtimeInstallations: [wire] };
+        f.state.rows.set('team-server', publishedMachineInstallationRow({ installation: wire, owner: teammate }));
+        return f;
+    };
+    return { connect, entry: { machineId: wire.machineId, installationId: wire.installationId, installationXWingPublicKey: wire.xWingPublicKey } };
+};
+/** A list as the holder of another secret can make it: right in every word, but not by the person. */
+const sealedBySomebodyElse = (payload: unknown) => sealAccountScopedBlobCiphertext({ kind: 'deployment_secret_recipients', payload,
+    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(99) }, randomBytes: getRandomBytes,
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) });
+
+it('believes no list for the person that somebody else wrote into the Environment', async () => {
+    const { connect, entry } = await teamServer();
+    const own = connect(await home());
+    const { scope } = own;
+    own.commit(await own.save());
+    const confirmed = await own.remembered();
+    const trusted = connect(await home({ team: true, confirmed }));
+    await trusted.save(workflowStep);
+    // Content is written only after every recipient passed. Sharing it with the Team needs the Home, which isn't here.
+    expect(trusted.state.artifactWrites).toBe(1);
+    const c = sealedBySomebodyElse({ homeId, environmentId: scope.environmentId, recipients: [entry] });
+    const f = connect(await home({ team: true, confirmed: [{ accountId: me.accountId, c }] }));
+    expect(await f.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
+    expect(f.state.artifactWrites).toBe(0);
+});
+
+it('takes a list only for the Environment it was saved in, and for that Environment’s previews', async () => {
+    const { connect } = await teamServer();
+    const template = connect(await home({ environmentId: 'template' }));
+    template.commit(await template.save());
+    const confirmed = await template.remembered();
+    expect(confirmed).toEqual([{ accountId: me.accountId, c: expect.any(String) }]);
+    expect(JSON.stringify(confirmed)).not.toContain('team-server');
+    const copied = connect(await home({ environmentId: 'other', confirmed }));
+    expect(await copied.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
+    expect(copied.state.artifactWrites).toBe(0);
+    const preview = connect(await home({ environmentId: 'preview', previewOf: 'template', confirmed }));
+    const prepared = await preview.save(workflowStep);
+    expect(prepared).toMatchObject({ grants: [{ machineId: 'team-server' }] });
+    preview.commit(prepared);
+    expect(await preview.remembered()).toEqual(confirmed);
+});
+
+it('keeps another member’s list when the person saves', async () => {
+    const { connect, entry } = await teamServer();
+    const theirs = { accountId: teammate.accountId, c: sealedBySomebodyElse({ homeId, environmentId: 'environment', recipients: [entry] }) };
+    const f = connect(await home({ confirmed: [theirs] }));
+    f.commit(await f.save());
+    f.commit(await f.save());
+    expect(await f.remembered()).toEqual([theirs, { accountId: me.accountId, c: expect.any(String) }]);
+    expect(await f.save(workflowStep)).toMatchObject({ grants: [{ machineId: 'team-server' }] });
+});
+
+it.each([
+    { by: 'an Agent under the person’s sign-in', context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'agent' } } },
+    { by: 'an approval, which lists no computers', context: { surface: 'agent', authority: 'account_automation', approvedActionReplay: { artifactId: 'approval' } } },
+] as readonly { by: string; context: ActionExecutorContext }[])('remembers no Team computer from a save by $by', async ({ context }) => {
+    const f = await home();
+    const theirs = await testComputer('team-server', 65);
+    f.state.preparation = { runtimeInstallations: [theirs.wire] };
+    f.state.rows.set('team-server', publishedMachineInstallationRow({ installation: theirs.wire, owner: teammate }));
+    f.commit(await f.save(context));
+    expect(await f.save(workflowStep)).toMatchObject({ ok: false, errorCode: 'secret_recipient_review_required' });
 });
 
 it('sends to a computer the person can’t see only when a person saves or approved it', async () => {

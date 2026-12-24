@@ -484,12 +484,26 @@ backup password and the Cloudflare tunnel token of an E2EE Account:
   therefore list every computer that received a new seal and its owner in
   `secretRecipients`. The tunnel setup result does not.
 - **Known limits for another person's computer.** The approval is made before the
-  Home names the computers and does not list them. A Workflow step has nobody
-  present, so it refuses a new seal to such a computer with
+  Home names the computers and does not list them. When a person links such a
+  computer or saves variables for it, the Environment's content keeps the
+  Machine, installation and exact X-Wing key that received the seal
+  (`confirmedSecretRecipients`). The Home and other Team members can write that
+  content, so each person's list is a separate blob sealed with their own Account
+  secret (`deployment_secret_recipients`, kind byte 56) and names its Home and
+  Environment. A list that is missing, can't be opened or names another
+  Environment counts as empty. Which template a preview names is content the
+  Home or a member can write, so a list the same person made for another
+  Environment is accepted when this content claims that Environment as its
+  template; it still only reaches a computer and key that person confirmed.
+  A Workflow step has nobody present: it may seal
+  to exactly a listed recipient again, and so may the pull request previews made
+  from that Environment, except previews of forks. For any other computer, or
+  when the Home names another key for the same one, it refuses with
   `secret_recipient_review_required`: "This would send secrets to a computer of
-  Grace. Nothing was sent. Save the variables yourself to allow it." An E2EE
-  Team preview that delivers secrets to a teammate's computer therefore waits for
-  a person. An Agent call nobody approved gets the same refusal when the person
+  Grace. Nothing was sent. Save the variables yourself to allow it." That save
+  replaces the remembered key. Saves by an Agent or through an approval are not
+  remembered. A computer that was linked before it received any secret, and the
+  tunnel token, still wait for a person. An Agent call nobody approved gets the same refusal when the person
   can't see the computer at all.
 
 Secret-launch proofs carry no freshness nonce or

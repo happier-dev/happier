@@ -52,6 +52,7 @@ export type AccountScopedBlobKind =
   | 'session_first_intent'
   | 'session_owner_metadata'
   | 'machine_owner_share_statement'
+  | 'deployment_secret_recipients'
   | 'session_owner_display'
   | 'session_organization_display'
   | 'session_respawn_environment'
@@ -130,6 +131,7 @@ export const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   account_pet_metadata: 53,
   account_pet_spritesheet: 54,
   machine_owner_share_statement: 55,
+  deployment_secret_recipients: 56,
 } satisfies Record<AccountScopedBlobKind, number>);
 
 /**

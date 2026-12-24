@@ -1,7 +1,12 @@
+import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readInitiatingActionCallerV1, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_SECRET_RECIPIENTS_ACCOUNT_SCOPED_BLOB_KIND_V1 as RECIPIENTS_KIND, DeploymentConfirmedSecretRecipientsV1Schema,
+    type DeploymentConfirmedSecretRecipientsV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readMachineName } from '@happier-dev/protocol/machines/machineDisplayNames';
@@ -9,6 +14,7 @@ import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema
     type MachineReadBatchResultV1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -24,18 +30,23 @@ export type SecretRecipientProof = Readonly<{
     prove(recipient: SecretRecipientInstallation): Promise<void>;
     /** Every computer this preparation sealed to. Empty for a Plain Account. */
     recipients(): DeploymentSecretRecipientV1[];
+    /** What the Environment remembers after this preparation: a person's save adds the Team computers it sealed to. */
+    confirmed(): Promise<ConfirmedSecretRecipients | undefined>;
 }>;
+type ConfirmedSecretRecipients = NonNullable<DeploymentEnvironmentContentV1['confirmedSecretRecipients']>;
+type ConfirmedSecretRecipient = DeploymentConfirmedSecretRecipientsV1['recipients'][number];
 
 export type SecretDeliveryContext = Pick<ActionExecutorContext,
     'authority' | 'actionCaller' | 'externalActionExecutionAuthorization' | 'approvedActionReplay' | 'presentUserApproval'>;
 
 /**
- * Another person's computer rests on the Home's word, so somebody has to be there to read its name. A Workflow step
- * has nobody. An unapproved Agent call may still use a computer the Home names, but not one the person can't see.
+ * Another person's computer rests on the Home's word, so somebody has to have chosen it. A Workflow step has nobody
+ * there: it may use only the exact computer and key a person already sent to. An unapproved Agent call may still use a
+ * computer the Home names, but not one the person can't see.
  */
-function mayDeliverToAnotherPerson(context: SecretDeliveryContext, owner: object | null): boolean {
+async function mayDeliverToAnotherPerson(context: SecretDeliveryContext, owner: object | null, isConfirmed: () => Promise<boolean>): Promise<boolean> {
     if (readInitiatingActionCallerV1(context.actionCaller)?.kind === 'workflowRun'
-        || context.externalActionExecutionAuthorization?.binding.workflowActionOrigin) return false;
+        || context.externalActionExecutionAuthorization?.binding.workflowActionOrigin) return owner !== null && await isConfirmed();
     return owner !== null || resolveHostStampedAuthority(context) === 'present_user'
         || context.approvedActionReplay !== undefined || context.presentUserApproval !== undefined;
 }
@@ -57,17 +68,21 @@ export function createSecretRecipientProof(input: Readonly<{
     machineIds: readonly string[];
     /** The Home admits only the person's own computer here, so any other answer is refused. */
     ownOnly?: true;
+    /** The Environment whose content remembers the computers a person already sent to. */
+    environment?: Readonly<{ id: string; content: Pick<DeploymentEnvironmentContentV1, 'confirmedSecretRecipients' | 'previewProvenance'> }>;
     context: SecretDeliveryContext;
     signal?: AbortSignal;
 }>): SecretRecipientProof {
     const { accountId, serverId, serverHttpBaseUrl, signal } = input;
     const sealed = new Map<string, DeploymentSecretRecipientV1>();
+    const sentToOthers = new Map<string, ConfirmedSecretRecipient>();
     const load = async () => {
         const credentials = accountId !== null && readAccountIdFromToken(input.installedCredentials.token) === accountId
             ? input.installedCredentials : input.credentials;
-        const { mode } = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials,
+        const currentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials,
             serverBaseUrl: serverHttpBaseUrl, signal });
-        if (mode === 'plain') return null;
+        // Nothing is proven or remembered for a Plain Account: its Home reads the secrets anyway.
+        if (currentness.mode === 'plain') return null;
         const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` };
         const [response, homeId] = await Promise.all([
             axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
@@ -77,11 +92,36 @@ export function createSecretRecipientProof(input: Readonly<{
                 ?? readAuthenticatedHomeServerIdentityId({ serverUrl: serverHttpBaseUrl, token: credentials.token, signal })),
         ]);
         const { results } = MachineReadBatchResponseV1Schema.parse(response.data);
-        return { credentials, homeId, machines: new Map(results.map(result => [result.machineId, result])),
+        return { credentials, currentness, homeId, machines: new Map(results.map(result => [result.machineId, result])),
             contentRoot: readAccountIdFromToken(credentials.token) === accountId && readAccountE2eeCustody(credentials) === 'active'
                 ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined };
     };
     let loaded: ReturnType<typeof load> | undefined;
+    /** The person's own list. Without their Account's secret, or when it is about another Environment, nothing is confirmed. */
+    const readRemembered = async () => {
+        const facts = await (loaded ??= load());
+        const { environment } = input;
+        if (!facts?.homeId || !environment || !accountId || readAccountIdFromToken(facts.credentials.token) !== accountId) return null;
+        const { homeId, credentials, currentness } = facts;
+        const storage = await resolveCliAccountContentStorageForIdentity({ currentness, credentials, signal, predecessor: 'read',
+            predecessorHistoryHome: { serverBaseUrl: serverHttpBaseUrl } }).catch(() => null);
+        signal?.throwIfAborted();
+        if (!storage?.material) return null;
+        const { material, admittedWritePolicy: writePolicy, readPredecessorHistory } = storage;
+        const saved = environment.content.confirmedSecretRecipients?.find(item => item.accountId === accountId);
+        const opened = saved && await openAccountScopedBlobCiphertextWithHistory({ kind: RECIPIENTS_KIND, material, ciphertext: saved.c,
+            readPredecessorHistory }).catch(() => null);
+        signal?.throwIfAborted();
+        const { data } = DeploymentConfirmedSecretRecipientsV1Schema.safeParse(opened?.value);
+        const ours = data?.homeId === homeId
+            // A preview carries its template's list over unchanged.
+            && (data.environmentId === environment.id || data.environmentId === environment.content.previewProvenance?.templateEnvironmentId);
+        return { recipients: ours ? data.recipients : [],
+            seal: (recipients: ConfirmedSecretRecipient[]) => sealAccountScopedBlobCiphertext({ kind: RECIPIENTS_KIND, material, writePolicy,
+                payload: { homeId, environmentId: environment.id, recipients } satisfies DeploymentConfirmedSecretRecipientsV1,
+                randomBytes: size => new Uint8Array(randomBytes(size)) }) };
+    };
+    let remembered: ReturnType<typeof readRemembered> | undefined;
     // Both refusals name who would have received the secrets; the recovery owner says what to do.
     const refuseUnbound = async (machineId: string, credentials: StoredCredentials): Promise<never> => {
         // Only the refusal needs the name; a computer whose content does not open is named by its id.
@@ -115,11 +155,27 @@ export function createSecretRecipientProof(input: Readonly<{
             }
             if (input.ownOnly) return refuseUnbound(machineId, facts.credentials);
             const owner = custodian ? { accountId: custodian.accountId, displayName: custodian.displayName } : null;
-            if (!mayDeliverToAnotherPerson(input.context, owner)) throw createActionExecuteFailureError({ ok: false, errorCode: 'secret_recipient_review_required',
+            const sent = { machineId, installationId, installationXWingPublicKey: encodeBase64(installationXWingPublicKey, 'base64url') };
+            if (!await mayDeliverToAnotherPerson(input.context, owner, async () =>
+                (await (remembered ??= readRemembered()))?.recipients.some(item => isDeepStrictEqual(item, sent)) ?? false)) throw createActionExecuteFailureError({ ok: false, errorCode: 'secret_recipient_review_required',
                 error: 'secret_recipient_review_required', effectAttempted: false,
                 details: projectDeploymentFailureRecoveryV1({ ...(owner ? { secretRecipient: owner.displayName } : {}) }, 'secret_recipient_review_required') });
             sealed.set(machineId, { machineId, owner });
+            if (owner) sentToOthers.set(machineId, sent);
         },
         recipients: () => [...sealed.values()],
+        async confirmed() {
+            const { context } = input;
+            const saved = input.environment?.content.confirmedSecretRecipients;
+            const caller = readInitiatingActionCallerV1(context.actionCaller);
+            // An approval doesn't list the computers, and an Agent can hold the person's sign-in: neither chose this one.
+            if (!sentToOthers.size || resolveHostStampedAuthority(context) !== 'present_user' || caller && caller.kind !== 'host'
+                || context.approvedActionReplay || context.presentUserApproval) return saved;
+            const own = await (remembered ??= readRemembered());
+            if (!own || !accountId) return saved;
+            return [...(saved ?? []).filter(item => item.accountId !== accountId), { accountId, c: own.seal([
+                ...own.recipients.filter(item => input.machineIds.includes(item.machineId) && !sentToOthers.has(item.machineId)),
+                ...sentToOthers.values()]) }];
+        },
     };
 }

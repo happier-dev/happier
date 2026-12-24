@@ -508,7 +508,9 @@ describe('opened Environment content preparation', () => {
         detail.content.ownServer = createOwnServerEnvironmentConfigurationV1({ serviceExports: [
             { key: 'database', service: 'app', containerPort: 5432, scheme: 'postgres', exposure: 'loopback' },
         ] });
+        const confirmedSecretRecipients = [{ accountId: 'owner', c: 'sealed-list' }];
         for (const privateCandidate of [
+            { confirmedSecretRecipients },
             { ownServer: { ...detail.content.ownServer, serviceExports: [] } },
             { ownServer: { ...detail.content.ownServer, rollout: 'startFirst' as const } },
             { previewTemplate: authoredPreviewTemplate },
@@ -536,6 +538,8 @@ describe('opened Environment content preparation', () => {
         candidate = { ...detail.content, definition: definition('one', 1), backup: undefined };
         expect(await prepare(createRequest)).toBeNull();
         candidate = { ...candidate, backup: { notNeeded: true } };
+        expect(await prepare(createRequest)).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
+        candidate = { ...candidate, backup: undefined, confirmedSecretRecipients };
         expect(await prepare(createRequest)).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
         // A failed Home read must retain the existing structured transport
         // cause rather than collapsing to an unnamed preparation refusal.

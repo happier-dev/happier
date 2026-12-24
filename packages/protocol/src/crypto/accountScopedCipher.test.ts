@@ -506,6 +506,12 @@ const FROZEN_CANONICAL_ACCOUNT_SCOPED_VECTORS = [
     ciphertext: 'oTYhIiMkJSYnKCkqKywtLi8wMTIzNDU2NziZQLB9AraECmu5pdDbfh9AZVvPakRYvaauofl2jl1GRH0e0IEBua2Cy/NcWEOPqc4KYj69klP0heu/Z5RADZghlg==',
     payload: { slot: 54, source: 'account-pet-spritesheet-v1' },
   },
+  {
+    kind: 'deployment_secret_recipients',
+    kindByte: 56,
+    ciphertext: 'oTghIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg0Pxc2eyAp0zCJm+JjHvMRVg/ttqCQrQ/3YNguSG6ktsZg+pCAB2xXP17wDndYjjseeAmwhhKiwSOFyba5Yi1YFh/NTFN4',
+    payload: { slot: 56, source: 'deployment-secret-recipients-v1' },
+  },
 ] as const;
 
 const TEST_FILE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -938,6 +944,10 @@ const CURRENT_ACCOUNT_SCOPED_KIND_ROLLBACK_DISPOSITIONS = {
   },
   account_pet_spritesheet: {
     productionOwner: 'Account pet spritesheet envelope',
+    remoteDev165A: 'rollback_blocking',
+  },
+  deployment_secret_recipients: {
+    productionOwner: 'Deployment confirmed secret recipients envelope',
     remoteDev165A: 'rollback_blocking',
   },
 } as const satisfies Record<AccountScopedBlobKind, AccountScopedKindRollbackDisposition>;
@@ -1468,7 +1478,7 @@ describe('accountScopedCipher', () => {
         // Byte 16 was the retired Automation reply-handoff receipt domain and
         // byte 25 was never allocated. Neither is reissued.
         ...Array.from({ length: 24 }, (_, index) => index + 1).filter((byte) => byte !== 16),
-        ...Array.from({ length: 29 }, (_, index) => index + 26),
+        ...Array.from({ length: 31 }, (_, index) => index + 26),
       ],
     );
   });
