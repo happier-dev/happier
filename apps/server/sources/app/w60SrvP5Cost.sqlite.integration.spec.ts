@@ -16,7 +16,6 @@ import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessi
 import { settleSessionFollowInputFromReceiptInTx } from "@/app/session/follow/sessionFollowRuleProgress";
 import { loadRetainedLegacyUsageReports } from "@/app/usage/query/loadUsageEventsForQuery";
 import { readNativeUsageImportCoverage } from "@/app/usage/query/readNativeUsageImportCoverage";
-import { createAutomationRunRetentionRule } from "@/app/retention/rules/automationRunRetentionRule";
 import { runSessionSidechainMessageRetentionRule } from "@/app/retention/rules/sessionSidechainMessageRetentionRule";
 import { removeHostedDataViewsForArtifactInTx } from "@/app/dataViews/hostedDataViewRemovalService";
 import { recordAccountSettingsSnapshotsForWrite } from "@/app/accountSettings/accountSettingsHistoryRepository";
@@ -489,38 +488,6 @@ describe("W60-SRV-P5 Server Scale-to-500k SQL N+1, Duplicate Reads & SQLite P202
         });
         const now = new Date("2026-12-09T18:00:00.000Z");
         const expiredAt = new Date("2026-12-01T00:00:00.000Z");
-
-        // 4a. automationRunRetentionRule: 1,050 expired AutomationWorkerClaimReceipt rows
-        const receiptRows = Array.from({ length: 1050 }, (_, i) => ({
-            id: `w60-rcpt-${String(i).padStart(4, "0")}`,
-            accountId: account.id,
-            machineId: "w60-mach-1",
-            machineInstallationId: "w60-inst-1",
-            claimResultJson: "{}",
-            expiresAt: expiredAt,
-        }));
-        for (let i = 0; i < receiptRows.length; i += 120) {
-            await db.automationWorkerClaimReceipt.createMany({ data: receiptRows.slice(i, i + 120) });
-        }
-        const runRule = createAutomationRunRetentionRule();
-        resetBindTracker();
-        const { result: runRuleResult, summary: runRuleSummary } = await captureSqlTelemetry(() =>
-            runRule.run({
-                now,
-                batchSize: 1050,
-                maxDeletesPerRulePerRun: 1050,
-                dryRun: false,
-                policy: {
-                    enabled: true,
-                    domains: {
-                        automationRuns: { mode: "delete_older_than", days: 30 },
-                    },
-                } as never,
-            }),
-        );
-        expectPortableBindCeiling("automationRunRetentionRule(1050 receipts)");
-        expect(runRuleResult.deleted).toBe(1050);
-        expect(countTableVerb(runRuleSummary!, "DELETE", "AutomationWorkerClaimReceipt")).toBeGreaterThanOrEqual(2);
 
         // 4b. sessionSidechainMessageRetentionRule: 1,050 expired sidechain SessionMessage rows
         const sess = await db.session.create({

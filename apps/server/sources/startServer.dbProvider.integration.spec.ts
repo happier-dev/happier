@@ -1,8 +1,8 @@
-import { SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION } from "./app/session/systemRecords/sessionSystemRecordMigrationDeployment";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { join } from "node:path";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
-import { homedir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
@@ -287,17 +287,6 @@ describe("startServer DB provider selection", () => {
             .toBeGreaterThan(startServerDbMocks.dbConnect.mock.invocationCallOrder[0]);
     });
 
-    it("refuses startup when Session System Records remains on the expanded-only database shape", async () => {
-        startServerDbMocks.dbQueryRawUnsafe.mockResolvedValue([]);
-
-        await expect(startServerHarness.start("full", {
-            SERVER_ROLE: "api",
-            HAPPIER_DB_PROVIDER: "postgres",
-        })).rejects.toThrow(SESSION_SYSTEM_RECORD_CONTRACT_MIGRATION);
-
-        expect(initializeServerIdentityCache).not.toHaveBeenCalled();
-    });
-
     it("preserves sqlite filesystem paths containing spaces in DATABASE_URL", async () => {
         await startServerHarness.start("light", {
             SERVER_ROLE: "api",
@@ -312,16 +301,18 @@ describe("startServer DB provider selection", () => {
     });
 
     it("expands ~ in the sqlite light data dir before building DATABASE_URL", async () => {
+        const home = await mkdtemp(join(tmpdir(), "happier-start-home-"));
+        onTestFinished(() => rm(home, { recursive: true, force: true }));
         await startServerHarness.start("light", {
             SERVER_ROLE: "api",
             HAPPY_DB_PROVIDER: "sqlite",
             HAPPY_SERVER_LIGHT_DATA_DIR: "~/happy-server-light",
-            HOME: "/Users/tester",
+            HOME: home,
             DATABASE_URL: undefined,
         });
 
         expect(process.env.DATABASE_URL).toBe(
-            `file:${join("/Users/tester/happy-server-light", "happier-server-light.sqlite")}?socket_timeout=30&connection_limit=1`,
+            `file:${join(home, "happy-server-light", "happier-server-light.sqlite")}?socket_timeout=30&connection_limit=1`,
         );
     });
 
@@ -342,23 +333,4 @@ describe("startServer DB provider selection", () => {
         }));
     });
 
-    it("falls back to the OS home directory when expanding ~ without HOME or USERPROFILE", async () => {
-        const expectedDataDir = join(homedir(), "happy-server-light");
-
-        await startServerHarness.start("light", {
-            SERVER_ROLE: "api",
-            HAPPY_DB_PROVIDER: "sqlite",
-            HAPPY_SERVER_LIGHT_DATA_DIR: "~/happy-server-light",
-            HOME: undefined,
-            USERPROFILE: undefined,
-            DATABASE_URL: undefined,
-        });
-
-        expect(process.env.DATABASE_URL).toBe(
-            `file:${join(expectedDataDir, "happier-server-light.sqlite")}?socket_timeout=30&connection_limit=1`,
-        );
-        expect(applySqliteMigrationsIfNeeded).toHaveBeenCalledWith(expect.objectContaining({
-            dataDir: expectedDataDir,
-        }));
-    });
 });

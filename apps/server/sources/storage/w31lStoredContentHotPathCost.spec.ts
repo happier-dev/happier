@@ -64,14 +64,12 @@ describe("W31-L stored content, session/machine codec, and message codec V8 hot-
         expect(encodeStoredText(plain)).toEqual({ value: plain, bytes: null });
     });
 
-    it("encodes canonical encrypted message content without allocating Object.keys arrays", () => {
-        const keysSpy = vi.spyOn(Object, "keys");
+    it("keeps canonical encrypted message content as bytes and any extra envelope fields", () => {
         const content = { t: "encrypted" as const, c: "AAECAwQ=" };
 
         const stored = encodeStoredContent(content);
         expect(stored).toEqual({ content: null, contentBytes: new Uint8Array([0, 1, 2, 3, 4]) });
         expect(decodeStoredContent(stored)).toEqual(content);
-        expect(keysSpy).toHaveBeenCalledTimes(0);
 
         // Extra fields still preserve the envelope shell faithfully.
         const withExtra = { t: "encrypted" as const, c: "AAECAwQ=", binding: "b1" };

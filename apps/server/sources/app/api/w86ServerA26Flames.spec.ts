@@ -293,6 +293,8 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             "nextAfterSeq",
             "nextBeforeSeq",
             "publicationBlocked",
+            // Such a page is excluded from the structural ETag.
+            "selectedMessageSeq",
         ]);
         const messageKeys = Object.keys((SessionTranscriptMessagePageResponseSchema.shape.messages as any)._zod.def.element.shape).sort();
         expect(messageKeys).toEqual([
@@ -308,6 +310,7 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             "messageActionReference",
             "messageRole",
             "pendingOwnsTranscript",
+            "reactionWithdrawn",
             "reactions",
             "seq",
             "sidechainId",
@@ -430,6 +433,8 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             kindHint: null,
             ownerAccountId: "acc-1",
             ownerDisplayName: "Alice",
+            owner: { kind: "account", accountId: "acc-1" },
+            canManageGrants: true,
             access: "owner",
             publicAudience: "none",
             sharedTeamIds: undefined,

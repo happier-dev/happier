@@ -81,7 +81,7 @@ describe('log redaction', () => {
         await withApp(async (app) => {
             enableAuthentication(app as any);
             const invalidToken = 'invalid-log-redaction-token';
-            const reply = { code: vi.fn(() => reply), send: vi.fn(() => reply) };
+            const reply = { code: vi.fn(() => reply), serializer: vi.fn(() => reply), send: vi.fn(() => reply) };
 
             await (app as any).authenticate(
                 { headers: { authorization: `Bearer ${invalidToken}` }, url: '/v1/account/profile', routeOptions: { config: {} } },

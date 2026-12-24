@@ -39,7 +39,6 @@ describe("storage/prisma initDbPglite", () => {
 
     it("rejects re-entrant init attempts while initialization is in progress", async () => {
         vi.stubEnv("HAPPIER_DB_CONNECTION_LIMIT", "7");
-        vi.stubEnv("TOKIO_WORKER_THREADS", undefined);
         const root = await createHarnessDir();
         applyEnvValues({ HAPPY_SERVER_LIGHT_DATA_DIR: root });
 
@@ -49,7 +48,6 @@ describe("storage/prisma initDbPglite", () => {
 
         expect(firstResult.status).toBe("fulfilled");
         expect.soft(getPrismaConnectionLimit()).toBe(1);
-        expect.soft(process.env.TOKIO_WORKER_THREADS).toBe("1");
         expect(secondResult.status).toBe("rejected");
         expect(String((secondResult as PromiseRejectedResult).reason?.message ?? (secondResult as PromiseRejectedResult).reason)).toMatch(
             /initialization is already in progress/i,

@@ -1,11 +1,8 @@
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { createHash } from "node:crypto";
-import {
-    serializerCompiler,
-    validatorCompiler,
-    ZodTypeProvider,
-} from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import {
@@ -51,7 +48,7 @@ import type { Fastify as TypedFastify } from "./types";
 import { enableAuthentication } from "./utils/enableAuthentication";
 import { resolveApiRateLimitPluginOptions } from "./utils/apiRateLimitPolicy";
 import { canonicalHomeLoginAssertionBytes } from "@/app/accountDirectory/accountDirectorySigner";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 const DIRECTORY_PROOF = "directory-composition-proof";
 const DIRECTORY_PROOF_HASH = createHash("sha256")
@@ -94,8 +91,7 @@ function createProductionCompositionApp(params: Readonly<{
         import("@fastify/rate-limit"),
         resolveApiRateLimitPluginOptions(process.env),
     );
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as TypedFastify;
     enableAuthentication(typed);
     registerApiRoutes(typed, params);
@@ -183,7 +179,7 @@ describe("API auth-token composition (integration)", () => {
                 headers: { authorization: `Bearer ${accountToken}` },
                 payload: {
                     v: 1,
-                    label: "Must not be written",
+                    label: plainPrivateLabel("Must not be written"),
                     connectionDescriptor: {
                         v: 1,
                         homeServerIdentityId: "srv_forbidden_home",
@@ -521,7 +517,7 @@ describe("API auth-token composition (integration)", () => {
                 expect(pending.json()).not.toHaveProperty("sealedHomeTokenBase64Url");
                 approvalId = pending.json<{ approvalId: string }>().approvalId;
                 const approver = await auth.createToken(account.id, undefined, {
-                    signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+                    signIn: "new", kind: "account", authority: "present_user",
                 });
                 const decision = await app.inject({
                     method: "POST",
@@ -571,7 +567,7 @@ describe("API auth-token composition (integration)", () => {
             });
             expect(verified).not.toHaveProperty("authenticationEvidence");
             await expect(db.accountSignIn.findMany({
-                where: { accountId: account.id },
+                where: { accountId: account.id, method: { not: null } },
                 select: { kind: true, method: true },
             })).resolves.toEqual([{ kind: "account", method: "account_directory" }]);
         } finally {

@@ -14,13 +14,16 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+/** The product constructs the client with `new`, which an arrow function refuses. */
+const minioClient = (create: (...args: any[]) => object) => vi.fn(function (...args: unknown[]) { return create(...args); });
+
 describe('storage/files (S3 env parsing)', () => {
   it.each(['XMinioStorageFull', 'ENOSPC'])('keeps a full private backend (%s) typed and allows a later write', async code => {
     vi.resetModules();
     // The first write is the admission privacy probe.
     const putObject = vi.fn().mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(Object.assign(new Error('Storage is full'), { code })).mockResolvedValue(undefined);
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
     })) }));
     const files = await import('./files');
@@ -39,7 +42,7 @@ describe('storage/files (S3 env parsing)', () => {
   it('round trips S3 private bytes in the separate bucket using a private policy', async () => {
     vi.resetModules();
     const objects = new Map<string, Buffer>();
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       putObject: async (bucket: string, key: string, value: Buffer | Readable, size?: number) => {
         const parts: Uint8Array[] = [];
@@ -86,7 +89,7 @@ describe('storage/files (S3 env parsing)', () => {
       for await (const _part of stream) { /* consume the stream */ }
       throw new Error('S3 multipart completion failed');
     });
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       calculatePartSize: () => partSize, putObject, abortMultipartUpload,
       findUploadId: vi.fn().mockResolvedValue('incomplete-upload'),
@@ -103,7 +106,7 @@ describe('storage/files (S3 env parsing)', () => {
   });
   it('keeps public-only S3 usable and refuses private IO without a separate bucket', async () => {
     vi.resetModules();
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({ bucketExists: vi.fn().mockResolvedValue(true) })) }));
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({ bucketExists: vi.fn().mockResolvedValue(true) })) }));
     const files = await import('./files');
     await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PUBLIC_URL: 'https://cdn.example.com',
       S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
@@ -120,7 +123,7 @@ describe('storage/files (S3 env parsing)', () => {
   it('refuses an anonymous-readable private S3 bucket without changing its policy', async () => {
     vi.resetModules();
     const setBucketPolicy = vi.fn();
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), setBucketPolicy,
       getBucketPolicy: vi.fn().mockResolvedValue(JSON.stringify({ Statement: [{ Effect: 'Allow', Principal: '*', Action: 's3:GetObject', Resource: '*' }] })),
     })) }));
@@ -181,7 +184,7 @@ describe('storage/files (S3 env parsing)', () => {
   it('passes an explicit S3 region to the MinIO client (S3_REGION override, default us-east-1)', async () => {
     vi.resetModules();
 
-    const clientCtor = vi.fn().mockImplementation(() => ({
+    const clientCtor = minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true),
       putObject: vi.fn(),
     }));
@@ -246,7 +249,7 @@ describe('storage/files (S3 env parsing)', () => {
 
     vi.doMock('minio', () => {
       return {
-        Client: vi.fn().mockImplementation(() => ({
+        Client: minioClient(() => ({
           bucketExists: async (bucket: string) => bucket === 'private',
           getBucketPolicy: async () => '{"Statement":[]}',
           putObject,
@@ -282,7 +285,7 @@ describe('storage/files (S3 env parsing)', () => {
   ] as const)('marks public objects public-read only when S3_PUBLIC_READ_ACL=%s', async (flag, extra) => {
     vi.resetModules();
     const putObject = vi.fn().mockResolvedValue(undefined);
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'), putObject,
     })) }));
     const files = await import('./files');
@@ -298,7 +301,7 @@ describe('storage/files (S3 env parsing)', () => {
   it('refuses the private bucket when the S3 service cannot report its bucket policy (NotImplemented)', async () => {
     vi.resetModules();
     const putObject = vi.fn().mockResolvedValue(undefined);
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), putObject,
       getBucketPolicy: vi.fn().mockRejectedValue(Object.assign(new Error('Not implemented.'), { code: 'NotImplemented' })),
     })) }));
@@ -318,7 +321,7 @@ describe('storage/files (S3 env parsing)', () => {
   ] as const)('%s, and always removes the probe object', async (_name, answer, admitted) => {
     vi.resetModules();
     const objects = new Map<string, Buffer>();
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       putObject: async (bucket: string, key: string, value: Buffer) => { objects.set(`${bucket}/${key}`, value); },
       removeObject: async (bucket: string, key: string) => { objects.delete(`${bucket}/${key}`); },
@@ -348,7 +351,7 @@ describe('storage/files (S3 env parsing)', () => {
   ] as const)('%s', async (_name, aclRefusal, expectedMetadata) => {
     vi.resetModules();
     const puts: Array<{ key: string; metadata: unknown }> = [];
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       calculatePartSize: () => 5 * 1024 * 1024,
       putObject: async (_bucket: string, key: string, value: Buffer | Readable, _size?: number, metadata?: Record<string, string>) => {
@@ -377,7 +380,7 @@ describe('storage/files (S3 env parsing)', () => {
         { name: '.happier-privacy-probe/left-over', versionId: 'v1' },
         { name: '.happier-privacy-probe/left-over', versionId: 'marker', isDeleteMarker: true },
       ] : []));
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: null }), listObjects,
       removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },
@@ -394,7 +397,7 @@ describe('storage/files (S3 env parsing)', () => {
   it('deletes the probe by the version id its write returned, so a versioned bucket keeps no copy', async () => {
     vi.resetModules();
     const removed: Array<[string, unknown]> = [];
-    vi.doMock('minio', () => ({ Client: vi.fn().mockImplementation(() => ({
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
       bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
       putObject: vi.fn().mockResolvedValue({ etag: 'e', versionId: 'probe-v1' }),
       removeObject: async (_bucket: string, key: string, options?: { versionId?: string }) => { removed.push([key, options?.versionId]); },

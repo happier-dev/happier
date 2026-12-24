@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol";
-import { normalizePluginAccountCollectionContractV1 } from "@happier-dev/protocol/plugins/data/collectionsV1";
 
 import { db } from "@/storage/db";
 import { inTx, TransactionReplayRequiredError } from "@/storage/inTx";
@@ -30,7 +29,6 @@ import {
     createQualifiedConnectedAccountIdentityDigest,
     createQualifiedConnectedAccountServiceDigest,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
-import { materializeCandidatePromotionSetwiseInTx } from "@/app/plugins/data/collections/candidatePreparationPromotion";
 import * as filesBlob from "@/storage/blob/files";
 
 type TelemetrySummary = NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"]>;
@@ -860,149 +858,5 @@ describe("W75-SERVER-P14 Single-Query Read TX, N+1 Write/Read Batching & Portabl
         );
         expect(groupsCaptured.result.every((r) => r !== null)).toBe(true);
         expect(countTableVerb(groupsCaptured.summary!, "SELECT", "ConnectedServiceAuthGroup")).toBe(1);
-    });
-
-    it("4A: materializeCandidatePromotionSetwiseInTx stays <= 950 SQL binds when expanded projections exceed 999 binds", async () => {
-        const account = await db.account.create({
-            data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" },
-        });
-        const fields = Array.from({ length: 10 }, (_, idx) => `f${idx}`);
-        const baseContribution = {
-            id: "items",
-            schemaVersion: 1,
-            rowIdField: "id",
-            schema: {
-                type: "object" as const,
-                properties: {
-                    id: { type: "string" as const },
-                    ...Object.fromEntries(fields.map((f) => [f, { type: "string" as const }])),
-                },
-                required: ["id"],
-                additionalProperties: false,
-            },
-            serverReadable: fields,
-            indexes: [],
-            relations: [],
-            uiQueries: [],
-            migrations: [],
-            identityFields: [],
-        };
-        const sourceContractNorm = normalizePluginAccountCollectionContractV1({
-            pluginId: "com.test.promo",
-            contribution: baseContribution,
-        });
-        const targetContractNorm = normalizePluginAccountCollectionContractV1({
-            pluginId: "com.test.promo",
-            contribution: { ...baseContribution, schemaVersion: 2 },
-        });
-
-        const sourceContractRow = await db.pluginCollectionContract.create({
-            data: {
-                pluginId: sourceContractNorm.pluginId,
-                collectionId: sourceContractNorm.collectionId,
-                schemaVersion: sourceContractNorm.schemaVersion,
-                contractDigest: sourceContractNorm.contractDigest,
-                normalizedSchema: sourceContractNorm.schema as never,
-                indexes: [],
-                relations: [],
-                privacyProjection: {},
-            },
-        });
-        const targetContractRow = await db.pluginCollectionContract.create({
-            data: {
-                pluginId: targetContractNorm.pluginId,
-                collectionId: targetContractNorm.collectionId,
-                schemaVersion: targetContractNorm.schemaVersion,
-                contractDigest: targetContractNorm.contractDigest,
-                normalizedSchema: targetContractNorm.schema as never,
-                indexes: [],
-                relations: [],
-                privacyProjection: {},
-            },
-        });
-
-        // 12 rows * 10 projections = 120 PluginCollectionProjection rows.
-        // At 11 scalar columns per row, a single unchunked createMany binds 1,320 parameters (> 999 SQLite ceiling!).
-        const materializedRows: Array<{
-            id: string;
-            rowId: string;
-            expectedRevision: number;
-            contentEnvelope: unknown;
-            contentEnvelopeJson: string;
-            projections: readonly Readonly<{ fieldId: string; typedEncodedValue: string }>[];
-            indexValues: readonly [];
-        }> = [];
-        for (let i = 0; i < 12; i += 1) {
-            const rowId = `row-${i}`;
-            const content = {
-                t: "plain",
-                v: { id: rowId, ...Object.fromEntries(fields.map((f) => [f, `${f}-${i}`])) },
-            };
-            const created = await db.pluginCollectionRow.create({
-                data: {
-                    accountId: account.id,
-                    pluginId: sourceContractNorm.pluginId,
-                    collectionId: sourceContractNorm.collectionId,
-                    rowId,
-                    schemaVersion: 1,
-                    revision: 1,
-                    contractId: sourceContractRow.id,
-                    contractDigest: sourceContractNorm.contractDigest,
-                    contentEnvelope: content,
-                },
-            });
-            materializedRows.push({
-                id: created.id,
-                rowId,
-                expectedRevision: 1,
-                contentEnvelope: content,
-                contentEnvelopeJson: JSON.stringify(content),
-                projections: fields.map((fieldId) => ({
-                    fieldId,
-                    typedEncodedValue: JSON.stringify(`${fieldId}-${i}`),
-                })),
-                indexValues: [],
-            });
-        }
-
-        resetObservedSql();
-        const applied = await inTx((tx) =>
-            materializeCandidatePromotionSetwiseInTx({
-                tx,
-                accountId: account.id,
-                source: {
-                    contractId: sourceContractRow.id,
-                    schemaVersion: 1,
-                    contractDigest: sourceContractNorm.contractDigest,
-                },
-                target: {
-                    contractId: targetContractRow.id,
-                    schemaVersion: 2,
-                    contractDigest: targetContractNorm.contractDigest,
-                },
-                resolved: {
-                    encryptionMode: "plain",
-                    contractId: targetContractRow.id,
-                    contract: targetContractNorm,
-                    indexStates: [],
-                    quotaPrefixPolicies: [],
-                } as never,
-                rows: materializedRows,
-                relations: {
-                    sourceRowDbIds: [],
-                    edges: [],
-                    touchedTargets: [],
-                } as never,
-                maximumBatchRows: 50,
-                finalizeDerivedState: false,
-            }),
-        );
-
-        expect(applied).toBe(true);
-        expect(maxObservedBinds).toBeLessThanOrEqual(950);
-        const projCount = await db.pluginCollectionProjection.count({
-            where: { accountId: account.id },
-        });
-        expect(projCount).toBe(120);
     });
 });

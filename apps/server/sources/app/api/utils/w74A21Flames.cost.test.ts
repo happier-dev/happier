@@ -69,11 +69,11 @@ describe("W74-SERVER-A21-FLAMES cost contracts", () => {
             leaked: "secret",
         }) as never);
         app.get("/refined", { schema: { response: { 200: refinedSchema } } }, async () => ({ value: "ok" }));
+        app.get("/refined-bad", { schema: { response: { 200: refinedSchema } } }, async () => ({ value: "" }));
 
         try {
             await app.ready();
             const kvRunSpy = vi.spyOn(kvResponseSchema._zod, "run");
-            const refinedRunSpy = vi.spyOn(refinedSchema._zod, "run");
 
             for (let i = 0; i < 5; i += 1) {
                 const res = await app.inject({ method: "GET", url: "/kv" });
@@ -102,10 +102,12 @@ describe("W74-SERVER-A21-FLAMES cost contracts", () => {
             expect(extra.json().code).toBe("FST_ERR_RESPONSE_SERIALIZATION");
             expect(kvRunSpy).toHaveBeenCalledTimes(2);
 
-            // Refined schemas always run through Zod.
+            // The fast path runs refinements itself and still refuses a failing value.
             const refinedRes = await app.inject({ method: "GET", url: "/refined" });
             expect(refinedRes.statusCode).toBe(200);
-            expect(refinedRunSpy).toHaveBeenCalledTimes(1);
+            const refinedBad = await app.inject({ method: "GET", url: "/refined-bad" });
+            expect(refinedBad.statusCode).toBe(500);
+            expect(refinedBad.json().code).toBe("FST_ERR_RESPONSE_SERIALIZATION");
         } finally {
             await app.close();
         }

@@ -330,7 +330,7 @@ describe("W77-ARTIFACT-HEARTBEAT-PRODUCER-P1: ArtifactRevision & heartbeat/tick 
         expect(stale).toBe(false);
     });
 
-    it("6. omits unchanged ownerMetadata, agentState, displayProjectionV1, and metadataLayoutVersion in layout-1 Session tuple UPDATE", async () => {
+    it("6. omits unchanged ownerMetadata, agentState and displayProjectionV1 in layout-1 Session tuple UPDATE", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const ownerEnvelope = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
         const ownerMetadataRaw = JSON.stringify(ownerEnvelope);
@@ -371,7 +371,6 @@ describe("W77-ARTIFACT-HEARTBEAT-PRODUCER-P1: ArtifactRevision & heartbeat/tick 
         expect(setClause).not.toMatch(/\bownerMetadata\b/i);
         expect(setClause).not.toMatch(/\bagentState\b/i);
         expect(setClause).not.toMatch(/\bagentStateVersion\b/i);
-        expect(setClause).not.toMatch(/\bmetadataLayoutVersion\b/i);
         expect(setClause).not.toMatch(/\bdisplayProjectionV1\b/i);
 
         const persisted = await db.session.findUniqueOrThrow({

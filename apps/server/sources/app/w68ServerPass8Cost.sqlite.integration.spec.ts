@@ -202,7 +202,8 @@ describe("W68-SERVER-P8 Scale-to-500k SQL N+1, Credential/Automation Batching & 
         }
         const migrateSummary = migrateCapture.summary!;
         const migrateAccountUpdates = countTableVerb(migrateSummary, "UPDATE", "Account");
-        expect(migrateAccountUpdates).toBeLessThanOrEqual(1);
+        // One for the changes, one for the Account itself; never one per draft.
+        expect(migrateAccountUpdates).toBeLessThanOrEqual(2);
     });
 
     it("2. writeSessionTeamCredentialBindingsInTx batches replaceExisting and incremental slot mutations (46 -> 2 SQL)", async () => {

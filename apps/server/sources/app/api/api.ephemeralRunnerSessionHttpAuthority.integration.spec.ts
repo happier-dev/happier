@@ -1,9 +1,6 @@
 import Fastify from "fastify";
-import {
-    serializerCompiler,
-    validatorCompiler,
-    ZodTypeProvider,
-} from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
@@ -25,8 +22,7 @@ function createProductionCompositionApp() {
         import("@fastify/rate-limit"),
         resolveApiRateLimitPluginOptions(process.env),
     );
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as TypedFastify;
     enableAuthentication(typed);
     registerApiRoutes(typed);
@@ -516,7 +512,10 @@ describe("ephemeral Runner Session HTTP authority (integration)", () => {
 
             expect(runnerResponse.statusCode, runnerResponse.body).toBe(200);
             expect(accountResponse.statusCode, accountResponse.body).toBe(200);
-            expect(runnerResponse.json()).toEqual(accountResponse.json());
+            // Where the Home runs is for its people, not for a Runner's restricted credential.
+            const { homeHostFact, ...accountFeatures } = accountResponse.json();
+            expect(homeHostFact).toBeDefined();
+            expect(runnerResponse.json()).toEqual(accountFeatures);
         } finally {
             await app.close();
         }

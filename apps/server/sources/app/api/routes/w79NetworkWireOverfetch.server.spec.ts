@@ -112,7 +112,7 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
             expect(idsJson.count).toBe(fullJson.count);
             expect(idsJson.newestLeavesAt).toBe(fullJson.newestLeavesAt);
             expect(idsJson.sessions).toHaveLength(20);
-            expect(Object.keys(idsJson.sessions[0]).sort()).toEqual(["id", "leavesAt"]);
+            expect(Object.keys(idsJson.sessions[0]).sort()).toEqual(["archivedAt", "id", "leavesAt"]);
             expect(idsBytes).toBeLessThan(fullBytes * 0.05);
         });
     });

@@ -39,6 +39,7 @@ describe('server runtime TypeScript inputs', () => {
                 'utf8',
             );
             writeFileSync(join(scriptsDir, 'generateClients.ts'), '// fixture input\n', 'utf8');
+            writeFileSync(join(scriptsDir, 'preparePublicRendererAssets.mjs'), '// fixture input\n', 'utf8');
             writeFileSync(
                 join(scriptsDir, 'runTypeScriptCli.mjs'),
                 [
@@ -86,7 +87,7 @@ describe('server runtime TypeScript inputs', () => {
             scripts?: Record<string, string>;
         };
         expect(packageJson.scripts?.['typecheck:runtime']).toBe(
-            'node ./scripts/runTsx.mjs --tsconfig ./tsconfig.exec.json ./scripts/generateClients.ts --check && node ./scripts/runTypeScriptCli.mjs -p tsconfig.runtime.json --noEmit',
+            'node ./scripts/preparePublicRendererAssets.mjs && node ./scripts/runTsx.mjs --tsconfig ./tsconfig.exec.json ./scripts/generateClients.ts --check && node ./scripts/runTypeScriptCli.mjs -p tsconfig.runtime.json --noEmit',
         );
         expect(packageJson.devDependencies?.['@types/node']).toBe('^22.15.3');
 
@@ -98,6 +99,7 @@ describe('server runtime TypeScript inputs', () => {
         };
         expect(runtimeConfig.extends).toBe('./tsconfig.json');
         expect(runtimeConfig.compilerOptions?.strict).not.toBe(false);
+        expect(runtimeConfig.include).toContain('scripts/migrate.sqlite.deploy.ts');
 
         const fixtureDir = mkdtempSync(join(tmpdir(), 'happier-server-runtime-tsconfig-'));
         try {
@@ -153,27 +155,5 @@ describe('server runtime TypeScript inputs', () => {
         } finally {
             rmSync(fixtureDir, { recursive: true, force: true });
         }
-    });
-
-    it('typechecks the SQLite migration runtime through the native compiler owner', () => {
-        const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-        const runtimeConfig = JSON.parse(readFileSync(join(serverDir, 'tsconfig.runtime.json'), 'utf8')) as {
-            include?: string[];
-        };
-        expect(runtimeConfig.include).toContain('scripts/migrate.sqlite.deploy.ts');
-
-        const invocation = resolveTypeScriptCliInvocation({ processExecPath: process.execPath });
-        const result = spawnSync(
-            invocation.command,
-            [
-                ...invocation.argsPrefix,
-                '--project',
-                './tsconfig.runtime.json',
-                '--noEmit',
-            ],
-            { cwd: serverDir, encoding: 'utf8' },
-        );
-
-        expect(result.status, result.stderr || result.stdout).toBe(0);
     });
 });

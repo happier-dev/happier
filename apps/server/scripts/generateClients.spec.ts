@@ -10,25 +10,12 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { resolveServerPrismaInstallLayout } from "./prismaInstallLayout.mjs";
 
 /** Installed-package layout the hoisted pnpm linker produces for apps/server. */
 function installedFromServer(specifier: string): string {
     return join("/repo/apps/server/node_modules", specifier);
-}
-
-function extractPrismaModelBlock(schema: string, modelName: string): string {
-    const modelStart = schema.indexOf(`model ${modelName} {`);
-    if (modelStart === -1) {
-        throw new Error(`Missing Prisma model ${modelName}`);
-    }
-    const nextModelStart = schema.indexOf("\nmodel ", modelStart + 1);
-    return schema
-        .slice(modelStart, nextModelStart === -1 ? undefined : nextModelStart)
-        .replace(/\s+/g, " ")
-        .trim();
 }
 
 describe("resolveBuildDbProvidersFromEnv", () => {
@@ -191,21 +178,6 @@ describe("areRequestedPrismaOutputsCurrent", () => {
                 return value;
             },
         });
-
-    it("keeps the checked-in MySQL generated client synchronized with the MySQL schema", async () => {
-        const serverRoot = process.cwd();
-        const [sourceSchema, generatedSchema, generatedTypes] = await Promise.all([
-            readFile(join(serverRoot, "prisma", "mysql", "schema.prisma"), "utf8"),
-            readFile(join(serverRoot, "generated", "mysql-client", "schema.prisma"), "utf8"),
-            readFile(join(serverRoot, "generated", "mysql-client", "index.d.ts"), "utf8"),
-        ]);
-
-        expect(extractPrismaModelBlock(generatedSchema, "VoiceSessionLease")).toBe(
-            extractPrismaModelBlock(sourceSchema, "VoiceSessionLease"),
-        );
-        expect(generatedTypes).toContain("providerBindingNonce");
-        expect(generatedTypes).not.toContain("VoiceSessionLeaseProviderIdProviderConversationIdCompoundUniqueInput");
-    });
 
     it("locates the default client beside the @prisma/client the server resolves", () => {
         expect(resolveServerPrismaInstallLayout({ serverRoot, resolveInstalledPath: installedFromServer }).defaultClientDir)

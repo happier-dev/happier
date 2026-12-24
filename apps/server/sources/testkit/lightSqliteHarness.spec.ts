@@ -35,7 +35,7 @@ describe('SQLite harness migration work', () => {
         syncBuiltinESMExports();
         let close: (() => Promise<void>) | undefined;
         try {
-            const first = await createLightSqliteHarness({ tempDirPrefix: 'happier-light-template-first-' });
+            const first = await createLightSqliteHarness({ tempDirPrefix: 'happier-light-template-first-', homeIdentity: false });
             close = first.close;
             await db.$executeRawUnsafe("INSERT INTO HarnessValue (value) VALUES ('first-only')");
             await first.close();
@@ -47,7 +47,7 @@ describe('SQLite harness migration work', () => {
             vi.resetModules();
             const next = await import('./lightSqliteHarness');
             const storage = await import('@/storage/db');
-            const second = await next.createLightSqliteHarness({ tempDirPrefix: 'happier-light-template-second-' });
+            const second = await next.createLightSqliteHarness({ tempDirPrefix: 'happier-light-template-second-', homeIdentity: false });
             close = second.close;
             expect(await storage.db.$queryRawUnsafe('SELECT value FROM HarnessValue')).toEqual([]);
             expect(second.dbPath).not.toBe(first.dbPath);

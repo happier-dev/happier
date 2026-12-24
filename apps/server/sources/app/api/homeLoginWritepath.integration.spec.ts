@@ -1,6 +1,7 @@
 import Fastify, { type LightMyRequestResponse } from 'fastify';
 import { createHash, randomUUID } from 'node:crypto';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createHomeCredentialDestinationDigestV1, encodeBase64, type HomeLoginAssertionV1 } from '@happier-dev/protocol';
@@ -99,8 +100,7 @@ it.each([false, true])('prepares file continuity outside token issuance and reje
     const fileStarted = new Promise<void>((resolve) => { fileEntered = resolve; });
     const app = Fastify({ logger: false });
     app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as TypedFastify;
     enableAuthentication(typed);
     // Decorate the genuine file persistence boundary; publication and storage remain real.

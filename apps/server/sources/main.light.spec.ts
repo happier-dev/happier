@@ -54,6 +54,7 @@ vi.mock('@/utils/process/processHandlers', () => ({
 }));
 vi.mock('@/startServer', () => ({
   startServer: mocks.startServer,
+  loadAllInOneServerModules: async () => {},
 }));
 vi.mock('@/app/iroh/homeIrohEndpoint', () => ({
   materializeHomeIrohEndpointDescriptor: mocks.materializeHomeIrohEndpointDescriptor,

@@ -1,5 +1,6 @@
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1 } from "@happier-dev/protocol";
 import { registerProjectAccountRowRoutes } from "@/app/api/routes/projects/registerProjectAccountRowRoutes";
@@ -32,8 +33,7 @@ describe("Account domain read snapshots", () => {
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         const directoryToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         registerProjectAccountRowRoutes(app);
         registerWorkspaceExecutionConfigRoutes(app);

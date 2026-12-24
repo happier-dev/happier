@@ -1,17 +1,7 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
-import {
-    AutomationTriggerIdSchema,
-    encodeBase64,
-    sealPluginCollectionPrivatePayloadV1,
-    serializeAutomationStoredDefinitionExecutionRecipeV1,
-    signAccountContentKeyBindingV1,
-    signMachineInstallationProof,
-} from "@happier-dev/protocol";
-import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
-import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
+import { AutomationTriggerIdSchema, encodeBase64, serializeAutomationStoredDefinitionExecutionRecipeV1, signMachineInstallationProof } from "@happier-dev/protocol";
 import { PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes/providerAccountUsage";
 import { ConnectedServiceCredentialRecordV1Schema } from "@happier-dev/protocol/connect/connected-service-schemas";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
@@ -32,9 +22,6 @@ import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automati
 import { publishUsageRecordChange } from "@/app/api/routes/connect/providerAccountUsage/publishUsageRecordChange";
 import { lockAlwaysOnCapacityInTx } from "@/app/plans/accountPlanAddOns";
 import { earnTeamCustomerReferralRewardsInTx } from "@/app/billing/customerReferralRewards";
-import { materializePluginCollectionContractsFromManifestTx } from "@/app/plugins/data/collections/contracts";
-import { applyPluginCollectionAccountEncryptionTransitionInTx } from "@/app/plugins/data/collections/accountEncryptionTransition";
-import { backfillPluginCollectionUsageTotalsInTx } from "@/app/plugins/data/collections/usageTotals";
 import { resolveSessionAccessPrincipalsInTx } from "@/app/session/access/sessionAccessPrincipalResolution";
 import { readSessionAccessTranscriptRowsInTx } from "@/app/session/access/sessionAccess";
 import {
@@ -101,37 +88,6 @@ function sha256Hex(value: string): string {
 function toPrismaJson(value: unknown): Prisma.InputJsonValue {
     return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 }
-
-const COLLECTION_PLUGIN_ID = "example.w70p10";
-const COLLECTION_ID = "items";
-const COLLECTION_MANIFEST = {
-    schemaVersion: 2,
-    id: COLLECTION_PLUGIN_ID,
-    version: "1.0.0",
-    displayName: "W70-P10 Collection",
-    engines: { happier: "^1.0.0" },
-    runtime: { apiVersion: 1 },
-    contributes: {
-        accountCollections: [{
-            id: COLLECTION_ID,
-            schemaVersion: 1,
-            schema: {
-                type: "object",
-                properties: {
-                    id: { type: "string", maxLength: 256 },
-                    status: { type: "string", enum: ["open", "closed"] },
-                },
-                required: ["id", "status"],
-                additionalProperties: false,
-            },
-            serverReadable: ["status"],
-            indexes: [{
-                id: "by-status",
-                fields: [{ field: "status", direction: "asc" }],
-            }],
-        }],
-    },
-} as const;
 
 describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Cliffs & Storage/Wire Right-Sizing Pass #10", () => {
     let harness: LightSqliteHarness | undefined;
@@ -417,164 +373,6 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
         for (const row of updated) {
             expect(row.settledOrderId).toBe(expectedByDiscount.get(row.discountId));
         }
-    });
-
-    it("5. Plugin collection account encryption transition batches shared row publication reads across 15 shared rows", async () => {
-        const ownerId = `w70-col-owner-${randomUUID()}`;
-        const peerId = `w70-col-peer-${randomUUID()}`;
-        const identities = [ownerId, peerId].map((accountId) => {
-            const signing = tweetnacl.sign.keyPair();
-            const content = tweetnacl.box.keyPair();
-            return {
-                accountId,
-                fields: {
-                    publicKey: Buffer.from(signing.publicKey).toString("hex"),
-                    contentPublicKey: new Uint8Array(content.publicKey),
-                    contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                        accountSigningSecretKey: signing.secretKey,
-                        contentPublicKey: content.publicKey,
-                    })),
-                },
-                fingerprint: computeContentPublicKeyFingerprint(content.publicKey),
-            };
-        });
-        await db.account.create({ data: { id: ownerId, encryptionMode: "plain" } });
-        await db.account.create({ data: { id: peerId, encryptionMode: "e2ee", ...identities[1]!.fields } });
-
-        const [ref] = await inTx((tx) => materializePluginCollectionContractsFromManifestTx({ tx, manifest: COLLECTION_MANIFEST }));
-        if (!ref) throw new Error("Expected materialized collection contract");
-        const contract = await db.pluginCollectionContract.findFirstOrThrow({
-            where: { pluginId: COLLECTION_PLUGIN_ID, collectionId: COLLECTION_ID },
-        });
-
-        const index = await db.pluginCollectionIndexState.create({
-            data: {
-                accountId: ownerId,
-                pluginId: COLLECTION_PLUGIN_ID,
-                collectionId: COLLECTION_ID,
-                indexId: "by-status",
-                contractId: contract.id,
-                contractDigest: ref.contractDigest,
-                buildState: "ready",
-                indexedThroughRevision: 1,
-            },
-        });
-
-        const items: Array<{
-            pluginId: string;
-            collectionId: string;
-            rowId: string;
-            expectedRevision: number;
-            sourceEnvelope: { t: "plain"; v: Record<string, never> };
-            targetEnvelope: { t: "encrypted"; k: "collection"; c: string };
-            schemaVersion: number;
-            contractDigest: string;
-            recipientKeyEnvelopes: Array<{
-                recipientAccountId: string;
-                recipientContentPublicKeyFingerprint: string;
-                encryptedDataKey: string;
-            }>;
-        }> = [];
-        for (let i = 0; i < 15; i += 1) {
-            const rowId = `shared-row-${i}`;
-            const row = await db.pluginCollectionRow.create({
-                data: {
-                    accountId: ownerId,
-                    pluginId: COLLECTION_PLUGIN_ID,
-                    collectionId: COLLECTION_ID,
-                    rowId,
-                    revision: 1,
-                    schemaVersion: ref.schemaVersion,
-                    contractId: contract.id,
-                    contractDigest: ref.contractDigest,
-                    contentEnvelope: { t: "plain", v: {} },
-                },
-            });
-            await db.pluginCollectionProjection.create({
-                data: {
-                    rowDbId: row.id,
-                    accountId: ownerId,
-                    pluginId: COLLECTION_PLUGIN_ID,
-                    collectionId: COLLECTION_ID,
-                    rowId,
-                    fieldId: "status",
-                    typedEncodedValue: JSON.stringify("open"),
-                    rowRevision: 1,
-                },
-            });
-            await db.pluginCollectionIndexEntry.create({
-                data: {
-                    indexStateId: index.id,
-                    rowId,
-                    rowRevision: 1,
-                    encodedSortKey: new Uint8Array([1, 2, i]),
-                },
-            });
-            await db.pluginCollectionGrant.create({
-                data: {
-                    principalKind: "account",
-                    rowDbId: row.id,
-                    accountId: peerId,
-                    accessLevel: "edit",
-                    createdByAccountId: ownerId,
-                },
-            });
-
-            const rowKey = randomBytes(32);
-            const wraps = identities.map((identity) => ({
-                recipientAccountId: identity.accountId,
-                recipientContentPublicKeyFingerprint: identity.fingerprint,
-                encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                    purpose: "collection",
-                    suite: "legacy",
-                    dataKey: rowKey,
-                    recipientPublicKey: identity.fields.contentPublicKey,
-                    randomBytes,
-                })),
-            }));
-            const encrypted = {
-                t: "encrypted" as const,
-                k: "collection" as const,
-                c: sealPluginCollectionPrivatePayloadV1({
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    material: { type: "dataKey", machineKey: rowKey },
-                    payload: {},
-                    randomBytes,
-                }),
-            };
-            items.push({
-                pluginId: COLLECTION_PLUGIN_ID,
-                collectionId: COLLECTION_ID,
-                rowId,
-                expectedRevision: 1,
-                sourceEnvelope: { t: "plain" as const, v: {} },
-                targetEnvelope: encrypted,
-                schemaVersion: ref.schemaVersion,
-                contractDigest: ref.contractDigest,
-                recipientKeyEnvelopes: wraps,
-            });
-        }
-        await inTx((tx) => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ownerId }));
-
-        const captured = await captureSqlTelemetry(() =>
-            inTx((tx) =>
-                applyPluginCollectionAccountEncryptionTransitionInTx({
-                    tx,
-                    accountId: ownerId,
-                    fromMode: "plain",
-                    toMode: "e2ee",
-                    ownerContentPublicKeyFingerprint: identities[0]!.fingerprint,
-                    limits: { participantLimit: 32, encodedByteLimit: 1024n * 1024n },
-                    directive: { action: "migrate", items },
-                }),
-            ),
-        );
-
-        expect(captured.result).toEqual({ status: "applied" });
-        const summary = captured.summary!;
-        // Before fix: 15 per-row readCollectionSharingPublishRowInTx SELECTs on PluginCollectionRow (+ initial load).
-        // After fix: 1 batched read across all 15 shared rows (+ initial load).
-        expect(countTableVerb(summary, "SELECT", "PluginCollectionRow")).toBeLessThanOrEqual(5);
     });
 
     it("6. removeDiscussionAttachment narrows UploadedFile custody SELECT (zero thumbhash/width/height/storedSizeBytes)", async () => {

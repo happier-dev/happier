@@ -18,6 +18,7 @@ vi.mock('@/utils/process/processHandlers', () => ({
 }));
 vi.mock('@/startServer', () => ({
   startServer: mocks.startServer,
+  loadAllInOneServerModules: async () => {},
 }));
 
 it('starts the light executable and preserves its command exit status', async () => {

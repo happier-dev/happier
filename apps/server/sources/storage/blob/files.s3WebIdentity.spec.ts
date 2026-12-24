@@ -218,39 +218,50 @@ describe('storage/files (S3 credentials)', () => {
     it.each([
         { S3_ACCESS_KEY: 'static-access', S3_SECRET_KEY: '', missing: 'S3_SECRET_KEY' },
         { S3_ACCESS_KEY: '', S3_SECRET_KEY: 'static-secret', missing: 'S3_ACCESS_KEY' },
-    ])('rejects partial static credentials instead of assuming a role ($missing)', async ({ missing, ...keys }) => {
+    ])('keeps public storage unavailable for partial static credentials instead of assuming a role ($missing)', async ({ missing, ...keys }) => {
         const webIdentityEnv = stubWebIdentityEnv();
         vi.resetModules();
-        const { initFilesS3FromEnv } = await import('./files');
+        const files = await import('./files');
 
-        await expect(initFilesS3FromEnv(s3Env({ ...webIdentityEnv, ...keys }))).rejects.toThrow(missing);
+        // A Home starts without public storage and names the setting (ce00e9fb7e4).
+        await files.initFilesS3FromEnv(s3Env({ ...webIdentityEnv, ...keys }));
+        await files.loadFiles();
+        await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
+            code: 'public_storage_unavailable', reason: 's3_configuration_invalid', setting: missing,
+        });
         expect(stsCalls).toHaveLength(0);
         expect(s3Requests).toHaveLength(0);
     });
 
-    it.each(['AWS_ROLE_ARN', 'AWS_WEB_IDENTITY_TOKEN_FILE'])('rejects incomplete web identity configuration (%s)', async (missing) => {
+    it.each(['AWS_ROLE_ARN', 'AWS_WEB_IDENTITY_TOKEN_FILE'])('keeps public storage unavailable for incomplete web identity configuration (%s)', async (missing) => {
         const webIdentityEnv = { ...stubWebIdentityEnv(), [missing]: '' };
         vi.stubEnv(missing, '');
         vi.resetModules();
-        const { initFilesS3FromEnv } = await import('./files');
+        const files = await import('./files');
 
-        await expect(initFilesS3FromEnv(s3Env(webIdentityEnv))).rejects.toThrow('S3_ACCESS_KEY');
+        await files.initFilesS3FromEnv(s3Env(webIdentityEnv));
+        await files.loadFiles();
+        await expect(files.writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({
+            code: 'public_storage_unavailable', reason: 's3_configuration_invalid', setting: 'S3_ACCESS_KEY',
+        });
         expect(stsCalls).toHaveLength(0);
         expect(s3Requests).toHaveLength(0);
     });
 
-    it('fails a credential exchange without an unsigned S3 request and recovers on retry', async () => {
+    it('fails a credential exchange without an unsigned S3 request and recovers at the next start', async () => {
         const webIdentityEnv = stubWebIdentityEnv();
         vi.resetModules();
-        const { initFilesS3FromEnv, loadFiles } = await import('./files');
+        const { initFilesS3FromEnv, loadFiles, writePublicFile } = await import('./files');
         await initFilesS3FromEnv(s3Env(webIdentityEnv));
 
         // An empty queue makes the STS boundary return HTTP 500.
-        await expect(loadFiles()).rejects.toThrow();
+        await loadFiles();
+        await expect(writePublicFile('logo', Uint8Array.of(1))).rejects.toMatchObject({ code: 'public_storage_unavailable' });
         expect(s3Requests).toHaveLength(0);
 
         stsQueue.push({ accessKeyId: 'ASIARECOVERED', secretAccessKey: 'recovered-secret', sessionToken: 'recovered-session', expiresInMs: 3_600_000 });
-        await expect(loadFiles()).resolves.toBeUndefined();
+        await initFilesS3FromEnv(s3Env(webIdentityEnv));
+        await loadFiles();
         expect(s3Requests).toHaveLength(1);
         expect(s3Requests[0].headers.authorization).toContain('Credential=ASIARECOVERED/');
         expect(s3Requests[0].headers['x-amz-security-token']).toBe('recovered-session');

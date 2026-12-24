@@ -125,7 +125,7 @@ describe('web latency request correlation', () => {
             const child = records.find(record => record.phase === 'db.Session.findMany');
             const parent = records.find(record => record.phase === 'db.transaction.callback');
             expect(parent).toMatchObject({ spanId: 1 });
-            expect(child).toMatchObject({ phase: 'db.Session.findMany', level: 'trace', spanId: 2, parentSpanId: parent?.spanId });
+            expect(child).toMatchObject({ phase: 'db.Session.findMany', level: 10, spanId: 2, parentSpanId: parent?.spanId });
         } finally {
             logger.level = originalLevel;
         }

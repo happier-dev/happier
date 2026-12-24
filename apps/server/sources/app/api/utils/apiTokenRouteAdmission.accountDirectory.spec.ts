@@ -37,13 +37,18 @@ const DIRECT_BEARER_CONSUMER_DISPOSITIONS = [
     },
     {
         path: "app/api/utils/verifyRequestPrincipal.ts",
-        verifies: ["auth.verifyTokenDisposition"],
+        verifies: ["auth.verifyTokenDisposition", "auth.verifyTokenDisposition"],
         disposition: "Canonical HTTP bearer verification shared by Fastify route admission and the optional public auth-entry projection; Directory tokens still require allowAccountDirectoryToken, while PATs require either allowApiToken or a verified external Action proof at the route admission owner.",
     },
     {
-        path: "app/api/utils/apiRateLimitPolicy.ts",
+        path: "app/api/routes/auth/registerKeyChallengeAuthRoute.ts",
         verifies: ["auth.verifyTokenForRoute"],
-        disposition: "Rate-limit key projection only; restricted Directory/PAT or invalid bearers fall back to the IP bucket and do not authorize a route.",
+        disposition: "Names the sign-in that a proven key challenge replaces; restricted Directory/PAT bearers are refused, and the bearer alone never authorizes the route.",
+    },
+    {
+        path: "app/api/routes/auth/registerRefreshCredentialRoute.ts",
+        verifies: ["auth.verifyTokenForRoute", "auth.verifyTokenForRoute"],
+        disposition: "Renews the presented sign-in with the same kind and authority; only account, terminal and Directory sign-ins are accepted, so restricted PAT and Runner bearers are refused.",
     },
     {
         path: "app/api/utils/optionalPublicAuth.ts",
@@ -106,14 +111,14 @@ describe("Account Directory central route admission", () => {
             .map((route) => `${route.method} ${route.path}`)
             .sort();
         expect(optedIn).toEqual([
-            "DELETE /v1/account-directory/design-preview-publications/:artifactId",
+            "DELETE /v1/account-directory/design-preview-publications/:artifactId/:shareId",
             "DELETE /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "DELETE /v1/account-directory/homes/:homeServerIdentityId",
             "GET /v1/account-directory/design-preview-publications/:artifactId",
             "GET /v1/account-directory/design-preview-publications/:artifactId/review-comments",
             "GET /v1/account-directory/homes",
             "GET /v1/account-directory/me",
-            "PATCH /v1/account-directory/design-preview-publications/:artifactId",
+            "PATCH /v1/account-directory/design-preview-publications/:artifactId/:shareId",
             "PATCH /v1/account-directory/design-preview-publications/:artifactId/review-comments/:commentId",
             "PATCH /v1/account-directory/homes/preferred",
             "POST /v1/account-directory/community-index/publisher-credential",

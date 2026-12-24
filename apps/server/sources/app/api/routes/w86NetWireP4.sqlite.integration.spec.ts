@@ -199,7 +199,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
         const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
         try {
             await withAuthenticatedTestApp(registerAccountProfileRoute, async (app) => {
-                // 1. Full profile includes timestamp in body -> changed timestamp MUST NOT return 304
+                // 1. Full profile carries its read time in the body, outside the ETag
                 const full1 = await app.inject({ method: "GET", url: "/v1/account/profile", headers });
                 expect(full1.statusCode).toBe(200);
                 expect(full1.headers["cache-control"]).toBe("private, no-cache");
@@ -218,19 +218,27 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
                 expect(fullSameTs.headers["cache-control"]).toBe("private, no-cache");
                 expect(fullSameTs.rawPayload.byteLength).toBe(0);
 
-                // Advancing timestamp -> body changed -> MUST return 200 (NEVER 304)
+                // The read time alone is no profile change, so it must not cost a full download.
                 nowMs += 5_000;
                 const fullNextTs = await app.inject({
                     method: "GET",
                     url: "/v1/account/profile",
                     headers: { ...headers, "if-none-match": full1Etag },
                 });
-                expect(fullNextTs.statusCode).toBe(200);
+                expect(fullNextTs.statusCode).toBe(304);
                 expect(fullNextTs.headers["cache-control"]).toBe("private, no-cache");
-                expect(fullNextTs.headers.etag).not.toBe(full1Etag);
-                expect((fullNextTs.json() as { timestamp?: number }).timestamp).toBe(nowMs);
 
-                // 2. Self projection includes timestamp -> changed timestamp MUST NOT return 304
+                await db.account.update({ where: { id: owner.id }, data: { name: "Renamed" } });
+                const fullRenamed = await app.inject({
+                    method: "GET",
+                    url: "/v1/account/profile",
+                    headers: { ...headers, "if-none-match": full1Etag },
+                });
+                expect(fullRenamed.statusCode).toBe(200);
+                expect(fullRenamed.headers.etag).not.toBe(full1Etag);
+                expect((fullRenamed.json() as { timestamp?: number }).timestamp).toBe(nowMs);
+
+                // 2. Self projection follows the same rule
                 const self1 = await app.inject({ method: "GET", url: "/v1/account/profile?projection=self", headers });
                 expect(self1.statusCode).toBe(200);
                 expect(self1.headers["cache-control"]).toBe("private, no-cache");
@@ -241,8 +249,7 @@ describe("W86 Net Wire Right-Sizing P4 (Server SQLite integration)", () => {
                     url: "/v1/account/profile?projection=self",
                     headers: { ...headers, "if-none-match": self1Etag },
                 });
-                expect(selfNextTs.statusCode).toBe(200);
-                expect(selfNextTs.headers.etag).not.toBe(self1Etag);
+                expect(selfNextTs.statusCode).toBe(304);
 
                 // 3. connected-accounts projection omits timestamp so body bytes are stable and 304 stays valid across time
                 const ca1 = await app.inject({ method: "GET", url: "/v1/account/profile", headers: connectedAccountsHeaders });
