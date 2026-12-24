@@ -8,8 +8,7 @@ import { configuration } from '@/configuration';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { selectHostAccountExecutionIdentityForSession } from '../agentIsolation/agentIsolationAccountCustody';
+import { selectHostAccountExecutionIdentityForSession, type AdmittedSessionOwnerRead } from '../agentIsolation/agentIsolationAccountCustody';
 import type { HostRequesterExecutionIdentityInput } from '../agentIsolation/agentIsolationLaunchPolicy';
 import type { RequesterAccountActionCustody } from './requesterAccountActionProjection';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -62,7 +61,7 @@ export async function readOrdinaryRequesterSessionAccountCustodyForHost(
   input: Omit<Parameters<typeof resolveRequesterSessionExecutionIdentityForHost>[0], 'runtimeContext'> & Readonly<{
     /** Already-fetched exact owner row and admitted physical host facts. Never
      * a caller DTO, metadata inference, or permission to replace private birth. */
-    captured?: Readonly<{ session: RawSessionRecord; homeServerIdentityId: string;
+    captured?: Readonly<{ session: AdmittedSessionOwnerRead['session']; homeServerIdentityId: string;
       hostAccountAgent: NonNullable<HostRequesterExecutionIdentityInput['hostAccountAgent']> }>;
   }>,
 ): Promise<OrdinaryRequesterSessionAccountCustody | null> {

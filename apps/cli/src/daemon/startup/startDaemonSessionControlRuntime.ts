@@ -15625,9 +15625,18 @@ export async function startDaemonSessionControlRuntime(
                     attribution: requester.bootstrap.attribution, homeServerIdentityId: requester.bootstrap.homeServerIdentityId,
                     bootstrap: requester.bootstrap,
                   });
-                  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(context.signal);
+                  // The daemon created this Session with its present sign-in, and nothing runs isolated here. Its
+                  // registration already proved the Machine's custodian, so the Machine isn't read for every Turn.
+                  const ownerRead = trackedSession?.committedLaunchOwnerRead;
+                  const host = ownerRead?.session.id === sessionId && ownerRead.token === params.credentials.token
+                    && params.agentIsolation?.read()?.enabled === false
+                    && normalizeServerHttpBaseUrl(ownerRead.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(params.serverBaseUrl)
+                    ? await captureFreshAgentIsolationAccountSource(context.signal ?? shutdownCancellationDomains.daemonWorkSignal) : undefined;
+                  const origin = host?.origin ?? await params.resolveCurrentMachineExecutionOriginContext?.(context.signal);
                   const homeServerIdentityId = origin?.serverIdentityId ?? null;
                   const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
+                    ...(host && ownerRead ? { captured: { session: ownerRead.session, homeServerIdentityId: host.origin.serverIdentityId,
+                      hostAccountAgent: host.hostAccountAgent } } : {}),
                     happyHomeDir: configuration.happyHomeDir, serverId: params.requesterSessionCustodyServerId ?? params.serverId,
                     serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId, hostHomeServerIdentityId: homeServerIdentityId,
                     sessionCustodianAccountId: params.externalActionAccountId, credentials: params.credentials,

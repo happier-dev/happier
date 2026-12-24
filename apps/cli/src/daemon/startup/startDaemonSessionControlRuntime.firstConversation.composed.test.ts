@@ -188,6 +188,7 @@ it.each([false, true])('composes the admitted agent Session with requester data 
   } };
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, plugin, undefined, {
     credentials: installed, externalActionAccountId: 'installed', freshRequesterCustody: true,
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) },
     machineAccess: { custodianAccountId: 'installed', role: 'use' },
     pluginRuntimeOptions: { scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } },
     async readAdditionalHttpResponse(url, request) {
@@ -263,14 +264,16 @@ it.each([false, true])('keeps ordinary composition independent of Account Settin
 }, 120_000);
 
 it.each([
-  { start: 'created by this daemon', proof: 'own', sessionReads: 0, admitted: true },
-  { start: 'found again after a daemon restart', proof: 'none', sessionReads: 1, admitted: true },
-  { start: 'created before the sign-in was renewed', proof: 'earlier sign-in', sessionReads: 1, admitted: true },
-  { start: 'created with the proof of another Session', proof: 'another Session', sessionReads: 1, admitted: true },
-  { start: 'found again, but owned by somebody else', proof: 'none', sessionReads: 1, admitted: false },
-  { start: 'created by somebody who only shares it here', proof: 'shared', sessionReads: 0, admitted: false },
-  { start: 'created by this daemon, signed out since', proof: 'own', signedOut: true, sessionReads: 0, admitted: false },
-] as const)('reads the Session for its owner only when the daemon does not hold that fact: $start', async ({ proof, sessionReads, admitted, ...row }) => {
+  { start: 'created by this daemon', proof: 'own', machineReads: 0, sessionReads: 0, admitted: true },
+  { start: 'created by this daemon, with isolation on', proof: 'own', isolated: true, machineReads: 1, sessionReads: 0, admitted: true },
+  { start: 'found again after a daemon restart', proof: 'none', machineReads: 1, sessionReads: 1, admitted: true },
+  { start: 'created before the sign-in was renewed', proof: 'earlier sign-in', machineReads: 1, sessionReads: 1, admitted: true },
+  { start: 'created with the proof of another Session', proof: 'another Session', machineReads: 1, sessionReads: 1, admitted: true },
+  { start: 'found again, but owned by somebody else', proof: 'none', machineReads: 1, sessionReads: 1, admitted: false },
+  { start: 'created by somebody who only shares it here', proof: 'shared', machineReads: 0, sessionReads: 0, admitted: false },
+  // The Turn runs either way. Reads at the Home are refused; local Session storage still works.
+  { start: 'created by this daemon, signed out since', proof: 'own', signedOut: true, machineReads: 0, sessionReads: 0, admitted: true },
+] as const)('reads the Session for its owner only when the daemon does not hold that fact: $start', async ({ proof, machineReads, sessionReads, admitted, ...row }) => {
   retainBoundaryCleanup();
   const home = 'srv_ordinary_owner_fact_home';
   const manifest = createPluginManifestV2Fixture({ id: 'acme.project-launch', hostAccess: {
@@ -296,6 +299,7 @@ it.each([
       }`,
   } }, undefined, {
     externalActionAccountId: 'requester', homeServerIdentityId: home, ordinaryAccountSession: true,
+    agentIsolation: { read: () => ({ enabled: 'isolated' in row, status: { kind: 'disabled' as const }, workspaceRoots: [] }) },
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
     async readAdditionalHttpResponse(url) {
       const path = new URL(url).pathname;
@@ -315,6 +319,7 @@ it.each([
   observe = true;
   const result = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'owner-composition',
     request: { kind: 'composition', runtimeFamily: 'hostSession' } });
+  expect(reads.filter(path => path === '/v1/machines/machine')).toHaveLength(machineReads);
   expect(reads.filter(path => path === '/v2/sessions/ordinary-native-owner')).toHaveLength(sessionReads);
   expect(result).toMatchObject({ ok: true, result: { contributions: { kind: 'composition',
     additionalInstructions: [{ pluginId: 'acme.project-launch', text: admitted ? 'admitted' : 'refused' }] } } });
