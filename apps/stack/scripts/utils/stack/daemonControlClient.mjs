@@ -443,6 +443,11 @@ export async function restartDaemonViaControlServer({
       });
   let deadline = nowImpl() + Math.max(100, confirmTimeoutMs);
   let lastReason = 'state_unchanged';
+  const { lockPath } = resolveDaemonControlStatePaths(controlStateInput);
+  const readLockPid = async () => {
+    try { return parseDaemonLockSnapshot(await readFile(lockPath, 'utf8')).pid; } catch { return null; }
+  };
+  let lockReleased = false;
   while (true) {
     // /ping is the daemon's authenticated readiness signal. Always sample it once
     // at the deadline: a slow but healthy successor must not be reported failed
@@ -479,16 +484,17 @@ export async function restartDaemonViaControlServer({
           replacementState.processInstanceFingerprint ?? null,
       };
     }
+    // The daemon gives up its lock for the replacement and takes it back once the replacement has failed.
+    const lockPid = await readLockPid();
+    if (lockPid !== previousPid) lockReleased = true;
+    else if (lockReleased) {
+      throw new Error('daemon control /restart replacement exited before it was ready; the previous daemon keeps running');
+    }
     if (nowImpl() >= deadline) {
       // A successor takes the daemon lock before publishing authenticated control.
       // Its live startup extends this reporting checkpoint, never readiness itself.
-      let startupPid = null;
-      if (['missing_state', 'pid_unchanged', 'daemon_not_running', 'ping_failed'].includes(lastReason)) {
-        const { lockPath } = resolveDaemonControlStatePaths(controlStateInput);
-        try {
-          startupPid = parseDaemonLockSnapshot(await readFile(lockPath, 'utf8')).pid;
-        } catch { }
-      }
+      const startupPid = ['missing_state', 'pid_unchanged', 'daemon_not_running', 'ping_failed'].includes(lastReason)
+        ? lockPid : null;
       if (!startupPid || startupPid === previousPid || !isPidAlive(startupPid)) break;
       console.warn(`[stack] replacement daemon is still starting (pid=${startupPid}); waiting for authenticated readiness`);
       deadline = nowImpl() + Math.max(100, confirmTimeoutMs);

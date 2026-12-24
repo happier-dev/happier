@@ -187,6 +187,30 @@ for (const outcome of ['ready', 'exited', 'wrong-fingerprint']) {
   });
 }
 
+// An edit that did not load kept every reload waiting two minutes for a replacement that had exited.
+test('a restart fails as soon as the daemon has taken its lock back', async t => {
+  const { root: cliHomeDir } = await createTempFixture(t, { prefix: 'hstack-restart-lock-return-' });
+  const serverUrl = 'http://127.0.0.1:3009';
+  const { lockPath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl });
+  let polls = 0;
+  await withServer((req, res) => {
+    res.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ status: req.url === '/restart' ? 'restarting' : 'ok' }));
+  }, async ({ port }) => {
+    await writeDaemonState({ cliHomeDir, serverUrl, state: { pid: process.pid, httpPort: port, controlToken: 'state-token' } });
+    await writeFile(lockPath, String(process.pid));
+    await assert.rejects(restartDaemonViaControlServer({
+      cliHomeDir, serverUrl, timeoutMs: 60_000, pollMs: 1, nowImpl: () => 0,
+      delayImpl: async () => {
+        polls += 1;
+        assert.ok(polls < 10, 'the wait must end with the failed replacement');
+        if (polls === 2) await rm(lockPath);
+        if (polls === 4) await writeFile(lockPath, String(process.pid));
+      },
+    }), /replacement exited/);
+    assert.equal(polls, 4);
+  });
+});
+
 test('session cleanup can await the daemon lifecycle without a shorter HTTP cutoff', async () => {
   await withServer(async (_req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 200));
