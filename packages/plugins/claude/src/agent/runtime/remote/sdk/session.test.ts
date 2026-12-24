@@ -7056,7 +7056,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         },
       });
 
-      await expect(completion).rejects.toThrow(/authentication_failed.*Not logged in/u);
+      await expect(completion).rejects.toThrow(/provider_endpoint_auth_required.*Not logged in/u);
 
       // The provider can still surface a trailing result after the assistant error. It must not
       // create a second terminal event after the runtime has already failed the turn.
@@ -7084,7 +7084,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           sessionId: 'happy-session-1',
           turnId: 'claude-agent-sdk-turn-1',
           issue: expect.objectContaining({
-            code: 'claude_authentication_failed',
+            code: 'provider_endpoint_auth_required',
             source: 'auth_error',
             agentId: 'claude',
             sanitizedPreview: expect.stringContaining('Not logged in'),

@@ -730,7 +730,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             expect(ctx.logger.warn).toHaveBeenCalledWith('[ClaudeAgentSdk] Turn failed', expect.objectContaining({
                 sessionId: 'diagnostic-session', turnId: 'diagnostic-turn',
                 code: exited ? 'claude_sdk_stream_error'
-                    : ending === 'provider' ? 'claude_authentication_failed'
+                    : ending === 'provider' ? 'provider_endpoint_auth_required'
                         : ending === 'result' || ending === 'success-subtype-error' ? 'claude_error_during_execution'
                             : 'Unrecognized failure code (details redacted)',
                 sdkResultSubtype: ending === 'result' ? 'error_during_execution'

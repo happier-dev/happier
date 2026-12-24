@@ -407,6 +407,7 @@ function readFailureDiagnosticCode(code: string): string {
     // it safe to log. Retain known machine codes, not arbitrary provider text.
     switch (code) {
         case 'claude_authentication_failed':
+        case 'provider_endpoint_auth_required':
         case 'claude_error_during_execution':
         case 'claude_error_max_turns':
         case 'claude_sdk_result_error':
@@ -537,7 +538,8 @@ function readProviderFailureEvidence(
         })
         : undefined;
     return {
-        code,
+        // Without a Provider in between, it is Claude's own sign-in that was refused: the shared code says who to sign in to.
+        code: code === 'claude_authentication_failed' && !usesConfiguredProvider ? 'provider_endpoint_auth_required' : code,
         occurredAtMs: readClaudeJsonlRowTimestampMs(record) ?? Date.now(),
         source: classifyFailureSource({ code, preview }),
         preview,
