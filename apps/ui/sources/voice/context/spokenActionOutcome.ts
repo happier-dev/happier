@@ -148,7 +148,12 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
         const label = options?.resolveSentToLabel?.(args);
         return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
       }
-      case 'held': return t('session.askRecord.noAnswerYet');
+      // The message waits in the Session. "No answer yet" was told as sent.
+      case 'held': {
+        const errorCode = record(parsed.data.failureCause)?.errorCode;
+        const queued = t('session.pendingActivation.queued.title');
+        return errorCode ? resolveActionExecutionFailureMessage({ ok: false, errorCode }, queued) : queued;
+      }
       case 'rejected':
       case 'failed':
       case 'cancelled': return t('session.askRecord.notSent');

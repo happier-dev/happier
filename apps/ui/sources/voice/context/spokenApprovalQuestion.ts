@@ -1,5 +1,6 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { readActionApprovalSubject } from '@/components/approvals/actionApprovalPresentation';
 import {
@@ -45,7 +46,7 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const { serverId } = account;
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (!artifact || parsed?.family !== 'built_in') return t('voiceSurface.approvalDetailsOnScreen');
+    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return t('voiceSurface.approvalDetailsOnScreen');
     const { request } = parsed;
     const actionId: ActionId = request.actionId;
     const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;

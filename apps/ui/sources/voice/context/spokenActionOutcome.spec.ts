@@ -4,6 +4,7 @@ import { resolveSpokenActionOutcome } from './spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
 import { buildToolResultsFollowUpPrompt } from './buildVoiceToolResultsFollowUp';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isVoiceActionApprovalPending, projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { redactVoiceActionExecutionResultForProvider } from './redactVoiceToolResult';
@@ -43,6 +44,19 @@ describe('spoken Action owner outcomes', () => {
   ] as const)('says what the page did with an approved form: $says', ({ result, says }) => {
     expect(resolveSpokenActionOutcome({ t: 'action_execute', result,
       args: { actionId: 'approval.request.decide', input: { artifactId: 'browser_review:1', decision: 'approve' } } })).toBe(t(says));
+  });
+  it.each([
+    { cause: 'held_by_person', says: 'errors.sessionHeldByPerson' },
+    { cause: 'held_by_manager', says: 'errors.sessionHeldByManager' },
+    { cause: null, says: 'session.pendingActivation.queued.title' },
+  ] as const)('tells the model that a message waits in a stopped Session: $cause', ({ cause, says }) => {
+    const result = { status: 'held', localId: 'message-1', code: 'session_input_target_unavailable',
+      ...(cause ? { failureCause: projectActionFailureCauseV1({ code: cause }, 'session.message.send', { allowUnknownErrorCode: true }) } : {}) };
+    const input = { sessionId: 'session-1', message: 'What is wrong?' };
+    const toolResult = redactVoiceActionExecutionResultForProvider('session.message.send', { ok: true, result },
+      { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false });
+    expect(resolveVoiceToolResultHumanSummary({ toolName: 'action_execute', shareFilePaths: false, shareSessionSummary: false,
+      toolInput: { actionId: 'session.message.send', input }, toolResult })).toBe(t(says));
   });
   it('speaks the disabled Memory write separately from a pending approval', () => {
     const entry = { t: 'action_execute', args: { actionId: 'memory.remember', input: {} } };
