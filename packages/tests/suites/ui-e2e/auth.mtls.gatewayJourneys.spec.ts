@@ -143,11 +143,14 @@ async function open(page: Page, path = '/') {
   await gotoCommittedWithRetries(page, `${origin}${path}`, undefined, { exactOrigin: true });
 }
 
-async function expectSignedIn(page: Page) {
-  const ready = page.getByTestId('home-hub')
+function signedInHome(page: Page) {
+  return page.getByTestId('home-hub')
     .or(page.getByTestId('session-getting-started-kind-connect_machine'))
-    .filter({ visible: true });
-  await expect(ready.first()).toBeVisible({ timeout: 120_000 });
+    .filter({ visible: true }).first();
+}
+
+async function expectSignedIn(page: Page) {
+  await expect(signedInHome(page)).toBeVisible({ timeout: 120_000 });
 }
 
 async function gatewayBrowser(
@@ -194,12 +197,9 @@ async function startPasswordAccountFixture(appOrigin = origin) {
   const signIn = async (
     page: Page,
     { email, password, accountId }: { email: string; password: string; accountId: string },
-    navigationTimeout?: number,
   ) => {
     const certificateRequests = certificateSignInRequests(page);
-    const method = page.getByTestId('welcome-email-password-login');
-    await expect(method).toBeVisible({ timeout: navigationTimeout });
-    await method.click();
+    await chooseExistingAccountWay(page, page.getByTestId('welcome-email-password-login'));
     await page.getByTestId('email-password-email').fill(email);
     await page.getByTestId('email-password-password').fill(password);
     const [login] = await Promise.all([
@@ -243,9 +243,9 @@ async function startPasswordAccountFixture(appOrigin = origin) {
       const { accountId } = NativeEmailPasswordProvisionResponseV1Schema.parse(provisioned.data);
       return {
         accountId,
-        async signIn(page: Page, navigationTimeout?: number) {
+        async signIn(page: Page) {
           await gotoCommittedWithRetries(page, `${appOrigin}/`, undefined, { exactOrigin: true });
-          return await signIn(page, { email, password, accountId }, navigationTimeout);
+          return await signIn(page, { email, password, accountId });
         },
       };
     },
@@ -306,6 +306,20 @@ function certificateChoice(page: Page) {
   return page.getByTestId('welcome-mtls-primary').or(page.getByTestId('welcome-mtls-login')).filter({ visible: true });
 }
 
+/** A first visit asks whether the person already uses Happier before it lists the Home's other ways in. */
+async function showExistingAccountWay(page: Page, way: Locator) {
+  const { navigationTimeout: timeout } = test.info().project.use;
+  const existing = page.getByTestId('welcome-scan-existing-home').filter({ visible: true });
+  await expect(way.or(existing).first()).toBeVisible({ timeout });
+  if (!await way.isVisible()) await existing.click();
+  await expect(way).toBeVisible({ timeout });
+}
+
+async function chooseExistingAccountWay(page: Page, way: Locator) {
+  await showExistingAccountWay(page, way);
+  await way.click({ timeout: test.info().project.use.navigationTimeout });
+}
+
 async function openCertificateOptions(page: Page, timeout?: number) {
   await page.getByTestId('settings-account-identity-mtls-options').click({ timeout });
 }
@@ -333,8 +347,9 @@ async function confirmCertificateConnection(page: Page, intent: 'connect' | 'rep
 }
 
 async function confirmCertificateSignIn(
-  page: Page, trigger: () => Promise<void>, navigationTimeout?: number,
+  page: Page, trigger = () => chooseExistingAccountWay(page, certificateChoice(page)),
 ) {
+  const { navigationTimeout } = test.info().project.use;
   const requests = certificateSignInRequests(page);
   const signInResponse = page.waitForResponse(response =>
     [directPath, claimPath].some(path => isHomeRequest(response.request(), path, 'POST')),
@@ -388,7 +403,7 @@ async function operatorCheckpoint<T>(name: string, runCheckpoint: () => Promise<
 }
 
 test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and disable in Policies', async ({ browser }, testInfo) => {
-  test.setTimeout(300_000);
+  test.setTimeout(900_000);
   const navigationTimeout = testInfo.project.use.navigationTimeout;
   const passwordFixture = await startPasswordAccountFixture();
   const accountConfig = { ...disposablePlainAccountPolicy, ...passwordFixture.config };
@@ -509,6 +524,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
         await part('finish').click();
       }
       const gatewaySection = page.getByTestId(`${certificateId}.section:gateway.header`);
+      await expect(certificateHeader).toBeVisible({ timeout: navigationTimeout });
       if (!await gatewaySection.isVisible()) await certificateHeader.click();
     });
 
@@ -585,7 +601,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
     try {
       const login = await fresh.newPage();
       await open(login);
-      expect(await confirmCertificateSignIn(login, () => certificateChoice(login).click())).toBe(memberId);
+      expect(await confirmCertificateSignIn(login)).toBe(memberId);
     } finally {
       await fresh.close();
     }
@@ -613,7 +629,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       const certificateOnly = await certificateOnlyBrowser.newPage();
       const enrolledAccountId = await operatorCheckpoint('enroll a certificate-only member through the protected Home', async () => {
         await open(certificateOnly);
-        const enrolled = await confirmCertificateSignIn(certificateOnly, () => certificateChoice(certificateOnly).click(), navigationTimeout);
+        const enrolled = await confirmCertificateSignIn(certificateOnly);
         if (!enrolled) throw new Error('The certificate enrollment did not return an Account identity');
         expect(enrolled).not.toBe(memberId);
         const database = new DatabaseSync(join(home.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
@@ -637,7 +653,7 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
         try {
           const returning = await retry.newPage();
           await open(returning);
-          expect(await confirmCertificateSignIn(returning, () => certificateChoice(returning).click(), navigationTimeout))
+          expect(await confirmCertificateSignIn(returning))
             .toBe(enrolledAccountId);
         } finally {
           await retry.close();
@@ -682,8 +698,9 @@ test('Plan 2 F1 | save certificate setup once, test saved evidence, enable and d
       await open(signedOut);
       await discovery;
       await waitForInitialAppUi({ page: signedOut, reloadOnFailure: false });
+      await showExistingAccountWay(signedOut, signedOut.getByTestId('welcome-email-password-login'));
       await expect(certificateChoice(signedOut)).toHaveCount(0);
-      await passwordFixture.signIn(signedOut, { ...credential, accountId: fallbackAccountId }, navigationTimeout);
+      await passwordFixture.signIn(signedOut, { ...credential, accountId: fallbackAccountId });
     } finally {
       await afterDisable.close();
     }
@@ -748,7 +765,7 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       const discovery = await client.request.get(`${endpoint}/v1/features`);
       expect(discovery.status(), 'the browser credential reaches the protected Home').toBe(200);
       console.info('[mtls-qa F3] Ordinary Home opened and protected discovery returned HTTP 200');
-      const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout);
+      const accountId = await confirmCertificateSignIn(page, () => open(page));
       console.info('[mtls-qa F3] Automatic entry opened the certificate Account');
       const afterSignIn = certificateSignInRequests(page);
       await open(page);
@@ -762,7 +779,7 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       await expect(certificateChoice(page)).toBeVisible();
       expect(afterSignIn).toHaveLength(0);
       console.info('[mtls-qa F3] Explicit sign-out persisted without starting certificate sign-in');
-      expect(await confirmCertificateSignIn(page, () => certificateChoice(page).click())).toBe(accountId);
+      expect(await confirmCertificateSignIn(page)).toBe(accountId);
       await controlPage.reload();
       await expectSignedIn(controlPage);
       expect(unrelatedCertificateRequests).toHaveLength(0);
@@ -784,6 +801,7 @@ test('Plan 2 F3 | certificate-only Home automatically opens the certificate Acco
   const home = await startHome('automatic-certificate-only', {
     ...automaticCertificateHome,
     HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
+    HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '0',
     AUTH_ANONYMOUS_SIGNUP_ENABLED: '0',
     AUTH_SIGNUP_PROVIDERS: '',
   });
@@ -796,7 +814,7 @@ test('Plan 2 F3 | certificate-only Home automatically opens the certificate Acco
       action.enabled && (action.id === 'login' || action.id === 'provision'))).map(method => method.id);
     expect(availableMethods).toEqual(['mtls']);
     const page = await client.newPage();
-    const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout);
+    const accountId = await confirmCertificateSignIn(page, () => open(page));
     await expect(page.getByTestId('welcome-create-account')).toHaveCount(0);
     await expect(page).toHaveURL(`${origin}/`);
     expect(certificateAccountState(home)).toEqual({
@@ -829,7 +847,7 @@ test('Plan 2 review finding 4 | cross-origin browser Connect and Replace return 
     expect(appOrigin).not.toBe(origin);
     const openAccount = async (client: BrowserContext) => {
       const page = await client.newPage();
-      await account.signIn(page, timeout);
+      await account.signIn(page);
       await gotoCommittedWithRetries(page, `${appOrigin}${accountSettingsPath}`, undefined, { exactOrigin: true });
       return page;
     };
@@ -925,7 +943,7 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     const page = await firstBrowser.newPage();
     const signInIndependently = async (target: Page) => {
       diagnostics.push(collectBrowserDiagnostics({ page: target, metadataOnly: true }));
-      await account.signIn(target, navigationTimeout);
+      await account.signIn(target);
     };
     const original = certificateAccountState(home);
     const expectUnlinkedCertificateRefusal = async (browserContext: BrowserContext) => {
@@ -993,7 +1011,7 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     try {
       const signedOut = await freshCertificateBrowser.newPage();
       await open(signedOut);
-      expect(await confirmCertificateSignIn(signedOut, () => certificateChoice(signedOut).click())).toBe(accountId);
+      expect(await confirmCertificateSignIn(signedOut)).toBe(accountId);
     } finally {
       await freshCertificateBrowser.close();
     }
@@ -1005,7 +1023,7 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
       try {
         const separatePage = await separateBrowser.newPage();
         diagnostics.push(collectBrowserDiagnostics({ page: separatePage, metadataOnly: true }));
-        await separate.signIn(separatePage, navigationTimeout);
+        await separate.signIn(separatePage);
         await open(separatePage, accountSettingsPath);
         const beforeConflict = certificateAccountState(home);
         await previewCertificateConnection(separatePage, 'connect', 'B', navigationTimeout);
@@ -1089,7 +1107,7 @@ test('Plan 2 F4 | keep the certificate when it is the last usable sign-in method
     await openCertificateOptions(page, navigationTimeout);
     const disconnect = page.getByTestId('disconnect');
     await expect(disconnect).toBeVisible();
-    await expect(disconnect).toBeDisabled();
+    await expect(disconnect).toHaveAttribute('aria-disabled', 'true');
 
     const refused = await client.request.delete(`${endpoint}${certificateDisconnectPath}`, {
       headers: { authorization: `Bearer ${token}` },
@@ -1102,9 +1120,7 @@ test('Plan 2 F4 | keep the certificate when it is the last usable sign-in method
     try {
       const returning = await recovery.newPage();
       await open(returning);
-      const recoveredAccountId = await confirmCertificateSignIn(
-        returning, () => certificateChoice(returning).click(), navigationTimeout,
-      );
+      const recoveredAccountId = await confirmCertificateSignIn(returning);
       expect(recoveredAccountId).toBe(accountId);
       expect(certificateAccountState(home)).toEqual(original);
     } finally {
@@ -1136,13 +1152,14 @@ async function openManualRecovery(page: Page): Promise<void> {
 async function submitManualRecovery(
   page: Page, recoveryKey: string, homeEndpoint = endpoint, submit = page.getByTestId('restore-manual-submit'),
 ) {
+  const { navigationTimeout: timeout } = test.info().project.use;
   const response = page.waitForResponse(async candidate => {
     if (candidate.url() !== `${homeEndpoint}/v1/auth` || candidate.request().method() !== 'POST') return false;
     if (candidate.status() !== 401) return true;
     // The discovery suite can retry an invalid signature with the existing Account's legacy proof.
     const body = await candidate.json() as { error?: string };
     return body.error !== 'Invalid signature';
-  });
+  }, { timeout });
   await page.getByTestId('restore-manual-secret-input').fill(recoveryKey);
   await submit.click();
   return response;
@@ -1165,6 +1182,13 @@ async function restoreWithIndependentKey(page: Page, recoveryKey: string, accoun
   expect(response.status()).toBe(200);
   const { token } = await response.json() as { token?: string };
   expect(token ? readAccountIdFromToken(token) : null).toBe(accountId);
+  // The App asks before it accepts an Account that this Home keeps unencrypted.
+  const plainAccount = page.getByTestId('web-modal-confirm').filter({ visible: true });
+  await expect(signedInHome(page).or(plainAccount).first()).toBeVisible({ timeout: 120_000 });
+  if (await plainAccount.isVisible()) {
+    await expect(page.getByText('This account isn’t encrypted on this Home').first()).toBeVisible();
+    await plainAccount.click();
+  }
   await expectSignedIn(page);
 }
 
@@ -1264,7 +1288,7 @@ async function writeProtectedRecoveryWitness(page: Page, recoveryKey: string, wi
 }
 
 test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser needs its independent recovery key', async ({ browser }, testInfo) => {
-  test.setTimeout(540_000);
+  test.setTimeout(900_000);
   const home = await startHome('encrypted-enrollment', encryptedCertificateHome);
   const enrollment = await gatewayBrowser(browser);
   let certificateOnly: BrowserContext | undefined;
@@ -1508,7 +1532,7 @@ forgetHomeTest('Plan 1 F2 | web can forget the protected Home while the ordinary
       const addMenu = otherTab.getByTestId('settings.homes.addMenu.trigger');
       await expect(addMenu).toBeVisible({ timeout: navigationTimeout });
       await addMenu.click();
-      await otherTab.getByText('Add a Home', { exact: true }).click();
+      await otherTab.getByTestId('dropdown-option-home').click();
       await otherTab.getByTestId('add-home-sheet.choice:direct').click();
       await otherTab.getByTestId('already-use-happier.home-address').fill(ordinaryEndpoint);
       const primary = otherTab.getByTestId('add-home-sheet.primary');

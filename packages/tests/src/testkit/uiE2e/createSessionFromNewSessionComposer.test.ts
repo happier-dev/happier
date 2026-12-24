@@ -41,17 +41,19 @@ function createCountableLocator(params: Readonly<{
   };
 }
 
+const dockedOpenSelector = '[data-testid="new-session-docked-open"]:visible';
+
 // Model the visible composer element (textarea or contenteditable editor) at the
 // browser boundary while retaining each fixture's existing visibility and fill behavior.
 function withVisibleComposerBoundary(page: {
   getByTestId: (testId: string) => unknown;
   locator: (selector: string) => unknown;
-}) {
+}, openStartedSession?: { count: () => Promise<number>; first: () => { click: () => Promise<void> } }) {
   return {
     ...page,
     locator: (selector: string) => selector === '[data-testid="new-session-composer-input"]:visible'
       ? { first: () => page.getByTestId('new-session-composer-input') }
-      : page.locator(selector),
+      : selector === dockedOpenSelector ? openStartedSession ?? { count: async () => 0 } : page.locator(selector),
   };
 }
 
@@ -491,7 +493,7 @@ describe('createSessionFromNewSessionComposer', () => {
     expect(inputPressSpy).not.toHaveBeenCalled();
   });
 
-  it.each(['/new', '/'])('sends from the mounted composer at %s after choosing a Machine with duplicate rows', async (composerPath) => {
+  it.each(['/new', '/'])('sends from the mounted composer at %s after choosing a Machine with duplicate rows and reaches the started Session', async (composerPath) => {
     let nowMs = 0;
     let currentUrl = 'http://127.0.0.1:3000/new';
     let sessionComposerVisible = false;
@@ -500,10 +502,17 @@ describe('createSessionFromNewSessionComposer', () => {
     const exactMachineClickSpy = vi.fn(async () => {
       currentUrl = `http://127.0.0.1:3000${composerPath}`;
     });
-    const sendClickSpy = vi.fn(async () => {
+    const enterSession = async () => {
       currentUrl = 'http://127.0.0.1:3000/session/session-456';
       sessionComposerVisible = true;
-    });
+    };
+    // The composer docked on Home stays there after Send; its Open leads to the Session.
+    let started = false;
+    const sendClickSpy = vi.fn(composerPath === '/' ? async () => { started = true; } : enterSession);
+    const openStartedSession = {
+      count: async (): Promise<number> => (started ? 1 : 0),
+      first: () => ({ click: enterSession }),
+    };
     const inputFillSpy = vi.fn(async () => {});
 
     const exactMachineLocator = {
@@ -579,7 +588,7 @@ describe('createSessionFromNewSessionComposer', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
 
     await expect(createSessionFromNewSessionComposer({
-      page: withVisibleComposerBoundary(page) as never,
+      page: withVisibleComposerBoundary(page, openStartedSession) as never,
       uiBaseUrl: 'http://127.0.0.1:3000',
       machineId: 'machine-dup',
       prompt: 'duplicate machine prompt',

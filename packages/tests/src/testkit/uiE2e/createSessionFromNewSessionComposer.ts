@@ -252,10 +252,13 @@ export async function createSessionFromNewSessionComposer(
 
   const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
   const sessionComposer = page.getByTestId('session-composer-input');
+  // A docked composer stays open after Send and offers the started Session behind Open.
+  const openStartedSession = page.locator('[data-testid="new-session-docked-open"]:visible');
   const composerDeadlineMs = Date.now() + 180_000;
   while (Date.now() < composerDeadlineMs) {
     if ((await sessionComposerTextarea.count()) > 0) break;
     if ((await sessionComposer.count()) > 0) break;
+    if ((await openStartedSession.count()) > 0) await openStartedSession.first().click();
     await page.waitForTimeout(250);
   }
 
