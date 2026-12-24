@@ -123,6 +123,15 @@ describe('ToolView (ExitPlanMode)', () => {
         expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
     });
 
+    it('answers a plan asked as a permission in the one permission row', async () => {
+        const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input: { plan: 'plan' }, completedAt: null,
+            permission: { id: 'perm1', status: 'pending', kind: 'permission' } });
+        const screen = await renderScreen(React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1',
+            forcePermissionPromptsInTranscript: true }));
+        expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(1);
+        expect(screen.findAllByTestId('exit-plan-approve')).toHaveLength(0);
+    });
+
     it('renders exactly one settled native guidance entry in tool history', async () => {
         const guidance = 'Use the existing test fixture';
         const tool = makeToolCall({ name: 'ExitPlanMode', state: 'error', input: { plan: 'Plan' },

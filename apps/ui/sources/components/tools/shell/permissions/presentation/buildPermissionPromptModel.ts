@@ -48,6 +48,7 @@ export function buildPermissionPromptModel(input: {
         description: null,
         result: null,
         permission: { id: input.request.id, status: 'pending',
+            ...(input.request.kind === 'permission' ? { kind: input.request.kind } : {}),
             ...(input.request.turnId ? { turnId: input.request.turnId } : {}),
             ...(input.request.source ? { source: input.request.source } : {}),
             ...(input.request.permissionSuggestions !== undefined ? { suggestions: input.request.permissionSuggestions } : {}),

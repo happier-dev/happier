@@ -51,7 +51,7 @@ describe('buildPermissionPromptModel', () => {
 
         expect(model.tool.name).toBe('edit');
         expect(model.tool.input).toEqual({ path: 'file.ts', replacement: 'hi' });
-        expect(model.tool.permission).toEqual({ id: 'perm-1', status: 'pending', turnId: 'turn-1',
+        expect(model.tool.permission).toEqual({ id: 'perm-1', status: 'pending', kind: 'permission', turnId: 'turn-1',
             source: 'claude_local_permission_bridge', suggestions: request.permissionSuggestions });
         expect(model.tool.createdAt).toBe(1_234);
         expect(model.tool.startedAt).toBe(1_234);

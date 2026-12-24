@@ -1,7 +1,7 @@
 import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { Typography } from '@/constants/Typography';
 import { McpAlwaysAllowDecision } from './McpAlwaysAllowDecision';
-import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
+import { buildSessionPermissionChoiceActionAnswer, resolveSessionPermissionChoices, isBroadShellGrantEligible, getSessionPermissionChoiceKind, isRefusingPermissionChoice, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 import { PermissionAnswerUnconfirmedNotice } from './PermissionAnswerUnconfirmedNotice';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { SessionPermissionDecisionActorV1 } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -32,6 +32,8 @@ import { useMountedPermissionDecision } from '@/components/sessions/composer/ses
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
 import { isOfferedPermissionChoice } from './offeredChoiceLayout';
+import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval, type ExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     clearPermissionAnswerUnconfirmed,
@@ -260,7 +262,23 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo(({
+export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo((props) => {
+    const plan = props.sessionId !== undefined && normalizeToolNameForView(props.toolName) === 'ExitPlanMode'
+        ? readExitPlanInput(props.toolInput) : null;
+    return plan && (plan.tasks || plan.invalidTasks)
+        ? <PlanTasksPermissionFooter {...props} plan={plan} />
+        : <PermissionFooterBody {...props} />;
+});
+
+/** A plan that proposes Tasks: approving it also writes them. */
+function PlanTasksPermissionFooter({ plan, ...props }: PermissionFooterProps & Readonly<{ plan: ExitPlanInput }>) {
+    const source = useSessionTranscriptSource();
+    const planApproval = useExitPlanApproval({ sessionId: props.sessionId ?? source.sessionId,
+        serverId: props.serverId ?? source.serverId, tasks: plan.tasks, invalidTasks: plan.invalidTasks });
+    return <PermissionFooterBody {...props} planApproval={planApproval} />;
+}
+
+const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planApproval?: ExitPlanApproval }>> = React.memo(({
     permission,
     sessionId: sessionIdProp,
     executionRun,
@@ -273,6 +291,7 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo(({
     disabledReason,
     embedded = false,
     alignFirstButtonToStart = false,
+    planApproval,
 }) => {
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
@@ -871,8 +890,12 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo(({
                 return;
             }
             const kind = getSessionPermissionChoiceKind(choice);
-            void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null),
-                () => submitPermissionChoice(choiceId, feedback));
+            const approvedPlan = isRefusingPermissionChoice(choice) ? undefined : planApproval;
+            if (approvedPlan && !approvedPlan.admit()) return;
+            void runPermissionAction(kind, (loading) => setLoadingChoiceId(loading ? choiceId : null), async () => {
+                await submitPermissionChoice(choiceId, feedback);
+                await approvedPlan?.adopt(permission.id);
+            });
         };
         const choicesProps: React.ComponentProps<typeof PermissionFooterOfferedChoices> = {
             choices: offeredChoices,

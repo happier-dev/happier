@@ -24,6 +24,9 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { ExitPlanToolView } = await import('./ExitPlanToolView');
+const { PermissionPromptCard } = await import('@/components/tools/shell/permissions/PermissionPromptCard');
+// The card loads its body on demand; load it here so the first render already draws the plan.
+await import('@/components/tools/shell/views/ToolInlineBody');
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -52,14 +55,15 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) 
 
     const respondToPermission = vi.fn(async () => {});
     const input = { plan: 'Prepare the project, then verify the result.', ...(options.graph === undefined ? {} : { tasks: options.graph }) };
+    const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1,
+        ...(options.offered ? { kind: 'permission' as const, nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
+            { id: 'approve', label: 'Approve for session', decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true as const } },
+            { id: 'deny', label: 'Keep planning', decision: 'denied' as const, scope: 'once' as const, response: { approved: false as const } },
+        ] } } : {}),
+    };
     const source = createTestSessionTranscriptSource({
         serverId, sessionId: 'lead-session', interaction: { canSendMessages: true, canApprovePermissions: true },
-        agentState: { requests: { 'native-plan-request': { tool: 'ExitPlanMode', arguments: input, createdAt: 1,
-            ...(options.offered ? { nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
-                { id: 'approve', label: 'Approve for session', decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true } },
-                { id: 'deny', label: 'Keep planning', decision: 'denied' as const, scope: 'once' as const, response: { approved: false } },
-            ] } } : {}),
-        } } },
+        agentState: { requests: { 'native-plan-request': request } },
         actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
     const session = createSessionFixture({ id: 'lead-session', serverId });
@@ -67,7 +71,11 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) 
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
         id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending' } });
     const screen = await renderWithSessionTranscriptSource(<ModalProvider>
-        <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
+        {options.offered
+            // An Agent's own choices are a permission: its card answers it, as for every other tool.
+            ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
+                request={{ id: 'native-plan-request', ...request }} />
+            : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />}
     </ModalProvider>, source);
     return { screen, respondToPermission, serverId };
 }
@@ -97,7 +105,22 @@ it.each([false, true])('writes linked plan Tasks only after a positive answer su
     expect(prepare?.planWorker).toEqual({ approvalProfileId: 'lead-review' });
     expect(verify?.blockedBy).toEqual([prepare?.id]);
     expect(verify?.planWorker).toEqual({ approvalProfileId: 'lead-review', baseFromTaskId: prepare?.id });
-    expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
+    if (!offered) expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
+});
+
+it('asks once in the request card: the plan above, one row of answers below', async () => {
+    const { screen } = await renderPlan({ graph: tasks, offered: true });
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain(tasks[0]!.title));
+    for (const choice of ['approve', 'deny']) {
+        expect(screen.root.findAll(node => typeof node.type === 'string' && node.props.testID === `permission-footer.choice.${choice}`)).toHaveLength(1);
+    }
+});
+
+it('keeps an offered plan with a malformed Task graph open and says so', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: [{ id: 'verify' }], offered: true });
+    await screen.pressByTestIdAsync('permission-footer.choice.approve');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(collectHostText(screen.tree)).toContain('errors.invalidFormat');
 });
 
 it.each([
@@ -106,6 +129,6 @@ it.each([
 ])('does not write Tasks when the person $name', async ({ graph, offered, button }) => {
     const { screen } = await renderPlan({ graph, offered });
     await screen.pressByTestIdAsync(button);
-    expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
+    if (!offered) expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
     expect(taskWrites()).toHaveLength(0);
 });

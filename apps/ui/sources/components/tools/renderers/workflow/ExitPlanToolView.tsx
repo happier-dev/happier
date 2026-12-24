@@ -1,12 +1,11 @@
 import { Typography } from '@/constants/Typography';
-import { PlanOutputTasksV1Schema, type PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
+import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import * as React from 'react';
 import { View, TouchableOpacity } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
-import { knownTools } from '../../catalog';
 import { resolvePermissionRequestId } from '../core/resolvePermissionRequestId';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -20,31 +19,14 @@ import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/co
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText, useToolFindState } from '../core/ToolFindText';
 import { useTranscriptFindActive } from '@/components/sessions/transcript/find/TranscriptFindContext';
-import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
-import { answerSessionPermission } from '@/sync/ops/sessionPermissionAnswers';
-import {
-    permissionAnswerRequestKey,
-    recordPermissionActionFailure,
-    usePermissionAnswerUnconfirmed,
-} from '@/components/tools/shell/permissions/permissionActionFailure';
-import { PermissionFooterOfferedChoices } from '@/components/tools/shell/permissions/PermissionFooterOfferedChoices';
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
-import { isOfferedPermissionChoice } from '@/components/tools/shell/permissions/offeredChoiceLayout';
-import { useAdoptStructuredPlanTasks } from '@/components/sessions/plans/useAdoptStructuredPlanTasks';
+import { readExitPlanInput, useExitPlanApproval, type ExitPlanApproval } from '@/components/sessions/plans/exitPlanApproval';
+import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { useMountedPermissionDecision } from '@/components/sessions/composer/sessionPermissionComposer';
-import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 function resolvePlan(tool: ToolViewProps['tool']) {
-    const parsed = knownTools.ExitPlanMode.input.safeParse(tool.input);
-    const plan = parsed.success ? parsed.data.plan : null;
-    const tasks = typeof tool.input === 'object' && tool.input !== null && Object.hasOwn(tool.input, 'tasks')
-        ? PlanOutputTasksV1Schema.safeParse(parsed.success ? parsed.data.tasks : undefined)
-        : null;
-    return {
-        plan: typeof plan === 'string' && plan.trim().length > 0 ? plan : t('tools.exitPlanMode.planMissing'),
-        tasks: tasks?.success && tasks.data.length > 0 ? tasks.data : null,
-        invalidTasks: tasks?.success === false,
-    };
+    const input = readExitPlanInput(tool.input);
+    return { ...input, plan: input.plan ?? t('tools.exitPlanMode.planMissing') };
 }
 
 export const projectExitPlanDisplayText: ToolDisplayTextProjector = (tool) => {
@@ -164,29 +146,21 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 export const ExitPlanToolView = React.memo<ToolViewProps>((props) => {
     const { plan, tasks, invalidTasks } = resolvePlan(props.tool);
-    return tasks
-        ? <StructuredExitPlanToolView {...props} plan={plan} tasks={tasks} />
-        : <ExitPlanToolContent {...props} plan={plan} invalidTasks={invalidTasks} />;
+    return tasks || invalidTasks
+        ? <StructuredExitPlanToolView {...props} plan={plan} tasks={tasks} invalidTasks={invalidTasks} />
+        : <ExitPlanToolContent {...props} plan={plan} tasks={null} />;
 });
 
-function StructuredExitPlanToolView(props: ToolViewProps & Readonly<{ plan: string; tasks: PlanOutputTaskV1[] }>) {
+function StructuredExitPlanToolView(props: ToolViewProps & Readonly<{ plan: string; tasks: PlanOutputTaskV1[] | null; invalidTasks: boolean }>) {
     const source = useSessionTranscriptSource();
-    const adopt = useAdoptStructuredPlanTasks(source.sessionId, source.serverId);
-    const adoptTasks = React.useCallback(async (requestId: string) => {
-        try {
-            await adopt({ kind: 'native_exit_plan', id: requestId }, props.tasks);
-        } catch (error) {
-            Modal.alert(t('common.error'), getErrorMessage(error));
-        }
-    }, [adopt, props.tasks]);
-    return <ExitPlanToolContent {...props} adoptTasks={adoptTasks} />;
+    const approval = useExitPlanApproval({ sessionId: source.sessionId, serverId: source.serverId, tasks: props.tasks, invalidTasks: props.invalidTasks });
+    return <ExitPlanToolContent {...props} approval={approval} />;
 }
 
-function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction, executionRun, plan, tasks, invalidTasks, adoptTasks }: ToolViewProps & Readonly<{
+function ExitPlanToolContent({ tool, sessionId, messageId, interaction, executionRun, plan, tasks, approval }: ToolViewProps & Readonly<{
     plan: string;
-    tasks?: PlanOutputTaskV1[];
-    invalidTasks?: boolean;
-    adoptTasks?: (requestId: string) => Promise<void>;
+    tasks: PlanOutputTaskV1[] | null;
+    approval?: ExitPlanApproval;
 }>) {
     const find = useToolFindState(messageId);
     const findActive = useTranscriptFindActive();
@@ -202,7 +176,6 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
     const [isRejecting, setIsRejecting] = React.useState(false);
     const [isResponded, setIsResponded] = React.useState(false);
     const [isRequestingChanges, setIsRequestingChanges] = React.useState(false);
-    const [nativeBusyChoiceId, setNativeBusyChoiceId] = React.useState<string | null>(null);
     const [changeRequestText, setChangeRequestText] = React.useState('');
     const isSendingChangeRequest = isRequestingChanges && isRejecting;
 
@@ -211,29 +184,18 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
     const permissionRequestId = resolvePermissionRequestId(tool);
     const activeRequest = permissionRequestId ? agentState?.requests?.[permissionRequestId] : null;
     const pendingRequest = source.usePendingRequests().permissionRequests.find(request => request.id === permissionRequestId);
-    const nativeChoices = pendingRequest ? pendingRequest.nativeChoices : activeRequest?.nativeChoices;
-    const nativePermissionChoices = resolveSessionPermissionChoices({ toolName: tool.name,
-        nativeChoices, nativeChoiceAvailability: pendingRequest?.nativeChoiceAvailability });
+    // A plan asked as a permission (an Agent that offers its own choices) is answered by its permission row, like any other tool.
+    const answersHere = !shouldShowGenericPermissionPromptForRequest({ toolName: tool.name,
+        requestKind: tool.permission?.kind ?? activeRequest?.kind });
     const hasActivePlanRequest = typeof activeRequest?.tool === 'string'
         && normalizeToolNameForView(activeRequest.tool) === 'ExitPlanMode';
-    const canInteract = isRunning && !isResponded && sessionId && canApprovePermissions && hasActivePlanRequest;
+    const canInteract = answersHere && isRunning && !isResponded && sessionId && canApprovePermissions && hasActivePlanRequest;
     const turnId = (tool.permission?.turnId ?? pendingRequest?.turnId)?.trim() || undefined;
     const { mountedComposer, redirectTarget, hasRedirectDraft, redirectsDraft } = useMountedPermissionDecision(
         executionRun === undefined && source.kind === 'app' ? sessionId : null,
         canInteract && permissionRequestId && turnId ? { requestId: permissionRequestId, turnId } : null,
     );
-    const requestKey = canInteract && mountedComposer && permissionRequestId ? permissionAnswerRequestKey({
-        originId: `session:${sessionId ?? ''}`, serverId: serverId ?? source.serverId,
-        permissionId: permissionRequestId, turnId,
-    }) : null;
-    const answerUnconfirmed = usePermissionAnswerUnconfirmed(requestKey);
     const declineOnly = hasRedirectDraft && !redirectsDraft;
-    const offeredChoices = canInteract && nativeChoices !== undefined
-        ? nativePermissionChoices.filter(isOfferedPermissionChoice).map(choice =>
-            declineOnly && redirectTarget?.choice.id === choice.id
-                ? { ...choice, label: t('agentInput.permissionRedirect.declineOnly') }
-                : choice)
-        : [];
     const hasLivePlanRequest = React.useCallback(() => {
         const request = permissionRequestId ? currentAgentState.current?.requests?.[permissionRequestId] : null;
         return typeof request?.tool === 'string' && normalizeToolNameForView(request.tool) === 'ExitPlanMode';
@@ -242,49 +204,14 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
         resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
     const primaryAnswerRef = usePendingPromptPrimaryFocus(permissionRequestId,
         Boolean(canInteract) && !isApproving && !isRejecting && !isRequestingChanges, messageId);
-    const canApproveTaskGraph = React.useCallback(() => {
-        if (!invalidTasks) return true;
-        Modal.alert(t('tools.names.todoList'), t('errors.invalidFormat'));
-        return false;
-    }, [invalidTasks]);
-    const handleChooseNative = React.useCallback(async (choiceId: string, feedback?: string) => {
-        if (!canInteract || isApproving || isRejecting || answerUnconfirmed || !permissionRequestId || !actions || !hasLivePlanRequest()) return;
-        const choice = nativePermissionChoices.find(candidate => candidate.id === choiceId);
-        if (!choice || choice.availability?.allowed === false) return;
-        if (redirectTarget?.choice.id === choiceId && redirectsDraft) {
-            mountedComposer?.redirect([redirectTarget]);
-            return;
-        }
-        const answer = buildSessionPermissionChoiceActionAnswer(choice, feedback).nativeChoice;
-        if (!answer) return;
-        const approving = !isRefusingPermissionChoice(choice);
-        if (approving && !canApproveTaskGraph()) return;
-        setIsApproving(true);
-        try {
-            await answerSessionPermission({ requestId: permissionRequestId,
-                ...(turnId ? { turnId } : {}),
-                nativeChoice: answer,
-                respondToPermission: actions.respondToPermission });
-            markTranscriptPromptAnswered(source, permissionRequestId);
-            setIsResponded(true);
-            if (approving && adoptTasks) await adoptTasks(permissionRequestId);
-        } catch (error) {
-            recordPermissionActionFailure(getSessionPermissionChoiceKind(choice), error, null);
-            if (hasLivePlanRequest()) Modal.alert(t('common.error'), `${t('errors.operationFailed')} ${t('errors.tryAgain')}`);
-        } finally {
-            setIsApproving(false);
-        }
-    }, [actions, source, nativePermissionChoices, turnId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
-        canApproveTaskGraph, adoptTasks, answerUnconfirmed, redirectTarget, redirectsDraft, mountedComposer]);
     const handleApprove = React.useCallback(async (mode?: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan', opts?: { updatedPermissions?: unknown }) => {
-        if (nativeChoices !== undefined) return;
         if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
         if (!permissionId) {
             Modal.alert(t('common.error'), t('errors.missingPermissionId'));
             return;
         }
-        if (!canApproveTaskGraph()) return;
+        if (approval && !approval.admit()) return;
 
         setIsApproving(true);
         try {
@@ -296,16 +223,15 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
             });
             markTranscriptPromptAnswered(source, permissionId);
             setIsResponded(true);
-            if (adoptTasks) await adoptTasks(permissionId);
+            await approval?.adopt(permissionId);
         } catch (error) {
             console.error('Failed to approve plan:', error);
         } finally {
             setIsApproving(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, nativeChoices, canApproveTaskGraph, adoptTasks]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, approval]);
 
     const handleApproveOptions = React.useCallback(() => {
-        if (nativeChoices !== undefined) return;
         if (!canInteract || isApproving || isRejecting || !hasLivePlanRequest()) return;
 
         const suggestionsRaw = tool.permission?.suggestions;
@@ -369,10 +295,9 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
                 style: 'cancel',
             },
         ]);
-    }, [canInteract, hasLivePlanRequest, isApproving, isRejecting, handleApprove, tool.permission?.suggestions, nativeChoices]);
+    }, [canInteract, hasLivePlanRequest, isApproving, isRejecting, handleApprove, tool.permission?.suggestions]);
 
     const handleReject = React.useCallback(async () => {
-        if (nativeChoices !== undefined) return;
         if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         if (redirectTarget && redirectsDraft) {
             mountedComposer?.redirect([redirectTarget]);
@@ -395,7 +320,7 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, nativeChoices,
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting,
         redirectTarget, redirectsDraft, mountedComposer, turnId]);
 
     const handleRequestChanges = React.useCallback(() => {
@@ -410,7 +335,6 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
     }, [isApproving, isRejecting]);
 
     const handleSendChangeRequest = React.useCallback(async () => {
-        if (nativeChoices !== undefined) return;
         if (!sessionId || isApproving || isRejecting || !canInteract || !hasLivePlanRequest()) return;
         const permissionId = permissionRequestId;
         if (!permissionId) {
@@ -436,7 +360,7 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
         } finally {
             setIsRejecting(false);
         }
-    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText, nativeChoices]);
+    }, [actions, source, sessionId, permissionRequestId, canInteract, hasLivePlanRequest, isApproving, isRejecting, changeRequestText]);
 
     return (
         <ToolSectionView>
@@ -460,21 +384,6 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
                             {t('tools.exitPlanMode.responded')}
                         </Text>
                     </View>
-                ) : canInteract && nativeChoices !== undefined ? (
-                    // A native occurrence offers its own choices, verbatim and in its order (lab mb B).
-                    <PermissionFooterOfferedChoices
-                        choices={offeredChoices}
-                        permissionOwnerLabel={pendingRequest?.permissionOwnerLabel}
-                        primaryId={selectPrimaryPermissionChoice(offeredChoices)}
-                        disabled={isApproving || isRejecting || answerUnconfirmed}
-                        busyChoiceId={nativeBusyChoiceId}
-                        feedbackPlacement={mountedComposer ? 'mounted' : 'noComposer'}
-                        onChoose={(choiceId, feedback) => {
-                            setNativeBusyChoiceId(choiceId);
-                            void handleChooseNative(choiceId, feedback).finally(() => setNativeBusyChoiceId(null));
-                        }}
-                        primaryRef={primaryAnswerRef}
-                    />
                 ) : canInteract ? (
                     <>
                         {isRequestingChanges && !mountedComposer ? (
@@ -595,7 +504,7 @@ function ExitPlanToolContent({ tool, sessionId, serverId, messageId, interaction
                               </View>
                           )}
                       </>
-                  ) : (isRunning && !canApprovePermissions ? (
+                  ) : (answersHere && isRunning && !canApprovePermissions ? (
                     <View style={styles.respondedContainer}>
                         <Icon
                             name="lock"
