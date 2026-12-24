@@ -58,6 +58,7 @@ import { createProductionWorkflowRunCoordinator } from '../../../../cli/src/daem
 import { createWorkflowRunStorageTestkit } from '../../../../cli/src/daemon/workflows/workflowRunStorage.testkit';
 import { createCliActionExecutor } from '../../../../cli/src/session/actions/createCliActionExecutor';
 import tweetnacl from 'tweetnacl';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationTriggerIdSchema,
     AutomationSourceSelectorIdV1Schema, AutomationRunPluginEventTriggerEvidenceV1Schema,
     buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1,
@@ -351,7 +352,7 @@ describe('Review read Actions through authenticated HTTP', () => {
                 comparisonCapture: { target, input: { comparisonId: desktopReplay.id } } });
             const headers = await freshStore().readHeaders(reviewIds, { prepareRecipients: false });
             expect(headers.map(header => header.status === 'fulfilled' ? header.value?.header.title : header.reason)).toEqual([
-                'Rename the settings panel · acme/desktop #17', 'Rename the settings panel · acme/web #29',
+                '#17 Rename the settings panel · acme/desktop', '#29 Rename the settings panel · acme/web',
             ]);
         });
     });
@@ -541,13 +542,19 @@ describe('Review read Actions through authenticated HTTP', () => {
                 eventPluginId: event.pluginId, eventLocalId: event.localId, sourceSelectorId, sourceContractVersion: 1,
                 observationTransport: 'checkpointedPull', watcherMachineId: machineId, watcherMachineInstallationId: installationId,
                 watcherPluginId: event.pluginId, watcherMaterializationId: 'selected-pr-source',
-                definitionEnvelope: JSON.stringify({ t: 'plain', v: {} }) } });
+                // Its person chose their own approval settings for Runs from this event.
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent', eventRef: event, sourceSelectorId },
+                    definition: { v: 1, sourceInstanceId: 'selected-pr-source', sourceConfig: {}, displayLabel: 'acme/widgets', filter: null,
+                        maximumObservationAgeMs: null, defaultApprovalProfileId: null } })) } });
             const admit = async (association: 'external' | 'unknown' | 'internal', headSha: string, number: number) => {
                 const nativeAssociation = association === 'internal' ? 'MEMBER' : association === 'external' ? 'CONTRIBUTOR' : undefined;
                 const normalized = normalizeGithubRepositoryEventForAutomation({ ...capturedRepositoryPullRequestEvent, payload: {
                     ...capturedRepositoryPullRequestEvent.payload, pull_request: { ...capturedRepositoryPullRequestEvent.payload.pull_request,
                         number, author_association: nativeAssociation,
-                        head: { ...capturedRepositoryPullRequestEvent.payload.pull_request.head, sha: headSha } },
+                        head: { ...capturedRepositoryPullRequestEvent.payload.pull_request.head, sha: headSha,
+                            // Only a fork waits; a branch of the repository itself starts, whoever opened the pull request.
+                            ...(association === 'internal' ? {} : { repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } }) } },
                 } }, { v: 1, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' },
                 GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle).observation;
                 if (!normalized || !('pullRequest' in normalized.payload)) throw new Error('Missing native PR occurrence');
@@ -632,6 +639,7 @@ describe('Review read Actions through authenticated HTTP', () => {
                     definitionEnvelope: claimed.run.executionInputEnvelope, acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
                     workflowDefinitionId: claimed.automation.workflowDefinitionId, scopeSessionId: claimed.automation.scopeSessionId,
                     causeWorkDepth: claimed.run.causeWorkDepth, automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
+                    triggerDefinitionEnvelope: claimed.run.triggerDefinitionEnvelope,
                     automationCause: claimed.run.cause };
             };
             const first = await claim(await admit('external', TESTKIT_OBSERVED_REVISION.headSha, 17));
