@@ -265,7 +265,6 @@ type MaterializeDependencies = Readonly<{
 }>;
 
 const MAX_FINAL_CATCH_UP_ROUNDS = 32;
-const MAX_FINAL_CATCH_UP_PAGES = 10_000;
 
 function emptyRequiredItemFailures(): ExternalSessionRequiredItemFailuresV1 {
   return {
@@ -1706,12 +1705,6 @@ export function createExternalSessionMaterializeActionExecutor(
       };
       try {
         while (!next.done) {
-          if (extensionPageCount >= MAX_FINAL_CATCH_UP_PAGES) {
-            throw new ExternalSessionMaterializeSourceInterruptionError(
-              'source_unavailable',
-              'Materialization final catch-up exceeded its bounded page limit.',
-            );
-          }
           const page = next.value;
           const captureIndex = extension.nextCaptureIndex + extensionPageCount;
           const staged = await dependencies.staging.appendPageGroup({
