@@ -650,7 +650,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       || !startupSettled) return applied;
     const target = activeTarget;
     const reportsNoModel = (): boolean => latestRuntimeObservedModelId === null;
-    if (!reportsNoModel() || readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.()) !== null) return applied;
+    // The runtime reported a model that this owner has not read back yet.
+    const readReportedModel = async (): Promise<SessionAppliedModelTransitionTarget> => {
+      await reconcileRuntimeModel();
+      return await readAppliedTarget();
+    };
+    if (!reportsNoModel() || readNonBlankOpaqueIdentifier(await params.readRuntimeModelId?.()) !== null) return await readReportedModel();
     const authorization = await targetAuthorizationStillCurrent(target);
     if (!authorization.current) {
       if (activeTarget === target) recordConfirmationRefusal(target, authorization.failureCause);
@@ -662,6 +667,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ? { status: 'applied', target }
         : unavailableAppliedTarget(reason ?? 'active_target_changed');
     });
+    if (launched.status === 'completed' && launched.value.status === 'unavailable' && !reportsNoModel()) return await readReportedModel();
     return launched.status === 'completed' ? launched.value
       : unavailableAppliedTarget(readAppliedTargetUnavailableReason() ?? 'publisher_authority_unavailable');
   };

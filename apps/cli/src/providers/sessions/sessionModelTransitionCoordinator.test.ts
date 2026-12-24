@@ -669,6 +669,26 @@ describe('the model a child Run starts with', () => {
     } finally { await coordinator.dispose(); }
   });
 
+  it.each(['before its notice arrives', 'while the launched model is checked'] as const)(
+    'uses the model an idle Session first reports %s', async (moment) => {
+      let reported: string | null = null;
+      let observe!: (modelId?: string | null) => void;
+      const reportsWhileChecked = moment === 'while the launched model is checked';
+      const { coordinator } = createHarness({ initialTarget: authorized(launched), initialActiveTargetConfirmed: false,
+        readRuntimeModelId: () => reported,
+        subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; },
+        checkCurrentPublisherAuthority: async () => {
+          if (reportsWhileChecked && reported === null) { reported = launched.modelId; observe(reported); }
+          return true;
+        } });
+      try {
+        coordinator.markStartupSettled();
+        if (!reportsWhileChecked) reported = launched.modelId;
+        await expect(coordinator.readChildStartTarget({ waitForReady: true })).resolves.toMatchObject({
+          status: 'applied', target: { selection: launched } });
+      } finally { await coordinator.dispose(); }
+    });
+
   it('refuses the launched model when it is no longer authorized', async () => {
     const { coordinator } = starting({ ...authorized(launched), revalidateBeforeEffect: async () => false });
     try {
