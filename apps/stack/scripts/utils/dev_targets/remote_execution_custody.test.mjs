@@ -157,16 +157,6 @@ test('unrelated nondumpable process does not veto abandoned scratch while a live
   assert.equal(reclaimed, directories.length, 'one unrelated nondumpable process must not veto the abandoned-root batch');
   await access(held);
   await access(opaqueHeld); // Ignoring unreadable processes would lose this live root.
-  // A readable holder must protect the same ancestor as the denied-read
-  // collector. Scope only the OS census, keeping real procfs binding reads.
-  const readableEnv = await processCensusEnv(root, [fixtures[1].pid]);
-  const readable = spawnSync('/bin/bash', [custody, 'test-temp-users', held, 'readable'], {
-    env: { ...readableEnv, TMPDIR: root }, encoding: 'utf8',
-  });
-  assert.equal(readable.status, 0, readable.stderr);
-  assert.ok(new Set(readable.stdout.split('\n')).has(held));
-  await access(held);
-  await access(opaqueHeld);
   // The fallback observer inherits its caller's environment unless custody
   // removes those bindings. It must not retain its own finished command root.
   const commandEnv = await processCensusEnv(root, fixtures.map(child => child.pid));

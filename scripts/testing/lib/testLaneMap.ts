@@ -274,11 +274,6 @@ function resolveWorkspaceUnitLane(context: TestLaneContext, relativePath: string
   return resolveOwningWorkspace(context, relativePath)?.unitLane ?? null;
 }
 
-/** True when the lane's script chain names this exact file. */
-function laneNamesTestFile(context: TestLaneContext, laneId: LaneId, relativePath: string): boolean {
-  return context.explicitTestFilesByLane[laneId]?.includes(relativePath) ?? false;
-}
-
 /**
  * Lane for a test file whose only possible runner is an explicit `node --test` list.
  *

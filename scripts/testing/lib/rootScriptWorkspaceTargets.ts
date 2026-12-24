@@ -207,10 +207,6 @@ export function resolveScriptNodeTestFiles(
   return collectReachableScriptBodies(scripts, entryScriptName).flatMap((body) => scanNodeTestFileArguments(body));
 }
 
-export function describeWorkspaceScriptTarget(target: WorkspaceScriptTarget): string {
-  return target.packageName ?? target.workspaceDirectory ?? '<unknown workspace>';
-}
-
 /** True when `candidate` addresses the same workspace as `target`. */
 export function matchesWorkspaceScriptTarget(
   target: WorkspaceScriptTarget,

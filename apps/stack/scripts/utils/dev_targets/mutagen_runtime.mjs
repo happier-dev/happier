@@ -114,32 +114,6 @@ export function resolveDevTargetSshConfigFile(target, { stackBaseDir, env = proc
   return target.sshConfigFile;
 }
 
-/**
- * Stack dev-target Mutagen is an isolated tooling owner.  Product workspace
- * sync passes its own daemon-owned data directory and must never reuse this
- * path (or a parent/child of it).
- */
-export function assertDevTargetMutagenRuntimeIsolation({ runtime, managedDataDir } = {}) {
-  const runtimeDataDir = normalizePath(runtime?.dataDir);
-  const managed = normalizePath(managedDataDir);
-  if (!runtimeDataDir || !managed) throw new Error('[dev-targets] Mutagen isolation paths are required');
-  if (pathsOverlap(runtimeDataDir, managed)) {
-    throw new Error(`[dev-targets] managed workspace-sync Mutagen data overlaps stack dev-target data: ${managed}`);
-  }
-  if (runtime?.env?.MUTAGEN_DATA_DIRECTORY !== runtime?.dataDir) {
-    throw new Error('[dev-targets] MUTAGEN_DATA_DIRECTORY must remain owned by the stack dev-target runtime');
-  }
-  return true;
-}
-
-function normalizePath(value) {
-  return String(value ?? '').trim().replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase();
-}
-
-function pathsOverlap(left, right) {
-  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
-}
-
 export function parseMutagenSyncList(raw, sessionName) {
   const expectedName = String(sessionName ?? '').trim();
   if (!expectedName) throw new Error('[dev-targets] Mutagen session name is required');

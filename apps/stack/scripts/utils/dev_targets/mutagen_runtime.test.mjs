@@ -78,23 +78,14 @@ test('candidate producer projects share the daemon and reject malformed owner id
 });
 
 import {
-  assertDevTargetMutagenRuntimeIsolation,
   parseMutagenSyncList,
   resolveRecoverableReplicaArtifactConflictRoots,
   resolveDevTargetMutagenRuntime,
 } from './mutagen_runtime.mjs';
 
-test('dev target Mutagen runtime declares its owner and rejects managed workspace-sync overlap', () => {
+test('dev target Mutagen runtime declares its owner', () => {
   const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: '/tmp/happier/stacks/repo-test' });
   assert.equal(runtime.owner, 'stack-dev-targets');
-  assert.doesNotThrow(() => assertDevTargetMutagenRuntimeIsolation({
-    runtime,
-    managedDataDir: '/home/tester/.happier/daemon/workspace-sync/mutagen/data',
-  }));
-  assert.throws(() => assertDevTargetMutagenRuntimeIsolation({
-    runtime,
-    managedDataDir: runtime.dataDir,
-  }), /isolat|overlap|managed/i);
 });
 
 test('dev target Mutagen runtime uses the routing producer rather than a caller-owned directory', () => {

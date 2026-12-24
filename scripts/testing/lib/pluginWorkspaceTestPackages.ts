@@ -116,12 +116,3 @@ export function buildPluginWorkspaceTestInvocations(
     args: ['--filter', pluginPackage.packageName, '--silent', 'run', scriptName],
   }));
 }
-
-export function isPluginWorkspaceTestPath(
-  relativePath: string,
-  packages: readonly PluginWorkspaceTestPackage[],
-): boolean {
-  return packages.some((pluginPackage) => (
-    relativePath.startsWith(`${pluginPackage.workspaceDirectory}/`)
-  ));
-}

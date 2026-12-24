@@ -380,17 +380,6 @@ if [ "$mode" = reap-test-temp-roots ] || [ "$mode" = list-abandoned-test-temp-ro
   exit 0
 fi
 
-if [ "$mode" = test-temp-users ]; then
-  # Test producers ask the same custody owner before deleting their root during
-  # teardown. Only this non-secret binding is emitted; unknown observation
-  # retains every root in the caller's cleanup batch.
-  owner_token=$(sed -n '4p' "$pid_file/.happier-test-temp-owner" 2>/dev/null)
-  case "$owner_token" in ''|*[!0-9]*) exit 2 ;; esac
-  read_test_temp_root_users || exit 2
-  printf '%s\n' "$test_temp_root_users"
-  exit 0
-fi
-
 if [ "$mode" = cancel ]; then
   # A reconnect has already observed this execution waiting. Its PID can
   # retire in transit. An early-cancel claim would cancel the replacement.
