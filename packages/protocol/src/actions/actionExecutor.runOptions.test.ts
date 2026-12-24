@@ -768,10 +768,17 @@ it.each(['execution.run.start', 'review.start', 'subagents.delegate.start', 'sub
     // The reset word names no model.
     expect(await start({ modelId: 'default' })).toMatchObject({ ok: true });
     expect(received[3]).not.toHaveProperty('modelSelection');
-    // A Provider named outside modelSelection was read by nobody, so the start refuses it.
+    // A Provider named beside the model is that model's Provider.
     if (actionId === 'review.start') return;
-    expect(await start({ modelId: 'other-model', providerConnectionId: 'pc_named' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
-    expect(received).toHaveLength(4);
+    expect(await start({ modelId: 'other-model', providerConnectionId: 'pc_named' })).toMatchObject({ ok: true });
+    expect(received[4]).toMatchObject({ modelSelection: named });
+    expect(await start({ modelId: 'other-model', providerConnectionId: 'pc_named', modelSelection: named })).toMatchObject({ ok: true });
+    expect(received[5]).toMatchObject({ modelSelection: named });
+    // Two different Providers, or a Provider without a model, name no one choice.
+    for (const unclear of [{ modelId: 'other-model', providerConnectionId: 'pc_else', modelSelection: named }, { providerConnectionId: 'pc_named' }]) {
+      expect(await start(unclear)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    }
+    expect(received).toHaveLength(6);
   },
 );
 

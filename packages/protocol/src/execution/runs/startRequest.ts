@@ -16,6 +16,7 @@ import {
   buildBackendTargetKeyV2,
   normalizeBackendTargetRefV2InputToV2,
   parseBackendTargetKeyV2,
+  readBackendTargetKeyV2,
 } from '../../backends/targets/backendTargetRefV2.js';
 import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
@@ -583,12 +584,24 @@ type ExecutionRunStartRequestRefinementValue = Pick<
 > & Readonly<{ backendTarget?: z.output<typeof ExecutionRunStartRequestBaseSchema>['backendTarget'] }>
   & Readonly<Record<string, unknown>>;
 
-/** No start reads a Provider beside modelSelection: left alone, it would run on another Provider than the one named. */
-export function refuseProviderOutsideModelSelection(value: Readonly<Record<string, unknown>>, ctx: z.core.$RefinementCtx): void {
-  if (value.providerConnectionId === undefined) return;
+/** A Provider named beside `modelId` is that model's Provider: both become the one model selection. */
+export function joinProviderToModelSelection<Start extends object>(start: Start): Start {
+  const { providerConnectionId, ...rest } = start as Readonly<Record<string, unknown>>;
+  if (providerConnectionId === undefined) return start;
+  const full = PersonalSessionModelRefSchema.safeParse(rest.modelSelection).data;
+  if (full) return 'providerConnectionId' in full && full.providerConnectionId === providerConnectionId ? rest as Start : start;
+  const targetKeys = Array.isArray(rest.backendTargetKeys) ? rest.backendTargetKeys : [rest.runnerAgentTarget ?? rest.backendTarget];
+  if (rest.modelSelection !== undefined || rest.teamCredentialModel !== undefined || targetKeys.length !== 1) return start;
+  const joined = PersonalSessionModelRefSchema.safeParse({ agentTargetKey: readBackendTargetKeyV2(targetKeys[0]), providerConnectionId, modelId: rest.modelId });
+  return joined.success ? { ...rest, modelSelection: joined.data } as Start : start;
+}
+
+/** What could not be joined names no single model: no Agent or model with it, or another Provider in modelSelection. */
+export function refuseUnjoinedProvider(value: object, ctx: z.core.$RefinementCtx): void {
+  if (!('providerConnectionId' in value) || value.providerConnectionId === undefined) return;
   ctx.addIssue({
     code: 'custom',
-    ...actionInputRefinementMessage('Name a Provider in modelSelection, with agentTargetKey, providerConnectionId and modelId', ['providerConnectionId']),
+    ...actionInputRefinementMessage('Name a Provider with one Agent and a modelId, or in modelSelection', ['providerConnectionId']),
   });
 }
 
@@ -603,7 +616,7 @@ export function refineExecutionRunStartRequest(
       ...actionInputRefinementMessage('Use instructions to pass execution run start text', ['prompt']),
     });
   }
-  refuseProviderOutsideModelSelection(value, ctx);
+  refuseUnjoinedProvider(value, ctx);
   const origin = value.launchOrigin;
   // A Session Run draft starts its recipient before Pending admits the first turn.
   const awaitsComposerInput = value.intent === 'delegate'
@@ -986,13 +999,13 @@ export function refineExecutionRunStartRequest(
   }
 }
 
-export const ExecutionRunStartRequestSchema: typeof ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.superRefine(refineExecutionRunStartRequest)));
+export const ExecutionRunStartRequestSchema: typeof ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => ExecutionRunStartRequestBaseSchema.check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
 export type ExecutionRunStartRequest = z.infer<typeof ExecutionRunStartRequestSchema>;
 
 /** Live ingress may leave selection to the task owner. Stored Run recipes retain their concrete target. */
 export const ExecutionRunStartAdmissionRequestSchema = lazyZodSchema(() => z.extend(ExecutionRunStartRequestBaseSchema, {
   backendTarget: z.optional(ExecutionRunStartRequestBaseSchema.shape.backendTarget),
-}).check(z.superRefine(refineExecutionRunStartRequest)));
+}).check(z.overwrite(joinProviderToModelSelection), z.superRefine(refineExecutionRunStartRequest)));
 
 /**
  * Provider-visible prompt carriers are deliberately absent from durable
