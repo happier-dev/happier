@@ -1615,7 +1615,7 @@ export const AutomationEventStoredDefinitionsReadHttpRequestV1Schema = lazyZodSc
   // discloses an endpoint-local source projection.
   webhookInvocationReference: zMini.optional(PluginWebhookInvocationReferenceV1Schema),
 }).check(z.refine(({ input, previewEnvironmentId, webhookInvocationReference }) =>
-  previewEnvironmentId === undefined ? input.definition === undefined : (
+  previewEnvironmentId === undefined || (
     input.transport.kind === 'checkpointedPull' && input.pageSize === 1
     && input.source === undefined && input.cursor === undefined && input.knownRevision === undefined
     && input.catalogRefresh === undefined && input.checkpointRetirementCandidates === undefined

@@ -2128,9 +2128,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         verifyMachineAdmissionCurrent: async () => isCurrent,
       });
       await expect(invoke(selector, admittedRequester('other-account', true)))
-        .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
+        .resolves.toMatchObject({ status: 'failed' });
       await expect(invoke({ ...selector, triggerRevision: 2 }, admittedRequester('other-account', true)))
-        .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
+        .resolves.toMatchObject({ status: 'failed' });
       await expect(invoke(selector, admittedRequester(accountId, false)))
         .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
       expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });

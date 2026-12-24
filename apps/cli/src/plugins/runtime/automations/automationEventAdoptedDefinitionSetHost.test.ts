@@ -646,10 +646,10 @@ describe('Automation Event adopted-definition host factory', () => {
     await expect(transport.read({
       caller: stampedCaller,
       input: {
-        transport: { kind: 'checkpointedPull' }, pageSize: 500,
+        transport: { kind: 'durablePush' }, pageSize: 500,
         definition: { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId },
       },
-    })).rejects.toMatchObject({ issues: [expect.objectContaining({ code: 'custom' })] });
+    })).rejects.toMatchObject({ issues: [expect.objectContaining({ code: 'custom', path: ['input', 'definition'] })] });
     expect(transportMocks.post).toHaveBeenCalledTimes(posts);
 
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
@@ -792,6 +792,8 @@ describe('Automation Event adopted-definition host factory', () => {
         definitions: rows.slice(start, end), nextCursor: end < rows.length ? String(end) : null,
       };
     });
+    transportMocks.createPublisherHeader.mockResolvedValue('publisher-proof');
+    transportMocks.post.mockReset().mockImplementation(async (_url, body) => ({ data: await readStoredDefinitions(body) }));
     const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
     const owner = createAutomationEventAdoptedDefinitionSetHostV1({
       credentials,
@@ -803,7 +805,10 @@ describe('Automation Event adopted-definition host factory', () => {
       isOccurrenceCurrent: () => true,
       revalidateCallerMaterialization: async () => true,
       revalidateCallerOccurrence: async () => callerCurrent,
-      readStoredDefinitions,
+      // Every read crosses the real Home request; only the network answers here.
+      readStoredDefinitions: createAutomationEventStoredDefinitionsHttpTransportV1({
+        credentials, revalidateCaller: async () => true,
+      }).read,
       resolveAccountEncryptionCurrentness: plainCurrentness,
       resolveAccountEncryptionMaterial: async () => null,
     });
