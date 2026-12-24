@@ -11,15 +11,6 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionIdentity, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
-import {
-    buildHttpConditionalCacheKey,
-    deleteConditionalHttpCacheEntry,
-    invalidateConditionalHttpCacheForScope,
-    readConditionalHttpCache,
-    resolveHttpConditionalScope,
-    writeConditionalHttpCache,
-    type ResolvedHttpConditionalScope,
-} from '@/sync/api/httpConditionalCache';
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -37,14 +28,6 @@ export type CreateReviewCommentsHttpActionExecutorParams = Readonly<{
     request?: ServerFetch;
     readTransport?: CapturedServerReadTransport;
     accountId?: string;
-    serverId?: string | null;
-    credentials?: AuthCredentials;
-    /**
-     * Explicit principal cache partition isolating conditional GET entries across
-     * distinct review-comment principals (e.g. user vs agent/workflow/api_token).
-     * Pass `null` when dynamic per-request authorization/principal headers prevent safe caching.
-     */
-    principalScope?: string | null;
     openedReviewId?: string;
     resolveEventStorageContext?: (usage: AccountEncryptionReadUsage, signal?: AbortSignal) => Promise<ReviewCommentEventStorageContext>;
     randomBytes?: (length: number) => Uint8Array;
@@ -107,165 +90,53 @@ function withoutField<TObject extends object, TKey extends keyof TObject>(
     return rest;
 }
 
-const REVIEW_COMMENTS_HTTP_CACHE_NAMESPACE = 'reviews-comments-v1';
-let reviewCommentConditionalInvalidationEpoch = 0;
+const reviewCommentReads = createScopedResolutionSingleFlight<unknown>();
 
-type ReviewCommentConditionalCacheParams = Readonly<{
-    accountId?: string;
-    serverId?: string | null;
-    credentials?: AuthCredentials;
-    principalScope?: string | null;
-    request?: object;
-    readTransport?: CapturedServerReadTransport;
-}>;
-
-function withIfNoneMatchHeader(headers: HeadersInit | undefined, etag: string): HeadersInit {
-    if (headers instanceof Headers) {
-        const next = new Headers(headers);
-        next.set('If-None-Match', etag);
-        return next;
-    }
-    if (Array.isArray(headers)) {
-        return [...headers, ['If-None-Match', etag]];
-    }
-    return { ...(headers ?? {}), 'If-None-Match': etag };
-}
-
-function resolveReviewCommentConditionalScope(
-    params: ReviewCommentConditionalCacheParams,
-): Readonly<{ scope: ResolvedHttpConditionalScope; principalKey: string; transportKey: string }> | null {
-    if (params.principalScope === null) return null;
-    // CapturedServerReadTransport omits `sharedReadKey` when per-request `prepareRequest`
-    // authorization/principal headers are active; fail closed unless an explicit principalScope is supplied.
-    if (params.readTransport && params.readTransport.sharedReadKey === undefined && params.principalScope === undefined) {
-        return null;
-    }
-    const token = params.credentials?.token;
-    const accountId = params.accountId ?? (token ? parseToken(token) : undefined);
-    if (!accountId && !token) return null;
-    const scope = resolveHttpConditionalScope({
-        namespace: REVIEW_COMMENTS_HTTP_CACHE_NAMESPACE,
-        token,
-        credentials: params.credentials,
-        accountId,
-        serverId: params.serverId ?? params.readTransport?.serverId,
-        request: params.readTransport ?? params.request,
-    });
-    const principalKey = params.principalScope ?? 'principal:user';
-    const transportKey = params.readTransport?.sharedReadKey ?? params.readTransport?.key ?? '';
-    return { scope, principalKey, transportKey };
-}
-
-function invalidateReviewCommentConditionalCache(params: ReviewCommentConditionalCacheParams): void {
-    reviewCommentConditionalInvalidationEpoch += 1;
-    const token = params.credentials?.token;
-    const accountId = params.accountId ?? (token ? parseToken(token) : undefined);
-    if (accountId || token) {
-        invalidateConditionalHttpCacheForScope(resolveHttpConditionalScope({
-            namespace: REVIEW_COMMENTS_HTTP_CACHE_NAMESPACE,
-            token,
-            credentials: params.credentials,
-            accountId,
-            serverId: params.serverId ?? params.readTransport?.serverId,
-            request: params.readTransport ?? params.request,
-        }));
-    }
-    if (params.readTransport) {
-        reviewCommentReads.invalidate(params.readTransport.scope ?? params.readTransport.key);
-    }
+/** A read issued after a write must not join one that started before it. */
+function forgetPendingReviewCommentReads(readTransport: CapturedServerReadTransport | undefined): void {
+    if (readTransport) reviewCommentReads.invalidate(readTransport.scope ?? readTransport.key);
 }
 
 async function requestReviewCommentJson(
     request: ServerFetch,
     path: string,
     init?: RequestInit,
-    cacheParams?: ReviewCommentConditionalCacheParams,
+    readTransport?: CapturedServerReadTransport,
 ): Promise<unknown> {
     const method = (init?.method ?? 'GET').toUpperCase();
     const mutating = method !== 'GET' && method !== 'HEAD' && path !== '/v1/reviews/comments/mutations/prepare';
-    if (mutating && cacheParams) invalidateReviewCommentConditionalCache(cacheParams);
+    if (mutating) forgetPendingReviewCommentReads(readTransport);
     try {
         const response = await request(path, init, { includeAuth: true });
         return await readReviewJsonResponse(response, 'review_comment_request_failed');
     } finally {
-        if (mutating && cacheParams) invalidateReviewCommentConditionalCache(cacheParams);
+        if (mutating) forgetPendingReviewCommentReads(readTransport);
     }
 }
-
-const reviewCommentReads = createScopedResolutionSingleFlight<unknown>();
 
 function requestReviewCommentTransport(
     request: ServerFetch, transport: ReviewCommentTransportRequestV1, signal?: AbortSignal,
     readTransport?: CapturedServerReadTransport,
-    cacheParams?: ReviewCommentConditionalCacheParams,
 ): Promise<unknown> {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(transport.query ?? {})) appendQueryValue(search, key, value);
     const suffix = search.toString();
     const path = suffix ? `${transport.path}?${suffix}` : transport.path;
-    const effectiveCacheParams: ReviewCommentConditionalCacheParams = {
-        ...cacheParams,
-        request: cacheParams?.request ?? request,
-        ...(readTransport ? { readTransport } : {}),
-    };
-    if (transport.method === 'get') {
-        const conditional = resolveReviewCommentConditionalScope(effectiveCacheParams);
-        const cacheKey = conditional
-            ? buildHttpConditionalCacheKey(conditional.scope, `${conditional.principalKey}\0${conditional.transportKey}\0${path}`)
-            : null;
-        const issueGet = async (
-            effectiveSignal: AbortSignal | undefined,
-            dispatch: (init: RequestInit, consume: (response: Response) => Promise<unknown>) => Promise<unknown>,
-        ): Promise<unknown> => {
-            if (!conditional || !cacheKey) {
-                return await dispatch(
-                    { method: 'GET', ...(effectiveSignal ? { signal: effectiveSignal } : {}) },
-                    response => readReviewJsonResponse(response, 'review_comment_request_failed'),
-                );
-            }
-            const cached = readConditionalHttpCache<unknown>(cacheKey);
-            const startEpoch = reviewCommentConditionalInvalidationEpoch;
-            const requestInit: RequestInit = {
-                method: 'GET',
-                ...(cached ? { headers: withIfNoneMatchHeader(undefined, cached.etag) } : {}),
-                ...(effectiveSignal ? { signal: effectiveSignal } : {}),
-            };
-            return await dispatch(requestInit, async (response) => {
-                if (response.status === 304 && cached) {
-                    return cached.value;
-                }
-                if (!response.ok) {
-                    if (response.status === 401 || response.status === 403 || response.status === 404) {
-                        deleteConditionalHttpCacheEntry(cacheKey);
-                    }
-                    return await readReviewJsonResponse(response, 'review_comment_request_failed');
-                }
-                const payload = await readReviewJsonResponse(response, 'review_comment_request_failed');
-                const etag = response.headers?.get?.('etag')?.trim();
-                if (etag && startEpoch === reviewCommentConditionalInvalidationEpoch) {
-                    writeConditionalHttpCache(conditional.scope, cacheKey, { etag, value: payload });
-                } else if (!etag) {
-                    deleteConditionalHttpCacheEntry(cacheKey);
-                }
-                return payload;
-            });
-        };
-        if (readTransport) {
-            const key = readTransport.key;
-            // Share wire rows only. Each Action still opens them with its own admitted material.
-            return reviewCommentReads.run(
-                JSON.stringify([key, conditional?.principalKey ?? 'uncached', path]),
-                sharedSignal => issueGet(sharedSignal, (init, consume) =>
-                    readTransport.read(path, init, { includeAuth: true, recoveryRead: false }, consume)),
-                { scope: readTransport.scope ?? key, signal },
-            );
-        }
-        return issueGet(signal, (init, consume) => request(path, init, { includeAuth: true }).then(consume));
+    if (transport.method === 'get' && readTransport) {
+        const key = readTransport.key;
+        // Share wire rows only. Each Action still opens them with its own admitted material.
+        return reviewCommentReads.run(
+            JSON.stringify([key, path]),
+            sharedSignal => readTransport.read(path, { method: 'GET', signal: sharedSignal },
+                { includeAuth: true, recoveryRead: false },
+                response => readReviewJsonResponse(response, 'review_comment_request_failed')),
+            { scope: readTransport.scope ?? key, signal },
+        );
     }
     return requestReviewCommentJson(request, path,
         { ...(transport.body === undefined ? { method: transport.method.toUpperCase() } : withJsonBody(transport.body)),
             ...(signal ? { signal } : {}) },
-        effectiveCacheParams);
+        readTransport);
 }
 
 function parseReviewCommentInput<TInput>(
@@ -323,14 +194,6 @@ export function createReviewCommentsHttpActionExecutor(
         const { accountId, resource } = await params.resolveReviewResourceContext(reviewId, signal);
         return { accountId, mode: resource.mode, material: null, resource };
     };
-    const cacheParamsFor = (resolvedAccountId?: string): ReviewCommentConditionalCacheParams => ({
-        accountId: params.accountId ?? resolvedAccountId,
-        serverId: params.serverId,
-        credentials: params.credentials,
-        principalScope: params.principalScope,
-        request,
-        readTransport: params.readTransport,
-    });
     const execute = async (actionId: ReviewCommentActionIdV1, input: unknown, options: Parameters<ReviewCommentUiActionExecutor>[2],
         openAccountContext: (storage: ReviewCommentEventStorageContext) => Promise<ReviewCommentPublicationCryptoContextV1>) => {
         const logicalInput = parseReviewCommentInput<Record<string, unknown>>(actionId, input);
@@ -342,7 +205,7 @@ export function createReviewCommentsHttpActionExecutor(
                 },
                 request: transport => {
                     options?.signal?.throwIfAborted();
-                    return requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, cacheParamsFor());
+                    return requestReviewCommentTransport(request, transport, options?.signal, params.readTransport);
                 },
             });
         }
@@ -350,19 +213,17 @@ export function createReviewCommentsHttpActionExecutor(
         if (actionId === 'reviews.comments.list' && typeof reviewId === 'string' && reviewId === params.openedReviewId && params.accountId) {
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
                 resolveContext: () => readResourceContext(reviewId, options?.signal),
-                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, cacheParamsFor()),
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
             });
         }
         if (typeof logicalInput.reviewId === 'string' && actionId !== 'reviews.comments.claimPublicationDispatch') {
             const context = await readResourceContext(logicalInput.reviewId, options?.signal);
-            const cacheParams = cacheParamsFor(context.accountId);
             return executeReviewCommentTransportV1({ actionId, input: logicalInput, context,
                 actor: { kind: 'user', userId: context.accountId }, randomBytes,
-                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport, cacheParams),
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
             });
         }
         const storage = await resolveEventStorageContext('identity', options?.signal);
-        const cacheParams = cacheParamsFor(storage.accountId);
         const actionRequest: ServerFetch = async (path, init, requestOptions) => {
             const method = (init?.method ?? 'GET').toUpperCase();
             // Prepare carries structural data only. Admit private mutation and
@@ -387,7 +248,7 @@ export function createReviewCommentsHttpActionExecutor(
                 actionRequest,
                 '/v1/reviews/comments/publication/claim',
                 withJsonBody(transport),
-                cacheParams,
+                params.readTransport,
             );
             return openReviewCommentPublicationTransportResponseV1({ plan: parsed, context, response: output });
         }
@@ -398,7 +259,7 @@ export function createReviewCommentsHttpActionExecutor(
                 context,
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
-                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport, cacheParams),
+                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport),
             });
         }
         switch (actionId) {
@@ -409,7 +270,7 @@ export function createReviewCommentsHttpActionExecutor(
                     input: parsed,
                     context: storage,
                 });
-                const output = await requestReviewCommentJson(actionRequest, '/v1/reviews/comments', withJsonBody(sealed), cacheParams);
+                const output = await requestReviewCommentJson(actionRequest, '/v1/reviews/comments', withJsonBody(sealed), params.readTransport);
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.edit': {
@@ -419,7 +280,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}`,
                     { ...withJsonBody(withoutField(sealed, 'commentId')), method: 'PATCH' },
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -430,7 +291,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}/transition`,
                     withJsonBody(withoutField(sealed, 'commentId')),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -441,7 +302,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.parentCommentId)}/reply`,
                     withJsonBody(withoutField(sealed, 'parentCommentId')),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -452,7 +313,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}/redact`,
                     withJsonBody(withoutField(sealed, 'commentId')),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -463,7 +324,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}/disposition`,
                     withJsonBody(withoutField(sealed, 'commentId')),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -474,7 +335,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     `/v1/reviews/comments/${encodeURIComponent(parsed.commentId)}/evidence`,
                     withJsonBody(withoutField(sealed, 'commentId')),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }
@@ -485,7 +346,7 @@ export function createReviewCommentsHttpActionExecutor(
                     actionRequest,
                     '/v1/reviews/comments/bulkTransition',
                     withJsonBody(sealed),
-                    cacheParams,
+                    params.readTransport,
                 );
                 return parseReviewCommentOutput(actionId, output);
             }

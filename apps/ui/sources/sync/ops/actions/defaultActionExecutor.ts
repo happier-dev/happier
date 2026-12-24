@@ -1753,9 +1753,6 @@ function deferActionPort<T>(create: () => T): () => T {
       request: accountContext.request,
       readTransport: accountContext.readTransport,
       accountId: accountContext.accountId,
-      serverId: accountContext.serverId,
-      credentials: accountContext.credentials,
-      principalScope: accountContext.prepareRequest ? null : `authority:${accountContext.credentialAuthorityKind}`,
       openedReviewId: borrowed?.artifactId,
       resolveReviewResourceContext: async (reviewId, signal) => {
         if (borrowed?.artifactId === reviewId) {
