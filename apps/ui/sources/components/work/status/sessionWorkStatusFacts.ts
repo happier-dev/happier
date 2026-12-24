@@ -101,7 +101,7 @@ export function sessionWorkStatusFactsFromStatus(
     });
     const unknown = status.state !== 'archiving' && readSessionAwarenessPresentationV1({ ...status.awareness, viewer }) === 'unknown';
     // A question has its own word. Blocked delivery and blocked input keep the presenter's word.
-    const question = !unknown && status.state === 'action_required' && (requestReason === 'user_action_required'
+    const question = !unknown && !status.awareness.waitsForOwner && status.state === 'action_required' && (requestReason === 'user_action_required'
         || status.awareness.operational.reasons.includes('action_required'));
     const statusLabelKey = question ? SESSION_STATUS_LABEL_KEYS_V1.question : unknown ? undefined : status.statusLabelKey;
     return withOutstandingReports({

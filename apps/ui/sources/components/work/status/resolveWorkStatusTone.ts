@@ -442,7 +442,7 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                 tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
             }, word, attentionType);
-            return awareness.turnRetry ? { ...presented, informativeWord: true } : presented;
+            return awareness.turnRetry || awareness.waitsForOwner && !actionable ? { ...presented, informativeWord: true } : presented;
         }
         case 'session_reports': {
             const { reports, word } = input.facts;

@@ -10139,6 +10139,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     lastSeen: ({ time }: { time: string }) => `В сети ${time}`,
     actionRequired: "Требуется действие",
     waitingForYourResponse: "Ожидание вашего ответа",
+    waitingForOwner: "Ожидание владельца",
     permissionRequired: "Требуется разрешение",
     activeNow: "Активен сейчас",
     unknown: "Статус неизвестен",

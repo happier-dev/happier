@@ -511,6 +511,10 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(none).toBe('none');
         expect(resolveSessionViewConnectionStatus({ ...asking, permissionRequest: none })).toBeNull();
         expect(resolvePermissionRequestWait({ statusSaysPermission: false, presentedRequestCount: 0, machineReachable: false })).toBe('none');
+        // Somebody else's to answer: the line says so, even while the machine is offline ("answer it here" would be wrong).
+        const owner = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, machineReachable: false, waitsForOwner: true });
+        expect(resolveSessionViewConnectionStatus({ ...asking, sessionStatusText: 'Waiting for the owner', permissionRequest: owner })?.text)
+            .toBe('Waiting for the owner');
     });
 
     it('offers no second Resume on the status line while the usage-limit card shows', () => {

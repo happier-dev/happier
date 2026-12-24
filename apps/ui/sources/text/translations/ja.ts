@@ -4632,6 +4632,7 @@ export const ja: TranslationStructure = {
     lastSeen: ({ time }: { time: string }) => `最終アクセス: ${time}`,
     actionRequired: "操作が必要",
     waitingForYourResponse: "回答を待っています",
+    waitingForOwner: "所有者を待っています",
     permissionRequired: "権限が必要です",
     activeNow: "アクティブ",
     unknown: "状態不明",

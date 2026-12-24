@@ -64,10 +64,11 @@ export type SessionViewProviderBindingLine = Readonly<{
 /**
  * Whether a permission request waits on the person, decided once from the Session's status and the
  * requests this client can present: `card` (the approval card shows it), `unreachable` (the status says
- * one waits but no card can show it while the machine is offline) or `none` (nothing to answer).
+ * one waits but no card can show it while the machine is offline), `owner` (somebody else answers it: the
+ * ordinary status line says so) or `none` (nothing to answer).
  * The composer's card and this line both read it, so they never disagree.
  */
-export type PermissionRequestWait = 'card' | 'unreachable' | 'none';
+export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'none';
 
 export function resolvePermissionRequestWait(input: Readonly<{
     /** The presented Session state is `permission_required` (`presentSessionAwarenessV1`). */
@@ -76,8 +77,11 @@ export function resolvePermissionRequestWait(input: Readonly<{
     presentedRequestCount: number;
     /** The machine running the Session answers now. */
     machineReachable: boolean;
+    /** Only the owner (or an approver) may answer it, not this person (`waitsForOwner`). */
+    waitsForOwner?: boolean;
 }>): PermissionRequestWait {
     if (input.presentedRequestCount > 0) return 'card';
+    if (input.statusSaysPermission && input.waitsForOwner) return 'owner';
     return input.statusSaysPermission && !input.machineReachable ? 'unreachable' : 'none';
 }
 

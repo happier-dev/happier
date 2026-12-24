@@ -166,7 +166,9 @@ export function createUiSessionAwarenessInput(
 export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts
     & UiSessionAwarenessContentFacts & Readonly<{ asksTopic?: string;
         /** Only somebody else's message is held, for the owner's Resume: its words, not a failure's. */
-        othersMessageWaiting?: true }>;
+        othersMessageWaiting?: true;
+        /** A request waits that only the Session's owner (or an approver) may answer, not this person. */
+        waitsForOwner?: true }>;
 
 function projectSessionAwarenessWithInput(
     session: Session | SessionListRenderableSession,
@@ -206,11 +208,14 @@ export function projectUiSessionAwareness(
     const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
         ? row?.asksTopic : undefined;
     const othersMessageWaiting = isOnlyOthersMessageWaiting(options?.presentationSource?.lifecycle ?? session, session.archivedAt);
-    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    const waitsForOwner = (row ?? session).access?.capabilities.approveRuntimePermissions === false
+        && awareness.operational.reasons.some(reason => reason === 'permission_required' || reason === 'action_required');
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !waitsForOwner && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
         ...(othersMessageWaiting ? { othersMessageWaiting } : {}),
+        ...(waitsForOwner ? { waitsForOwner } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

@@ -6375,6 +6375,7 @@ export function useSessionComposerController({
             // One decision for the approval card and this line (an unknown reachability never claims "offline").
             permissionRequest: resolvePermissionRequestWait({
                 statusSaysPermission: sessionStatus.state === 'permission_required',
+                waitsForOwner: sessionStatus.awareness.waitsForOwner,
                 presentedRequestCount: pendingPermissionRequests.length,
                 machineReachable: machineReachability === 'unknown' || isMachineReachable,
             }),

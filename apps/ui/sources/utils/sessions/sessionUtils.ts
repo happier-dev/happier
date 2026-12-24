@@ -77,7 +77,7 @@ export type SessionAwarenessPresentationV1 = Readonly<{
 }>;
 
 type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts
-    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting'>;
+    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting' | 'waitsForOwner'>;
 
 export function presentSessionGoalLabelV1(title: string): string {
     return t('session.workState.badge.goal', { title });
@@ -367,6 +367,7 @@ export function presentSessionAwarenessV1(
         quietManualStanding?: true;
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
         othersMessageWaiting?: boolean;
+        waitsForOwner?: boolean;
     }>,
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
@@ -376,8 +377,18 @@ export function presentSessionAwarenessV1(
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
         othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
+        waitsForOwner: readWaitsForOwner(status, awareness),
     });
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
+}
+
+/** The presented state is a request this person cannot answer: it is news about the owner, not an ask. */
+function readWaitsForOwner(
+    status: Pick<ReturnType<typeof readUiSessionAwarenessWorkStatus>, 'state' | 'actionRequiredReason'>,
+    awareness: Pick<UiSessionAwareness, 'waitsForOwner'>,
+): boolean {
+    return awareness.waitsForOwner === true
+        && (status.state === 'permission_required' || status.actionRequiredReason === 'request');
 }
 
 function presentSessionStatusLabel(
@@ -429,6 +440,7 @@ export function presentSessionAwarenessStateV1(
         case 'action_required':
         case 'permission_required':
         case 'ready':
+            if (options?.waitsForOwner) return { state, statusText: t('status.waitingForOwner'), quiet: false };
             if (options?.othersMessageWaiting) return { state, statusText: t('inbox.messageWaitingResume'), quiet: false };
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
@@ -474,8 +486,11 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     const canAnimate = awareness.freshness === 'live' && contentReadable;
     const attention = session.viewer && withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
     const facts = { ...awareness, viewer: !attention || attention === session.viewer?.attention ? session.viewer : { ...session.viewer, attention }, archiving };
-    const status = readUiSessionAwarenessWorkStatus({ awareness: facts });
+    const decided = readUiSessionAwarenessWorkStatus({ awareness: facts });
+    const waitsForOwner = readWaitsForOwner(decided, awareness);
+    const status = waitsForOwner ? { ...decided, bucket: 'idle' as const, tone: 'neutral' as const } : decided;
     const presented = presentSessionAwarenessStateV1(status.state, {
+        waitsForOwner,
         freshness: awareness.freshness,
         turnRetry: awareness.turnRetry,
         contentReadFailure: awareness.contentReadFailure,

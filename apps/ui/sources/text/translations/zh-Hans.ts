@@ -4081,6 +4081,7 @@ export const zhHans: TranslationStructure = {
     lastSeen: ({ time }: { time: string }) => `最后活跃时间 ${time}`,
     actionRequired: "需要操作",
     waitingForYourResponse: "等待你的回复",
+    waitingForOwner: "等待所有者",
     permissionRequired: "需要权限",
     activeNow: "当前活跃",
     unknown: "状态未知",

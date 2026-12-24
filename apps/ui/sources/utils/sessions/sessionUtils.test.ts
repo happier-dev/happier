@@ -162,6 +162,24 @@ describe('nullable static session presentation', () => {
             hasPendingUserActionRequests: false, pendingRequestObservedAt: 1_000 });
         expect(getSessionStatus(permission, 1_001)).toMatchObject({ state: 'permission_required', isPulsing: false });
     });
+    it('says who a request waits for when this person cannot answer it', async () => {
+        const { getSessionStatus } = await import('./sessionUtils');
+        // A colleague gets the count of waiting requests, never the owner's request itself.
+        const steering = createSessionFixture({ encryptionMode: 'plain', active: true, activeAt: 1_000, presence: 'online',
+            thinking: true, thinkingAt: 1_000, latestTurnStatus: 'in_progress', agentState: null,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 1_000,
+            access: createSessionAccessFixture('edit') });
+        for (const session of [steering, buildSessionListRenderableFromSession(steering, undefined, [])]) {
+            const status = getSessionStatus(session, 1_001);
+            expect(status).toMatchObject({ state: 'permission_required', bucket: 'idle', tone: 'neutral',
+                statusText: 'status.waitingForOwner', awareness: { waitsForOwner: true } });
+            expect(status.statusLabelKey).toBeUndefined();
+        }
+        const access = createSessionAccessFixture('edit');
+        const approver = { ...steering, access: { ...access,
+            capabilities: { ...access.capabilities, approveRuntimePermissions: true } } };
+        expect(getSessionStatus(approver, 1_001)).toMatchObject({ bucket: 'needs_you', statusText: 'status.permissionRequired' });
+    });
     it('keeps an unbound presenter inert and uses canonical static work copy when it binds', async () => {
         const { useSessionStatus } = await import('./sessionUtils');
         setWorkingTextAnimation(true);
