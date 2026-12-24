@@ -93,13 +93,12 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.setup.credential'
     | 'channels.telegram.setup.credential.description'
     | 'channels.telegram.setup.description'
-    | 'channels.telegram.setup.directChat'
-    | 'channels.telegram.setup.directChat.description'
     | 'channels.telegram.setup.statusNoticeToken'
     | 'channels.telegram.setup.statusNoticeToken.placeholder'
     | 'channels.telegram.setup.submit'
     | 'channels.telegram.setup.title'
     | 'channels.telegram.setup.transport'
+    | 'channels.telegram.setup.transport.description'
     | 'channels.telegram.setup.transport.poll'
     | 'channels.telegram.setup.transport.webhooks'
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
@@ -1253,11 +1252,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingCancel'
     | 'plugins.channels.surface.bindingCreatePairingChallengeDetails'
     | 'plugins.channels.surface.bindingCreatePairingChallengeTitle'
+    | 'plugins.channels.surface.bindingCreatePairingChatConfirmedDescription'
+    | 'plugins.channels.surface.bindingCreatePairingChatKnownDescription'
+    | 'plugins.channels.surface.bindingCreatePairingChatKnownTitle'
     | 'plugins.channels.surface.bindingCreatePairingClose'
     | 'plugins.channels.surface.bindingCreatePairingCompleted'
     | 'plugins.channels.surface.bindingCreatePairingCompletedEnabled'
     | 'plugins.channels.surface.bindingCreatePairingCompletedPaused'
     | 'plugins.channels.surface.bindingCreatePairingConfirm'
+    | 'plugins.channels.surface.bindingCreatePairingConfirmFailedDescription'
+    | 'plugins.channels.surface.bindingCreatePairingConfirmFailedTitle'
     | 'plugins.channels.surface.bindingCreatePairingCopyCommand'
     | 'plugins.channels.surface.bindingCreatePairingCopyLink'
     | 'plugins.channels.surface.bindingCreatePairingCopyToken'
@@ -1273,6 +1277,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePairingLink'
     | 'plugins.channels.surface.bindingCreatePairingLoadingDescription'
     | 'plugins.channels.surface.bindingCreatePairingLoadingTitle'
+    | 'plugins.channels.surface.bindingCreatePairingNewCode'
+    | 'plugins.channels.surface.bindingCreatePairingOfferFailedDescription'
+    | 'plugins.channels.surface.bindingCreatePairingOfferFailedTitle'
+    | 'plugins.channels.surface.bindingCreatePairingOffering'
     | 'plugins.channels.surface.bindingCreatePairingOpenLink'
     | 'plugins.channels.surface.bindingCreatePairingProofMismatchDescription'
     | 'plugins.channels.surface.bindingCreatePairingProofMismatchTitle'
@@ -1320,6 +1328,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePrivacyE2ee'
     | 'plugins.channels.surface.bindingCreatePrivacyPlain'
     | 'plugins.channels.surface.bindingCreatePrivacyTransit'
+    | 'plugins.channels.surface.bindingCreatePrivateChat'
+    | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
+    | 'plugins.channels.surface.bindingCreatePrivateChatSubtitle'
     | 'plugins.channels.surface.bindingCreateProofChoiceDescription'
     | 'plugins.channels.surface.bindingCreateProofConnecting'
     | 'plugins.channels.surface.bindingCreateProofDestination'
@@ -2285,7 +2296,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.findingExpired'
     | 'plugins.database.insights.findingGroup'
     | 'plugins.database.insights.findingNoFigures'
-    | 'plugins.database.insights.findingTablesOrder'
     | 'plugins.database.insights.findings'
     | 'plugins.database.insights.findingsUnavailable'
     | 'plugins.database.insights.firstLook'
@@ -2302,13 +2312,25 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.new'
     | 'plugins.database.insights.newLine'
     | 'plugins.database.insights.newTitle'
+    | 'plugins.database.insights.nextBlocked'
+    | 'plugins.database.insights.nextDeadRows'
+    | 'plugins.database.insights.nextFullScans'
+    | 'plugins.database.insights.nextSlow'
+    | 'plugins.database.insights.nextUnusedIndex'
     | 'plugins.database.insights.noStatements'
     | 'plugins.database.insights.noTables'
+    | 'plugins.database.insights.nothingFound'
     | 'plugins.database.insights.ofShownTime'
     | 'plugins.database.insights.ofStatementTime'
     | 'plugins.database.insights.oneCallLine'
     | 'plugins.database.insights.openConsole'
     | 'plugins.database.insights.prepareBrief'
+    | 'plugins.database.insights.reason'
+    | 'plugins.database.insights.reasonBlocked'
+    | 'plugins.database.insights.reasonDeadRows'
+    | 'plugins.database.insights.reasonFullScans'
+    | 'plugins.database.insights.reasonSlow'
+    | 'plugins.database.insights.reasonUnusedIndex'
     | 'plugins.database.insights.resetSince'
     | 'plugins.database.insights.rows'
     | 'plugins.database.insights.rowsApprox'
@@ -5522,6 +5544,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.preview.badge.unavailable'
     | 'plugins.triage.publication.canceled'
     | 'plugins.triage.publication.canceled.description'
+    | 'plugins.triage.publication.clearSummary'
+    | 'plugins.triage.publication.includeWalkthrough'
+    | 'plugins.triage.publication.leaveOutFinding'
+    | 'plugins.triage.publication.leaveOutWalkthrough'
+    | 'plugins.triage.publication.postFinding'
     | 'plugins.triage.publication.proposals.empty'
     | 'plugins.triage.publication.proposals.failed'
     | 'plugins.triage.publication.proposals.loading'
@@ -5530,16 +5557,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.publication.rejected.anchor'
     | 'plugins.triage.publication.rejected.changed'
     | 'plugins.triage.publication.reload'
-    | 'plugins.triage.publication.result.counts'
+    | 'plugins.triage.publication.result.commentsMany'
+    | 'plugins.triage.publication.result.commentsOne'
+    | 'plugins.triage.publication.result.failed'
     | 'plugins.triage.publication.result.partial'
     | 'plugins.triage.publication.result.published'
     | 'plugins.triage.publication.result.summaryPublished'
+    | 'plugins.triage.publication.result.unconfirmed'
     | 'plugins.triage.publication.result.unknown'
     | 'plugins.triage.publication.result.unreadable'
+    | 'plugins.triage.publication.result.verdict.approved'
+    | 'plugins.triage.publication.result.verdict.changesRequested'
     | 'plugins.triage.publication.result.verdict.failed'
-    | 'plugins.triage.publication.result.verdict.notRequested'
-    | 'plugins.triage.publication.result.verdict.published'
     | 'plugins.triage.publication.result.verdict.uncertain'
+    | 'plugins.triage.publication.setVerdict'
     | 'plugins.triage.publication.summary'
     | 'plugins.triage.publication.verdict.approve'
     | 'plugins.triage.publication.verdict.comment'
@@ -6771,13 +6802,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.setup.credential",
   "channels.telegram.setup.credential.description",
   "channels.telegram.setup.description",
-  "channels.telegram.setup.directChat",
-  "channels.telegram.setup.directChat.description",
   "channels.telegram.setup.statusNoticeToken",
   "channels.telegram.setup.statusNoticeToken.placeholder",
   "channels.telegram.setup.submit",
   "channels.telegram.setup.title",
   "channels.telegram.setup.transport",
+  "channels.telegram.setup.transport.description",
   "channels.telegram.setup.transport.poll",
   "channels.telegram.setup.transport.webhooks",
   "connectedServices.accountStatusConsent.devinNoticeBody",
@@ -7931,11 +7961,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingCancel",
   "plugins.channels.surface.bindingCreatePairingChallengeDetails",
   "plugins.channels.surface.bindingCreatePairingChallengeTitle",
+  "plugins.channels.surface.bindingCreatePairingChatConfirmedDescription",
+  "plugins.channels.surface.bindingCreatePairingChatKnownDescription",
+  "plugins.channels.surface.bindingCreatePairingChatKnownTitle",
   "plugins.channels.surface.bindingCreatePairingClose",
   "plugins.channels.surface.bindingCreatePairingCompleted",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled",
   "plugins.channels.surface.bindingCreatePairingCompletedPaused",
   "plugins.channels.surface.bindingCreatePairingConfirm",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedDescription",
+  "plugins.channels.surface.bindingCreatePairingConfirmFailedTitle",
   "plugins.channels.surface.bindingCreatePairingCopyCommand",
   "plugins.channels.surface.bindingCreatePairingCopyLink",
   "plugins.channels.surface.bindingCreatePairingCopyToken",
@@ -7951,6 +7986,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePairingLink",
   "plugins.channels.surface.bindingCreatePairingLoadingDescription",
   "plugins.channels.surface.bindingCreatePairingLoadingTitle",
+  "plugins.channels.surface.bindingCreatePairingNewCode",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedDescription",
+  "plugins.channels.surface.bindingCreatePairingOfferFailedTitle",
+  "plugins.channels.surface.bindingCreatePairingOffering",
   "plugins.channels.surface.bindingCreatePairingOpenLink",
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription",
   "plugins.channels.surface.bindingCreatePairingProofMismatchTitle",
@@ -7998,6 +8037,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePrivacyE2ee",
   "plugins.channels.surface.bindingCreatePrivacyPlain",
   "plugins.channels.surface.bindingCreatePrivacyTransit",
+  "plugins.channels.surface.bindingCreatePrivateChat",
+  "plugins.channels.surface.bindingCreatePrivateChatOnly",
+  "plugins.channels.surface.bindingCreatePrivateChatSubtitle",
   "plugins.channels.surface.bindingCreateProofChoiceDescription",
   "plugins.channels.surface.bindingCreateProofConnecting",
   "plugins.channels.surface.bindingCreateProofDestination",
@@ -8963,7 +9005,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.findingExpired",
   "plugins.database.insights.findingGroup",
   "plugins.database.insights.findingNoFigures",
-  "plugins.database.insights.findingTablesOrder",
   "plugins.database.insights.findings",
   "plugins.database.insights.findingsUnavailable",
   "plugins.database.insights.firstLook",
@@ -8980,13 +9021,25 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.new",
   "plugins.database.insights.newLine",
   "plugins.database.insights.newTitle",
+  "plugins.database.insights.nextBlocked",
+  "plugins.database.insights.nextDeadRows",
+  "plugins.database.insights.nextFullScans",
+  "plugins.database.insights.nextSlow",
+  "plugins.database.insights.nextUnusedIndex",
   "plugins.database.insights.noStatements",
   "plugins.database.insights.noTables",
+  "plugins.database.insights.nothingFound",
   "plugins.database.insights.ofShownTime",
   "plugins.database.insights.ofStatementTime",
   "plugins.database.insights.oneCallLine",
   "plugins.database.insights.openConsole",
   "plugins.database.insights.prepareBrief",
+  "plugins.database.insights.reason",
+  "plugins.database.insights.reasonBlocked",
+  "plugins.database.insights.reasonDeadRows",
+  "plugins.database.insights.reasonFullScans",
+  "plugins.database.insights.reasonSlow",
+  "plugins.database.insights.reasonUnusedIndex",
   "plugins.database.insights.resetSince",
   "plugins.database.insights.rows",
   "plugins.database.insights.rowsApprox",
@@ -12200,6 +12253,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.preview.badge.unavailable",
   "plugins.triage.publication.canceled",
   "plugins.triage.publication.canceled.description",
+  "plugins.triage.publication.clearSummary",
+  "plugins.triage.publication.includeWalkthrough",
+  "plugins.triage.publication.leaveOutFinding",
+  "plugins.triage.publication.leaveOutWalkthrough",
+  "plugins.triage.publication.postFinding",
   "plugins.triage.publication.proposals.empty",
   "plugins.triage.publication.proposals.failed",
   "plugins.triage.publication.proposals.loading",
@@ -12208,16 +12266,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.publication.rejected.anchor",
   "plugins.triage.publication.rejected.changed",
   "plugins.triage.publication.reload",
-  "plugins.triage.publication.result.counts",
+  "plugins.triage.publication.result.commentsMany",
+  "plugins.triage.publication.result.commentsOne",
+  "plugins.triage.publication.result.failed",
   "plugins.triage.publication.result.partial",
   "plugins.triage.publication.result.published",
   "plugins.triage.publication.result.summaryPublished",
+  "plugins.triage.publication.result.unconfirmed",
   "plugins.triage.publication.result.unknown",
   "plugins.triage.publication.result.unreadable",
+  "plugins.triage.publication.result.verdict.approved",
+  "plugins.triage.publication.result.verdict.changesRequested",
   "plugins.triage.publication.result.verdict.failed",
-  "plugins.triage.publication.result.verdict.notRequested",
-  "plugins.triage.publication.result.verdict.published",
   "plugins.triage.publication.result.verdict.uncertain",
+  "plugins.triage.publication.setVerdict",
   "plugins.triage.publication.summary",
   "plugins.triage.publication.verdict.approve",
   "plugins.triage.publication.verdict.comment",

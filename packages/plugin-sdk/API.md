@@ -1230,7 +1230,6 @@
 | `./agents/runtime` | `AgentDaemonSpawnToolResolutionContextV1` | type | daemon |
 | `./agents/runtime` | `AgentDaemonSpawnValidationResult` | type | daemon |
 | `./agents/runtime` | `AgentDeferredStartupEligibilityInputV1` | type | daemon |
-| `./agents/runtime` | `AgentExecutionRunConversationAdapterOptionsV1` | type | daemon |
 | `./agents/runtime` | `AgentExecutionRunConversationEventV1` | type | daemon |
 | `./agents/runtime` | `AgentExecutionRunConversationRuntimeV1` | type | daemon |
 | `./agents/runtime` | `AgentExecutionRunConversationSendOptionsV1` | type | daemon |
@@ -1325,7 +1324,6 @@
 | `./agents/runtime` | `AgentSessionConversationRollbackRequest` | type | daemon |
 | `./agents/runtime` | `AgentSessionConversationRollbackResult` | type | daemon |
 | `./agents/runtime` | `AgentSessionDisposeReason` | type | daemon |
-| `./agents/runtime` | `AgentSessionExecutionRunRuntimeFactoryV1` | type | daemon |
 | `./agents/runtime` | `AgentSessionGoalCommittedResult` | type | daemon |
 | `./agents/runtime` | `AgentSessionGoalControl` | type | daemon |
 | `./agents/runtime` | `AgentSessionGoalControlContext` | type | daemon |
@@ -1578,7 +1576,6 @@
 | `./agents/runtime` | `createAgentSessionPreAdmissionBuffer` | value | daemon |
 | `./agents/runtime` | `createAgentSessionPreAdmissionOutput` | value | daemon |
 | `./agents/runtime` | `createCloudTurnRuntime` | value | any |
-| `./agents/runtime` | `createExecutionRunHostBackendFromConversationRuntime` | value | daemon |
 | `./agents/runtime` | `createFiniteExecutionRunHostRuntime` | value | daemon |
 | `./agents/runtime` | `describeCloudInputCustodyUnknown` | value | daemon |
 | `./agents/runtime` | `estimateUsageModelCost` | value | daemon |
@@ -1600,8 +1597,6 @@
 | `./agents/runtime` | `projectAgentSessionModelsSnapshot` | value | daemon |
 | `./agents/runtime` | `projectAgentSessionRollbackReceipt` | value | any |
 | `./agents/runtime` | `publishAgentSessionInputCustody` | value | daemon |
-| `./agents/runtime` | `readAgentConversationOpener` | value | daemon |
-| `./agents/runtime` | `readAgentExecutionRunConversationFactory` | value | daemon |
 | `./agents/runtime` | `readAgentInputImageReferences` | value | any |
 | `./agents/runtime` | `readAgentSessionRuntimeRetryAttempt` | value | daemon |
 | `./agents/runtime` | `readAgentStartupFailureCode` | value | daemon |
@@ -2342,6 +2337,7 @@
 | `./database` | `UI_DATABASE_NAVIGATE_ACTION_ID_V1` | value | any |
 | `./database` | `UI_DATABASE_OPEN_ACTION_ID_V1` | value | any |
 | `./database` | `captureSummaryFailed` | value | any |
+| `./database` | `databaseAccessRefusalMessageV1` | value | any |
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
@@ -5245,5 +5241,6 @@
 | `./webhooks` | `PluginWebhookVerifier` | type | any |
 | `./webhooks` | `SLACK_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
 | `./webhooks` | `SLACK_HOME_APP_INSTALLATION_V1` | value | any |
+| `./webhooks` | `computePluginWebhookPairingCodeDigestV1` | value | any |
 | `./webhooks` | `decodePluginWebhookActionRawBody` | value | any |
 | `./webhooks` | `definePluginWebhookTestFixture` | value | any |
