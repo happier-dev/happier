@@ -19,15 +19,6 @@ export type VoiceSpawnObservedSession = Readonly<{
   lastRuntimeIssue?: Pick<SessionRuntimeIssueV1, 'code'>;
 }>;
 
-/** A deferred approval preserves its receipt and pauses dependent effects. */
-export function isVoiceActionApprovalPending(value: unknown): boolean {
-  if (ActionApprovalRequestCreatedResultSchema.safeParse(value).success) return true;
-  if (!isRecord(value) || value.ok !== true) return false;
-  // A tool named directly carries the receipt beside `ok` and its spoken guidance; action_execute nests it.
-  const { ok: _ok, ...receipt } = splitVoiceApprovalAsk(value).body;
-  return ActionApprovalRequestCreatedResultSchema.safeParse(value.result ?? receipt).success;
-}
-
 /**
  * LiveKit reliable data packets admit 64 KiB. The SDK JSON-encodes the serialized
  * callback output, at most doubling its UTF-8 size by escaping quotes/backslashes.

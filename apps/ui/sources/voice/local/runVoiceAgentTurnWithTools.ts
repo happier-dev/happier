@@ -4,7 +4,7 @@ import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
-import { readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   createVoiceToolHandlers,
@@ -31,7 +31,6 @@ import type { VoiceToolResultRedactionPrefs } from '@/voice/context/redactVoiceT
 import { buildToolResultsFollowUpPrompt, projectVoiceToolResultsForFollowUp } from '@/voice/context/buildVoiceToolResultsFollowUp';
 import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import { resolveVoiceToolExecutionFailure } from '@/voice/tools/voiceToolExecutionFailure';
-import { isVoiceActionApprovalPending } from '@/voice/tools/voiceActionResult';
 import { executeVoiceToolSequence } from '@/voice/tools/executeVoiceToolSequence';
 
 type VoiceToolAction = Readonly<{ t?: unknown; args?: unknown }>;

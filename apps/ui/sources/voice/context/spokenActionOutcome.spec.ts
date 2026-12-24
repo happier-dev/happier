@@ -6,7 +6,8 @@ import { buildToolResultsFollowUpPrompt } from './buildVoiceToolResultsFollowUp'
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { isVoiceActionApprovalPending, projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
+import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { redactVoiceActionExecutionResultForProvider } from './redactVoiceToolResult';
 import { formatVoiceRequestReport } from './voiceRequestReport';
 

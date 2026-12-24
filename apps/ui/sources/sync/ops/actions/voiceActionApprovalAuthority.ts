@@ -6,7 +6,8 @@ import {
   SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
@@ -252,6 +253,15 @@ export function splitVoiceApprovalAsk(result: Readonly<Record<string, unknown>>)
   const voiceApprovalGuidance = readVoiceApprovalGuidance(rawGuidance);
   return { body, ask: voiceApprovalGuidance ? { voiceApprovalGuidance,
     ...(typeof question === 'string' && question ? { voiceApprovalQuestion: question } : {}) } : {} };
+}
+
+/** A deferred approval preserves its receipt and pauses dependent effects. */
+export function isVoiceActionApprovalPending(value: unknown): boolean {
+  if (ActionApprovalRequestCreatedResultSchema.safeParse(value).success) return true;
+  if (!isRecord(value) || value.ok !== true) return false;
+  // A tool named directly carries the receipt beside `ok` and its spoken guidance; action_execute nests it.
+  const { ok: _ok, ...receipt } = splitVoiceApprovalAsk(value).body;
+  return ActionApprovalRequestCreatedResultSchema.safeParse(value.result ?? receipt).success;
 }
 
 export function resolveVoiceApprovalGuidance(

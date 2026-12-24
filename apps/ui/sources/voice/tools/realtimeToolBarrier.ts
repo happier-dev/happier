@@ -2,7 +2,7 @@ import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type Vo
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { decodeVoiceToolInput } from './voiceActionExecution';
 import { executeVoiceToolSequence } from './executeVoiceToolSequence';
-import { isVoiceActionApprovalPending } from './voiceActionResult';
+import { isVoiceActionApprovalPending } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
