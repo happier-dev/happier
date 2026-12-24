@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI и релизы",
+  "plugins.github.overview.description": "Проверки основной ветки и последний релиз.",
   "plugins.github.overview.noRepository": "Репозиторий этого Проекта находится не на GitHub",
   "plugins.github.overview.unknownHead": "Последний коммит основной ветки пока неизвестен",
   "plugins.github.overview.actions": "Actions",

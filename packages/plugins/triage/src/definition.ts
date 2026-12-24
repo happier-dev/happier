@@ -576,12 +576,14 @@ function createTriagePlugin(): TriagePlugin {
         target: { kind: 'app' },
         renderer: 'latest-widget',
         title: TRIAGE_DISPLAY_NAME,
+        description: { key: 'plugins.triage.latest.description', fallback: 'The latest pull requests, issues and errors from your sources.' },
         icon: 'change-open',
         home: { default: 'shown' },
         ...TRIAGE_LATEST_WIDGET_VIEW_INPUT,
       }, {
         id: 'my-tasks', container: 'widget', target: { kind: 'app' }, renderer: 'tasks-widget',
         title: { key: 'plugins.triage.tasks.myTasks', fallback: 'My tasks' }, icon: 'task',
+        description: { key: 'plugins.triage.tasks.description', fallback: 'Your work, and the agents working with you.' },
         sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
         home: { default: 'available' },
       }, {
@@ -636,6 +638,7 @@ function createTriagePlugin(): TriagePlugin {
         sessionInputPath: 'session',
         renderer: 'session-pull-request-widget',
         title: { key: 'plugins.triage.prCard.title', fallback: 'Pull request' },
+        description: { key: 'plugins.triage.prCard.description', fallback: 'Checks, reviews and merge status for the session you choose.' },
         icon: 'change-open',
       }, {
         // SCM's pull request slot (Git pane, plan 05 §6.3, lab c7): branch discovery comes in as launch input;

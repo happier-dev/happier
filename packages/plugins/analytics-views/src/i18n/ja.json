@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "分析ビューを作成",
+  "plugins.analytics-views.widget.description": "保存したクエリの、選んだ期間の結果。",
   "plugins.analytics-views.actions.list": "分析ビューの一覧を表示",
   "plugins.analytics-views.actions.read": "分析ビューを表示",
   "plugins.analytics-views.actions.read-series": "分析ビューのデータ系列を表示",

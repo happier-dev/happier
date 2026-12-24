@@ -13780,7 +13780,7 @@ function ProviderSetupPicker(props: Readonly<{
         )}
         description={props.t(
           'plugins.channels.surface.providerSetupHostUnsupportedDescription',
-          'This app cannot collect provider setup details. Open Conversation Channels from an app version that supports guided setup to add a connection.',
+          'This app cannot collect provider setup details. Open Channels from an app version that supports guided setup to add a connection.',
         )}
       />
     );
@@ -14643,7 +14643,7 @@ function useDaemonChannelsResources(t: Translate) {
 }
 
 /**
- * Settings → Conversation Channels → Connections: the Account's bots. It keeps
+ * Settings → Channels → Connections: the Account's bots. It keeps
  * connecting and managing a bot, connection-level recovery, and linking a
  * conversation (with its pairing step). Each linked conversation is managed on
  * the Channels page, which a finished link opens.

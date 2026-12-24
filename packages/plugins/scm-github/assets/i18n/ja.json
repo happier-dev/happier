@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI とリリース",
+  "plugins.github.overview.description": "既定のブランチのチェックと最新リリース。",
   "plugins.github.overview.noRepository": "このプロジェクトのリポジトリは GitHub にありません",
   "plugins.github.overview.unknownHead": "デフォルトブランチの最新コミットはまだ不明です",
   "plugins.github.overview.actions": "Actions",

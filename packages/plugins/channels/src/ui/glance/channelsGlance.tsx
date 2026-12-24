@@ -489,7 +489,7 @@ function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnap
         action={<Button
           testID="channels-widget-open"
           title={t('plugins.channels.surface.setupGuidanceOpenHost', 'Open {host}', {
-            host: t('plugins.channels.surface.title', 'Conversation Channels'),
+            host: t('plugins.channels.surface.title', 'Channels'),
           })}
           size="small"
           variant="secondary"
@@ -507,7 +507,7 @@ function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnap
           : t('plugins.channels.widget.summaryMany', 'conversations linked')}
         {...(cause?.subtitle ? { sentence: cause.subtitle, tone: 'warning' as const } : {})} />
       {rows.length === 0 ? null : <ChannelsWidgetRows rows={rows} openConversation={navigation.openConversation}
-        label={t('plugins.channels.surface.title', 'Conversation Channels')} />}
+        label={t('plugins.channels.surface.title', 'Channels')} />}
       {showAll === null ? null : <HappierPressable
         testID="channels-widget-overflow"
         accessibilityRole="button"

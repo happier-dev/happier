@@ -20,7 +20,7 @@ function readBundledManifest(): unknown {
     );
 }
 
-describe('bundled Conversation Channels declaration', () => {
+describe('bundled Channels declaration', () => {
     it('matches the source manifest projection, fact for fact', () => {
         // Deliberately the whole artifact rather than a hand-picked fact: this
         // fails for any fact the source projection adds, drops or renames,

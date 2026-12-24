@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Utwórz widok analityczny",
+  "plugins.analytics-views.widget.description": "Wyniki zapisanego zapytania dla wybranego okresu.",
   "plugins.analytics-views.actions.list": "Wyświetl widoki analityczne",
   "plugins.analytics-views.actions.read": "Odczytaj widok analityczny",
   "plugins.analytics-views.actions.read-series": "Odczytaj serie danych widoku analitycznego",

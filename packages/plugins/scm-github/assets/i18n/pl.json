@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI i wydania",
+  "plugins.github.overview.description": "Kontrole domyślnej gałęzi i najnowsze wydanie.",
   "plugins.github.overview.noRepository": "Repozytorium tego Projektu nie znajduje się na GitHubie",
   "plugins.github.overview.unknownHead": "Najnowszy commit domyślnej gałęzi nie jest jeszcze znany",
   "plugins.github.overview.actions": "Actions",

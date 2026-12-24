@@ -259,6 +259,7 @@ export const CHANNELS_UI = {
       key: 'plugins.channels.session.title',
       fallback: 'External conversations',
     },
+    description: { key: 'plugins.channels.session.description', fallback: 'Chats outside Happier that are linked to the session you choose.' },
     icon: 'send' as const,
   }, {
     // The existing rail placement puts Channels in expanded More by default
@@ -285,6 +286,7 @@ export const CHANNELS_UI = {
     ],
     renderer: CHANNELS_GLANCE_RENDERER_ID,
     title: { key: 'plugins.channels.widget.title', fallback: 'Channels' },
+    description: { key: 'plugins.channels.widget.description', fallback: 'Your linked chats, and whether your bots are connected.' },
     icon: 'send' as const,
     home: { default: 'available' as const },
   }],
@@ -502,7 +504,7 @@ function createChannelsPlugin(): ChannelsPlugin {
   const plugin = definePlugin({
     id: CHANNELS_PLUGIN_ID,
     version: '0.0.0',
-    displayName: 'Conversation Channels',
+    displayName: 'Channels',
     description: 'Connects external conversations to Happier sessions and workflows.',
     notifications: {
       // `external-conversations` is the existing published Session-info section.

@@ -28,6 +28,7 @@ export const designPlacements = [
     { id: DESIGN_DETAILS_ID, title: 'Design', container: 'detailsTab', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
     { id: DESIGN_PANEL_CARD_ID, title: DESIGN_PANEL_CARD_TITLE, container: 'widget', target: { kind: 'session' },
+        description: { key: 'plugins.design.panelCard.description', fallback: 'Follow a design panel’s run in the session you choose.' },
         renderer: DESIGN_PAGE_RENDERER, sizeDeclaration: { sizes: ['medium', 'wide', 'large'], defaultSize: 'large' },
         inputs: { fields: [
             { path: 'session', title: 'Session', widget: 'json', required: true, inputType: { hostType: 'session' } },

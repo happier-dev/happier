@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "List Design work",
+  "plugins.design.panelCard.description": "Follow a design panel’s run in the session you choose.",
   "plugins.design.actions.system.list": "List Design systems",
   "plugins.design.actions.work.create": "Create Design work",
   "plugins.design.actions.store.adopt": "Use published Design",

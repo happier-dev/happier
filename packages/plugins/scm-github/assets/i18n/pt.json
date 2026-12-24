@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI e versões",
+  "plugins.github.overview.description": "Verificações da branch padrão e o lançamento mais recente.",
   "plugins.github.overview.noRepository": "O repositório deste Projeto não está no GitHub",
   "plugins.github.overview.unknownHead": "O commit mais recente da branch padrão ainda não é conhecido",
   "plugins.github.overview.actions": "Actions",

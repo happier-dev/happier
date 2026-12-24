@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "创建分析视图",
+  "plugins.analytics-views.widget.description": "已保存查询在所选时间段内的结果。",
   "plugins.analytics-views.actions.list": "列出分析视图",
   "plugins.analytics-views.actions.read": "查看分析视图",
   "plugins.analytics-views.actions.read-series": "查看分析视图的数据序列",

@@ -54,6 +54,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
             views: [{
                 id: ANALYTICS_VIEW_WIDGET_ID, container: 'widget', target: { kind: 'app' },
                 title: 'Analytics view', renderer,
+                description: { key: 'plugins.analytics-views.widget.description', fallback: 'The results of a saved query, for the period you choose.' },
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
                 inputs: { fields: [artifactInput,

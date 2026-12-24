@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI 与发行版本",
+  "plugins.github.overview.description": "默认分支的检查，以及最新发布版本。",
   "plugins.github.overview.noRepository": "此项目的仓库不在 GitHub 上",
   "plugins.github.overview.unknownHead": "尚未获知默认分支的最新提交",
   "plugins.github.overview.actions": "Actions",

@@ -800,6 +800,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI and releases",
+  "plugins.github.overview.description": "Checks on the default branch, and the latest release.",
   "plugins.github.overview.noRepository": "This Project’s repository isn’t on GitHub",
   "plugins.github.overview.unknownHead": "The default branch’s latest commit isn’t known yet",
   "plugins.github.overview.actions": "Actions",

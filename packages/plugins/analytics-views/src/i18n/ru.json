@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Создать аналитическое представление",
+  "plugins.analytics-views.widget.description": "Результаты сохранённого запроса за выбранный период.",
   "plugins.analytics-views.actions.list": "Показать аналитические представления",
   "plugins.analytics-views.actions.read": "Прочитать аналитическое представление",
   "plugins.analytics-views.actions.read-series": "Прочитать ряды данных аналитического представления",

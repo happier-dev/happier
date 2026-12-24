@@ -271,7 +271,7 @@ describe('Channels core manifest', () => {
     }).toEqual({
       id: 'happier.channels',
       version: '0.0.0',
-      displayName: 'Conversation Channels',
+      displayName: 'Channels',
       entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     });
     expect(Object.keys(CHANNELS_PLUGIN.manifest.contributes).sort()).toEqual([
@@ -1888,6 +1888,7 @@ describe('Channels Session-facing surfaces (CU-03)', () => {
         { pluginId: 'happier.channels', localId: 'connections-v1' },
       ],
       title: { key: 'plugins.channels.widget.title', fallback: 'Channels' },
+      description: { key: 'plugins.channels.widget.description', fallback: expect.any(String) },
       icon: 'send',
       home: { default: 'available' },
     });

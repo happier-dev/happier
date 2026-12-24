@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI i versions",
+  "plugins.github.overview.description": "Comprovacions de la branca per defecte i l’última versió.",
   "plugins.github.overview.noRepository": "El repositori d’aquest Projecte no és a GitHub",
   "plugins.github.overview.unknownHead": "Encara no es coneix l’últim commit de la branca predeterminada",
   "plugins.github.overview.actions": "Actions",

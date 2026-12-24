@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "Listar trabalhos de Design",
+  "plugins.design.panelCard.description": "Acompanhe a execução de um painel de design na sessão que você escolher.",
   "plugins.design.actions.system.list": "Listar sistemas de Design",
   "plugins.design.actions.work.create": "Criar trabalho de Design",
   "plugins.design.actions.store.adopt": "Usar design publicado",

@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Crear vista de analítica",
+  "plugins.analytics-views.widget.description": "Los resultados de una consulta guardada, en el periodo que elijas.",
   "plugins.analytics-views.actions.list": "Listar vistas de analítica",
   "plugins.analytics-views.actions.read": "Consultar vista de analítica",
   "plugins.analytics-views.actions.read-series": "Consultar series de una vista de analítica",

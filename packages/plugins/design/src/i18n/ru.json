@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "Показать дизайн-проекты",
+  "plugins.design.panelCard.description": "Следите за работой дизайн-панели в выбранной сессии.",
   "plugins.design.actions.system.list": "Показать дизайн-системы",
   "plugins.design.actions.work.create": "Создать дизайн-проект",
   "plugins.design.actions.store.adopt": "Использовать опубликованный дизайн",

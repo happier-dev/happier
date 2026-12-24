@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "Wyświetl projekty graficzne",
+  "plugins.design.panelCard.description": "Śledź przebieg panelu projektowego w wybranej sesji.",
   "plugins.design.actions.system.list": "Wyświetl systemy projektowe",
   "plugins.design.actions.work.create": "Utwórz projekt graficzny",
   "plugins.design.actions.store.adopt": "Użyj opublikowanego projektu graficznego",

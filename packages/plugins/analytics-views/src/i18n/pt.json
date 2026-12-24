@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Criar visualização de análise",
+  "plugins.analytics-views.widget.description": "Os resultados de uma consulta salva, no período que você escolher.",
   "plugins.analytics-views.actions.list": "Listar visualizações de análise",
   "plugins.analytics-views.actions.read": "Consultar visualização de análise",
   "plugins.analytics-views.actions.read-series": "Consultar séries da visualização de análise",

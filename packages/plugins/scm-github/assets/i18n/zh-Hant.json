@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI 與發行版本",
+  "plugins.github.overview.description": "預設分支的檢查，以及最新發行版本。",
   "plugins.github.overview.noRepository": "此專案的儲存庫不在 GitHub 上",
   "plugins.github.overview.unknownHead": "尚未得知預設分支的最新提交",
   "plugins.github.overview.actions": "Actions",

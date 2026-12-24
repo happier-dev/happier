@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "建立分析檢視",
+  "plugins.analytics-views.widget.description": "已儲存查詢在所選期間內的結果。",
   "plugins.analytics-views.actions.list": "列出分析檢視",
   "plugins.analytics-views.actions.read": "查看分析檢視",
   "plugins.analytics-views.actions.read-series": "查看分析檢視的資料數列",

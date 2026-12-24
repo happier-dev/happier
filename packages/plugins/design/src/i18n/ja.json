@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "Design の制作物一覧を表示",
+  "plugins.design.panelCard.description": "選んだセッションでのデザインパネルの実行を確認します。",
   "plugins.design.actions.system.list": "デザインシステムの一覧を表示",
   "plugins.design.actions.work.create": "Design の制作物を作成",
   "plugins.design.actions.store.adopt": "公開済みの Design を使用",

@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI y versiones",
+  "plugins.github.overview.description": "Comprobaciones de la rama predeterminada y la última versión.",
   "plugins.github.overview.noRepository": "El repositorio de este Proyecto no está en GitHub",
   "plugins.github.overview.unknownHead": "Aún no se conoce el último commit de la rama predeterminada",
   "plugins.github.overview.actions": "Actions",

@@ -799,6 +799,7 @@
   "plugins.github.ci.rail.back": "CI",
   "plugins.github.ci.rail.title": "CI",
   "plugins.github.overview.title": "CI e release",
+  "plugins.github.overview.description": "Controlli sul branch predefinito e l’ultima release.",
   "plugins.github.overview.noRepository": "Il repository di questo Progetto non è su GitHub",
   "plugins.github.overview.unknownHead": "L’ultimo commit del ramo predefinito non è ancora noto",
   "plugins.github.overview.actions": "Actions",

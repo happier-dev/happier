@@ -1,6 +1,6 @@
 # `@happier-dev/channels-protocol`
 
-The public business protocol for Happier Conversation Channels. Use it when
+The public business protocol for Happier Channels. Use it when
 you are authoring a provider plugin that contributes to the Channels core.
 The package is deliberately small: it contains the versioned Channels
 schemas, role contracts, contribution-point definitions, and public

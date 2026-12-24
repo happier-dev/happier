@@ -1,5 +1,6 @@
 {
   "plugins.design.actions.work.list": "Designentwürfe auflisten",
+  "plugins.design.panelCard.description": "Verfolge den Lauf eines Design-Panels in der gewählten Session.",
   "plugins.design.actions.system.list": "Designsysteme auflisten",
   "plugins.design.actions.work.create": "Designentwurf erstellen",
   "plugins.design.actions.store.adopt": "Veröffentlichtes Design verwenden",

@@ -530,6 +530,7 @@ function createGithubPlugin(): GithubPlugin {
       target: { kind: 'project' },
       renderer: GITHUB_FORGE_RENDERER_ID_V1,
       title: { key: 'plugins.github.overview.title', fallback: 'CI and releases' },
+      description: { key: 'plugins.github.overview.description', fallback: 'Checks on the default branch, and the latest release.' },
       icon: 'workflow',
       sizeDeclaration: { sizes: ['medium', 'wide', 'tall', 'large'], defaultSize: 'medium' },
       availability: { when: { fact: 'project.repository.kind', operator: 'equals', value: 'github' } },

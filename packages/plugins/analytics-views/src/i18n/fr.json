@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Créer une vue d’analyse",
+  "plugins.analytics-views.widget.description": "Les résultats d’une requête enregistrée, sur la période que tu choisis.",
   "plugins.analytics-views.actions.list": "Lister les vues d’analyse",
   "plugins.analytics-views.actions.read": "Consulter une vue d’analyse",
   "plugins.analytics-views.actions.read-series": "Consulter les séries d’une vue d’analyse",

@@ -1,5 +1,6 @@
 {
   "plugins.analytics-views.actions.create": "Create analytics view",
+  "plugins.analytics-views.widget.description": "The results of a saved query, for the period you choose.",
   "plugins.analytics-views.actions.list": "List analytics views",
   "plugins.analytics-views.actions.read": "Read analytics view",
   "plugins.analytics-views.actions.read-series": "Read analytics view series",
