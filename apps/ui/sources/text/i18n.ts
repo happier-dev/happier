@@ -226,7 +226,10 @@ export function hasTranslation(key: string): boolean {
 
 export function getTranslationValue(key: string, language?: SupportedLanguage): unknown {
     // Explicit language lookups must not silently substitute the active UI or English locale.
-    if (language) return getValueAtPath(getTranslationTree(language), key);
+    if (language) {
+        return getValueAtPath(getTranslationTree(language), key)
+            ?? (readLocaleBundle(language)?.plugins as Readonly<Record<string, string | undefined>> | undefined)?.[key];
+    }
     return resolveRawTranslationValue(key);
 }
 

@@ -5,6 +5,7 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
@@ -53,6 +54,14 @@ it('resolves enabled Account Software declarations through the UI host without a
         ]) } });
         if (!result.ok) throw new Error('Expected Software offerings');
         expect(result.result).not.toHaveProperty('machineRecipeDetails');
+        // The same offerings read in the App language; a product keeps its name.
+        await preloadTranslationsForSettings('de'); setPreferredLanguageFromSettings('de');
+        const german = await executor.execute('action.options.resolve', {
+            optionsSourceId: 'machines.setup.software.available', draftInput: {},
+        }, { surface: 'ui', authority: 'present_user', serverId: account.serverId, runtimeAccountId: account.accountId });
+        expect(german).toMatchObject({ ok: true, result: { options: expect.arrayContaining([
+            expect.objectContaining({ label: 'Coder', description: 'Betreibt einen Coder-Server für deine Entwicklungsumgebungen.' }),
+        ]) } });
         expect(machineReads).toBe(0);
-    } finally { account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+    } finally { setPreferredLanguageFromSettings('en'); account.dispose(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
 });
