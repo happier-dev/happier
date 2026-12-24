@@ -36,6 +36,7 @@ describe('Session Browser live-stream content', () => {
                 requestUrl: upstream => `${listener}${new URL(upstream).pathname}${new URL(upstream).search}`,
                 requestHeaders: headers => { const next = new Headers(headers); next.set('x-admission', 'stream'); return next; },
                 socketDial: endpoint => ({ endpoint, extraHeaders: {} }),
+                isListening: async () => true,
                 release: async () => {},
             },
         };

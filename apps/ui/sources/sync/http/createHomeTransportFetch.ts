@@ -1,8 +1,25 @@
-import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateBinding, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import { desktopCertificateFetch } from '@/utils/platform/tauri/transferFetch';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { runtimeFetch, runtimeFetchManualResponse, type RuntimeFetchAtIssue } from '@/utils/system/runtimeFetch';
+
+/** The platform's own network client refuses a certificate that can't be used any more without saying why. */
+function directCertificateFetch({ origin, endpoint }: PreparedHomeCertificateEndpoint): RuntimeFetchAtIssue {
+    return async (input, init, beforeIssue) => {
+        try {
+            return await runtimeFetchManualResponse(input, init, beforeIssue);
+        } catch (error) {
+            if (init?.signal?.aborted || await endpoint.isListening()) throw error;
+            const binding = await readHomeClientCertificateBinding(origin);
+            if (binding?.status === 'failed') throw new HomeClientCertificateTransportError(binding.code);
+            if (!binding || binding.status === 'available') throw error;
+            throw new HomeClientCertificateTransportError(
+                binding.status === 'expired' ? 'client_certificate_expired' : 'client_certificate_unavailable',
+            );
+        }
+    };
+}
 
 /**
  * Issues a Home request on its selected carrier or the platform transport.
@@ -17,7 +34,8 @@ export function createHomeTransportFetch(
     const issueOrdinary: RuntimeFetchAtIssue = !prepareBearer && options?.redirectPolicy === 'platform'
         ? runtimeFetch : runtimeFetchManualResponse;
     const certificate = options?.certificateEndpoint;
-    const issueCertificate = certificate?.endpoint.host ? desktopCertificateFetch(certificate.endpoint.leaseId) : runtimeFetchManualResponse;
+    const issueCertificate = certificate?.endpoint.host ? desktopCertificateFetch(certificate.endpoint.leaseId)
+        : certificate?.endpoint.direct ? directCertificateFetch(certificate) : runtimeFetchManualResponse;
     const issue: (
         input: RequestInfo | URL, init?: RequestInit, beforeIssue?: (headers?: Headers) => void,
     ) => Promise<Response> = homeCarrier

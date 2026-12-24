@@ -1,4 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// The phone's certificate store: held outside the App.
+const device = vi.hoisted(() => ({
+    status: 'available',
+    async readBinding() { return { status: device.status }; },
+    async startEndpoint() { throw new Error('unused'); },
+    async stopEndpoint() {},
+    async isEndpointListening() { return false; },
+}));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: device }));
 
 import { createHomeCertificateEndpointSupervisor } from '@/sync/runtime/homeClientCertificates/endpoint';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -7,13 +17,13 @@ import { createHomeTransportFetch } from './createHomeTransportFetch';
 
 const origin = 'https://home.example.test:8443';
 
-async function protectedHomeFetch(direct = false) {
+async function protectedHomeFetch(direct = false, isEndpointListening = async () => true) {
     const supervisor = createHomeCertificateEndpointSupervisor({
         async startEndpoint() {
             return { handle: 'native-endpoint', port: direct ? 8443 : 49151, capability: 'local-admission', ...(direct ? { direct: true as const } : {}) };
         },
         async stopEndpoint() {},
-        async isEndpointListening() { return true; },
+        isEndpointListening,
     });
     const bindingId = 'chosen';
     const endpoint = await supervisor.acquire({ origin, bindingId });
@@ -87,6 +97,25 @@ describe('Home certificate forwarder results', () => {
         try {
             await expect(request(`${origin}/alert`)).rejects.toMatchObject({ code: 'client_certificate_required' });
             await expect(request(`${origin}/bare-bad-request`)).resolves.toMatchObject({ status: 400 });
+        } finally {
+            await release();
+        }
+    });
+
+    it.each([
+        { usable: false, status: 'expired', expected: { code: 'client_certificate_expired' } },
+        { usable: false, status: 'unavailable', expected: { code: 'client_certificate_unavailable' } },
+        // The person has replaced it meanwhile, or the certificate is fine and the Home didn't answer.
+        { usable: false, status: 'available', expected: { message: 'fetch failed' } },
+        { usable: true, status: 'expired', expected: { message: 'fetch failed' } },
+    ])('says why a direct route stopped sending (usable: $usable, saved certificate: $status)', async ({ usable, status, expected }) => {
+        let listening = true;
+        device.status = status;
+        setRuntimeFetch(async () => { throw new TypeError('fetch failed'); });
+        const { request, release } = await protectedHomeFetch(true, async () => listening);
+        listening = usable;
+        try {
+            await expect(request(`${origin}/v1/auth/ping`)).rejects.toMatchObject(expected);
         } finally {
             await release();
         }

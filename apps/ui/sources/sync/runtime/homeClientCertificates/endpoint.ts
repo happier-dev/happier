@@ -28,6 +28,8 @@ export type HomeCertificateEndpoint = Readonly<{
     requestUrl(upstream: string): string;
     socketDial(endpoint: string, extraHeaders?: Readonly<Record<string, string>>): Readonly<{ endpoint: string; extraHeaders: Readonly<Record<string, string>> }>;
     requestHeaders(headers: Headers): Headers;
+    /** Whether the native side still sends with this exact certificate. */
+    isListening(): Promise<boolean>;
     release(): Promise<void>;
 }>;
 
@@ -124,6 +126,7 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
                     return { endpoint: requestUrl(endpoint), extraHeaders: Object.fromEntries(requestHeaders(new Headers(extraHeaders))) };
                 },
                 requestHeaders,
+                isListening: () => adapter.isEndpointListening(scope.origin, scope.bindingId, lease.dial.port),
                 release() {
                     release ??= supervisor.releaseTunnel(lease.leaseId).catch(() => {
                         log.log('[homeClientCertificate] Could not stop a released certificate endpoint');
