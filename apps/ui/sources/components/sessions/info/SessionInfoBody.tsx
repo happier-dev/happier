@@ -1139,7 +1139,7 @@ function SessionInfoContent({
         agentId={agentId}
         status={sessionStatus}
         machineReachability={currentExecutionMachinePresence.reachability}
-        meta={[aiProviderTitle, currentModelName].filter(
+        meta={[agentId ? aiProviderTitle : null, currentModelName].filter(
           (fact): fact is string => Boolean(fact),
         )}
         titleEditor={routeTitleEditor}

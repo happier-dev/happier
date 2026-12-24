@@ -1111,6 +1111,8 @@ describe('/session/[id]/info', () => {
 
         expect(screen.getTextContent()).not.toContain('common.loading');
         expect(screen.getTextContent()).toContain('session.access.lockedTitleFallback');
+        // Its Agent can't be read either, so no placeholder stands where the Agent's name goes.
+        expect(screen.findByTestId('session-info-facts')).toBeNull();
         expect(screen.findByTestId('sessionInfo.deleteSession')).not.toBeNull();
         expect(screen.findByTestId('sessionInfo.archiveSession')).toBeNull();
         expect(screen.findByTestId('session-info-rename')).toBeNull();
