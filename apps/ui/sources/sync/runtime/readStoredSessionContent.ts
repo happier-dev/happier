@@ -1,5 +1,5 @@
 import { isMessageStructuredPresentationV1Candidate } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
-import { resolveSessionStoredContentEnvelope, type OpenSessionStoredContentResult } from '@happier-dev/sync-client';
+import { resolveSessionStoredContentEnvelope, type OpenSessionStoredContentResult } from '@happier-dev/sync-client/content/sessionStoredContent';
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';

@@ -392,7 +392,7 @@ describe('Session permission responses through production UI Actions and the aut
                 if (!lifetime) throw new Error('Missing restored plugin Account lifetime');
                 const controller = createBoundPluginSurfaceController({ facts: {
                     pluginId: 'acme.triage', contributionId: 'desk', surfaceId: 'approval-seam', placement: 'appSurface',
-                    platform: 'web', channel: 'internal', accountLifetime: lifetime,
+                    platform: 'web', channel: 'internal', accountLifetime: lifetime, rendererKind: 'reactNative',
                     interactionEnabled: true, daemonInteractionEnabled: false,
                 } });
                 const adapter = createCanonicalPluginReactNativeHostApiAdapter({
