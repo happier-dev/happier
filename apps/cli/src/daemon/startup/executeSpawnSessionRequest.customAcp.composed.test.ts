@@ -154,8 +154,7 @@ import { createRequesterSessionRuntimeContext } from '../sessionEncryption/creat
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { readOrCreateInstallationIdentity } from '../identity/store';
 import { readInstallationXWingPublicKey } from '../identity/readInstallationXWingPublicKey';
-import { recordPairedInstallationBinding } from '../machineIdentity/pairedInstallationBinding';
-import { encodeBase64, encrypt } from '@/api/encryption';
+import { encodeBase64 } from '@/api/encryption';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -5170,7 +5169,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // installed Account only carries it. Every name and value here is synthetic.
   async function launchForAnotherPerson(selection: Partial<ExecuteSpawnSessionRequestParams['options']>,
     installed: ExecuteSpawnSessionRequestParams['credentials'] = storage.credentials, startValues?: RestrictedSessionStartValuesV1,
-    host: Pick<ExecuteSpawnSessionRequestParams, 'resolveProvidersFeatureEnabled'> = {}) {
+    host: Pick<ExecuteSpawnSessionRequestParams, 'resolveProvidersFeatureEnabled' | 'readMachineMetadataSnapshot'> = {}) {
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('Expected the fixture Account Settings snapshot');
@@ -5399,39 +5398,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
         backendTarget: projectResolvedAgentBackendTarget(agentTarget, runtimeDescriptorV1.agentId) } }, 'plain')).toEqual({ kind: 'none' });
   });
 
-  it("refuses to reopen another person's Session on a Restricted installation without the key it started with", async () => {
-    const sessionId = 'canotherpersonreopen00001';
-    const accountId = 'df38-owner';
-    const identity = await readOrCreateInstallationIdentity();
-    const scope = { v: 1 as const, homeId: 'srv_df38_owner', machineId: 'df38-machine', installationId: identity.installationId };
-    const installed = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'installation-sign-in', restrictedMachine: scope,
-      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
-    // The approver signs this installation; the production pairing owner records it.
-    const expected = { ...scope, accountId, installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) };
-    const recoverySecret = randomBytes(32);
-    const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
-    const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
-    const installation = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });
-    if (!installation || !await recordPairedInstallationBinding({ binding: installation, token: installed.token,
-      homeServerIdentityId: scope.homeId, accountMlDsa65PublicKey })) throw new Error('Expected the Restricted installation to be paired');
-    await updateMachineRegistration(current => ({ ...current, accountId, machineId: scope.machineId, confirmedByServer: true }));
-    const dataKey = new Uint8Array(randomBytes(32));
-    const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: installation, expected, accountMlDsa65Pk,
-      scope: { purpose: 'session', sessionId }, randomBytes });
-    if (!envelope) throw new Error('Expected the Session key sealed to this installation');
-    const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null, share: null,
-      metadata: encodeBase64(encrypt(dataKey, 'dataKey', { flavor: 'claude', path: storage.home, host: 'fixture-machine' })) });
-    const reads = vi.mocked(axios.get);
-    const readHome = reads.getMockImplementation()!;
-    reads.mockImplementation(async (url, config) => {
-      const path = new URL(String(url)).pathname;
-      if (path === `/v2/sessions/${sessionId}`) return homeResponse({ session, accessKey: { machineEnvelope: encodeBase64(envelope) } });
-      // A Home answers this read only for the present person, never for a Restricted Machine's own sign-in.
-      if (path === '/v1/account/encryption/currentness') return homeResponse({ error: 'present_user_required' }, 403);
-      return await readHome(url, config);
-    });
-    const { result, ...reached } = await launchForAnotherPerson({ existingSessionId: sessionId }, installed);
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorCode: 'agent_signed_out' });
+  it.each([
+    // Only the person's next message brings the start they signed; any other Resume names just the Session.
+    { reopened: 'by a Resume without their signed start', selection: { existingSessionId: 'canotherpersonreopen00001' },
+      refusal: { errorDetail: { code: 'restricted_machine_session_requires_trusted_fork' } } },
+    { reopened: 'by their message, without the key it started with', selection: { scopedSessionReopen: {
+      sessionId: 'canotherpersonreopen00001', waitingMessageId: 'their-next-message', requester: { homeServerIdentityId: 'srv_df38_owner',
+        attribution: { serverId: 'srv_df38_owner', accountId: 'another-person', machineId: 'df38-machine', installationId: 'df38-installation' } } } },
+      refusal: { errorCode: 'agent_signed_out' } },
+  ])("starts nothing when another person's Session on a Restricted installation is reopened $reopened", async ({ selection, refusal }) => {
+    const { result, ...reached } = await launchForAnotherPerson(selection, { encryption: null,
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'df38-owner', sid: 'installation-sign-in',
+        restrictedMachine: { v: 1, homeId: 'srv_df38_owner', machineId: 'df38-machine', installationId: 'df38-installation' },
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature` },
+      undefined, { readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...refusal });
     expect(reached).toEqual({ births: 0, ownerReads: [], sharedHostUses: 0 });
   });
 

@@ -60,7 +60,7 @@ export function mapExistingSessionAttachFailureToSpawnError(
         },
       };
     case 'restricted_machine_session_requires_trusted_fork':
-      return projectSpawnValidationFailure('restricted_machine_session_requires_trusted_fork', 'Continue on a trusted device to fork this Session.');
+      return projectSpawnValidationFailure('restricted_machine_session_requires_trusted_fork', 'Send a message in this Session to open it again on this computer.');
     case 'missingCredentials':
       return {
         type: 'error',

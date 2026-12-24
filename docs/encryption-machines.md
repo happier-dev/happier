@@ -1306,7 +1306,7 @@ reopens an ended Session through `scopedSessionReopen`, also after a daemon rest
 a crash. No other path opens an existing Session on a Restricted Machine:
 `resolveExistingSessionAttachContext` refuses it with
 `restricted_machine_session_requires_trusted_fork` before it reads from the Home, and
-the CLI shows “Continue on a trusted device”.
+the CLI asks for a message in the Session, which opens it again.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that
