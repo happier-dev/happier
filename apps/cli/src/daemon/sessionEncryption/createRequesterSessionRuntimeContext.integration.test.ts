@@ -3,6 +3,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import axios from 'axios';
 import fastify from 'fastify';
+import { Agent, MockAgent } from 'undici';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildProviderAccountUsageRecordId, FeaturesResponseSchema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
   QualifiedConnectedAccountListResponseV4Schema, TranscriptRawAgentEventV1Schema, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
@@ -77,8 +78,10 @@ import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClie
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '../connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountServiceListV4Schema,
+  QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupV4Schema,
   QualifiedConnectedAccountMultiServiceListResponseV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
@@ -245,6 +248,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
   // Every person's first account of a service has this id, so the machine owner's has it too.
   const runAccountId = surface === 'managed-provider-authority' ? 'default' : 'work';
   let ownerConnectedServices: Awaited<ReturnType<typeof startDaemonConnectedServiceRuntime>> | undefined;
+  let guestPool: QualifiedConnectedAccountGroupV4 | undefined;
   const directory = await mkdtemp(join(tmpdir(), 'requester-profiles-'));
   let current = true;
   let revision = 2;
@@ -456,13 +460,17 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       expect(new URL(url).origin).toBe('https://bob-home.test');
       if (path === '/v4/connect/qualified/configuration') return { status: 404, data: null };
       if (path === '/v4/connect/qualified/accounts') return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
-        service: runService, accounts: [{ ref: { service: runService, accountId: runAccountId }, status: 'connected', authenticationModeId: 'oauth',
-          revisionSemantics: 'revisioned', credentialRevision: runCredentialRevision, configurationReady: true, configurationRevision: null, scopes: [] }],
+        service: runService, accounts: [runAccountId, ...(guestPool ? ['second'] : [])].map(accountId => ({
+          ref: { service: runService, accountId }, status: 'connected', authenticationModeId: 'oauth',
+          revisionSemantics: 'revisioned', credentialRevision: runCredentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
       }) };
+      if (path === '/v4/connect/qualified/quotas') return { status: 404, data: { error: 'connect_quotas_not_found' } };
+      if (guestPool && path === '/v4/connect/qualified/group') return { status: 200, data: { group: guestPool } };
+      const credentialAccountId = new URL(url).searchParams.get('ref')?.includes('"second"') ? 'second' : runAccountId;
       if (path === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-        ref: { service: runService, accountId: runAccountId }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        ref: { service: runService, accountId: credentialAccountId }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
         credentialRevision: runCredentialRevision, configurationRevision: null, metadata: { scopes: [] },
-        content: { t: 'plain', v: { v: 1, values: { accessToken: 'fixture-bob-subscription', refreshToken: 'fixture-bob-refresh',
+        content: { t: 'plain', v: { v: 1, values: { accessToken: credentialAccountId === 'second' ? 'fixture-bob-second' : 'fixture-bob-subscription', refreshToken: 'fixture-bob-refresh',
           idToken: 'fixture-bob-id', providerAccountId: 'fixture-bob-billing' } } },
       }) };
     }
@@ -587,6 +595,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       activeServerDir: directory, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
       resolveQualifiedConnectedAccountV4Support: () => runPurposeSurface ? 'advertised' : 'indeterminate',
       coordinatorInput: { machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'runtime', happyHomeDir: directory,
+        ...(surface === 'managed-provider-authority' ? { resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4' as const } : {}),
         logger: { debug: () => {}, info: () => {}, warn: () => {} }, processEnv: {
           // Environment reads are the boundary after runtime resources start.
           get HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED() {
@@ -644,6 +653,13 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const binding = { purpose, target: { kind: 'account' as const, account: { service: runService, accountId: runAccountId } } };
       const materialization = { kind: 'httpHeaders' as const, origin: 'https://chatgpt.com', headerNames: ['authorization'] };
       let activation: Awaited<ReturnType<typeof original.activate>> | undefined;
+      const network = new Agent();
+      network.dispatch = network.dispatch.bind(network);
+      const vendor = new MockAgent({ agent: network });
+      vendor.disableNetConnect();
+      vendor.get('https://chatgpt.com').intercept({ method: 'GET', path: '/backend-api/wham/usage', headers: { authorization: 'Bearer fixture-bob-second' } })
+        .reply(200, { rate_limit: { secondary_window: { used_percent: 10 } } }, { headers: { 'content-type': 'application/json' } }).persist();
+      const dispatch = vi.spyOn(Agent.prototype, 'dispatch').mockImplementation(vendor.dispatch.bind(vendor));
       try {
         activation = await authority.operationAuthority.activate({ identity: purpose.consumer, operationId: 'requester-managed',
           purposes: [purpose], purposeBindings: { v: 1, bindings: [binding] }, requestAuthUses: [{ purpose, materialization }], isCurrent: () => true });
@@ -668,6 +684,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           logger: { debug: () => {}, info: () => {}, warn: () => {} },
           processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1', HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1' },
           trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          connectedServiceRuntimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
           providerAccountUsageStore: host.runtime.providerAccountUsageStore,
           connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator,
         });
@@ -718,6 +735,46 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
             authorization: 'Bearer fixture-alice-subscription',
             handled: ['owner:pause:default', `owner:renew:default:${ownerCredentialRevision}`], pause: 'current_unchanged', renewal: 'current_unchanged' });
         }
+        // A guest's own pool moves to its next account in the guest's Home, as the guest.
+        guestPool = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service: runService, groupId: 'pool' }, incarnation: 'pool-1',
+          displayName: 'Pool', policy: { v: 2, autoSwitch: true }, activeConnectedAccountId: runAccountId, generation: 1, runtimeStateRevision: 0,
+          state: {}, createdAt: 1, updatedAt: 1, members: [runAccountId, 'second'].map((connectedAccountId, index) => ({
+            v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) });
+        const poolWrites: string[] = [];
+        const writePool = (method: 'post' | 'patch') => vi.spyOn(axios, method).mockImplementation(async (url, body: unknown, config) => {
+          const target = new URL(String(url));
+          // The guest's Home holds no usage reading yet; the two accounts are read from the vendor.
+          if (target.pathname.endsWith('/read-batch')) return { status: 404, data: null };
+          if (target.pathname.endsWith('/credential/health')) return { status: 200, data: { success: true, credentialRevision: runCredentialRevision, configurationRevision: null } };
+          if (target.pathname === '/v4/connect/qualified/provider-account-usage') return { status: 200, data: { success: true, source: { status: 'linked' } } };
+          if (!guestPool || !target.pathname.startsWith('/v4/connect/qualified/group/')) throw new axios.AxiosError('Unavailable', 'ECONNRESET');
+          poolWrites.push(`${target.origin}${target.pathname} ${config?.headers?.Authorization === `Bearer ${requesterToken}` ? 'guest' : 'other'}`);
+          guestPool = { ...guestPool, runtimeStateRevision: guestPool.runtimeStateRevision + 1 };
+          if (target.pathname.endsWith('/active-account')) guestPool = { ...guestPool, generation: guestPool.generation + 1,
+            activeConnectedAccountId: QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(body).connectedAccountId };
+          return { status: 200, data: { group: guestPool } };
+        });
+        const [post, patch] = [writePool('post'), writePool('patch')];
+        const poolBinding = { purpose, target: { kind: 'group' as const, ...guestPool.ref } };
+        handled.length = 0;
+        const poolLease = await authority.operationAuthority.activate({ identity: purpose.consumer, operationId: 'guest-pool', purposes: [purpose],
+          purposeBindings: { v: 1, bindings: [poolBinding] }, requestAuthUses: [{ purpose, materialization }], isCurrent: () => true });
+        try {
+          if (!poolLease.requestAuth) throw new Error('Missing managed capability');
+          const capability: { capability?: unknown } = JSON.parse(await readFile(poolLease.requestAuth.capabilityPath, 'utf8'));
+          const poolSubject = requestAuthRegistry.authenticate(capability.capability);
+          if (!poolSubject) throw new Error('Missing managed subject');
+          const limited = await requestAuth.lookupRequestAuth({ subject: poolSubject, purpose });
+          expect(limited.headers.authorization).toBe('Bearer fixture-bob-subscription');
+          const moved = await requestAuth.reportQuotaFailure({ subject: poolSubject, request: { credentialContext: limited.credentialContext,
+            normalizedFailure: { class: 'quota', evidence: { httpStatus: 429, retryAfterMs: 3_600_000, limitCategory: 'usage_limit',
+              quotaScope: 'account', evidenceSource: { kind: 'structured' } } } } });
+          const next = await requestAuth.lookupRequestAuth({ subject: poolSubject, purpose });
+          // The refused account is no longer the pool's, so the caller looks up again.
+          expect({ moved: moved.status, authorization: next.headers.authorization, handled, poolWrites }).toEqual({
+            moved: 'stale_context', authorization: 'Bearer fixture-bob-second', handled: [],
+            poolWrites: ['https://bob-home.test/v4/connect/qualified/group/active-account guest'] });
+        } finally { await poolLease.cleanup(); post.mockRestore(); patch.mockRestore(); guestPool = undefined; }
         // A guest whose account came as a grant has no renewal or usage reading here, so nobody's is touched.
         const { createSessionGrantConnectedAccounts } = await import('../connectedServices/sessionGrants/sessionGrantConnectedAccounts');
         const registryLease = await runPluginRuntimeController.acquireRuntimeRegistry();
@@ -734,6 +791,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         await ownerConnectedServices?.connectedServiceQuotasLoopHandle?.stop();
         vi.mocked(globalThis.fetch).mockRestore();
         await activation?.cleanup(); await pluginRuntime.dispose();
+        dispatch.mockRestore(); await vendor.close();
       }
       return;
     }
