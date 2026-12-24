@@ -364,6 +364,20 @@ describe('deployment UI Action callbacks', () => {
             workflow: { t: 'plain', v: { ...saved(), actionApprovals: saved().actionApprovals!.slice(0, 1) } } } });
         await actions.followBackupSchedules({ environmentId: environment.id, configuration: third });
         expect(saved().actionApprovals).toHaveLength(1);
+
+        // A refused first write ended no approval, so a trigger set to ask afterwards stays that way at the next change.
+        const setApprovals = (triggerIds: readonly string[]) => automations.rows.set(automationId, {
+            ...automations.rows.get(automationId)!, executionRecipe: { ...recipe, workflow: { t: 'plain', v: { ...saved(),
+                actionApprovals: triggerIds.map(triggerId => ({ ...approval!, triggerId: AutomationTriggerIdSchema.parse(triggerId) })) } } } });
+        setApprovals([approval!.triggerId, midday]);
+        automations.respondWith(() => Response.json({ error: 'forbidden' }, { status: 403 }));
+        const fourth = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 9 } });
+        await expect(actions.followBackupSchedules({ environmentId: environment.id, configuration: fourth })).rejects.toBeDefined();
+        automations.respondWith(() => undefined);
+        setApprovals([approval!.triggerId]);
+        await actions.followBackupSchedules({ environmentId: environment.id, configuration: fourth });
+        expect(saved().inputs?.backupPolicy).toMatchObject({ retention: { kind: 'keep', monthly: 9 } });
+        expect(saved().actionApprovals?.map(entry => entry.triggerId)).toEqual([approval!.triggerId]);
     });
 
     it('hands Prepare and Import to the selected workspace Machine with direct person consent', async () => {

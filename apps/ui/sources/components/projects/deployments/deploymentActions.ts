@@ -494,14 +494,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 });
                 if (current && automatic.length === 0) continue;
                 // Editing the inputs ends every approval of the set, so each of its automatic triggers is approved again.
-                for (const trigger of automatic) unfinishedBackupApprovals.add(trigger.id);
                 let revision = set.revision;
-                for (const trigger of automatic.length > 0 ? automatic : [null]) {
+                for (const [index, trigger] of (automatic.length > 0 ? automatic : [null]).entries()) {
                     revision = WorkflowTriggerWriteResultV1Schema.parse(await execute('workflow.trigger.update', {
                         automationId: set.automationId, expectedRevision: revision, ...(trigger ? { triggerId: trigger.id } : {}),
                         patch: { ...(!current && revision === set.revision ? { inputs: { ...inputs, backupPolicy } } : {}),
                             ...(trigger ? { actionApproval: 'automatic' } : {}) },
                     })).set.revision;
+                    // Only a write that arrived ended the others' approvals; a refused first one leaves nothing to finish.
+                    for (const waiting of automatic.slice(index + 1)) unfinishedBackupApprovals.add(waiting.id);
                     if (trigger) unfinishedBackupApprovals.delete(trigger.id);
                     assertCurrent();
                 }
