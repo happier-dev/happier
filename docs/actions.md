@@ -1603,8 +1603,16 @@ person make directly. A plugin's own page in front that calls one of its own
 Machine Actions with a local effect (`writesLocal`) is such a direct press too,
 also after a setup window the page opened: the App asks only when the declaration
 or a saved Ask does, and tells the Machine that the person decided. An outward or
-destructive Machine Action, such as closing a pull request, still asks there, and
-so does a page on a computer that another person holds. An
+destructive Machine Action, such as closing a pull request, still asks there.
+All of this holds only for a page that comes from the person's own computer or
+from their Account's own plugin. Whoever holds a computer decides what its pages'
+buttons do, so a press in a page from another person's computer is never the yes:
+the App asks before an Action that needs a person's yes, also when the call names
+a Session or a computer, and also when that computer is the person's own. An
+Action marked `safe` needs none, there as anywhere. The mount states where its page comes
+from, `isPluginPageFromOwnComputer` decides it once before the call is routed, and
+a page that nobody placed counts as another person's. The App's own buttons that
+such a page fills follow the same decision. An
 Agent, an Automation, a page that isn't in front and a plugin that calls by
 itself are never that press. A
 Happier-task write is direct by declaration. A

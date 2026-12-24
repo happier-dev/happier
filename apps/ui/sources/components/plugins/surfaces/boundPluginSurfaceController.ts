@@ -121,6 +121,8 @@ import {
     dispatchPluginSurfaceAction,
     preparePluginSurfaceHostRead,
     type PluginSurfaceActionMountedBinding,
+    type PluginSurfacePageOrigin,
+    isPluginPageFromOwnComputer,
     type PluginSurfaceContributedActionDescriptorResolver,
     type PluginSurfaceContributedActionTransport,
     type PluginSurfaceHostActionExecute,
@@ -681,6 +683,12 @@ function resolvePluginSurfaceCallerBinding(
     });
 }
 
+/** Whose computer this mount's page comes from: the Account's own plugin selection, or the Machine that supplies it. */
+function resolvePluginSurfacePageOrigin(facts: BoundPluginSurfaceFacts): PluginSurfacePageOrigin | undefined {
+    if (facts.accountExecutionOrigin) return { kind: 'account' };
+    return facts.machineId ? { kind: 'machine', machineId: facts.machineId } : undefined;
+}
+
 function readCurrentAccountSurfaceSelection(facts: BoundPluginSurfaceFacts) {
     const origin = facts.accountExecutionOrigin;
     const lifetime = facts.accountLifetime;
@@ -1156,6 +1164,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     };
 
     const callerBinding = resolvePluginSurfaceCallerBinding(input.facts);
+    const callerPageOrigin = resolvePluginSurfacePageOrigin(input.facts);
     // Addressing/occurrence are mount identity facts. Reachability is not: a
     // reconnect must make the existing facade capable again without replacing
     // its adapter or aborting an author-held signal.
@@ -1567,6 +1576,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             },
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
             signal: mountLifetime.signal, isCurrent: isInteractionCurrent,
+            isPageFromOwnComputer: () => isPluginPageFromOwnComputer(callerPageOrigin, accountLifetime?.scope),
             canManageActions,
             captureCurrentBinding: () => {
                 const authorityKey = readMachineAuthorityKey(readActionInputFacts());
@@ -1899,6 +1909,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ? { resourceInvalidation: { deliver: deliverResourceInvalidation,
                 ...(binding?.watchResource ? { transport: binding.watchResource } : {}) } } : {}),
         ...(callerBinding ? { callerBinding } : {}),
+        ...(callerPageOrigin ? { callerPageOrigin } : {}),
         ...(input.facts.resolveContributedAction
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),

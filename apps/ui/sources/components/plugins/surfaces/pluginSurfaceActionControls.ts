@@ -11,7 +11,7 @@ import {
     type PluginUiActionControlExecutionV1,
     type PluginUiMountedActionReferenceV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionMetadata } from '@happier-dev/protocol/actions/databaseActionMetadata';
@@ -132,6 +132,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime;
     signal: AbortSignal;
     isCurrent(): boolean;
+    /** The dispatcher's own decision for this mount's page; every mount says it. */
+    isPageFromOwnComputer(): boolean;
     canManageActions?(): boolean;
     captureCurrentBinding(): () => boolean;
 }>): PluginSurfaceActionControls {
@@ -313,14 +315,30 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
             }
-            const dispatch = isReview ? input.hostAction.execute.confirmed : input.hostAction.execute;
-            if (!dispatch) {
-                return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
-            }
             const actionId = hostId?.success ? hostId.data : ACTION_INVOKE_ACTION_ID_V1;
             const actionInput = hostId?.success ? preparation.input : { action: contributed!,
                 ...(machineId && occurrenceId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
                 ...(preparation.input === undefined ? {} : { input: preparation.input }) };
+            // The page wrote this button's words and chose what it does. On another person's computer the
+            // press is not a yes to that, so the App shows the real Action first.
+            const asksFirst = !isReview && !input.isPageFromOwnComputer()
+                && (hostId?.success ? getActionSpec(hostId.data).safety : behavior?.dangerLevel) !== 'safe';
+            const dispatch = isReview || asksFirst ? input.hostAction.execute.confirmed : input.hostAction.execute;
+            const accountScope = input.accountLifetime?.scope;
+            if (!dispatch || asksFirst && !accountScope) {
+                return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
+            }
+            if (asksFirst && accountScope) {
+                const [{ captureLazyActionAccountContext }, { createActionConfirmationPresenter }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/actionConfirmationPresenter')]);
+                const account = await captureLazyActionAccountContext(accountScope.serverId, signal, undefined, accountScope);
+                try {
+                    if (!await createActionConfirmationPresenter(account)({ actionId, input: actionInput, context: { ...context, signal } })) {
+                        return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
+                    }
+                } finally { account.dispose(); }
+                if (!input.isCurrent()) return { ok: false, errorCode: 'stale_surface', error: 'stale_surface', effectAttempted: false };
+            }
             const stopObservation = new AbortController();
             const requestStop = () => {
                 // A retired mount withdraws its observer. Only the authored Stop

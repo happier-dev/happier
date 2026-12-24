@@ -14,7 +14,7 @@ function fixture(execute?: PluginSurfaceHostActionBinding['execute']) {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
     const controls = createPluginSurfaceActionControls({ pluginId: 'acme.comments', surfaceId: 'comments',
         hostAction: { execute: execute ?? executor.execute }, signal: new AbortController().signal,
-        isCurrent: () => true, captureCurrentBinding: () => () => true });
+        isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
     const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
         version: 1, requestId: 'presentation', method: 'actionControl', payload,
         surface: { pluginId: 'acme.comments', contributionId: 'comments', surfaceId: 'comments',

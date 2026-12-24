@@ -74,7 +74,7 @@ describe('host Action control placement in a same-realm author tree', () => {
       hostAction: { execute: Object.assign(requestOrdinaryExecution, { confirmed: requestReviewedExecution }), context: { serverId: environment.serverId } },
       environmentDatabaseTarget: { kind: 'deploymentEnvironment', ...environment, controllerMachineId: 'production-controller' },
       resolveContributedAction: () => null,
-      signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+      signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true,
     });
     const host = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: { actionControl: controls.handleRequest } });
     const context = createPluginSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: surface.pluginId,
@@ -129,7 +129,7 @@ describe('host Action control placement in a same-realm author tree', () => {
       surfaceId: requestSurface.surfaceId,
       hostAction: { execute: executor.execute, context: {} },
       signal: lifetime.signal,
-      isCurrent: () => true,
+      isPageFromOwnComputer: () => true, isCurrent: () => true,
       captureCurrentBinding: () => () => true,
     });
     const mount = createPluginSurfaceHostApi({

@@ -3918,8 +3918,9 @@ predicate for input-dependent UI consequences. It applies to present-person
 host invocations on the UI surface and to an active, installed hosted-web
 surface invoking its own Account Action on behalf of the signed-in person.
 A plugin's own page in front also gets it for its own Machine Action whose
-effect is `writesLocal`, on the person's own computer; an outward or destructive
-one still asks there.
+effect is `writesLocal`; an outward or destructive one still asks there. Neither
+applies to a page from a computer that another person holds: there a press is
+never the yes, wherever the call goes (see [Actions](actions.md)).
 The hosted plugin retains its usual execution authority, including when a
 Machine runs the Action through the Account relay. That path uses matching
 0.3 development clients and daemons to carry the scope in the private

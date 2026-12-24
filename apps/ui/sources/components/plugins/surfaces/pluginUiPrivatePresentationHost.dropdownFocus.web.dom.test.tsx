@@ -385,7 +385,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         const executor = createActionExecutor(createActionExecutorBoundaryFixture());
         const controls = createPluginSurfaceActionControls({
             pluginId, surfaceId: 'send-surface', signal: signal.signal,
-            isCurrent: accountLifetime.isCurrent, captureCurrentBinding: () => accountLifetime.isCurrent,
+            isPageFromOwnComputer: () => true, isCurrent: accountLifetime.isCurrent, captureCurrentBinding: () => accountLifetime.isCurrent,
             hostAction: { execute: Object.assign(async (...args: Parameters<typeof executor.execute>) => {
                 const wrapper = args[1] as { input?: unknown };
                 const decision = await requestCurrentIntent({ action, input: wrapper.input, fingerprint: 'send', surface: 'ui', invocationSurface: 'ui', signal: args[2]?.signal });
@@ -609,7 +609,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         const controls = createPluginSurfaceActionControls({
             pluginId: 'acme.test', surfaceId: 'menu-search',
             hostAction: { execute: executor.execute, context: { serverId: 'home-a' } },
-            signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+            signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true,
         });
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);
@@ -893,7 +893,7 @@ describe('inline Action binding person commits', () => {
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: 'acme.test', surfaceId: 'inline-test',
             hostAction: { execute: executor.execute, context: { serverId: 'server-1', runtimeAccountId: 'account-a' } },
-            signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true });
+            signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);
         const host = createPluginUiPrivatePresentationHost(undefined, { actionControls: controls });
@@ -990,7 +990,7 @@ it.each(['icon-unmount', 'menu-unmount', 'menu-close'] as const)(
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: 'acme.test', surfaceId: 'inline-cancellation',
             hostAction: { execute: executor.execute, context: { serverId: 'server-1', runtimeAccountId: 'account-a' } },
-            signal: lifetime.signal, isCurrent: () => true, captureCurrentBinding: () => () => true });
+            signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);
         const host = createPluginUiPrivatePresentationHost(undefined, { actionControls: controls });

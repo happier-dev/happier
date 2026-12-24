@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { PluginInvocableActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -61,7 +62,7 @@ it('routes a Triage issue control to the Collector of the Action’s selected En
         projectionScope: lifetime.scope,
         accountLifetime: lifetime,
         signal: new AbortController().signal,
-        isCurrent: lifetime.isCurrent,
+        isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent,
         captureCurrentBinding: () => lifetime.isCurrent,
     });
     onTestFinished(() => controls.dispose());
@@ -122,7 +123,7 @@ it.each([
             title: 'Investigate', scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
             execution: target === 'account' ? { target, invokingUi: true, account: { artifactId: 'runtime', exportName: 'activate' } } : { target },
         }),
-        signal: mount.signal, isCurrent: () => true, captureCurrentBinding: () => () => true,
+        signal: mount.signal, isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true,
     });
     onTestFinished(() => controls.dispose());
     const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
@@ -142,4 +143,71 @@ it.each([
     expect(execute).toHaveBeenCalledOnce();
     expect(execute.mock.calls[0]![2]?.executionRunTargetMachineId).toBe(machineId);
     expect(execute.mock.calls[0]![2]?.externalActionTarget).toBeUndefined();
+});
+
+it.each([
+    { page: 'their own', own: true, dangerLevel: 'writesLocal', answer: true, asked: 0, ran: 'press' },
+    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: true, asked: 1, ran: 'confirmed' },
+    { page: 'another person’s', own: false, dangerLevel: 'writesLocal', answer: false, asked: 1, ran: null },
+    // Reading changes nothing, so there is nothing to agree to.
+    { page: 'another person’s', own: false, dangerLevel: 'safe', answer: false, asked: 0, ran: 'press' },
+    // The App's own Actions follow their mark in the catalog: showing a tab needs no yes, deleting an artifact does.
+    { page: 'another person’s', own: false, host: 'workspace.tabs.activate', dangerLevel: 'safe', answer: false, asked: 0, ran: 'press' },
+    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: false, asked: 1, ran: null },
+    { page: 'another person’s', own: false, host: 'artifact.delete', dangerLevel: 'danger', answer: true, asked: 1, ran: 'confirmed' },
+    { page: 'their own', own: true, host: 'artifact.delete', dangerLevel: 'danger', answer: true, asked: 0, ran: 'press' },
+] as const satisfies readonly Readonly<{ page: string; own: boolean; host?: PluginInvocableActionId; dangerLevel: string;
+    answer: boolean; asked: number; ran: string | null }>[])('takes a press on the App’s own button of $page page (a $dangerLevel Action, answer $answer) as $ran', async mode => {
+    installDisconnectedServerSocketBoundary();
+    const accountId = 'account-guest';
+    const home = createHomeHubArtifactHttpBoundary(accountId);
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://page-owner.test', serverIdentityId: 'srv_page_owner',
+        accountId, request: (url, init) => home.request(url, init) });
+    onTestFinished(() => connection.dispose());
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the mounted Account lifetime');
+    const { Modal } = await import('@/modal');
+    const ask = vi.spyOn(Modal, 'confirm').mockResolvedValue(mode.answer);
+    onTestFinished(() => { ask.mockRestore(); });
+    const contributed = { pluginId: 'acme.board', localId: 'save' };
+    const action = ('host' in mode ? mode.host : undefined) ?? contributed;
+    const surfaceId = 'surfacePlacement:acme.board:page';
+    const ran: string[] = [];
+    const controls = createPluginSurfaceActionControls({
+        pluginId: contributed.pluginId, surfaceId, accountLifetime: lifetime,
+        hostAction: {
+            execute: Object.assign(async () => { ran.push('press'); return { ok: true as const, result: null }; },
+                { confirmed: async () => { ran.push('confirmed'); return { ok: true as const, result: null }; } }),
+            context: { serverId: lifetime.scope.serverId },
+        },
+        // The declaration lets a person's own press run without a question.
+        resolveContributedAction: () => PluginProjectedActionV2Schema.parse({
+            id: contributed.localId, pluginId: contributed.pluginId, occurrenceId: 'board-occurrence', available: true,
+            title: 'Save', scopes: ['global'], surfaces: ['ui'], dangerLevel: mode.dangerLevel === 'safe' ? 'safe' : 'writesLocal',
+            ...(mode.dangerLevel === 'safe' ? {} : { confirmation: { title: 'Save this board?' }, confirmationWhen: { presentUserUi: false } }), execution: { target: 'daemon' },
+        }),
+        signal: new AbortController().signal, isPageFromOwnComputer: () => mode.own,
+        isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
+    });
+    onTestFinished(() => controls.dispose());
+    const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
+        version: 1, requestId: 'req:actionControl', method: 'actionControl', payload,
+        surface: { pluginId: contributed.pluginId, contributionId: 'page', surfaceId, placement: 'appSurface',
+            platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+    });
+    const events: PluginUiActionControlEventV1[] = [];
+    await controls.handleRequest(request({ kind: 'bind', subscriptionId: 'save', action, presentation: { title: 'Look' } }), {
+        actionControlSubscription: { retain: () => {}, publish: event => {
+            events.push(event);
+            if (event.kind === 'prepare') void controls.handleRequest(request({
+                kind: 'prepared', subscriptionId: 'save', requestId: event.requestId,
+                preparation: { input: action === 'artifact.delete' ? { artifactId: 'artifact-1' } : {} } }));
+        } },
+    });
+
+    await controls.press('save');
+
+    expect(ask).toHaveBeenCalledTimes(mode.asked);
+    expect(ran).toEqual(mode.ran === null ? [] : [mode.ran]);
+    expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: { ok: mode.ran !== null } });
 });

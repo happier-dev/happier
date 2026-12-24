@@ -216,6 +216,19 @@ import {
 /** Exact producer-owned mounted binding, preserved only until RPC projection. */
 export type PluginSurfaceActionMountedBinding = DaemonPluginStructuredMessageActionMountedBinding;
 
+/** Whose computer a mounted page comes from. The mount stamps it; it never leaves the App, and no page can name it. */
+export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | { kind: 'machine'; machineId: string }>;
+
+/**
+ * The one decision whether a press in a mounted page may count as the person's yes. Whoever holds the
+ * computer a page comes from decides what its buttons do, so only the person's own page can speak for
+ * them, wherever its call then runs. A page that nobody placed counts as somebody else's.
+ */
+export function isPluginPageFromOwnComputer(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): boolean {
+    if (origin?.kind === 'account') return true;
+    return origin !== undefined && scope !== undefined && isUiAccountActionOwnMachine(scope, origin.machineId);
+}
+
 function isPluginActionInputRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -480,6 +493,8 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
      * without this binding fails closed.
     */
     callerBinding?: PluginSurfaceActionMountedBinding;
+    /** Whose computer the mounted page comes from. Absent counts as another person's. */
+    callerPageOrigin?: PluginSurfacePageOrigin;
     /** Producer-owned custody of the exact mounted caller, including deferred host approvals. */
     callerSourceCustody?: PluginSourceCustodyV1;
     /** Admitted target-operation source; independent of the mounted caller's source. */
@@ -1243,8 +1258,14 @@ function isDirectActiveMountedUi(
         && isPresentUserHostInvocation({ ...context, surface: 'ui', authority: context?.authority ?? 'present_user' });
 }
 
-/** The person acts in this plugin's own active page. */
-function isOwnActivePage(
+/** A press that the App may take as the person's yes, whichever way the page's call then goes. */
+function isPressOnOwnComputersPage(input: DispatchPluginSurfaceActionInput, context: ActionExecutorContext | undefined): boolean {
+    return isDirectActiveMountedUi(input, context)
+        && isPluginPageFromOwnComputer(input.callerPageOrigin, input.actionAccountLifetime?.scope);
+}
+
+/** The person acts in this plugin's own active page, on whoever's computer. */
+function isPluginsActivePage(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
     context: ActionExecutorContext | undefined,
@@ -1253,14 +1274,27 @@ function isOwnActivePage(
         && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
 }
 
+/** The same page, on the person's own computer. */
+function isOwnActivePage(
+    input: DispatchPluginSurfaceActionInput,
+    identity: PluginContributionIdentityV1,
+    context: ActionExecutorContext | undefined,
+): boolean {
+    return isPluginsActivePage(input, identity, context) && isPressOnOwnComputersPage(input, context);
+}
+
+/** The declaration lets a person's own press stand for the decision. */
+function acceptsPersonPress(action: PluginUiActionProjection): boolean {
+    return action.personOnly === true || (action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen);
+}
+
 function isActiveOwnMountedAction(
     input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1,
     context: ActionExecutorContext | undefined,
     action: PluginUiActionProjection,
 ): boolean {
-    return (action.personOnly === true || (action.confirmationWhen !== undefined && 'presentUserUi' in action.confirmationWhen))
-        && isOwnActivePage(input, identity, context);
+    return acceptsPersonPress(action) && isOwnActivePage(input, identity, context);
 }
 
 /**
@@ -1367,7 +1401,8 @@ async function settleDaemonActionPresentUserIntent(
     settledInput: PluginUiJsonValueV1 | undefined,
     preparedInput?: Readonly<{ input: unknown }>,
     requestedByDaemon = false,
-    selectedAccountScope?: ServerAccountScope,
+    /** The computer this call names. The page keeps its own, which decides whose page it is. */
+    addressed?: Readonly<{ binding: PluginSurfaceContributedActionBinding; accountScope?: ServerAccountScope }>,
 ): Promise<Readonly<{
     ok: true;
     presentUserIntent?: 'confirmed';
@@ -1390,8 +1425,9 @@ async function settleDaemonActionPresentUserIntent(
         if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
         return { ok: true };
     }
-    const invocationAuthority = await contributedInvocationAuthority(input);
+    const invocationAuthority = await contributedInvocationAuthority(input, addressed?.binding.serverId);
     let declarationAuthority = invocationAuthority;
+    const selectedAccountScope = addressed?.accountScope;
     if (selectedAccountScope) {
         const { account, authority } = await captureOwnMountedDeclarationAuthority(selectedAccountScope.serverId, selectedAccountScope, input.signal);
         account.dispose();
@@ -1405,7 +1441,7 @@ async function settleDaemonActionPresentUserIntent(
         : projectedAction.confirmationWhen !== undefined)
         || projectedAction.confirmation?.inputFields?.length || projectedAction.confirmation?.variant !== undefined;
     if (!preparedInput && readsInput && !input.admissionOnly) {
-        const binding = input.contributedAction;
+        const binding = addressed?.binding ?? input.contributedAction;
         if (!binding) return contributedActionUnavailableFailure('binding_missing');
         if (selectedAccountScope) {
             const acquired = await acquirePluginSurfaceMachineAction(input, identity, binding);
@@ -1459,24 +1495,23 @@ async function settleDaemonActionPresentUserIntent(
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
     // The own-page policy is available to the person whose Account owns the mount: for the page's
-    // admission, and for its direct call when the effect stays local on their own computer. As on the
-    // CLI, an outward or destructive call still asks; so does a page on a computer another person holds,
-    // who can change what it does. Saved Ask still uses the invoking authority.
+    // admission, and for its direct call when the effect stays local. As on the CLI, an outward or
+    // destructive call still asks. Saved Ask still uses the invoking authority.
     const mountScope = input.actionAccountLifetime?.scope;
-    const pressedOnOwnPage = mountScope !== undefined
-        && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal' && input.contributedAction !== undefined
-            && isUiAccountActionOwnMachine(mountScope, input.contributedAction.machineId))
-        && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
-    if (pressedOnOwnPage) {
+    const pressedOnPage = mountScope !== undefined && (input.admissionOnly === true || projectedAction.dangerLevel === 'writesLocal')
+        && acceptsPersonPress(projectedAction) && isPluginsActivePage(input, identity, hostContext);
+    const pressedOnOwnPage = pressedOnPage && isPressOnOwnComputersPage(input, hostContext);
+    if (pressedOnPage) {
         try {
+            // A page kept from another Account settles nothing for this one, with or without a question.
             const mounted = await captureOwnMountedDeclarationAuthority(mountScope.serverId, mountScope, input.signal);
-            declarationAuthority = mounted.authority;
+            if (pressedOnOwnPage) declarationAuthority = mounted.authority;
             mounted.account.dispose();
         } catch (error) {
             return clientActionPreparationFailure(error);
         }
     } else if (continuesPersonPress(input, projectedAction)) {
-        declarationAuthority = await signedInInvocationAuthority({ ...input, invocationSurface });
+        declarationAuthority = await signedInInvocationAuthority({ ...input, invocationSurface }, addressed?.binding.serverId);
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
         invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {
@@ -1857,6 +1892,9 @@ async function executeClientContributedAction(
         && isActiveOwnMountedAction(input, identity, hostContext, projectedAction);
     // Read before this call takes the plugin's own authority below.
     const pressedOnOwnPage = isOwnActivePage(input, identity, hostContext);
+    // Only a person may run this one, and one is here, but on another person's page: their answer decides, not their press.
+    const asksPersonOnly = projectedAction.personOnly === true && !activeOwnMountedUi
+        && isPluginsActivePage(input, identity, hostContext);
     const hostTarget = hostContext?.externalActionTarget;
     const mountedMachineBinding = input.contributedAction;
     const explicitMachine = mountedMachineBinding !== undefined || hostTarget?.kind === 'machine'
@@ -1910,7 +1948,7 @@ async function executeClientContributedAction(
     try {
         const needsAutomationAdmission = !preparedInput.isReadOnly && !input.readObservation && !automationInvocation;
         const mountScope = initial.registration.accountLifetime?.scope;
-        if (activeOwnMountedUi && mountScope && (projectedAction.personOnly === true
+        if ((activeOwnMountedUi || asksPersonOnly) && mountScope && (projectedAction.personOnly === true
             || (needsAutomationAdmission && !automationContext.actionAutomationPort))) {
             const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId, mountScope, input.signal);
             automationAccount = mounted.account;
@@ -1998,7 +2036,7 @@ async function executeClientContributedAction(
                         : { confirmation: current.action.confirmation }),
                     ...(current.action.confirmationWhen === undefined ? {} : { confirmationWhen: current.action.confirmationWhen }),
                     approvalRequiredByActionSettings: requiresContributedActionCurrentIntent(identity, invocationSurface, current.action,
-                        normalizedInput, invocationAuthority, input.hostAction?.context, environmentAdmission, false, declarationAuthority),
+                        normalizedInput, invocationAuthority, input.hostAction?.context, environmentAdmission, asksPersonOnly, declarationAuthority),
                     authorization: current.authorization,
                     ...(accountAvailability ? { availability: {
                         status: accountAvailability.outcome === 'hidden' ? 'unavailable' as const : accountAvailability.outcome,
@@ -2105,7 +2143,7 @@ async function executeClientContributedAction(
                 // or its dialog where the declaration or a saved Ask requires one. Preserve that person's
                 // authority only for the Canvas decision service, keeping ordinary nested calls as plugin calls.
                 const canvasDecisionContext = ownUiPress ? hostContext
-                    : activeOwnMountedUi && current.action.personOnly === true
+                    : (activeOwnMountedUi || asksPersonOnly) && current.action.personOnly === true
                         && declarationAuthority === 'present_user'
                         ? { ...hostContext, authority: declarationAuthority } : null;
                 const reviewedInput = confirmedInvocation?.input ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
@@ -2756,7 +2794,7 @@ async function executeHostAction(
     let context: ActionExecutorContext & AdmittedAccountActionRequester = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     // The Machine gives a pressed Action's own host effects the same answer.
     if (input.actionAccountLifetime?.isCurrent() && (input[ownMountedActionEffect]
-        || caller && isDirectActiveMountedUi(input, binding.context))
+        || caller && isPressOnOwnComputersPage(input, binding.context))
         && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {
         context = { ...context, mountedHostedUiEffect: true };
     }
@@ -2770,7 +2808,10 @@ async function executeHostAction(
         context = { ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
             [admittedAccountActionRequester]: lifetime.scope,
-            externalActionTarget: undefined, bypassApprovals: false };
+            externalActionTarget: undefined, bypassApprovals: false,
+            // The person's own page keeps the ordinary confirmations; any other page's change is asked about first.
+            ...(getActionSpec(actionId).safety === 'safe' || isPressOnOwnComputersPage(input, binding.context)
+                ? {} : { requesterReviewRequired: true as const }) };
     }
     if (input.sessionAddress !== undefined) {
         // The Computer owner takes this Session from the invocation, while its input names the Machine.
@@ -2793,7 +2834,7 @@ async function executeHostAction(
     const mountHome = input.actionAccountLifetime?.scope.serverId;
     const claimSend = input[claimPressedSessionSend]
         // The plugin's mounted UI made this call itself, without an Action of its own around it.
-        ?? (caller && mountHome && isDirectActiveMountedUi(input, binding.context)
+        ?? (caller && mountHome && isPressOnOwnComputersPage(input, binding.context)
             ? createConfirmedSessionSendClaimV1({ serverId: mountHome }, areServerProfileIdentifiersEquivalent) : undefined);
     const pressedSend = claimSend?.(actionId, input.input, context.serverId ?? undefined);
     if (pressedSend) context = { ...context, presentUserSessionSend: pressedSend };
@@ -3058,9 +3099,10 @@ async function executeContributedAction(
             // A Review's decision is complete; only an unreviewed own-page press asks whose Account it is.
             const reviewed = carriesAdmittedReview(input);
             const intent = reviewed || caller && isDirectActiveMountedUi(input, input.hostAction?.context)
-                ? await settleDaemonActionPresentUserIntent({
-                    ...input, contributedAction: { machineId: selectedTarget.machineId, serverId, accountLifetime: lifetime },
-                }, identity, declaredAction, selected.input, undefined, false, reviewed ? undefined : accountScope)
+                ? await settleDaemonActionPresentUserIntent(input, identity, declaredAction, selected.input, undefined, false, {
+                    binding: { machineId: selectedTarget.machineId, serverId, accountLifetime: lifetime },
+                    ...(reviewed ? {} : { accountScope }),
+                })
                 : null;
             if (intent && !intent.ok) return intent;
             const stopped = preflightFailure(input);
@@ -3460,6 +3502,7 @@ export type CreatePluginSurfaceActionDispatchHandlerInput = Readonly<{
     /** Exact declaring contribution from the bound mount's validated context. */
     contributionId?: string;
     callerBinding?: PluginSurfaceActionMountedBinding;
+    callerPageOrigin?: PluginSurfacePageOrigin;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     hostAction?: PluginSurfaceHostActionBinding;
     contributedAction?: PluginSurfaceContributedActionBinding;
@@ -3562,6 +3605,7 @@ export function createPluginSurfaceActionDispatchHandler(
                 ? { callerContributionLocalId }
                 : {}),
             ...(input.callerBinding ? { callerBinding: input.callerBinding } : {}),
+            ...(input.callerPageOrigin ? { callerPageOrigin: input.callerPageOrigin } : {}),
             action: payload.data.action,
             // The public action input permits an omitted value for declarative
             // commands, while explicit JSON `null` is an author value. Keep
@@ -3636,6 +3680,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     invocationSurface?: PluginSurfaceActionInvocationSurface;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
     callerBinding?: PluginSurfaceActionMountedBinding;
+    callerPageOrigin?: PluginSurfacePageOrigin;
     openSurface?: PluginSurfaceOpenHandler;
     resourceNavigation?: import('@/utils/url/openResource').OpenResourceContext['navigation'];
     /** Target-scoped input selection producer; never an Action executor. */
@@ -3788,6 +3833,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         get targetSourceCustody() { return input.targetSourceCustody; },
         contributionId: input.surfaceContext.contributionId,
         ...(input.callerBinding ? { callerBinding: input.callerBinding } : {}),
+        ...(input.callerPageOrigin ? { callerPageOrigin: input.callerPageOrigin } : {}),
         ...(input.hostAction ? { hostAction: input.hostAction } : {}),
         ...(machine.contributedAction ? { contributedAction: machine.contributedAction } : {}),
         ...(input.clientAction
@@ -3903,6 +3949,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                             callerContributionLocalId: input.surfaceContext.contributionId,
                             callerBinding: input.callerBinding,
                         } : {}),
+                        ...(input.callerPageOrigin ? { callerPageOrigin: input.callerPageOrigin } : {}),
                         action: payload.data.action,
                         ...(payload.data.input === undefined ? {} : { input: payload.data.input }),
                         ...(input.resolveContributedAction ? { resolveContributedAction: input.resolveContributedAction } : {}),

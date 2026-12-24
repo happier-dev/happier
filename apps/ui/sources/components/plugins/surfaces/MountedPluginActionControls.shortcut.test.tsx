@@ -34,7 +34,7 @@ function fixture() {
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
     const controls = createPluginSurfaceActionControls({ pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'console',
         hostAction: { execute: executor.execute }, signal: new AbortController().signal,
-        isCurrent: () => true, captureCurrentBinding: () => () => true });
+        isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
     const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
         version: 1, requestId: 'presentation', method: 'actionControl', payload,
         surface: { pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'console', surfaceId: 'console',

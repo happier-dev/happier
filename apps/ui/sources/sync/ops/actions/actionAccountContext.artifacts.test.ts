@@ -258,12 +258,14 @@ describe('scoped Account workflow Artifact operations', () => {
                 { ...context, expectedAccountId: 'studio-owner' }))
                 .resolves.toMatchObject({ ok: true, result: { publicShares: [publicShare], publishedVersion: { kind: 'cloud', bodyVersion: 6 } } });
             let confirmDelete = false;
+            let asksToHide = 0;
             const executor = createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: action,
                 presentUserActionConfirmation: async ({ actionId, input }) => {
                     if (actionId === 'artifact.public_link.revoke') {
                         expect(input).toMatchObject({ artifactId, cloudDestination });
                         return true;
                     }
+                    if (actionId === 'artifact.public_link.comments.set_hidden') { asksToHide += 1; return false; }
                     expect(actionId).toBe('artifact.public_link.comments.delete');
                     expect(input).toMatchObject({ artifactId, cloudDestination, commentId: 'guest-comment' });
                     return confirmDelete;
@@ -271,10 +273,11 @@ describe('scoped Account workflow Artifact operations', () => {
             }));
             const surface: PluginUiSurfaceContextV1 = { pluginId: DESIGN_PLUGIN_ID, contributionId: 'studio', surfaceId: 'studio-surface',
                 placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] };
-            const executeFromStudio = createPluginSurfaceActionDispatchHandler({ pluginId: surface.pluginId,
+            const studioMount = { pluginId: surface.pluginId,
                 contributionId: surface.contributionId, actionAccountLifetime: account.accountLifetime,
                 callerBinding: { pluginId: surface.pluginId, contributionLocalId: surface.contributionId, occurrenceId: 'current-studio' },
-                hostAction: { execute: executor.execute, context: { ...context, runtimeAccountId: account.accountId } } });
+                hostAction: { execute: executor.execute, context: { ...context, runtimeAccountId: account.accountId } } };
+            const executeFromStudio = createPluginSurfaceActionDispatchHandler({ ...studioMount, callerPageOrigin: { kind: 'account' } });
             const mountedReviewRequest = { version: 1, method: 'executeAction', surface, requestId: 'studio-review-read',
                 payload: { action: 'artifact.public_link.comments.list', input: { artifactId, cloudDestination, shareId } } } as const;
             await expect(executeFromStudio(mountedReviewRequest, { activeHostedWebUi: true }))
@@ -308,6 +311,15 @@ describe('scoped Account workflow Artifact operations', () => {
             { activeHostedWebUi: true }))
                 .resolves.toMatchObject({ comment: { id: 'owner-reply' } });
             const comment = { artifactId, cloudDestination, shareId, commentId: 'guest-comment' };
+            // A Studio page from another person's computer shows the comments, but its press hides none without a yes.
+            const executeFromAnotherComputer = createPluginSurfaceActionDispatchHandler(studioMount);
+            await expect(executeFromAnotherComputer({ ...mountedReviewRequest, requestId: 'elsewhere-review-read' }, { activeMountedUi: true }))
+                .resolves.toMatchObject({ discussionId: 'review-discussion' });
+            await expect(executeFromAnotherComputer({ ...mountedReviewRequest, requestId: 'elsewhere-review-hide',
+                payload: { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } } }, { activeMountedUi: true }))
+                .resolves.toMatchObject({ code: 'approval_canceled' });
+            expect(asksToHide).toBe(1);
+            expect(moderated).toEqual([]);
             await expect(executeFromStudio({ ...mountedReviewRequest, requestId: 'studio-review-hide',
                 payload: { action: 'artifact.public_link.comments.set_hidden', input: { ...comment, hidden: true } } }, { activeMountedUi: true }))
                 .resolves.toEqual({ success: true });

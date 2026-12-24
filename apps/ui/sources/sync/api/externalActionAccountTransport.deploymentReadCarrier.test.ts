@@ -186,7 +186,7 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         });
         const controls = createPluginSurfaceActionControls({
             pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'environment-console', environmentDatabaseTarget, hostAction,
-            signal: new AbortController().signal, captureCurrentBinding: () => account!.accountLifetime.isCurrent,
+            signal: new AbortController().signal, captureCurrentBinding: () => account!.accountLifetime.isCurrent, isPageFromOwnComputer: () => true,
             isCurrent: account!.accountLifetime.isCurrent, canManageActions: () => false,
         });
         let reads = 0;

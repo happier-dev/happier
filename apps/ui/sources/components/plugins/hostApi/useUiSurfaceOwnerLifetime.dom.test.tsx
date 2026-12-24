@@ -52,7 +52,7 @@ it('removes a retired native Action control without notifying mounted observers 
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
     const controls = createPluginSurfaceActionControls({
         pluginId: requestSurface.pluginId, surfaceId: requestSurface.surfaceId,
-        hostAction: executor, signal: lifetime.signal, isCurrent: () => true,
+        hostAction: executor, signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => true,
         captureCurrentBinding: () => () => true,
     });
     const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface,

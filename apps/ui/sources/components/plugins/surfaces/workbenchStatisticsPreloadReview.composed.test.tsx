@@ -52,7 +52,7 @@ it('opens the existing Environment review for the selected database on Enable af
     const controls = createPluginSurfaceActionControls({ pluginId: requestSurface.pluginId, surfaceId: requestSurface.surfaceId,
         hostAction: { execute: nativeSetup, context: { serverId: environment.serverId } },
         environmentDatabaseTarget: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: 'machine' },
-        resolveContributedAction: () => null, signal: mountLifetime.signal, isCurrent: lifetime.isCurrent,
+        resolveContributedAction: () => null, signal: mountLifetime.signal, isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent,
         captureCurrentBinding: () => lifetime.isCurrent,
     });
     const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface,

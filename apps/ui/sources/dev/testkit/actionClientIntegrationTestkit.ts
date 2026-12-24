@@ -302,7 +302,7 @@ export const pressUiEnvironmentDatabaseAction: typeof import('./actionClientInte
         const isCurrent = () => !lifetime.signal.aborted;
         const controls = createPluginSurfaceActionControls({
             pluginId: action.pluginId, surfaceId: 'environment-console', hostAction: { execute },
-            environmentDatabaseTarget: target, signal: lifetime.signal, isCurrent,
+            environmentDatabaseTarget: target, signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent,
             captureCurrentBinding: () => isCurrent,
         });
         try {

@@ -340,7 +340,7 @@ describe('outward-effect settlement across the React Native and hosted-web carri
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: surface.pluginId, surfaceId: surface.surfaceId,
             hostAction: { execute: executor.execute, context: { serverId: 'home', runtimeAccountId: 'account' } },
-            signal: lifetime.signal, isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => () => mount.isCurrent() });
+            signal: lifetime.signal, isPageFromOwnComputer: () => true, isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => () => mount.isCurrent() });
         const mount = createMount({ handlers: { actionControl: controls.handleRequest } });
         const carrier = await createAuthorCarrier(mount, kind);
         const preparedInput = { workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' },
@@ -374,7 +374,7 @@ describe('outward-effect settlement across the React Native and hosted-web carri
         const lifetime = new AbortController();
         const controls = createPluginSurfaceActionControls({ pluginId: surface.pluginId, surfaceId: surface.surfaceId,
             hostAction: { execute: executor.execute, context: {} }, signal: lifetime.signal,
-            isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => () => mount.isCurrent() });
+            isPageFromOwnComputer: () => true, isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => () => mount.isCurrent() });
         const mount = createMount({ handlers: { actionControl: controls.handleRequest } });
         const carrier = await createAuthorCarrier(mount, kind);
         let finish: ((value: { input: null }) => void) | undefined;
@@ -407,7 +407,7 @@ describe('outward-effect settlement across the React Native and hosted-web carri
         let authority = 'machine-one';
         const controls = createPluginSurfaceActionControls({ pluginId: surface.pluginId, surfaceId: surface.surfaceId,
             hostAction: { execute: executor.execute, context: { serverId: 'home', runtimeAccountId: 'account' } }, signal: lifetime.signal,
-            isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => {
+            isPageFromOwnComputer: () => true, isCurrent: () => mount.isCurrent(), captureCurrentBinding: () => {
                 const captured = authority;
                 return () => mount.isCurrent() && authority === captured;
             } });

@@ -1005,7 +1005,7 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
             pluginId: surface.pluginId, surfaceId: surface.surfaceId,
             projectionScope: lifetime.scope,
             hostAction: { execute: async () => ({ ok: false, errorCode: 'unavailable', error: 'unavailable' }) },
-            signal: controlLifetime.signal, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
+            signal: controlLifetime.signal, isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
         });
         // An embedded control can call another contributor whose catalogue the parent never presented.
         // While preparing a press, the plugin disables the presented control but still needs its Action.

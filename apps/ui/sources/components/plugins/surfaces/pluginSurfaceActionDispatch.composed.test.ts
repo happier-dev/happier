@@ -1224,6 +1224,7 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         const outcome = await dispatchPluginSurfaceAction({ action: identity, input: {}, actionRequestId: 'mounted-artifact-save',
             ...(mount === 'inactive mount' ? {} : { activeMountedUi: true }),
             callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId, callerBinding: mountedBinding,
+            callerPageOrigin: { kind: 'machine', machineId },
             actionAccountLifetime: lifetime, contributedAction: { machineId, serverId: home.id, accountLifetime: lifetime },
             resolveContributedAction: () => declaration,
             requestCurrentIntent: async ({ fingerprint }) => ({ status: 'approved', fingerprint }),
@@ -1326,7 +1327,7 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     const dispatch = dispatchPluginSurfaceAction({ action: identity, input, actionRequestId: requestId,
         signal: dispatchAbort.signal,
         activeMountedUi: true, callerPluginId: caller.pluginId, callerContributionLocalId: caller.contributionLocalId,
-        callerBinding: mountedBinding, actionAccountLifetime: lifetime,
+        callerBinding: mountedBinding, callerPageOrigin: { kind: 'machine', machineId: scope.machineId }, actionAccountLifetime: lifetime,
         requestCurrentIntent: async ({ fingerprint }) => {
             expect(store.list(scope).items).toEqual([]);
             confirmations++;
@@ -2072,7 +2073,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                     context: { serverId: home.id, runtimeAccountId: lifetime.scope.accountId } },
                 resolveContributedAction: resolveExactClientAction(PluginProjectedActionV2Schema.parse(daemonAction)),
                 readMountedActionMachineId: () => machine.id, projectionScope: lifetime.scope,
-                signal: nativeCompletion.signal, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
+                signal: nativeCompletion.signal, isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
             const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
             const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface);
             const onSettled = vi.fn();
@@ -6846,6 +6847,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
             callerBinding: { pluginId: manifest.id, contributionLocalId: requestSurface.contributionId,
                 occurrenceId, pluginVersion: manifest.version, sourceCustody }, callerSourceCustody: sourceCustody,
+            callerPageOrigin: { kind: 'account' },
             actionAccountLifetime: lifetime, resolveContributedAction: action => action.pluginId === manifest.id
                 && action.localId === identity.localId ? projectedDeclaration : null,
             contributedAction: { machineId: mountedMachineId, serverId: home.id, accountLifetime: lifetime },
@@ -7070,7 +7072,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: {
                 serverId: accountLifetime.scope.serverId, runtimeAccountId: accountLifetime.scope.accountId,
             } }, signal: new AbortController().signal,
-            isCurrent: () => true, captureCurrentBinding: () => () => true });
+            isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true });
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         let outcome: unknown;
         const show = settlement === 'presenterUnavailable' ? vi.spyOn(Modal, 'show').mockImplementation(config => {
@@ -8297,7 +8299,9 @@ it.each([
     { active: true, explicitAsk: false, writes: true },
     { active: false, explicitAsk: false, writes: false },
     { active: true, explicitAsk: true, writes: false },
-])('settles an anchored Studio comment through Home (active=$active, Ask=$explicitAsk)', async ({ active, explicitAsk, writes }) => {
+    // Its owner, not the person, decides what a page from another computer sends.
+    { active: true, explicitAsk: false, elsewhere: true, writes: false },
+])('settles an anchored Studio comment through Home (active=$active, Ask=$explicitAsk, elsewhere=$elsewhere)', async ({ active, explicitAsk, elsewhere, writes }) => {
     const lifetime = clientAccountLifetime('comment-home');
     const pluginId = 'happier.design';
     const surface = surfaceContext(pluginId);
@@ -8312,6 +8316,7 @@ it.each([
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ discussionAction, approvalsCreate }));
     const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
         callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        ...(elsewhere ? {} : { callerPageOrigin: { kind: 'account' as const } }),
         hostAction: { execute: executor.execute, context: {
             serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
             authority: 'present_user', actionsSettings: normalizeActionsSettingsV1({ v: 1, actions }),
@@ -8352,7 +8357,7 @@ it.each([
         approvalsGet: async () => ask, approvalsUpdate: async input => { ask = input.request; return { ok: true }; },
         isApprovalExecutionOriginCurrent: async () => true,
         pluginWebhookAction: ({ actionId, input, ...options }) => send(actionId as never, input, options) }));
-    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }), callerPageOrigin: { kind: 'account' },
         callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
         hostAction: { execute: executor.execute, context: {
             serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
@@ -8405,7 +8410,7 @@ it.each([
         approvalsWaitForDecision: async input => await coordinator.waitForDecision({ ...input, readRequest: async () => ask }) as never,
         approvalsResolveBlockingDecision: async input => await coordinator.resolveBlockingDecision(input),
         pluginWebhookAction: ({ actionId, input, ...options }) => send(actionId as never, input, options) }));
-    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }), callerPageOrigin: { kind: 'account' },
         callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
         hostAction: { execute: executor.execute, context: {
             serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
@@ -8441,7 +8446,7 @@ it.each([
     expect(JSON.stringify(ask)).not.toContain(created.publicUrl);
 });
 
-it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s feedback as the person who pressed Send (active=%s, own Home=%s)', async (active, ownHome) => {
+it.each([[true, true, true], [false, true, true], [true, false, true], [true, true, false]])('sends a hosted card’s feedback as the person who pressed Send (active=%s, own Home=%s, own page=%s)', async (active, ownHome, ownPage) => {
     const lifetime = clientAccountLifetime('feedback-home');
     const pluginId = 'happier.design';
     const surface = surfaceContext(pluginId);
@@ -8455,6 +8460,7 @@ it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s f
     }));
     const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
         callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        ...(ownPage ? { callerPageOrigin: { kind: 'account' as const } } : {}),
         hostAction: { execute: executor.execute, context: {
             serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
             actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.input.handoff': ['plugin'], 'session.message.send': ['plugin'] } }),
@@ -8466,7 +8472,7 @@ it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s f
             addresses: [{ serverId: ownHome ? lifetime.scope.serverId : 'another-home', sessionId: 'card-session' }] } }, delivery: 'send',
         input: { text: 'Shorten this label' }, idempotencyKey: 'card-feedback',
     } }), surface }, active ? { activeHostedWebUi: true } : undefined);
-    expect(presses, JSON.stringify(result)).toEqual([active && ownHome ? 'card-session' : undefined]);
+    expect(presses, JSON.stringify(result)).toEqual([active && ownHome && ownPage ? 'card-session' : undefined]);
 });
 
 describe('client Action declared SessionTarget admission', () => {
@@ -9099,7 +9105,7 @@ describe('client Action declared SessionTarget admission', () => {
                     hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: {
                         serverId: accountLifetime.scope.serverId, runtimeAccountId: accountLifetime.scope.accountId,
                     } },
-                    signal: new AbortController().signal, isCurrent: accountLifetime.isCurrent,
+                    signal: new AbortController().signal, isPageFromOwnComputer: () => true, isCurrent: accountLifetime.isCurrent,
                     captureCurrentBinding: () => accountLifetime.isCurrent,
                 });
                 try {
@@ -9641,7 +9647,8 @@ describe('plugin-surface action branch selection', () => {
                     input: { sessionId: 'pressed-session' }, clientAction: {},
                     ...(ownPage ? { activeMountedUi: true, callerPluginId: activation.action.pluginId,
                         callerContributionLocalId: 'inspector-app',
-                        callerBinding: mountedCallerBinding({ pluginId: activation.action.pluginId }) } : {}),
+                        callerBinding: mountedCallerBinding({ pluginId: activation.action.pluginId }),
+                        callerPageOrigin: { kind: 'account' as const } } : {}),
                     ...(confirm ? { requestCurrentIntent: async request => {
                         confirmations += 1;
                         return { status: 'approved' as const, fingerprint: request.fingerprint };
@@ -9984,7 +9991,7 @@ describe('plugin-surface action branch selection', () => {
             ...(environment
                 ? { environmentDatabaseTarget: { kind: 'deploymentEnvironment', controllerMachineId: scope.machineId, ...environment } }
                 : { resolveContributedAction: resolveExactClientAction(projection), readMountedActionMachineId: () => scope.machineId }),
-            projectionScope: account.scope, signal: fixtureLifetime.signal, isCurrent: account.isCurrent,
+            projectionScope: account.scope, signal: fixtureLifetime.signal, isPageFromOwnComputer: () => true, isCurrent: account.isCurrent,
             captureCurrentBinding: () => account.isCurrent });
         const requestSurface = surfaceContext();
         const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
@@ -13694,7 +13701,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(home.id);
         onTestFinished(() => account.dispose());
-        const admit = async (mount: 'own active mount' | 'foreign mount' | 'inactive mount', decision: 'approved' | 'rejected',
+        await publishPageMachine(home, 'machine-1', home.accountId);
+        const admit = async (mount: 'own active mount' | 'another person\'s computer' | 'foreign mount' | 'inactive mount', decision: 'approved' | 'rejected',
             actionAccountLifetime = account.accountLifetime) => {
             const requestCurrentIntent = vi.fn(async ({ fingerprint }: Readonly<{ fingerprint: string }>) => decision === 'approved'
                 ? { status: 'approved' as const, fingerprint }
@@ -13707,6 +13715,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 callerContributionLocalId: caller.contributionLocalId,
                 callerBinding: mount === 'foreign mount' ? mountedCallerBinding({ pluginId: 'example.other-plugin',
                     contributionLocalId: caller.contributionLocalId }) : caller,
+                ...(mount === 'another person\'s computer' ? {} : { callerPageOrigin: { kind: 'machine' as const, machineId: 'machine-1' } }),
                 resolveContributedAction: () => resolved, requestCurrentIntent,
                 contributedAction: { machineId: 'machine-1', serverId: home.id, execute: contributed },
             });
@@ -13729,6 +13738,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         // Only the owning plugin's own active UI is exempt; the declared default applies to every other caller.
         expect((await admit('foreign mount', 'approved')).asked).toBe(1);
         expect((await admit('inactive mount', 'approved')).asked).toBe(1);
+        expect((await admit('another person\'s computer', 'approved')).asked).toBe(1);
     });
 
     // A person's press on their own Board is their decision, whoever last edited the Board (Board items record no author):
@@ -13760,6 +13770,16 @@ describe('present-user confirmation for daemon-target Actions', () => {
         // The same holds for an Action that names a Session, which is admitted for that Session first.
         ['own_page', 'channels', 'session-pull-request-binding-v1', 'runs', 'for a Session'],
         ['own_page', 'channels', 'session-pull-request-binding-v1', 'asks', 'for a Session on another person\'s computer'],
+        // Whose computer the page comes from decides, not the way its call then goes: to a Session the person
+        // picked, or to a computer the page names. Naming the person's own computer makes it no less somebody else's page.
+        ['own_page', 'channels', 'session-pull-request-binding-v1', 'runs', 'for a picked Session'],
+        ['own_page', 'channels', 'session-pull-request-binding-v1', 'asks', 'for a picked Session on another person\'s computer'],
+        ['own_page', 'channels', 'connection/create-v1', 'runs', 'naming its computer'],
+        ['own_page', 'channels', 'connection/create-v1', 'asks', 'naming its computer on another person\'s computer'],
+        ['own_page', 'channels', 'connection/create-v1', 'runs', 'naming the person\'s other computer'],
+        ['own_page', 'channels', 'connection/create-v1', 'asks', 'naming the person\'s other computer on another person\'s computer'],
+        // A page whose mount doesn't say where it comes from counts as somebody else's.
+        ['own_page', 'channels', 'connection/create-v1', 'asks', 'without a known computer'],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -13784,6 +13804,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             ...(declared.sessionTarget ? { sessionTarget: declared.sessionTarget } : {}) }),
             executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action } };
+        const { hostOrigin: _hostOrigin, ...machineAction } = action;
         const input = localId === 'binding/update-v1' ? { bindingId: 'binding-1', expectedRevision: 2, enabled: false,
             allowBotSenders: false, inputMode: 'directMentionsOnly',
             ...(variant === 'clearing the approval profile' ? { defaultApprovalProfileId: null } : {}) }
@@ -13799,11 +13820,19 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const effects: unknown[] = [];
         const settle = (value: unknown) => { effects.push(value); return { saved: true }; };
         daemonRpc.mockImplementation(async (request: Readonly<{ method: string; payload?: unknown }>) => {
+            // A call that names its computer reads that computer's own declaration first.
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
+                projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+                    installedPackagesById: { [identity.pluginId]: { id: identity.pluginId, displayName: identity.pluginId, version: '1.2.3',
+                        enabled: true, source: { kind: 'local', locator: '/plugins/page' }, occurrenceId: action.occurrenceId,
+                        executionOrigin, declaresContributionPoints: false } },
+                    actionsById: { [qualifiedId]: machineAction } }) };
             if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return answerActionSchemasRead(request);
             return { ok: true, result: settle(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload).input) };
         });
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl, serverIdentityId: 'srv_client_action',
-            accountId: home.accountId, machineId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
+            accountId: home.accountId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
+            machineId: variant.startsWith('naming the person\'s other computer') ? 'machine-own-other' : machineId,
             tokenEpoch: 0, requesterInvocation: 'optional', execute: value => settle((value as { input?: unknown }).input) });
         const viewerMode = from.startsWith('board_button_viewer_') ? from.slice('board_button_viewer_'.length) : null;
         const approvalRequests: string[] = [];
@@ -13896,12 +13925,20 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 actionAccountLifetime: account.accountLifetime,
                 callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
                 resolveContributedAction: () => action,
+                ...(variant === 'without a known computer' ? {} : { callerPageOrigin: { kind: 'machine' as const, machineId } }),
                 contributedAction: { machineId, serverId: home.id },
-                ...(declared.sessionTarget ? { hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }),
+                ...(declared.sessionTarget || variant.startsWith('naming') ? { hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }),
                     context: { serverId: account.serverId, runtimeAccountId: home.accountId, authority: 'present_user' as const } } } : {}) });
             const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, true);
             onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
-            press = () => carrier.api.executeAction(identity, input);
+            const { registerHostSelectedActionSessionAddressV1 } = await import('@happier-dev/protocol/actions/executor/sessionTargets');
+            const picked = { serverId: account.serverId, sessionId: 'session-1' };
+            const options = variant.startsWith('for a picked Session') ? { sessionAddress: picked }
+                : variant.startsWith('naming') ? { externalActionTarget: { kind: 'machine' as const, machineId: boundary.machine.id } } : undefined;
+            press = () => {
+                if (options && 'sessionAddress' in options) registerHostSelectedActionSessionAddressV1(account.accountLifetime, identity.pluginId, picked);
+                return carrier.api.executeAction(identity, input, options);
+            };
         }
 
         const refusal = await press().then(() => null, (error: unknown) => error);
@@ -13929,7 +13966,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
             machineListStatusByServerId: previous.machineListStatusByServerId }); });
         await publishMachineInventoryForTest({ serverId: home.id, accountId: home.accountId },
             [createHydratedPlainMachineFixture({ id: machineId, accountId: ownerAccountId,
-                machine: { activeAt: Date.now(), isShared: ownerAccountId !== home.accountId } })]);
+                machine: { activeAt: Date.now(), isShared: ownerAccountId !== home.accountId } }),
+            createHydratedPlainMachineFixture({ id: 'machine-own-other', accountId: home.accountId, machine: { activeAt: Date.now() } })]);
     }
 
     it.each([
@@ -13995,6 +14033,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             callerSourceCustody: TARGET_SOURCE_CUSTODY, targetSourceCustody: TARGET_SOURCE_CUSTODY,
             callerBinding: { ...mountedCallerBinding({ pluginId: pagePluginId, contributionLocalId: requestSurface.contributionId }),
                 sourceCustody: TARGET_SOURCE_CUSTODY },
+            callerPageOrigin: { kind: 'machine', machineId: 'machine-1' },
             resolveContributedAction: () => action,
             contributedAction: { machineId: 'machine-1', serverId: home.id, accountLifetime: account.accountLifetime },
             // The setup window is the person's own answer: it closes a moment before the start is sent.
@@ -14087,6 +14126,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         onTestFinished(() => account.dispose());
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, actionAccountLifetime: account.accountLifetime,
             callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId }),
+            callerPageOrigin: { kind: 'account' },
             resolveContributedAction: () => resolved,
             contributedAction: { machineId: 'machine-1', execute: vi.fn<PluginSurfaceContributedActionTransport>() } });
         const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, active);
@@ -15569,7 +15609,7 @@ describe('mounted Design hosted-web confirmation', () => {
                     const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, hostAction,
                         callerBinding: { pluginId: callerId, contributionLocalId: requestSurface.contributionId,
                             occurrenceId: activation.action.occurrenceId, pluginVersion: '1.2.3' },
-                        actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+                        callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
                     });
                     const carrier = await physicalHostApiCarrier('hosted-web', host, () => true, 'plain', requestSurface, mode !== 'inactive');
                     try {
@@ -16031,7 +16071,7 @@ describe('mounted Design browser Account placement', () => {
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
             callerBinding: { pluginId: callerId, contributionLocalId: requestSurface.contributionId,
                 occurrenceId: decision.occurrenceId, pluginVersion: plugin.manifest.version },
-            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
             hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
         });
         const asked = vi.fn((confirm: () => void, cancel: () => void) => 'cancels' in scenario ? cancel() : confirm());
@@ -16289,7 +16329,8 @@ it.each([
     const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
         callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
             occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
-        actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+        callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {},
+        resolveContributedAction: resolveExactClientAction(activation.action),
         hostAction: { execute: executeWithSiblingWitness, context: accountContext },
     });
     const before = artifacts.list().map(row => row.id);
@@ -16547,6 +16588,7 @@ describe('mounted person-only Action admission', () => {
             hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
             callerBinding: { pluginId: activation.action.pluginId, contributionLocalId: requestSurface.contributionId,
                 occurrenceId: activation.action.occurrenceId, pluginVersion: '1.2.3' },
+            callerPageOrigin: { kind: 'account' },
             actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action) });
         try {
             expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
@@ -16584,6 +16626,65 @@ describe('mounted person-only Action admission', () => {
             expect(effects).toHaveBeenCalledTimes(presses);
         } finally { host.dispose?.(); await activation.composition.unload(); }
     });
+
+    it.each([['account', true], ['account', false], ['client', true], ['client', false]] as const)(
+        'asks the person before a page from another person’s computer runs one (%s, answer=%s)', async (placement, answer) => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
+        const effects = vi.fn(async () => ({ completed: true }));
+        const activation = createClientActionActivation({ pluginId: 'acme.person-only', localId: 'export',
+            personOnly: true, accountPlacement: placement === 'account', accountLifetime: lifetime, surfaces: ['ui'],
+            ...(placement === 'account' ? { accountHandler: effects } : { handler: effects }) });
+        const asked = vi.fn();
+        await activation.composition.reconcile([activation.activation]);
+        try {
+            const outcome = await dispatchPluginSurfaceAction({
+                action: { pluginId: activation.action.pluginId, localId: activation.action.id }, input: {}, clientAction: {},
+                activeMountedUi: true, callerPluginId: activation.action.pluginId, callerContributionLocalId: 'person-only-page',
+                callerBinding: { pluginId: activation.action.pluginId, contributionLocalId: 'person-only-page',
+                    occurrenceId: activation.action.occurrenceId!, pluginVersion: '1.2.3' },
+                actionAccountLifetime: lifetime, resolveContributedAction: resolveExactClientAction(activation.action),
+                hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
+                requestCurrentIntent: async ({ fingerprint }) => { asked(); return answer ? { status: 'approved', fingerprint }
+                    : { status: 'rejected', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE }; },
+            });
+            expect(asked, JSON.stringify(outcome)).toHaveBeenCalledOnce();
+            expect(outcome).toMatchObject(answer ? { ok: true, result: { completed: true } } : { ok: false, code: 'denied' });
+            expect(effects).toHaveBeenCalledTimes(answer ? 1 : 0);
+        } finally { await activation.composition.unload(); }
+    });
+
+    it.each([['account', 'agent'], ['account', 'plugin'], ['client', 'agent'], ['client', 'plugin']] as const)(
+        'keeps refusing one, without a question, when no person pressed on that page (%s, %s)', async (placement, caller) => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
+        const effects = vi.fn(async () => ({ completed: true }));
+        const activation = createClientActionActivation({ pluginId: 'acme.person-only', localId: 'export',
+            personOnly: true, accountPlacement: placement === 'account', accountLifetime: lifetime, surfaces: ['ui', 'agent', 'plugin'],
+            ...(placement === 'account' ? { accountHandler: effects } : { handler: effects }) });
+        const asked = vi.fn();
+        await activation.composition.reconcile([activation.activation]);
+        try {
+            // The Agent may even work in the open page; a background program has none in front.
+            const outcome = await dispatchPluginSurfaceAction({
+                action: { pluginId: activation.action.pluginId, localId: activation.action.id }, input: {}, clientAction: {},
+                ...(caller === 'agent' ? { activeMountedUi: true as const, invocationSurface: 'agent' as const } : {}),
+                callerPluginId: activation.action.pluginId, callerContributionLocalId: 'person-only-page',
+                callerBinding: { pluginId: activation.action.pluginId, contributionLocalId: 'person-only-page',
+                    occurrenceId: activation.action.occurrenceId!, pluginVersion: '1.2.3' },
+                actionAccountLifetime: lifetime, resolveContributedAction: resolveExactClientAction(activation.action),
+                hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
+                requestCurrentIntent: async ({ fingerprint }) => { asked(); return { status: 'approved', fingerprint }; },
+            });
+            expect(outcome).toMatchObject({ ok: false, reason: 'present_user_required' });
+            expect(asked).not.toHaveBeenCalled();
+            expect(effects).not.toHaveBeenCalled();
+        } finally { await activation.composition.unload(); }
+    });
 });
 
 describe('an Action that the pressed plugin Action starts', () => {
@@ -16591,6 +16692,7 @@ describe('an Action that the pressed plugin Action starts', () => {
         { from: 'the plugin page', savedAsk: false, asks: false },
         { from: 'a host control', savedAsk: false, asks: false },
         { from: 'the plugin page', savedAsk: true, asks: true },
+        { from: 'the plugin page on another person\'s computer', savedAsk: false, asks: true },
         { from: 'an Agent', savedAsk: false, asks: true },
         // Nobody pressed these, although they run on the App's own surface.
         { from: 'an Automation', savedAsk: false, asks: true },
@@ -16633,7 +16735,8 @@ describe('an Action that the pressed plugin Action starts', () => {
                 ...(direct ? { originSurface: 'ui' as const, callerPluginId: CALLER_PLUGIN_ID, invocation: {
                     kind: 'clientPluginAction' as const, clientActionBinding: {
                         pluginId: CALLER_PLUGIN_ID, contributionLocalId: run.action.id, occurrenceId: run.action.occurrenceId! } } } : {}),
-                ...(from === 'the plugin page' ? { activeMountedUi: true as const } : {}),
+                ...(from === 'the plugin page' ? { activeMountedUi: true as const, callerPageOrigin: { kind: 'account' as const } } : {}),
+                ...(from === 'the plugin page on another person\'s computer' ? { activeMountedUi: true as const } : {}),
                 ...(from.startsWith('the plugin page') ? { callerPluginId: CALLER_PLUGIN_ID,
                     callerContributionLocalId: 'inspector-app', callerBinding: mountedCallerBinding({ machineId }) } : {}),
                 resolveContributedAction: identity => identity.localId === start.localId

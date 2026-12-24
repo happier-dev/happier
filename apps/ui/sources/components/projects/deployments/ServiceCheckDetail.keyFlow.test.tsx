@@ -379,7 +379,7 @@ it.each(['member', 'revoked', 'hidden', 'headerRefused'] as const)('loads exact 
     placement: 'appSurface', platform: 'ios', channel: 'internal', resourceScope: [], diagnostics: [] };
   const controls = createPluginSurfaceActionControls({ pluginId: action.pluginId, surfaceId: requestSurface.surfaceId,
     hostAction: { execute: scopedHomeActionExecutor(lifetime.scope), context: { serverId: lifetime.scope.serverId, runtimeAccountId: accountId } },
-    projectionScope: lifetime.scope, accountLifetime: lifetime, signal, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
+    projectionScope: lifetime.scope, accountLifetime: lifetime, signal, isPageFromOwnComputer: () => true, isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent });
   const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
   const surface = createPluginSurfaceContextFixture({ accountScope: lifetime.scope, target: { kind: 'app' } });
   const adapter = createCanonicalPluginReactNativeHostApiAdapter({
