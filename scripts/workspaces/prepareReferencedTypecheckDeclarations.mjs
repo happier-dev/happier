@@ -97,7 +97,7 @@ export async function prepareWorkspaceTypecheckDeclarations(componentDir, {
         [firstDeclarationDiagnostic(error.message, graph.packageDirsByName.get(failed.at(-1)), repoDir)].filter(Boolean));
     }
   }
-  return { ok: true, built, declarations: built.filter(name => names.includes(name)), elapsedMs: Math.round(performance.now() - started) };
+  return { ok: true, built, prepared: names, declarations: built.filter(name => names.includes(name)), elapsedMs: Math.round(performance.now() - started) };
 }
 
 if (process.argv[2] === '--prepare-for-typecheck' && process.argv[1]

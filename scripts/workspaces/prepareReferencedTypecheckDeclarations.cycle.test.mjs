@@ -1,6 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import { buildNativeAdmissionFixtureEnv } from '../../apps/stack/scripts/testkit
 import { withDependencyRefresh } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { ensureWorkspacePackagesBuiltByName, isWorkspacePackageOutputCurrent } from './ensureWorkspacePackagesBuilt.mjs';
 import { prepareWorkspaceTypecheckDeclarations } from './prepareReferencedTypecheckDeclarations.mjs';
+import { publishWorkspaceSourceTypecheckProjects } from './workspaceSourceTypecheck.mjs';
 
 const buildScript = `node ${JSON.stringify(fileURLToPath(new URL('./buildTypeScriptPackageDist.mjs', import.meta.url)))} -p tsconfig.json`;
 
@@ -111,6 +113,26 @@ test('typechecks and runtime preparation share the canonical mapped declaration 
   assert.equal(declaration(), original, 'typecheck preserves the existing mapped declaration');
   assert.ok(isWorkspacePackageOutputCurrent(packageDir, { env }));
   assert.deepEqual((await runtime()).built, [], 'unchanged typechecks do not force another package emission');
+
+  // One run of the CLI's types covers a hundred projects that import the same few packages.
+  let reads = 0;
+  for (const method of ['readFileSync', 'readFile', 'openSync']) {
+    const real = fs[method];
+    t.mock.method(fs, method, (path, ...rest) => { if (String(path).startsWith(packageDir)) reads++; return real(path, ...rest); });
+  }
+  syncBuiltinESMExports();
+  const readsFor = async apps => {
+    reads = 0;
+    assert.deepEqual(await publishWorkspaceSourceTypecheckProjects({ preparedProjects: new Map(), declarationImports: new Map(apps.map(app =>
+      [fixture.path('apps', app), { workspaceImports: new Set([name]), importsFromProjectRoots: new Set() }])) }, { signal: t.signal }), []);
+    return reads;
+  };
+  const once = await readsFor(['cli']);
+  assert.ok(once > 0);
+  const manifests = await readsFor(['cli', 'server', 'ui']) - once;
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.ok(manifests < once, `three importing projects inspect a package once, not again each time (${once} reads, ${manifests} more)`);
 
   assert.ok(existsSync(join(packageDir, 'dist/retired.d.ts')));
   unlinkSync(join(packageDir, 'src/retired.ts'));

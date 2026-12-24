@@ -537,7 +537,7 @@ test('a second finite app check is refused while the first holds its project inp
     const firstCompiler = await current.ready;
     assert.ok(firstCompiler, firstCompiler ? undefined : (await current.done).output);
     const { project } = JSON.parse(firstCompiler.slice('[typescript] starting '.length));
-    assert.equal(dirname(project), join(root, 'apps', 'server'));
+    assert.equal(project, 'declarations');
     const other = child('cli');
     other.stdin.end();
     next = observe(other, line => line.includes('waiting for finite project inputs'));

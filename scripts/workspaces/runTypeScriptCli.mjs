@@ -12,7 +12,7 @@ import { readReferencedUiTypecheckProjects } from './deriveTypecheckProjects.mjs
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { prepareReferencedTypecheckDeclarations, orderTypecheckProjects } from './prepareReferencedTypecheckDeclarations.mjs';
 import { ensureWorkspacePackagesBuiltForComponents } from './ensureWorkspacePackagesBuilt.mjs';
-import { planWorkspaceSourceTypecheckProjects, publishWorkspaceSourceTypecheckProjects, withFiniteTypecheckProjectInputs } from './workspaceSourceTypecheck.mjs';
+import { planWorkspaceSourceTypecheckProjects, publishRoutedDeclarations, publishWorkspaceSourceTypecheckProjects, withFiniteTypecheckProjectInputs } from './workspaceSourceTypecheck.mjs';
 import { createTypecheckDiagnosticRun, createTypecheckInputObservation, isCompleteTypecheckDiagnosticResult, typecheckDiagnosticFailureIdentifier, typecheckFailureDetail, typecheckPartitionFailure, typecheckUnavailableStatus } from './typecheckDiagnostics.mjs';
 import {
   assertTypeScriptCompilationAllowed,
@@ -284,6 +284,14 @@ if (!projectBatchPath && process.platform !== 'win32'
       try { inputObservation = await createTypecheckInputObservation([...producers, ...projects]); }
       catch (error) { process.stderr.write(`[typecheck-inputs] unavailable: ${typecheckDiagnosticFailureIdentifier(error, 'capture')}; compiler verdict unchanged\n`); }
     }
+    // A consumer reads only the declarations of a producer; the producer's own package checks it. One unchecked build
+    // makes them all, reads each file once and skips the projects whose inputs did not change.
+    if (producers.length) {
+      const args = ['--build', ...producers.map(({ project }) => project), '--noCheck', '--builders', '4'];
+      const build = { project: 'declarations', args, authoredArgs: producers[0].authoredArgs, producers };
+      orderedProjects = [build, ...orderedProjects.filter(project => !producers.includes(project))];
+      producers = [build];
+    }
     let diagnostics;
     if (!cancelled) {
       try { diagnostics = await createTypecheckDiagnosticRun({ projects, producers }); }
@@ -295,12 +303,13 @@ if (!projectBatchPath && process.platform !== 'win32'
       // Output paths belong to the authored config; finite projections inherit
       // them through extends and only replace membership and references.
       failureStep = 'project-build-preparation';
-      prepareTypeScriptProjectBuildFromArgs(project.authoredArgs, { cwd: process.cwd() });
+      for (const { authoredArgs } of project.producers ?? [project]) prepareTypeScriptProjectBuildFromArgs(authoredArgs, { cwd: process.cwd() });
       // Declaration preparation is a UI workload. Expose its actual project
       // to the existing classifier instead of charging it to the CLI consumer.
       failureStep = 'compiler-resolution';
-      const invocation = resolveTypeScriptCliInvocation({ args: project.args, admissionArgs: project.authoredArgs, repoRoot,
+      const invocation = resolveTypeScriptCliInvocation({ args: (project.producers?.[0] ?? project).args, admissionArgs: project.authoredArgs, repoRoot,
         workspaceDir: process.cwd(), processExecPath: process.execPath, prepareWorkspaceDeclarations: false });
+      if (project.producers) { delete invocation.argsSuffix; delete invocation.compilerThreadArgs; } // both belong to one project
       const producer = producers.includes(project);
       failureStep = 'compiler';
       attempted = true;
@@ -377,6 +386,13 @@ if (!projectBatchPath && process.platform !== 'win32'
     } else if (sharesFiniteInputs) {
       failureStep = 'project-input-admission';
       await withFiniteTypecheckProjectInputs(cwd, async () => {
+        failureStep = 'declaration-preparation';
+        const failure = await publishRoutedDeclarations(cwd, undefined, { signal: preparation.signal });
+        if (failure) {
+          process.stderr.write(`[typecheck-declaration-failure] ${JSON.stringify(failure)}\n`);
+          result = { status: failure.status, signal: null };
+          return;
+        }
         failureStep = 'project-preparation';
         const batch = await prepareFiniteProjectBatch(projects);
         if (batch) await checkProjects(batch);

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import ts from 'typescript';
@@ -153,6 +154,24 @@ function publishedDeclarationPackages(sources, paths) {
   return new Set(distRoutes);
 }
 
+/** An authored route to a package's published declarations resolves only once they exist. Before that the same
+ * import falls through to the sources and planning selects other files. They are published first, so that a
+ * fresh clone and a built one plan the same inputs. */
+export async function publishRoutedDeclarations(cwd, configPaths, { signal } = {}) {
+  const sources = await readWorkspaceTypecheckSources(cwd);
+  if (!sources.repoRoot) return;
+  configPaths ??= [...sources.packageRoots.values()].map(root => resolve(root, 'tsconfig.json')).filter(path => existsSync(path));
+  const host = { ...ts.sys, readDirectory: () => [] };
+  const routed = new Set(configPaths.flatMap(path => {
+    const { options } = ts.parseJsonConfigFileContent(ts.readConfigFile(path, ts.sys.readFile).config ?? {}, host, dirname(path), undefined, path);
+    return [...publishedDeclarationPackages(sources, workspaceDeclarationPaths(options, path, sources))];
+  }));
+  if (!routed.size) return;
+  const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
+  const result = await prepareWorkspaceTypecheckDeclarations(cwd, { workspaceImports: routed, importsFromProjectRoots: routed, signal });
+  return result.ok ? undefined : { component: cwd, ...result.failure };
+}
+
 /** Referenced source projects retain their compiler-owned declaration graph.
  * Other consumers use public package declarations prepared by the existing
  * publication owner. Authored identity remains available for diagnostics. */
@@ -222,10 +241,15 @@ export async function publishWorkspaceSourceTypecheckProjects(plan, { signal } =
   if (!plan) return [];
   const { declarationImports, preparedProjects } = plan;
   const failures = [];
+  // A hundred projects import the same few packages. What one of them made current is current for the others.
+  const prepared = new Set();
+  const due = names => new Set([...names].filter(name => !prepared.has(name)));
   for (const [componentDir, imports] of declarationImports) {
-    if (!imports.workspaceImports.size) continue;
+    const workspaceImports = due(imports.workspaceImports);
+    if (!workspaceImports.size) continue;
     const { prepareWorkspaceTypecheckDeclarations } = await import('./prepareReferencedTypecheckDeclarations.mjs');
-    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, { ...imports, signal });
+    const result = await prepareWorkspaceTypecheckDeclarations(componentDir, { workspaceImports, importsFromProjectRoots: due(imports.importsFromProjectRoots), signal });
+    for (const name of result.prepared ?? []) prepared.add(name);
     if (!result.ok) failures.push({ component: componentDir, ...result.failure });
   }
   await Promise.all([...preparedProjects.values()].map(async ({ project, target, config }) => {

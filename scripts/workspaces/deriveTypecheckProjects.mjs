@@ -1,4 +1,3 @@
-import { hash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import ts from 'typescript';
@@ -61,8 +60,7 @@ function sharedDeclaration(file, readSource) {
 function oncePerText(parse) {
   const known = new Map();
   return (file, text) => {
-    const digest = hash('sha1', text);
-    if (known.get(file)?.digest !== digest) known.set(file, { digest, value: parse(file, text) });
+    if (known.get(file)?.text !== text) known.set(file, { text, value: parse(file, text) });
     return known.get(file).value;
   };
 }
@@ -80,7 +78,16 @@ function contributesAmbientTypes(file, readSource = readSourceText) {
   return text !== undefined && textContributesAmbientTypes(file, text);
 }
 
+/** Most files plainly declare nothing for others: no words that open such a block, and in a declaration file
+ * an export at the start of a line. A full syntax tree is only built for the rest. */
+function plainlyLocal(file, text) {
+  if (!/\.d\.[cm]?ts$/.test(file)) return !/\bdeclare\s+(?:global|module)\b/u.test(text);
+  if (/\b(?:global|module|namespace)\b/u.test(text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gmu, ''))) return false;
+  return /^export\b/mu.test(text.replace(/\/\*[\s\S]*?\*\//gu, ''));
+}
+
 const textContributesAmbientTypes = oncePerText((file, text) => {
+  if (plainlyLocal(file, text)) return false;
   const source = readAmbientSource(file, () => text);
   if (!source) return false;
   return (source.isDeclarationFile && !ts.isExternalModule(source)) || source.statements.some(statement =>
@@ -88,8 +95,12 @@ const textContributesAmbientTypes = oncePerText((file, text) => {
       || Boolean(statement.flags & ts.NodeFlags.GlobalAugmentation)));
 });
 
-export function readTypecheckAmbientModules(file, readSource) {
-  const source = readAmbientSource(file, readSource);
+export function readTypecheckAmbientModules(file, readSource = readSourceText) {
+  return ambientModulesOfText(file, (/\.[cm]?tsx?$/.test(file) ? readSource(file) : undefined) ?? '');
+}
+
+const ambientModulesOfText = oncePerText((file, text) => {
+  const source = readAmbientSource(file, () => text);
   const namespaces = [];
   const modules = [];
   const moduleDefinitions = [];
@@ -109,7 +120,7 @@ export function readTypecheckAmbientModules(file, readSource) {
     } else if (!ts.isEmptyStatement(declaration)) hasOtherGlobals = true;
   }
   return { namespaces, modules, moduleDefinitions, hasOtherGlobals };
-}
+});
 
 function workspaceImportOwners(workspaceSources, observedDistImports) {
   const distOwners = new Map([...workspaceSources.packageRoots].map(([name, root]) => [resolve(root, 'dist'), name]));
@@ -152,7 +163,7 @@ const readImportSpecifiers = oncePerText((file, text) => {
   // TS5's lightweight preprocessor omits `export * as name from` edges.
   // Read those declarations with its parser; retain only specifiers, not
   // ASTs, so composite membership includes their source dependency closure.
-  if (text.includes('export') && text.includes('*')) {
+  if (/\bexport\s+(?:type\s+)?\*\s*as\b/u.test(text)) {
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
     for (const statement of source.statements) {
       if (ts.isExportDeclaration(statement) && statement.exportClause
@@ -164,10 +175,10 @@ const readImportSpecifiers = oncePerText((file, text) => {
     typeReferences: info.typeReferenceDirectives.map(({ fileName }) => fileName) };
 });
 
-function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule }) {
+function readTypecheckImportEdges(file, text, { options, moduleCache, primary, record, acceptsModule, host = ts.sys }) {
   const { specifiers, referencedFiles, typeReferences } = readImportSpecifiers(file, text);
   const dependencies = specifiers.flatMap(fileName => {
-    const resolved = ts.resolveModuleName(fileName, file, options, ts.sys, moduleCache).resolvedModule;
+    const resolved = ts.resolveModuleName(fileName, file, options, host, moduleCache).resolvedModule;
     record(fileName, resolved?.resolvedFileName);
     return resolved && acceptsModule(resolved) ? [resolve(resolved.resolvedFileName)] : [];
   });
@@ -180,7 +191,7 @@ function readTypecheckImportEdges(file, text, { options, moduleCache, primary, r
     // A program's primary type directive wins over a dependency's secondary
     // reference, just as in the canonical producer compiler environment.
     const resolved = primary.has(fileName) ? primary.get(fileName)
-      : ts.resolveTypeReferenceDirective(fileName, file, options, ts.sys).resolvedTypeReferenceDirective;
+      : ts.resolveTypeReferenceDirective(fileName, file, options, host).resolvedTypeReferenceDirective;
     record(fileName, resolved?.resolvedFileName);
     if (resolved) dependencies.push(resolve(resolved.resolvedFileName));
   }
@@ -246,13 +257,18 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
   const declarationRoot = file => resolve(declarationOverrides.get(resolve(file)) ?? file);
   // Finite preparation can own a generated declaration independently of a
   // live tool's output, including when that live output does not exist yet.
+  // Every compiler context below asks again for the same files, so one derivation reads and looks for each once.
+  const once = find => {
+    const known = new Map();
+    return path => known.has(path) ? known.get(path) : known.set(path, find(path)).get(path);
+  };
   const missingFiles = new Set();
-  const readSource = file => {
-    if (missingFiles.has(file)) return;
+  const readSource = once(file => {
     const text = readSourceText(file);
     if (text === undefined) missingFiles.add(file);
     return text;
-  };
+  });
+  const host = { ...ts.sys, fileExists: once(ts.sys.fileExists), directoryExists: once(ts.sys.directoryExists), realpath: once(ts.sys.realpath) };
   const originalRoots = new Set([...original.parsed.fileNames.map(declarationRoot), ...declarationOverrides.values()]);
   const shared = [...originalRoots].filter(file => sharedDeclaration(file, readSource));
   const sharedSet = new Set(shared);
@@ -336,7 +352,7 @@ export async function deriveTypecheckProjects(packageDir, { sourceNames, testNam
       if (text === undefined) return;
       const selected = { workspaceImports: new Set() };
       const dependencies = readTypecheckImportEdges(file, text, {
-        options: context.parsed.options, moduleCache: moduleCache(context), primary: primaryTypes(context),
+        options: context.parsed.options, host, moduleCache: moduleCache(context), primary: primaryTypes(context),
         record: (specifier, path) => recordWorkspaceImport(selected, specifier, path),
         acceptsModule: resolved => isTypecheckSource(resolved, context.parsed.options.allowJs),
       });

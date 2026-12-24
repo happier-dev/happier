@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
+import { deriveCliTypecheckProjects } from '../../apps/cli/scripts/deriveTypecheckProjects.mjs';
 import { prepareReferencedTypecheckDeclarations } from './prepareTypecheckSourceReferences.mjs';
 
 for (const jsx of [false, true]) {
@@ -70,3 +73,31 @@ for (const jsx of [false, true]) {
     }
   });
 }
+
+test('planning reads a file once however many projects reach it, and still finds globals and namespace exports', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-plan-cost-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const put = async (path, value) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  const compilerOptions = { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', types: [], noEmit: true, paths: { '@/*': ['./src/*'] } };
+  const producers = ['server', 'docs', 'website'];
+  for (const app of ['cli', ...producers]) await put(`apps/${app}/tsconfig.json`, { compilerOptions, include: ['src/**/*'] });
+  for (const name of ['foundation', 'services', 'core', 'source', 'test', 'test-ui']) await put(`apps/cli/tsconfig.${name}.json`, { extends: './tsconfig.json', files: ['src/entry.ts'], include: [] });
+  await put('apps/cli/src/entry.ts', 'export const entry = 1;');
+  await put('apps/cli/src/composed.test.ts', producers.map(app => `import { ${app} } from '../../${app}/src/${app}';`).join('\n'));
+  for (const app of producers) await put(`apps/${app}/src/${app}.ts`, `import { shared } from '../../../packages/shared/value';\nexport const ${app} = shared;`);
+  await put('packages/shared/value.ts', "export * as shared from './inner';\nimport './ambient';");
+  await put('packages/shared/inner.ts', 'export const inner = 1;');
+  await put('packages/shared/ambient.ts', 'export {};\ndeclare\nglobal { interface SharedGlobal { value: 1 } }');
+  const reads = new Map();
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (path, ...rest) => { reads.set(path, (reads.get(path) ?? 0) + 1); return real(path, ...rest); });
+  syncBuiltinESMExports();
+  const inventory = await deriveCliTypecheckProjects(join(root, 'apps/cli')).finally(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual(['value', 'inner', 'ambient'].map(name => reads.get(join(root, `packages/shared/${name}.ts`))), [1, 1, 1]);
+  const server = inventory.foreignProjects.find(({ configPath }) => configPath.startsWith(join(root, 'apps/server')));
+  assert.ok(server.files.includes(join(root, 'packages/shared/inner.ts')), 'a namespace export is followed');
+  assert.ok(server.ambientInputs.includes(join(root, 'packages/shared/ambient.ts')), 'a global declaration is an input');
+});

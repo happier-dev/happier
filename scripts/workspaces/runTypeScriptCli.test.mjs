@@ -589,129 +589,72 @@ test('public CLI compiler checks its selected roots and admits concurrent additi
   assert.equal((await inputs()).filter(path => path === join(setup.root, 'src/late.ts')).length, 1);
 });
 
-for (const windows of [false, true]) {
-  for (const outcome of ['success', 'failure', 'diagnostics-incremental', 'diagnostics-missing', 'crash', 'signal']) {
-    const failPreparation = outcome === 'failure';
-    const producerDiagnostics = outcome.startsWith('diagnostics-');
-    // Brief cli-delta-despite-ui-diags-1031 §2: every CLI partition is
-    // checked after producer diagnostics; only fatal compiler results stop it.
-    const continues = !['failure', 'crash', 'signal'].includes(outcome);
-    test(`referenced UI declarations prepare cold CLI compilation (${windows ? 'Windows' : 'POSIX'}, ${outcome})`, async (t) => {
-      const setup = await fixture(t, { windows, exitCode: 0, compilerBody: `
-        const fs = require('node:fs');
-        const path = require('node:path');
-        const root = process.env.DECLARATION_FIXTURE_ROOT;
-        const project = path.resolve(process.argv[process.argv.indexOf('--project') + 1]);
-        const uiDir = path.join(root, 'apps', 'ui');
-        fs.appendFileSync(path.join(root, 'compiler-projects.jsonl'), JSON.stringify(project) + '\\n');
-        if (project.startsWith(uiDir + path.sep)) {
-          if (process.env.FAIL_DECLARATION_PREPARATION === '1') process.exit(23);
-          if (path.basename(project) === 'tsconfig.source.json') {
-            const outcome = process.env.PRODUCER_OUTCOME ?? 'success';
-            if (outcome === 'crash') { process.stdout.write('compiler crashed\\n'); process.exit(1); }
-            if (outcome === 'signal') { process.kill(process.pid, 'SIGTERM'); return; }
-            fs.mkdirSync(path.join(uiDir, 'declarations'), { recursive: true });
-            if (outcome !== 'diagnostics-missing') {
-              fs.writeFileSync(path.join(uiDir, 'declarations', 'source.d.ts'), fs.readFileSync(path.join(uiDir, 'source.ts')));
-            }
-            if (outcome.startsWith('diagnostics-')) {
-              process.stdout.write(path.join(uiDir, 'source.ts') + '(1,7): error TS2322: captured producer diagnostic\\n');
-              process.exit(2);
-            }
-          }
-        } else if (process.env.PRODUCER_OUTCOME === 'diagnostics-incremental') {
-          process.stdout.write(path.join(root, 'apps/cli/source.ts') + '(1,7): error TS2322: captured CLI diagnostic\\n');
-          process.exit(2);
-        } else if (path.basename(project) === 'tsconfig.test.json'
-          && !fs.existsSync(path.join(uiDir, 'declarations', 'source.d.ts'))) process.exit(24);
-        else if (path.basename(project) === 'tsconfig.test.json'
-          && fs.readFileSync(path.join(uiDir, 'declarations', 'source.d.ts'), 'utf8') !== fs.readFileSync(path.join(uiDir, 'source.ts'), 'utf8')) process.exit(25);
-      ` });
-      const cliDir = join(setup.root, 'apps', 'cli');
-      const uiDir = join(setup.root, 'apps', 'ui');
-      await mkdir(cliDir, { recursive: true });
-      await mkdir(uiDir, { recursive: true });
-      // Expo is the real installed configuration boundary used by UI preparation.
-      await mkdir(join(uiDir, 'node_modules'));
-      const uiRequire = createRequire(new URL('../../apps/ui/package.json', import.meta.url));
-      await symlink(dirname(uiRequire.resolve('expo/package.json')), join(uiDir, 'node_modules/expo'), process.platform === 'win32' ? 'junction' : 'dir');
-      await writeFile(join(uiDir, 'package.json'), JSON.stringify({ name: 'ui-declaration-fixture' }));
-      await writeFile(join(uiDir, 'app.json'), JSON.stringify({ expo: { name: 'UI declaration fixture', slug: 'ui-declaration-fixture', experiments: { typedRoutes: false } } }));
-      await writeFile(join(uiDir, 'source.ts'), 'export declare const value: true;\n');
-      await writeFile(join(uiDir, 'extra.ts'), 'export declare const extra: true;\n');
-      await writeFile(join(uiDir, 'source.test.ts'), 'export const testValue = true;\n');
-      await writeFile(join(uiDir, 'tsconfig.json'), JSON.stringify({
-        compilerOptions: { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2020' },
-        files: ['source.ts', 'extra.ts', 'source.test.ts'],
-      }));
-      for (const name of ['foundation', 'core', 'source', 'test']) {
-        await writeFile(join(uiDir, `tsconfig.${name}.json`), JSON.stringify({
-          extends: './tsconfig.json', files: name === 'test' ? ['source.test.ts'] : ['source.ts', 'extra.ts'], include: [],
-          compilerOptions: name === 'test' ? { noEmit: true } : {
-            composite: true, noEmit: false, emitDeclarationOnly: true, rootDir: '.', outDir: './declarations',
-            tsBuildInfoFile: './fixture.typecheck.tsbuildinfo',
-          },
-        }));
-      }
-      for (const name of ['test-components', 'test-other']) await writeFile(join(uiDir, `tsconfig.${name}.json`), JSON.stringify({
-        extends: './tsconfig.test.json', include: [],
-      }));
-      await writeFile(join(cliDir, 'source.ts'), 'export const cliValue = true;\n');
-      await writeFile(join(cliDir, 'source.test.ts'), 'export const cliTestValue = true;\n');
-      await writeFile(join(cliDir, 'package.json'), JSON.stringify({ name: 'cli-declaration-fixture' }));
-      await writeFile(join(cliDir, 'tsconfig.source.json'), JSON.stringify({ files: ['source.ts'] }));
-      await writeFile(join(cliDir, 'tsconfig.test.json'), JSON.stringify({
-        compilerOptions: { strict: true, noEmit: true, disableSourceOfProjectReferenceRedirect: true },
-        files: ['source.test.ts'], references: [
-          { path: './tsconfig.source.json' }, { path: '../ui/tsconfig.source.json' },
-        ],
-      }));
-      await assert.rejects(readFile(join(uiDir, 'declarations', 'source.d.ts')), { code: 'ENOENT' });
-      await writeFile(join(setup.root, '.gitignore'), 'node_modules/\ndeclarations/\n');
-      const git = (...args) => spawnSync('git', args, { cwd: setup.root, encoding: 'utf8' });
-      assert.equal(git('init', '-q').status, 0);
-      assert.equal(git('add', '.').status, 0);
-      assert.equal(git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture').status, 0);
-      const snapshot = join(cliDir, 'node_modules/.cache/typecheck/diagnostics.json');
-      await mkdir(dirname(snapshot), { recursive: true });
-      const previous = JSON.stringify({ projects: ['apps/cli/tsconfig.test.json'], diagnosticsByPath: {}, globalDiagnostics: 0 });
-      await writeFile(snapshot, previous);
-      const { child, stderr } = setup.start([runner, '--singleThreaded',
-        '--project', join(cliDir, 'tsconfig.source.json'), '--project', join(cliDir, 'tsconfig.test.json')], {
-        env: { ...directCompilerEnv, DECLARATION_FIXTURE_ROOT: setup.root,
-          FAIL_DECLARATION_PREPARATION: failPreparation ? '1' : '', PRODUCER_OUTCOME: outcome },
-      });
-      assert.deepEqual(await once(child, 'exit'), outcome === 'signal' ? (windows ? [143, null] : [null, 'SIGTERM'])
-        : [failPreparation ? 23 : outcome === 'diagnostics-missing' ? 24
-          : producerDiagnostics ? 2 : outcome === 'crash' ? 1 : 0, null], stderr());
-      const compiled = (await readFile(join(setup.root, 'compiler-projects.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-      assert.deepEqual(compiled, failPreparation ? [join(uiDir, 'node_modules/.cache/tsc/tsconfig.foundation.json')] : [
-        ...['foundation', 'core', 'source'].map(name => join(uiDir, `node_modules/.cache/tsc/tsconfig.${name}.json`)),
-        ...(continues ? [join(cliDir, 'tsconfig.source.json'), join(cliDir, 'node_modules/.cache/tsc/tsconfig.test.json')] : []),
-      ]);
-      if (outcome === 'diagnostics-incremental') {
-        assert.match(stderr(), /complete with producer diagnostics/);
-        assert.match(stderr(), /apps\/cli: 0 new in touched paths/);
-        const saved = JSON.parse(await readFile(snapshot, 'utf8'));
-        assert.deepEqual(saved.diagnosticsByPath['apps/ui/source.ts'], [{ line: 1, column: 7, code: 2322 }]);
-        assert.deepEqual(saved.diagnosticsByPath['apps/cli/source.ts'], [{ line: 1, column: 7, code: 2322 }]);
-      } else if (!continues || outcome === 'diagnostics-missing') {
-        assert.match(stderr(), /unavailable: no complete diagnostic result/);
-        assert.equal(await readFile(snapshot, 'utf8'), previous);
-      }
-      if (outcome === 'success') {
-        assert.equal(await readFile(join(uiDir, 'declarations', 'source.d.ts'), 'utf8'), 'export declare const value: true;\n');
-        await writeFile(join(uiDir, 'source.ts'), 'export declare const value: false;\n');
-        const changed = setup.start([runner, '--singleThreaded',
-          '--project', join(cliDir, 'tsconfig.source.json'), '--project', join(cliDir, 'tsconfig.test.json')], {
-          env: { DECLARATION_FIXTURE_ROOT: setup.root },
-        });
-        assert.deepEqual(await once(changed.child, 'exit'), [0, null], changed.stderr());
-        assert.equal(await readFile(join(uiDir, 'declarations', 'source.d.ts'), 'utf8'), 'export declare const value: false;\n');
-      }
-    });
-  }
+async function cliTypecheckFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), 'happier-foreign-declarations-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const put = async (path, value) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), typeof value === 'string' ? value : JSON.stringify(value));
+  };
+  const compilerOptions = { strict: true, module: 'esnext', moduleResolution: 'bundler', target: 'es2022', types: [], noEmit: true };
+  await put('package.json', { private: true });
+  await put('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
+  await put('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters: {}\n");
+  for (const app of ['cli', 'server', 'ui']) await put(`apps/${app}/package.json`, { name: `@fixture/${app}` });
+  for (const app of ['cli', 'server']) await put(`apps/${app}/tsconfig.json`, { compilerOptions: { ...compilerOptions, paths: { '@/*': ['./src/*'] } }, include: ['src/**/*'] });
+  const sources = ['foundation', 'services', 'core', 'source'];
+  for (const [index, name] of sources.entries()) await put(`apps/cli/tsconfig.${name}.json`, { extends: './tsconfig.json',
+    compilerOptions: { composite: true, noEmit: false, emitDeclarationOnly: true, rootDir: root, outDir: `node_modules/.cache/tsc/${name}.declarations`,
+      tsBuildInfoFile: `node_modules/.cache/tsc/${name}.tsbuildinfo`, disableSourceOfProjectReferenceRedirect: true },
+    files: ['src/model.ts'], include: [], references: sources.slice(0, index).map(previous => ({ path: `./tsconfig.${previous}.json` })) });
+  for (const name of ['test', 'test-ui']) await put(`apps/cli/tsconfig.${name}.json`, { extends: './tsconfig.json',
+    compilerOptions: { disableSourceOfProjectReferenceRedirect: true }, files: ['src/composed.test.ts'], include: [], references: [{ path: './tsconfig.source.json' }] });
+  const check = () => spawnSync(process.execPath, [runner, '--verifyProjectCoverage', 'tsconfig.json', '--singleThreaded',
+    ...[...sources, 'test', 'test-ui'].flatMap(name => ['--project', `tsconfig.${name}.json`])], { cwd: join(root, 'apps/cli'), encoding: 'utf8',
+    env: { ...process.env, ...directCompilerEnv, HSTACK_RUNNING: 'worker' } });
+  return { root, put, check, compilerOptions };
 }
+
+test('a CLI check reads the current declarations of other projects and reports only its own errors', async t => {
+  const { put, check } = await cliTypecheckFixture(t);
+  await put('apps/cli/src/model.ts', 'export const model = 1;\n');
+  await put('apps/cli/src/composed.test.ts', "import { service } from '../../server/src/service';\nimport { model } from './model';\nexport const size: number = service().size + model;\n");
+  await put('apps/server/src/service.ts', "export const service = () => ({ size: 'large' });\nconst internal: number = 'wrong';\n");
+  const wrong = check();
+  assert.equal(wrong.status, 2, wrong.stdout + wrong.stderr);
+  assert.deepEqual(wrong.stdout.match(/\S+\(\d+,\d+\): error TS\d+/gu), ['src/composed.test.ts(3,14): error TS2322'], wrong.stdout);
+  assert.equal(wrong.stderr.match(/starting \{"project":"declarations"/gu)?.length, 1, 'one build makes the declarations of all other projects');
+  await put('apps/server/src/service.ts', "export const service = () => ({ size: 2 });\nconst internal: number = 'wrong';\n");
+  const right = check();
+  assert.equal(right.status, 0, right.stdout + right.stderr);
+});
+
+test('a CLI check plans the same inputs before and after the packages it reads are built', async t => {
+  const { root, put, check, compilerOptions } = await cliTypecheckFixture(t);
+  const name = '@happier-dev/example';
+  await put('apps/cli/tsconfig.json', { compilerOptions: { ...compilerOptions, paths: { '@/*': ['./src/*'], [name]: ['../../packages/example/dist/index'] } }, include: ['src/**/*'] });
+  await put('packages/example/package.json', { name, type: 'module', scripts: { build: `node ${JSON.stringify(buildRunner)} -p tsconfig.json` },
+    exports: { '.': { 'happier-source': './src/index.ts', types: './dist/index.d.ts', default: './dist/index.js' } } });
+  await put('packages/example/tsconfig.json', { compilerOptions: { ...compilerOptions, noEmit: false, declaration: true, rootDir: 'src', outDir: 'dist' }, include: ['src/**/*'] });
+  await put('packages/example/src/index.ts', "export { value } from './value.js';\n");
+  await put('packages/example/src/value.ts', 'export const value = 1;\n');
+  await mkdir(join(root, 'apps/cli/node_modules/@happier-dev'), { recursive: true });
+  await symlink(join(root, 'packages/example'), join(root, 'apps/cli/node_modules', name), 'junction');
+  await put('apps/cli/src/model.ts', 'export const model = 1;\n');
+  await put('apps/cli/src/composed.test.ts', `import { value } from '${name}';\nimport { model } from './model';\nexport const size: number = value + model;\n`);
+  const plan = async () => {
+    const projects = join(root, '.project/tmp/typecheck-declarations/projects');
+    await rm(projects, { recursive: true, force: true });
+    const run = check();
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const paths = (await readdir(projects, { recursive: true })).filter(path => /tsconfig[^/\\]*\.json$/u.test(path)).sort();
+    return Object.fromEntries(await Promise.all(paths.map(async path => [path, JSON.parse(await readFile(join(projects, path), 'utf8')).files])));
+  };
+  const unbuilt = await plan();
+  const built = spawnSync(process.execPath, [buildRunner, '-p', 'tsconfig.json'], { cwd: join(root, 'packages/example'), encoding: 'utf8', env: { ...process.env, ...directCompilerEnv } });
+  assert.equal(built.status, 0, built.stdout + built.stderr);
+  assert.deepEqual(unbuilt, await plan());
+});
 
 for (const windows of [false, true]) {
   test(`compiler can bootstrap workspace dist (${windows ? 'Windows' : 'POSIX'} boundary)`, async (t) => {
