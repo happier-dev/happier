@@ -25,7 +25,9 @@ export async function settleCommittedSessionLaunchFailure(args: Readonly<{
     : { phase: 'client_start' as const, failureReason: 'unknown' as const, code,
       providerErrorCode: disposition ?? sanitizeConnectedServiceDiagnosticString(code) };
   const agentId = typeof args.failure.agentId === 'string' ? args.failure.agentId : undefined;
-  const lifecycle = createSessionTurnLifecycle({ ...(agentId ? { agentId } : {}), session: {
+  // The host ends this turn before any input was accepted.
+  const lifecycle = createSessionTurnLifecycle({ ...(agentId ? { agentId } : {}),
+    readTurnFacts: () => ({ initiator: 'host', workDepth: 0 }), session: {
     sessionId: args.sessionId,
     enqueueSessionTurnMutation: async mutation => {
       const delivery = await deliverSessionTurnMutation({ token: args.token, socket: null, mutation,

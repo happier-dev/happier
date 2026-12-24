@@ -741,6 +741,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   resolveSpawnSessionByNonce: SpawnSessionNonceResolver;
   initialInputLocalId: string;
   initialInputHandoff?: ReturnType<NonNullable<CreateSpawnedSessionParams['buildInitialInputHandoff']>>;
+  keepInitialInputForSignIn: (errorCode: unknown, sessionId: unknown) => Promise<void>;
 }>): Promise<Readonly<{
   disposition: 'created' | 'rejoined';
   sessionId: string;
@@ -953,6 +954,7 @@ async function createSeededSpawnedSession(args: Readonly<{
         },
       });
       if (spawnResponse.type === 'error') {
+        await args.keepInitialInputForSignIn(spawnResponse.errorCode, sessionId);
         throw createCodedError(
           spawnResponse.errorMessage,
           readSpawnFailureCode(spawnResponse, spawnResponse.errorCode),
@@ -1104,6 +1106,25 @@ async function createSpawnedSessionInTransportScope(
       SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
     );
   }
+  // A Crew member that waits for its Agent's sign-in keeps its first message waiting with it.
+  const keepInitialInputForSignIn = async (errorCode: unknown, sessionId: unknown) => {
+    if (typeof sessionId !== 'string' || !waitsForAgentSignIn(errorCode, params.initialSessionRolesV1)) return;
+    await submitSpawnInitialInput({
+      credentials: params.credentials,
+      serverIdentityId: params.serverIdentityId,
+      ...(params.serverId ? { serverId: params.serverId } : {}),
+      sessionId,
+      targetMachineId: params.machineId,
+      initialInput: params.initialInput,
+      localId: initialInputLocalId,
+      initialInputHandoff,
+      callerInputAuthorization: params.initialInputAuthorization,
+      machineAdmissionTransport: params.machineAdmissionTransport,
+      ...(params.authorizeRequest ? { authorizeRequest: params.authorizeRequest } : {}),
+      resumeInactiveSession: false,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  };
   let spawnRequestInput = {
     ...pickSessionCreateOriginFields(params),
     directory: params.directory,
@@ -1681,6 +1702,7 @@ async function createSpawnedSessionInTransportScope(
       resolveSpawnSessionByNonce,
       initialInputLocalId,
       ...(initialInputHandoff ? { initialInputHandoff } : {}),
+      keepInitialInputForSignIn,
     });
     if (seededCreation.sourceRecipe) await seedForkVisualsBestEffort({
       credentials: params.credentials, sourceSessionId: seededCreation.sourceRecipe.sourceSessionId,
@@ -1752,6 +1774,7 @@ async function createSpawnedSessionInTransportScope(
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }
+    await keepInitialInputForSignIn(spawnResponseRecord?.errorCode, spawnResponseRecord?.sessionId);
     const responseError = typeof spawnResponseRecord?.errorMessage === 'string' && spawnResponseRecord.errorMessage.trim().length > 0
       ? spawnResponseRecord.errorMessage
       : typeof spawnResponseRecord?.error === 'string' && spawnResponseRecord.error.trim().length > 0
@@ -1806,6 +1829,7 @@ async function createSpawnedSessionInTransportScope(
         },
       });
     }
+    await keepInitialInputForSignIn(settledSpawn.errorCode, settledSpawn.sessionId);
     const error = new Error(
       settledSpawn.errorMessage
       || (typeof spawnResponseRecord?.error === 'string' && spawnResponseRecord.error.trim().length > 0

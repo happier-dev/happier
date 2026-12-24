@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type ConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -18,7 +19,7 @@ import { createSpawnedSession } from './createSpawnedSession';
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); resetServerFeaturesClientForTests(); });
 
 describe('committed Session pre-admission failure', () => {
-  it.each(['pool', 'diagnostic', 'quota', 'signed-out Crew member', 'signed-out start'] as const)('persists the %s refusal as a readable startup issue', async variant => {
+  it.each(['pool', 'diagnostic', 'quota', 'signed-out Crew member', 'signed-out Crew member born on its Machine', 'signed-out start'] as const)('persists the %s refusal as a readable startup issue', async variant => {
     const home = await mkdtemp(join(tmpdir(), 'happier-pre-admission-refusal-'));
     const sessionId = 'c1234567890123456789012345';
     const credentials = { token: 'fixture-token', encryption: null } as const;
@@ -31,6 +32,7 @@ describe('committed Session pre-admission failure', () => {
       ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null });
     const mutations: SessionTurnMutationV1[] = [];
     const unknownRequests: string[] = [];
+    const waitingInputs: unknown[] = [];
     let archived = false;
     const http = createServer(async (request, response) => {
       response.setHeader('Content-Type', 'application/json');
@@ -53,6 +55,14 @@ describe('committed Session pre-admission failure', () => {
           action: mutation.action, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}),
           observedAt: mutation.observedAt, appliedAt: mutation.observedAt, decision: 'applied' } });
       }
+      if (path === `/v2/sessions/${sessionId}`) return send({ session: row });
+      if (path === `/v2/sessions/${sessionId}/pending` && request.method === 'POST') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const pending = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        waitingInputs.push(pending);
+        return send({ didWrite: true, pendingVersion: 1, pendingCount: 1, item: { localId: pending.localId, status: 'queued' } });
+      }
       if (path.endsWith('/archive')) { archived = true; return send({ archivedAt: 1 }); }
       unknownRequests.push(`${request.method} ${path}`);
       response.statusCode = 404;
@@ -65,18 +75,23 @@ describe('committed Session pre-admission failure', () => {
     vi.stubEnv('HAPPIER_SERVER_URL', `http://127.0.0.1:${address.port}`);
     reloadConfiguration();
     resetServerFeaturesClientForTests();
-    const signedOut = variant === 'signed-out Crew member' || variant === 'signed-out start';
+    const bornOnMachine = variant === 'signed-out Crew member born on its Machine';
+    const crewMember = bornOnMachine || variant === 'signed-out Crew member';
+    const signedOut = crewMember || variant === 'signed-out start';
     const code = signedOut ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : variant === 'quota' ? 'usage_limit' : variant === 'pool' ? 'no_eligible_member' : 'no_eligible_group_member';
     try {
       await expect(createSpawnedSession({ credentials, directory: home, machineId: 'fixture-machine',
         accountEncryptionCurrentness: currentness, accountSettings: {},
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'refused' }),
-        beforeLaunch: async () => {},
-        ...(variant === 'signed-out Crew member' ? { initialSessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '',
+        ...(bornOnMachine ? {} : { beforeLaunch: async () => {} }),
+        initialInput: { text: 'First task' },
+        buildInitialInputHandoff: () => ({ inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli') }),
+        ...(crewMember ? { initialSessionRolesV1: { overrides: {}, sessionRoles: {}, notes: '',
           startedCrewRow: { rowId: 'writer', title: 'Writer', job: 'Write' } } } : {}),
         directTransport: {
-          spawn: async () => signedOut ? { type: 'error', errorCode: code, errorMessage: 'PRIVATE_ADAPTER_PROSE', agentId: 'codex' } : ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+          spawn: async () => signedOut ? { type: 'error', errorCode: code, errorMessage: 'PRIVATE_ADAPTER_PROSE', agentId: 'codex',
+            ...(bornOnMachine ? { sessionId } : {}) } : ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
             errorMessage: 'PRIVATE_ADAPTER_PROSE', errorDetail: variant === 'quota'
               ? { kind: 'launch_error', code, message: 'PRIVATE_ADAPTER_PROSE',
                 failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' },
@@ -91,6 +106,12 @@ describe('committed Session pre-admission failure', () => {
         },
       })).rejects.toMatchObject({ code });
       expect(unknownRequests).toEqual([]);
+      // Its first message waits with it.
+      expect(waitingInputs).toHaveLength(crewMember ? 1 : 0);
+      // The Machine that committed the row also settles its refused turn.
+      if (bornOnMachine) return;
+      // No input was accepted, so the host owns this turn.
+      expect(mutations).toContainEqual(expect.objectContaining({ action: 'begin', initiator: 'host' }));
       const failed = mutations.find(mutation => mutation.action === 'fail');
       expect(failed).toMatchObject({ action: 'fail', issue: signedOut ? { code: 'provider_endpoint_auth_required', agentId: 'codex' } : { code } });
       // A Crew member waits on its row until its Agent is signed in.

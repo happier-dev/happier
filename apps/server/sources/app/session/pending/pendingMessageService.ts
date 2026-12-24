@@ -2496,11 +2496,14 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                         acceptedTurnId: sourceSession.sourceTurnId },
                     select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
                 });
-            // A turn the host started, for a finished Run's update, never gets an accepted input.
-            // It continues the exchange of its Session's latest input.
+            // A turn the host started, for a finished Run's update or a refused start, never gets an
+            // accepted input. It continues the exchange of its Session's latest input. A Session that
+            // never started has none: its notice belongs to the receiver's exchange.
             const hostTurnRoot = sourceTurnInitiator === 'host' && sourceInputs.length === 0
                 ? await readReceiverAutonomousExchangeRootInTx(params.tx, {
                     accountId: params.accountId, sessionId: sourceSession.sourceSessionId,
+                }) ?? await readReceiverAutonomousExchangeRootInTx(params.tx, {
+                    accountId: params.accountId, sessionId: params.targetSessionId,
                 }) : null;
             const resolved = hostTurnRoot ? { status: 'found' as const, root: hostTurnRoot } : await readAutonomousExchangeSourceRoot({
                 tx: params.tx,

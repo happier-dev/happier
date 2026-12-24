@@ -3665,6 +3665,16 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(runStarted.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
         await accept(second, runStarted.localId, 'newTurn');
         expect(await count(first, beforeRun.localId)).toMatchObject({ ok: true, state: { observedStarts: 1 } });
+        // A Session whose Agent could not start accepted no input. The notice about that refused
+        // start belongs to the receiver's exchange instead of blocking its queue.
+        const unstarted = await register(await createSession(owner.id));
+        await follow(unstarted, second);
+        const refusedTurnId = randomUUID();
+        await db.sessionTurn.create({ data: { sessionId: unstarted.sessionId, turnId: refusedTurnId, initiator: 'host',
+            status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+        const refusedStart = await delivery(unstarted, second, refusedTurnId);
+        expect(refusedStart.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        await accept(second, refusedStart.localId, 'newTurn');
         await follow(second, first);
         const prior = await person(first);
         const priorFollow = await delivery(first, second, prior.turnId);
