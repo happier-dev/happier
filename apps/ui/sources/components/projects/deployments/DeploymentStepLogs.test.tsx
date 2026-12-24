@@ -112,6 +112,17 @@ it('a failed step opens its log on the line that says what stopped it and tells 
   }
 });
 
+it('the settled band says a repeated error once, however often the service restarted', async () => {
+  const repeated = 'Error: superuser password is not specified';
+  const lines = [repeated, 'restarting', repeated, 'restarting', 'Error: gave up', repeated].map((text, index) => ({
+    number: index + 1, plainText: text, tokens: [{ text, start: 0, end: text.length, style: {} }] }));
+  const screen = await renderScreen(<NativeLogLines testID="band" lines={lines as never} getLineRanges={() => []} revealedLine={null} tail={6} tailSettled />);
+  const text = screen.getTextContent();
+  expect(text.split(repeated)).toHaveLength(2);
+  expect(text).toContain('Error: gave up');
+  await screen.unmount();
+});
+
 it('shows a failed first deploy from opened History without demanding its exact receipt', async () => {
   const { DeploymentFirstDeployCardView } = await import('./DeploymentFirstDeployCard');
   const serverId = await homes.addHome({ name: 'First deploy', serverUrl: 'https://first-deploy.test', accountId: 'alice',

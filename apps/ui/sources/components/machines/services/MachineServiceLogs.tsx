@@ -527,7 +527,9 @@ function newestWrittenLines(lines: readonly ForgeCiLogLineV1[], count: number, s
     const next = lines[index + 1]?.plainText;
     if (next !== undefined && CARET_LINE.test(next)) continue;
     if (written.length < count) written.push(lines[index]!);
-    if (settled && errors.length < count && ERROR_LINE.test(text)) errors.push(lines[index]!);
+    // A service that keeps restarting writes the same error at each start: once says it.
+    if (settled && errors.length < count && ERROR_LINE.test(text)
+      && !errors.some(line => line.plainText === text)) errors.push(lines[index]!);
   }
   return (errors.length > 0 ? errors : written).reverse();
 }

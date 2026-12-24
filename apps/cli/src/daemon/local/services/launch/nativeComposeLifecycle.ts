@@ -2085,7 +2085,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                                 if (record(row.State)) {
                                     const { Status, ExitCode } = row.State;
                                     input.stageOutput.appendRedacted('stderr', Buffer.from(`\n${service}: ${String(Status)} (exit ${String(ExitCode)})\n`));
-                                    if (Status === 'exited' && typeof ExitCode === 'number' && Number.isInteger(ExitCode) && ExitCode > 0) {
+                                    // A restart policy leaves the stopped service "restarting" between two starts.
+                                    if ((Status === 'exited' || Status === 'restarting') && typeof ExitCode === 'number' && Number.isInteger(ExitCode) && ExitCode > 0) {
                                         exits.push({ id: row.Id, service, exitStatus: ExitCode });
                                     }
                                 }

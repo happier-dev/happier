@@ -12,7 +12,7 @@ import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/o
 import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 
-it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
+it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missingVariable', 'restartLoop', 'addressPoolExhausted', 'cancelled', 'unprovedRemoval', 'imageCleanupWarning', 'previewFresh', 'previewExisting'] as const)('limits first-deploy cleanup to witnessed introduced containers and fresh preview data after %s failure', async mode => {
     const root = await mkdtemp(join(tmpdir(), 'happier-first-deploy-'));
     const captures = new Set<ProjectNativeEffectCaptureForHost>();
     try {
@@ -20,7 +20,7 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
         const image = await docker.registerImage('app', 'first');
         const database = await docker.registerImage('db', 'incumbent');
         await docker.failImageHealth(image.configDigest);
-        if (mode === 'missingVariable') await docker.exitImage(image.configDigest, 78);
+        if (mode === 'missingVariable' || mode === 'restartLoop') await docker.exitImage(image.configDigest, 78);
         const signal = new AbortController().signal;
         const source = { environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'first', machineId: 'machine',
             installationId: 'installation', rootPath: root, manifestFingerprint: 'manifest', async assertCurrent() {}, async commit() {}, async abort() {} };
@@ -64,13 +64,15 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 return { exitCode: 1, stdout: '', stderr: 'fixture image removal refused' };
             }
             const output = await realIo.run(request);
+            // Between two starts of its restart policy Docker reports the same exit as "restarting".
+            if (mode === 'restartLoop' && request.args.includes('inspect')) return { ...output, stdout: output.stdout.replaceAll('"exited"', '"restarting"') };
             if (cancelAfterUp && request.args.includes('up')) candidateController.abort();
             if (mode === 'unprovedRemoval' && request.args[0] === 'container' && request.args[1] === 'rm') removalUnproved = true;
             return output;
         } };
         const native = (services: readonly string[], images: readonly DeploymentImageV1[]) => createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
             files: ['compose.yaml'], services, images, io,
-            ...(mode === 'missingVariable' ? { stageOutput: { appendRedacted() {}, assertWritten() {} } } : {}),
+            ...(mode === 'missingVariable' || mode === 'restartLoop' ? { stageOutput: { appendRedacted() {}, assertWritten() {} } } : {}),
             storage: { runtimeMachineCount: 1, ...(mode.startsWith('preview')
                 ? { previewDataVolumes: [{ service: 'app', target: '/data' }] } : {}) }, async settleNative() {
                 await Promise.all([...captures].map(capture => capture.waitForSettlement()));
@@ -116,6 +118,11 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                 });
                 expect(capturedLogs).toHaveLength(2);
                 expect(capturedLogs).toEqual(expect.arrayContaining(incumbentIds));
+                return;
+            } else if (mode === 'restartLoop') {
+                const error = await activation.catch((failure: unknown) => failure);
+                const failure = projectDeploymentReceiptFailure(projectDeploymentException(error), 'activate');
+                expect(failure).toMatchObject({ nativeActivation: { service: 'app', exitStatus: 78 } });
                 return;
             } else if (mode === 'beforeCreate' || mode === 'addressPoolExhausted') {
                 const error = await activation.catch((failure: unknown) => failure);
