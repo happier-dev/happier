@@ -38,7 +38,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
-import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -249,8 +249,13 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   }
   const credentials = requesterOperation?.credentials ?? hostCredentials;
   const serverHttpBaseUrl = requesterOperation?.serverHttpBaseUrl ?? hostServerUrl;
+  // A Session's channel carries its owner's own calls and a collaborator's. The Machine
+  // admission names the caller; only this Account's own call may use its connected accounts.
+  const sharedSessionCall = Boolean(params.context?.rpcSessionAuthorization)
+    && (hostAccountId === null || !isCustodianRequesterAdmission({
+      accountId: hostAccountId, machineAdmission: params.context?.machineAdmission }));
   const sharedIngressWithoutRequester = !requesterOperation
-    && Boolean(params.context?.externalActionCredential || params.context?.rpcSessionAuthorization);
+    && Boolean(params.context?.externalActionCredential || sharedSessionCall);
   const capturedOperation = requesterOperation ?? (sharedIngressWithoutRequester ? undefined : params.host.savedSecretOperationContext);
   return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
@@ -380,7 +385,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     );
     const operationContext = capturedOperation ?? (
       ((!params.context?.externalActionExecutionAuthorization
-          && !params.context?.externalActionCredential && !params.context?.rpcSessionAuthorization)
+          && !params.context?.externalActionCredential && !sharedSessionCall)
         || sameAccountSignedAuthorization
         || sameAccountApiTokenAuthorization)
       && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)

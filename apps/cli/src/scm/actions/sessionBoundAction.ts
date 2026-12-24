@@ -53,6 +53,7 @@ import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPul
 import { scmRpcOperationContextStorage } from '@/scm/rpc/operationContext';
 import { readScmRequesterCredentials, runWithScmRequesterCredentials, selectActionRequesterCustody } from '@/scm/accountScope';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
   host: string | null;
@@ -348,6 +349,10 @@ export function createSessionBoundScmAction(
             },
           });
         }
+      }
+      // A relay signs in as this Machine's Account, so another person's capture would come back as the owner's own.
+      if (captureScope && admission && !isCustodianMachineAdmission(admission)) {
+        return { ok: false, errorCode: 'plugin_daemon_runtime_unavailable', error: 'plugin_daemon_runtime_unavailable' };
       }
       const admitPolicy = actionId === 'scm.commit.create'
         ? (capabilities?: ScmCapabilities) => admitScmCommitPolicy(ScmCommitCreateRequestSchema.parse(inputRecord), capabilities)

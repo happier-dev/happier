@@ -738,6 +738,29 @@ describe('exact-machine SCM Action targeting', () => {
     expect(calls).toEqual([{ method: 'scm.pullRequest.list', request: { cwd: '/chosen/worktree', outcomeVersion: 1 }, signal }]);
   });
 
+  it.each([
+    { caller: 'collaborator', errorCode: 'plugin_daemon_runtime_unavailable' },
+    // The Machine's own call goes on to the Machine transport, which has no sign-in here.
+    { caller: 'owner', errorCode: 'not_authenticated' },
+  ])("relays a Session comparison without a local plugin runtime only for the Machine's own Account ($caller)", async ({ caller, errorCode }) => {
+    const executor = createActionExecutor(createCliActionDeps({
+      token: 'already-admitted-daemon-token', sessionId: '', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'selected-machine', invoke: async () => { throw new Error('unexpected direct call'); } },
+    }));
+    const authorization = { kind: 'session.write' as const, sessionId: 'shared-session' };
+    const context = {
+      surface: 'rpc' as const, authority: 'present_user' as const, rpcSessionAuthorization: authorization,
+      externalActionTarget: { kind: 'machine' as const, machineId: 'selected-machine' },
+      machineAdmission: { v: 1 as const, actorAccountId: caller, custodianAccountId: 'owner', machineId: 'selected-machine',
+        installationId: 'installation', role: 'use' as const },
+    };
+
+    await expect(scmRpcOperationContextStorage.run({ context: { signal: new AbortController().signal, authorization },
+      workingDirectory: '/chosen/worktree', accessPolicy: { kind: 'restrictedRoots', roots: ['/chosen/worktree'] } },
+    () => executor.execute('scm.diffSummary.capture', { cwd: '/chosen/worktree', source: { kind: 'workingTree' } }, context)))
+      .resolves.toMatchObject({ ok: false, errorCode });
+  });
+
   it('does not reuse an admitted transport for a different machine or infer a directory', async () => {
     let invoked = false;
     const executor = createActionExecutor(createCliActionDeps({

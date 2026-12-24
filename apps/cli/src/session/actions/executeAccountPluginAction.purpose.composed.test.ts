@@ -64,8 +64,8 @@ it('uses its containing Account purpose runtime through real CLI ingress without
   try {
     const cli = createCliActionExecutor({ token, credentials, happyHomeDir: home, sessionId: 'cli-global', mode: 'plain', ctx: null,
       serverId: 'account-purpose-home', serverHttpBaseUrl, runtimeActionMachineId: 'purpose-controller' });
-    const invoke = (account = recorded) => cli.execute('action.invoke', { action: { pluginId: authored.pluginId, localId: 'purpose-request' },
-      input: { link: { credentialRef: account }, key: 'inspect' } }, { surface: 'cli' });
+    const invoke = (account = recorded, context: Partial<NonNullable<Parameters<typeof cli.execute>[2]>> = {}) => cli.execute('action.invoke', { action: { pluginId: authored.pluginId, localId: 'purpose-request' },
+      input: { link: { credentialRef: account }, key: 'inspect' } }, { surface: 'cli', ...context });
     expect(sends).toEqual([]);
     const result = await invoke();
     expect(result, result.ok ? undefined : result.errorCode).toMatchObject({ ok: true, result: { status: 200 } });
@@ -74,6 +74,18 @@ it('uses its containing Account purpose runtime through real CLI ingress without
     expect(requestedAccounts.every(id => id === recorded.accountId)).toBe(true);
     expect(JSON.stringify(result)).not.toContain(sentinel);
     expect(await invoke({ service, accountId: 'invoker-personal' })).toMatchObject({ ok: false });
+    // A Session's channel carries its owner's own call and a collaborator's. Only the Machine
+    // admission tells them apart: the owner keeps their account, nobody else borrows it.
+    const sessionCall = (actorAccountId?: string) => invoke(recorded, {
+      rpcSessionAuthorization: { kind: 'session.write', sessionId: 'reviewed-session' },
+      ...(actorAccountId ? { machineAdmission: { v: 1 as const, actorAccountId, custodianAccountId: accountId, role: 'manage' as const,
+        machineId: 'purpose-controller', installationId: 'purpose-installation' } } : {}),
+    });
+    expect(await sessionCall(accountId)).toMatchObject({ ok: true, result: { status: 200 } });
+    expect(sends.splice(1)).toEqual([`Bearer ${sentinel}`]);
+    expect(await sessionCall('session-collaborator')).toMatchObject({ ok: false });
+    expect(await sessionCall()).toMatchObject({ ok: false });
+    expect(sends).toHaveLength(1);
     available = false;
     expect(await invoke()).toMatchObject({ ok: false });
     expect(sends).toHaveLength(1);
