@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
 import type { ActionId } from "@happier-dev/protocol/actions/actionIds";
 import type { ExternalActionExecutionAuthorizationV1 } from "@happier-dev/protocol/actions/externalActionApi";
+import type { SharedSavedSecretCreateInputV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceActionsV1";
+import { formatSharedSavedSecretRefV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 import { buildWorkBoardArtifactHeaderV1 } from "@happier-dev/protocol/boards/workBoardArtifactV1";
 import { WorkBoardV1Schema } from "@happier-dev/protocol/boards/workBoardV1";
 import { preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalValueV1 } from "@happier-dev/protocol/plugins/data/collectionLogicalCodecV1";
@@ -19,8 +21,10 @@ import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
 
+import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import { registerAccountEncryptionRoutes } from "@/app/api/routes/account/registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "@/app/api/routes/account/registerAccountSettingsRoutes";
+import { registerPrivateLabelRecipientCensusRoute } from "@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute";
 import { registerSavedSecretResourceRoutes } from "@/app/api/routes/account/registerSavedSecretResourceRoutes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
@@ -53,8 +57,8 @@ type Sources = Readonly<{
         create(input: Readonly<{ artifactId?: string; header: Record<string, unknown>; body: string }>): Promise<Readonly<{ artifactId: string }>>;
         read(artifactId: string): Promise<Readonly<{ body: string }> | null> }>;
     resolveCliAccountScopedCryptoMaterial(credentials: Credentials): AccountScopedContentCryptoMaterial | null;
-    prepareAccountSettingsV2Content(input: Readonly<{ credentials: Credentials; raw: object; envelopeKind: "plain" | "encrypted"; writePolicy: AdmittedAccountWritePolicy }>):
-        Readonly<{ t: "plain"; v: unknown } | { t: "encrypted"; c: string }>;
+    prepareSavedSecretResourceCreateForOperation(input: Readonly<{ credentials: Credentials; accountId: string; accountMode: "plain" | "e2ee";
+        resourceId: string; displayName: string; kind: "other"; value: string }>): Promise<SharedSavedSecretCreateInputV1>;
     bootstrapAccountSettingsContext(input: Readonly<{ credentials: Credentials; mode: "blocking"; refresh: "force" }>): Promise<object>;
     clearActiveAccountSettingsSnapshot(): void;
     createCliActionDeps(input: object): Partial<ActionExecutorDeps>;
@@ -77,7 +81,7 @@ type Sources = Readonly<{
 const load = async (specifier: string): Promise<object> => await import(specifier) as object;
 const loadSources = async () => Object.assign({}, ...await Promise.all([
     ...["session/actions/createCliActionDeps", "testkit/actionTransportDeps", "api/accountServerActionDeps", "api/client/serverHttpBaseUrl", "api/artifacts/accountArtifactStore",
-        "auth/accountScopedCryptoMaterial", "settings/accountSettings/updateAccountSettingsV2WithRetry",
+        "auth/accountScopedCryptoMaterial", "settings/secrets/hydrateSavedSecretCatalog",
         "settings/accountSettings/bootstrapAccountSettingsContext", "settings/accountSettings/activeAccountSettingsSnapshot",
         "daemon/sessionEncryption/requesterAccountActionProjection", "api/externalActionExecutionAuthorization",
         "plugins/runtime/reload/singleton", "plugins/testkit/admittedRuntime", "rpc/handlers/daemonContributionRegistryProjection"].map(path => `../../../../cli/src/${path}`),
@@ -144,6 +148,7 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
         registerAccountEncryptionRoutes(app);
         registerAccountSettingsRoutes(app);
         registerSavedSecretResourceRoutes(app);
+        registerPrivateLabelRecipientCensusRoute(app);
         pluginDataRoutes(app);
         registerPluginAvailabilityRoutes(app);
         changesRoutes(app);
@@ -191,13 +196,14 @@ describe("a Board digest with a Data View (SQLite integration)", () => {
         orders.close();
         const writes = await db.account.findUniqueOrThrow({ where: { id: person.id }, select: { accountScopedWriteV2At: true } });
         const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: writes.accountScopedWriteV2At?.getTime() ?? null });
-        const settings = cli.prepareAccountSettingsV2Content({
-            credentials, envelopeKind: mode === "plain" ? "plain" : "encrypted", writePolicy, raw: { secrets: [{ id: "orders-login", name: "Orders", kind: "other",
-                createdAt: 1, updatedAt: 1, encryptedValue: { _isSecretValue: true, value: pathToFileURL(databasePath).href } }] } });
-        await db.account.update({ where: { id: person.id }, data: { settingsVersion: 1, settings: settings.t === "encrypted" ? settings.c : JSON.stringify(settings.v) } });
+        const { keyEnvelopes, ...login } = await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, () => cli.prepareSavedSecretResourceCreateForOperation({
+            credentials, accountId: person.id, accountMode: mode, resourceId: `orders-login-${mode}`, displayName: "Orders", kind: "other",
+            value: pathToFileURL(databasePath).href }));
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { ...login, accountId: person.id, keyEnvelopes: keyEnvelopes?.map(envelope => ({
+            ...envelope, encryptedDataKey: Buffer.from(envelope.encryptedDataKey, "base64") })) }))).toMatchObject({ ok: true });
         const connectionRef = { ownerAccountId: person.id, connectionId: "orders" };
         await storePluginRows(person.id, cli.databasePlugin, {
-            "database-connections": { ...connectionRef, label: "Orders", engine: "sqlite", savedSecretRef: "orders-login", placement: "machine",
+            "database-connections": { ...connectionRef, label: "Orders", engine: "sqlite", savedSecretRef: formatSharedSavedSecretRefV1(`orders-login-${mode}`), placement: "machine",
                 agentAccess: "read", originMachine: { machineId: machine.id, installationId },
                 originScope: { kind: "machine", accountId: person.id, serverId: serverIdentityId } },
             "saved-database-queries": { rowId: "revenue", events: [], body: { ownerAccountId: person.id, rowId: "revenue", revision: 1, connectionRef,

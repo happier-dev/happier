@@ -60,6 +60,8 @@ it('preserves the missing Home-routed daemon ACK in the public Domain action res
             await machineNativeEffectAdmission.run({ operation: { operationId: 'domain-daemon-ack', kind: request.actionId },
                 keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({
                 machineId: 'machine-1', installationId: 'installed-1', operationId: 'domain-daemon-ack', native,
+                // An address changes rules only on a computer whose firewall is on (fba4cfe811f).
+                isFirewallOn: async () => true,
                 basis: { kind: 'setup', machineId: 'machine-1', desiredRevision: 0 },
                 caddy: createNativeCaddySetupInput({ daemonGroup: 'happier', daemonGroupId: 1000, routedNetworks: [],
                     initialConfig: '{}', bindings: { publicBindings: [{ requirementId: 'http', protocol: 'tcp', exposure: 'public',
@@ -91,7 +93,7 @@ it('preserves the missing Home-routed daemon ACK in the public Domain action res
             'x-test-api-token-account-id': 'account-1', 'x-test-api-token-principal-id': 'principal-1',
             'x-test-api-token-credential-id': 'credential-1',
         }, payload: { v: 1, requestId: 'domain-daemon-ack', target: { kind: 'machine', machineId: 'machine-1' }, input: {} } });
-        expect(response.statusCode).toBe(200);
+        expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ v: 1, actionId: 'deployments.domains.add', requestId: 'domain-daemon-ack', execution: {
             ok: false, errorCode: 'required_fact_unavailable', details: { failure, restoration: { status: 'verified' },
                 remedy: expect.stringContaining('homeRoutedDaemonAck') },
