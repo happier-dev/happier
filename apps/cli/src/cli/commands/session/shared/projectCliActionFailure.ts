@@ -3,6 +3,7 @@ import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { isSessionWithoutRequesterSignInCauseV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import {
+  APPROVAL_NOT_SUPPORTED_REASONS_V1,
   projectActionExecuteFailure,
   projectActionFailureForAgentV1,
   type ActionExecuteResult,
@@ -110,6 +111,10 @@ export function resolveActionFailureMessage(
     return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
   }
   if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
+  if (errorCode === 'approvals_not_supported' && failureCause && 'nativeErrorReason' in failureCause
+    && failureCause.nativeErrorReason === APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired) {
+    return 'This needs an approval, and that Machine can’t ask you for one. Do it in the Happier app, signed in to your Account.';
+  }
   if (failureCause?.errorCode === MACHINE_MANAGE_REQUIRED) return MACHINE_MANAGE_REQUIRED_MESSAGE;
   if ((!message || message === errorCode) && errorCode === 'approval_execution_outcome_unknown'
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {

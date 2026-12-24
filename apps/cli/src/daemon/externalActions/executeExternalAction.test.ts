@@ -2587,7 +2587,7 @@ describe('executeExternalAction', () => {
       // The controller codec opens the exact Action. It never gives that
       // controller the requester's private Account Artifact credentials.
       expect(result, JSON.stringify(result)).toMatchObject({
-        ok: false, errorCode: 'requester_context_unavailable', effectAttempted: false,
+        ok: false, errorCode: 'approvals_not_supported', effectAttempted: false,
       });
       expect(artifacts.size).toBe(0);
       expect(confirm).not.toHaveBeenCalled();

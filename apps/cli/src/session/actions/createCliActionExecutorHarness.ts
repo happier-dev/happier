@@ -354,6 +354,8 @@ export function createCliActionExecutorHarness(
     : run();
   const missingRequesterApprovalCustody = () => createActionExecuteFailureError({ ok: false,
     errorCode: 'requester_context_unavailable', error: 'requester_context_unavailable', effectAttempted: false });
+  const requesterSignInRequiredForApproval = () => createActionExecuteFailureError({
+    ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired), effectAttempted: false });
   const signedAccountApprovalStore = (
     binding: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>['binding'],
     context: ActionExecutorContext | undefined,
@@ -373,10 +375,7 @@ export function createCliActionExecutorHarness(
         });
       }
       // Token-only requesters cannot seal an Ask on this Machine.
-      throw createActionExecuteFailureError({
-        ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
-        effectAttempted: false,
-      });
+      throw requesterSignInRequiredForApproval();
     }
     const store = createCliApprovalsArtifactStore({
       credentials: requester.credentials, serverId: params.serverId,
@@ -402,7 +401,10 @@ export function createCliActionExecutorHarness(
     if (binding && 'authentication' in binding && (!('artifactId' in args)
       || args.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(request))) {
       const store = signedAccountApprovalStore(binding, args.context, !('artifactId' in args));
-      if (!store && binding.accountId !== binding.custodianAccountId) throw missingRequesterApprovalCustody();
+      // This Machine carries out their request without their sign-in, so it can't save an Ask for them.
+      if (!store && binding.accountId !== binding.custodianAccountId) {
+        throw 'artifactId' in args ? missingRequesterApprovalCustody() : requesterSignInRequiredForApproval();
+      }
       return store;
     }
     const patBinding = binding && 'credentialId' in binding ? binding : null;

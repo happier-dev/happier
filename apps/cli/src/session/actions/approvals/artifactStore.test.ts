@@ -261,10 +261,10 @@ describe('createCliApprovalsArtifactStore', () => {
     const executor = executorFor(custodian, custodianCredentials);
     const prepared = await executor.prepare(actionId, envelope.input, context);
     expect(prepared, JSON.stringify(prepared)).toMatchObject({
-      kind: 'settled', result: { ok: false, errorCode: 'requester_context_unavailable' },
+      kind: 'settled', result: { ok: false, errorCode: 'approvals_not_supported' },
     });
     await expect(executor.execute(actionId, envelope.input, context)).resolves.toMatchObject({
-      ok: false, errorCode: 'requester_context_unavailable',
+      ok: false, errorCode: 'approvals_not_supported',
     });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(45) };
     const binding = { serverIdentityId: 'srv_home', accountId: 'requester',
@@ -294,12 +294,14 @@ describe('createCliApprovalsArtifactStore', () => {
     const execution = wireEnvelope.v === 2 ? openExternalActionResponseV2({
       envelope: received.response, binding, material, request: wireEnvelope,
     }) : received.response.v === 1 ? received.response.execution : null;
-    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'requester_context_unavailable',
-      error: 'requester_context_unavailable', requestId: envelope.requestId });
+    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported',
+      failureCause: { nativeErrorReason: 'requester_sign_in_required' }, requestId: envelope.requestId });
     if (!execution || execution.ok) throw new Error('Expected typed custody refusal');
     const cliFailure = normalizeActionExecuteResult(execution);
     if (cliFailure.ok) throw new Error('Expected CLI failure projection');
-    expect(projectCliActionFailure(cliFailure)).toMatchObject({ code: 'requester_context_unavailable', requestId: envelope.requestId });
+    // The person reads what to do instead, not the code.
+    expect(projectCliActionFailure(cliFailure)).toMatchObject({ code: 'approvals_not_supported', requestId: envelope.requestId,
+      message: expect.stringContaining('Happier app') });
     expect(finiteActionExitCode(cliFailure.errorCode)).toBe(1);
     // The missing requester Account is known before any dispatch. Native and
     // persistence effects are asserted independently below.
