@@ -198,6 +198,7 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           prompt: 'Review the paging corridor',
           nickname: 'reviewer',
           role: 'reviewer',
+          model: 'gpt-6.2-sol',
         },
         {
           type: 'subagent-complete',
@@ -218,9 +219,11 @@ describe('mapCodexRolloutLineToExternalMessages', () => {
           callId: 'thread-child-1',
           name: 'SubAgent',
           input: {
+            threadId: 'thread-child-1',
             prompt: 'Review the paging corridor',
             nickname: 'reviewer',
             role: 'reviewer',
+            model: 'gpt-6.2-sol',
           },
           id: 'codex:sessions/rollout-test.jsonl:000000000007:000',
         },

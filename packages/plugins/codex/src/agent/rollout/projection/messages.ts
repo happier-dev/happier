@@ -7,7 +7,7 @@ export type CodexProjectedRolloutEvent =
     | { type: 'assistant-text'; text: string; sidechainId: string | null }
     | { type: 'tool-call'; callId: string; name: string; input: unknown; sidechainId: string | null }
     | { type: 'tool-result'; callId: string; output: unknown; sidechainId: string | null; isError?: boolean }
-    | { type: 'subagent-spawn'; threadId: string; prompt: string | null; nickname: string | null; role: string | null }
+    | { type: 'subagent-spawn'; threadId: string; prompt: string | null; nickname: string | null; role: string | null; model?: string }
     | { type: 'subagent-complete'; threadId: string; status: 'completed' | 'interrupted'; summaryText: string | null }
     | { type: 'debug'; message: string; value?: unknown };
 
@@ -71,6 +71,7 @@ export function projectCodexRolloutActions(
                 prompt: action.prompt,
                 nickname: action.nickname,
                 role: action.role,
+                ...(action.model ? { model: action.model } : {}),
             });
             continue;
         }

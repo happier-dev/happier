@@ -3,7 +3,7 @@ import type { CodexAppServerEventInput } from './core.js';
 import { readExactCodexProviderSessionId } from '../../../protocol/runtimeDescriptorV1.js';
 import { createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
 import { createCodexAppServerToolEventProjector } from './projection/toolEvents.js';
-import { readRecord, readProviderEventItemRecord, readProviderEventTurnId, readThreadId, readTurnId, readCodexTerminalOutcome } from './wire/fields.js';
+import { readRecord, readProviderEventItemRecord, readProviderEventTurnId, readThreadId, readTurnId, readCodexTerminalOutcome, trimStringValue } from './wire/fields.js';
 
 export type NativeChildProjectionContext = Readonly<{
   sidechainId: string;
@@ -23,27 +23,45 @@ export function createCodexNativeChildObserver(params: Readonly<{
   // Provider lineage admits a child. Foreign threads observed on a shared server do not.
   const nativeChildControl = { stop: true } as const;
   const nativeChildren = new Map<string, { parentThreadId: string; nickname?: string | null }>();
+  // The model each child reports for itself, by child thread. It can precede or follow the child's first turn.
+  const childModels = new Map<string, string>();
   type NativeChildTurn = {
     key: string;
     threadId: string;
     turnId: string;
     parentThreadId: string;
+    nickname?: string;
     terminal: boolean;
     projector: ReturnType<typeof createCodexAppServerAssistantReasoningProjector>;
     tools: ReturnType<typeof createCodexAppServerToolEventProjector>;
   };
   const nativeChildTurns = new Map<string, Map<string, NativeChildTurn>>();
   const childTurnKey = (childThreadId: string, childTurnId: string): string => JSON.stringify([childThreadId, childTurnId]);
+  const publishCard = (child: NativeChildTurn): void => {
+    const model = childModels.get(child.threadId);
+    params.publish({ kind: 'tool-call', toolCallId: child.key, toolName: 'SubAgent',
+      toolInput: { sidechainId: child.threadId, threadId: child.threadId, providerTurnId: child.turnId,
+        parentThreadId: child.parentThreadId, nativeChildControl,
+        ...(child.nickname ? { nickname: child.nickname } : {}), ...(model ? { model } : {}) },
+    });
+  };
+  const observeChildModel = (childThreadId: string, reported: unknown): void => {
+    const model = trimStringValue(reported);
+    if (!model || childModels.get(childThreadId) === model) return;
+    childModels.set(childThreadId, model);
+    // The same tool call id updates the card that already stands.
+    for (const child of nativeChildTurns.get(childThreadId)?.values() ?? []) {
+      if (!child.terminal) publishCard(child);
+    }
+  };
   const publishNativeChildStatus = async (child: NativeChildTurn, status: 'running' | 'completed' | 'failed' | 'aborted', error?: string): Promise<void> => {
     const toolCallId = child.key;
     const transcript = { sidechainId: child.threadId, threadId: child.threadId, providerTurnId: child.turnId };
     if (status === 'running') {
       const provenance = nativeChildren.get(child.threadId);
-      const nickname = provenance?.nickname;
+      if (provenance?.nickname) child.nickname = provenance.nickname;
       if (provenance) provenance.nickname = null;
-      params.publish({ kind: 'tool-call', toolCallId, toolName: 'SubAgent',
-        toolInput: { ...transcript, parentThreadId: child.parentThreadId, nativeChildControl, ...(nickname ? { nickname } : {}) },
-      });
+      publishCard(child);
     } else {
       params.publish({ kind: 'tool-result', toolCallId,
         output: { ...transcript, status: status === 'aborted' ? 'interrupted' : status, ...(error ? { error } : {}) },
@@ -76,6 +94,7 @@ export function createCodexNativeChildObserver(params: Readonly<{
       ?? readExactCodexProviderSessionId(spawn?.parent_thread_id);
     if (!childThreadId || !parentThreadId || childThreadId === parentThreadId) return;
     if (parentThreadId !== params.parentThreadId() && !nativeChildren.has(parentThreadId)) return;
+    observeChildModel(childThreadId, nativeThread?.model);
     const existing = nativeChildren.get(childThreadId);
     if (existing && (existing.parentThreadId !== parentThreadId || existing.nickname !== undefined)) return;
     const nickname = typeof nativeThread?.agentNickname === 'string' ? nativeThread.agentNickname.trim() : '';
@@ -91,10 +110,17 @@ export function createCodexNativeChildObserver(params: Readonly<{
           if (childId && childId !== sender && !nativeChildren.has(childId)) {
             nativeChildren.set(childId, { parentThreadId: sender });
           }
+          // Codex completes a spawn with the child's effective model; a started spawn only has the requested one.
+          if (childId && childId !== sender && method === 'item/completed') observeChildModel(childId, item.model);
         }
       }
     }
     const childThreadId = readThreadId(notificationParams);
+    if (item?.type === 'subAgentActivity' && childThreadId
+      && (childThreadId === params.parentThreadId() || nativeChildren.has(childThreadId))) {
+      const activeChildId = readExactCodexProviderSessionId(item.agentThreadId);
+      if (activeChildId && activeChildId !== childThreadId) observeChildModel(activeChildId, item.model);
+    }
     const parentThreadId = childThreadId ? nativeChildren.get(childThreadId)?.parentThreadId : null;
     if (!childThreadId || !parentThreadId) return null;
     return observeOwnedChild(method, notificationParams, childThreadId, parentThreadId);

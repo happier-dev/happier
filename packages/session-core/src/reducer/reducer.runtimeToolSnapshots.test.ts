@@ -57,6 +57,32 @@ describe('reducer runtime tool snapshots', () => {
     expect(card?.tool).toMatchObject({ state: 'completed', result: { stdout: 'all' } });
   });
 
+  it('adds what a corrected row reports to the open card and keeps a finished tool finished', () => {
+    const state = createReducer();
+    const row = toolMessage({ id: 'row', input: { threadId: 'child' } });
+    const corrected = (input: Record<string, unknown>) => ({ ...toolMessage({ id: 'row', input }), isAuthoritativeUpdate: true as const });
+    reducer(state, [row], null);
+    reducer(state, [{ ...row, ...toolMessage({ id: 'row', input: { threadId: 'child', model: 'replayed' } }) }], null);
+    const card = () => state.messages.get(state.toolIdToMessageId.get('call-1')!)?.tool;
+    expect(card()?.input).toEqual({ threadId: 'child' });
+    const update = reducer(state, [corrected({ threadId: 'child', model: 'own' })], null);
+    expect(update.messages).toMatchObject([{ kind: 'tool-call', tool: { state: 'running', input: { threadId: 'child', model: 'own' } } }]);
+
+    reducer(state, [{ id: 'result', seq: 2, localId: 'result', createdAt: 9_100, role: 'agent', isSidechain: false,
+      content: [{ type: 'tool-result', tool_use_id: 'call-1', content: { stdout: 'all' }, is_error: false, uuid: 'r', parentUUID: null,
+        permissions: { date: 9_100, result: 'approved' } }] }], null);
+    reducer(state, [corrected({ threadId: 'child', model: 'newer' })], null);
+    expect(card()).toMatchObject({ state: 'completed', result: { stdout: 'all' }, input: { model: 'newer' } });
+  });
+
+  it('adds what a corrected row reports to a card inside a child transcript', () => {
+    const state = createReducer();
+    const row = (input: Record<string, unknown>) => ({ ...toolMessage({ id: 'row', input }), isSidechain: true, sidechainId: 'parent-card' });
+    reducer(state, [row({ threadId: 'child' })], null);
+    reducer(state, [{ ...row({ threadId: 'child', model: 'own' }), isAuthoritativeUpdate: true }], null);
+    expect(state.sidechains.get('parent-card')?.map((message) => message.tool?.input)).toEqual([{ threadId: 'child', model: 'own' }]);
+  });
+
   it('publishes every output update of a command as it arrives on the wire', () => {
     const state = createReducer();
     reducer(state, [toolMessage({ id: 'stored-row', input: { command: 'build' } })], null);

@@ -18,7 +18,7 @@ export type CodexRolloutAction =
     | { type: 'tool-result'; callId: string; output: unknown; isError?: boolean }
     | { type: 'collaboration-tool-call'; callId: string; name: 'spawn_agent' | 'wait_agent' | 'close_agent'; prompt: string | null; nickname: string | null; role: string | null }
     | { type: 'collaboration-tool-result'; callId: string; threadId: string | null; nickname: string | null }
-    | { type: 'subagent-spawn'; threadId: string; prompt: string | null; nickname: string | null; role: string | null }
+    | { type: 'subagent-spawn'; threadId: string; prompt: string | null; nickname: string | null; role: string | null; model?: string }
     | { type: 'subagent-complete'; threadId: string; status: 'completed' | 'interrupted'; summaryText: string | null }
     | { type: 'debug'; message: string; value?: unknown };
 
@@ -378,6 +378,7 @@ export function projectCodexRolloutRecord(
 
         if (payloadType === 'collab_agent_spawn_end') {
             const threadId = readStringField(payload, 'new_thread_id');
+            const model = readStringField(payload, 'model');
             return threadId
                 ? {
                     disposition: 'known',
@@ -387,6 +388,7 @@ export function projectCodexRolloutRecord(
                         prompt: readStringField(payload, 'prompt'),
                         nickname: readStringField(payload, 'new_agent_nickname'),
                         role: readStringField(payload, 'new_agent_role'),
+                        ...(model ? { model } : {}),
                     }],
                 }
                 : { disposition: 'unsupported', actions: [] };

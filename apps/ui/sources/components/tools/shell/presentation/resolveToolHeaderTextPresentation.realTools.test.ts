@@ -183,10 +183,13 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.title).toBe('Subagent');
     });
 
-    it('labels a Codex native subagent from its role and latest applied prompt model', () => {
+    it.each([
+        { reported: { model: 'gpt-5.6-luna' }, title: 'GPT-5.6-Luna Explorer Agent' },
+        { reported: {}, title: 'Codex Explorer Agent' },
+    ])('labels a Codex native child from its own report, never from the Session model ($title)', ({ reported, title }) => {
         const tool = makeToolCall({
             name: 'SubAgent',
-            input: { prompt: 'Inspect the consent seam', role: 'explorer', nickname: 'Kepler' },
+            input: { threadId: 'child', parentThreadId: 'parent', role: 'explorer', nickname: 'Kepler', ...reported },
         });
         const model = resolveToolHeaderTextPresentation({
             tool,
@@ -202,7 +205,7 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
                     v: 1,
                     agentId: 'codex',
                     updatedAt: 1,
-                    currentModelId: 'gpt-5.6-luna',
+                    currentModelId: 'gpt-5.6-sol',
                     availableModels: [
                         { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol' },
                         { id: 'gpt-5.6-luna', name: 'GPT-5.6-Luna' },
@@ -211,7 +214,7 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
             } as any,
         });
 
-        expect(model.title).toBe('GPT-5.6-Sol Explorer Agent');
+        expect(model.title).toBe(title);
     });
 
     it('renders SubAgentRun with Sub-agent title and compacted subtitle', () => {

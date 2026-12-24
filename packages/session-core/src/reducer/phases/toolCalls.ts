@@ -109,7 +109,10 @@ export function runToolCallsPhase(params: Readonly<{
                                         ? (() => {
                                             // Preserve existing fields (permission args are authoritative), but allow
                                             // ACP metadata (_acp) to update over time.
-                                            const base = { ...incomingObj, ...existingObj };
+                                            // A rewritten row holds the newest report, as it does after reopening.
+                                            const base = msg.isAuthoritativeUpdate && !state.permissions.has(c.id)
+                                                ? { ...existingObj, ...incomingObj }
+                                                : { ...incomingObj, ...existingObj };
                                             const existingAcp = existingObj._acp && typeof existingObj._acp === 'object' && !Array.isArray(existingObj._acp)
                                                 ? (existingObj._acp as Record<string, unknown>)
                                                 : null;
@@ -144,7 +147,7 @@ export function runToolCallsPhase(params: Readonly<{
 
                             // If permission was approved and shown as completed (no tool), now it's running
                             if (message.tool.permission?.status === 'approved' && message.tool.state === 'completed'
-                                && !(runtimeSnapshotKind === 'tool-progress' && message.tool.result !== undefined)) {
+                                && !((runtimeSnapshotKind === 'tool-progress' || msg.isAuthoritativeUpdate) && message.tool.result !== undefined)) {
                                 message.tool.state = 'running';
                                 message.tool.completedAt = null;
                                 message.tool.result = undefined;

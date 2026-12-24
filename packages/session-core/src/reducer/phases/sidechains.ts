@@ -10,7 +10,7 @@ import { restoreSubagentToolFromSyntheticInterruption } from "../helpers/subagen
 import { normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { toToolResultUpdate, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
-import { readRuntimeFullToolSnapshotKind } from "../helpers/runtimeToolSnapshot.js";
+import { updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology } from "../helpers/sidechainChronology.js";
 
 export function runSidechainsPhase(params: Readonly<{
@@ -39,8 +39,8 @@ export function runSidechainsPhase(params: Readonly<{
 
         // Skip if we already processed this message (durable stream segments are upserts and must be applied
         // repeatedly, and live updates of one running tool share its id).
-        const isToolProgress = readRuntimeFullToolSnapshotKind(msg) === 'tool-progress';
-        if (!isStreamSegment && !isToolProgress && state.messageIds.has(msg.id)) continue;
+        const updatesTool = updatesAppliedToolCall(msg);
+        if (!isStreamSegment && !updatesTool && state.messageIds.has(msg.id)) continue;
 
         // Mark as processed
         state.messageIds.set(msg.id, msg.id);
@@ -249,8 +249,8 @@ export function runSidechainsPhase(params: Readonly<{
                     // Live output and its stored call are one row, whichever arrives first.
                     const existingToolId = resolveSidechainToolMessage(state, c.id, sidechainId)?.messageId;
                     const existingTool = existingToolId !== undefined ? state.messages.get(existingToolId) : undefined;
-                    if (existingTool?.tool && (isToolProgress || existingTool.seq === null)) {
-                        if (isToolProgress) existingTool.tool.input = c.input;
+                    if (existingTool?.tool && (updatesTool || existingTool.seq === null)) {
+                        if (updatesTool) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         existingTool.seq ??= normalizeTranscriptSeq(msg.seq);
                         changed.add(existingTool.id);

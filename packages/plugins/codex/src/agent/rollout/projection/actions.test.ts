@@ -96,6 +96,7 @@ describe('mapCodexRolloutEventToActions', () => {
                     new_agent_nickname: 'Lovelace',
                     new_agent_role: 'explorer',
                     prompt: 'inspect the repo',
+                    model: 'gpt-6.2-sol',
                 },
             },
             { debug: false },
@@ -108,6 +109,7 @@ describe('mapCodexRolloutEventToActions', () => {
                 nickname: 'Lovelace',
                 role: 'explorer',
                 prompt: 'inspect the repo',
+                model: 'gpt-6.2-sol',
             },
         ]);
 

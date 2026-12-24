@@ -134,7 +134,9 @@ export function createSubagentToolPresenter(context: SubagentTitleContext) {
         const explicitModelId = isManagedRun
             ? readNonBlankString(asRecord(input.requestedConfiguration)?.modelId)
             : readFirstString(input, ['model', 'modelId', 'model_id']);
-        const modelId = explicitModelId ?? (isManagedRun ? null : resolveNativeSessionModelId(agentId, params.metadata));
+        // A card that names its own child thread speaks for that child alone: unreported stays unknown.
+        const namesOwnChild = readNonBlankString(input.threadId) !== null;
+        const modelId = explicitModelId ?? (isManagedRun || namesOwnChild ? null : resolveNativeSessionModelId(agentId, params.metadata));
         const modelLabel = resolveModelLabel({ modelId, agentId, metadata: params.metadata });
 
         const identity = modelLabel ?? managedTarget?.label ?? (agentId ? resolveAgentTitle(agentId) : null);

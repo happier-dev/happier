@@ -14,3 +14,13 @@ export function readRuntimeFullToolSnapshotKind(message: Pick<NormalizedMessage,
         ? record.runtimeEventKind
         : null;
 }
+
+/**
+ * Whether a message whose row was already applied still updates its tool card: live progress shares the
+ * row's id, and a stored call that was written again adds what was unknown when its card first appeared.
+ */
+export function updatesAppliedToolCall(message: NormalizedMessage): boolean {
+    return readRuntimeFullToolSnapshotKind(message) === 'tool-progress'
+        || (message.isAuthoritativeUpdate === true && message.role === 'agent'
+            && message.content.length === 1 && message.content[0]?.type === 'tool-call');
+}

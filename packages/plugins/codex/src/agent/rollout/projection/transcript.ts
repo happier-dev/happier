@@ -177,9 +177,11 @@ export function mapCodexProjectedEventsToExternalMessages(params: Readonly<{
               callId: action.threadId,
               name: 'SubAgent',
               input: {
+                threadId: action.threadId,
                 ...(action.prompt === null ? {} : { prompt: action.prompt }),
                 ...(action.nickname === null ? {} : { nickname: action.nickname }),
                 ...(action.role === null ? {} : { role: action.role }),
+                ...(action.model ? { model: action.model } : {}),
               },
               id: stableId,
             },

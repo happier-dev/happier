@@ -61,7 +61,7 @@
 
 import { NormalizedMessage } from "../raw/index.js";
 import { isDebugFlagEnabled } from "./helpers/debugFlags.js";
-import { readRuntimeFullToolSnapshotKind } from './helpers/runtimeToolSnapshot.js';
+import { updatesAppliedToolCall } from './helpers/runtimeToolSnapshot.js';
 import { readStreamSegmentMetaV1 } from "./helpers/streamSegmentMeta.js";
 
 type OrphanBucket = {
@@ -436,9 +436,8 @@ export function traceMessages(state: TracerState, messages: NormalizedMessage[])
         const uuid = getMessageUuid(message);
         const key = getProcessedKey(message);
 
-        // Skip if already processed (dedupe key handles agent id reuse). Live updates of one running
-        // tool share their row's id and each replaces the last, so they always pass.
-        if (state.processedIds.has(key) && readRuntimeFullToolSnapshotKind(message) !== 'tool-progress') continue;
+        // Skip if already processed (dedupe key handles agent id reuse), unless it updates a shown tool.
+        if (state.processedIds.has(key) && !updatesAppliedToolCall(message)) continue;
         
         // Extract Task tools and index them by message ID for later sidechain matching
         if (message.role === 'agent') {
