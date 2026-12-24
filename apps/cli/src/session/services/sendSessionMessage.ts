@@ -896,7 +896,6 @@ type AssistantCompletionObservationParams = Readonly<{
   deadlineMs: number | null;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
-  initialSession?: RawSessionRecord;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   events?: SessionEventSource;
@@ -1540,8 +1539,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       events,
       ...(readTurns ? { readTurns } : {}),
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.onAttentionRequired ? { initialSession: sessionTarget.rawSession,
-        onAttentionRequired: params.onAttentionRequired } : {}),
+      ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };

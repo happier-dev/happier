@@ -791,6 +791,55 @@ it.each(['materialization', 'completion'] as const)('parks exact input %s and ca
   expect(socket.connected).toBe(false);
 });
 
+it('reports a permission asked while the input was still being delivered', async () => {
+  const socket = Object.assign(new EventEmitter(), { connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn() });
+  socket.connect.mockImplementation(() => { socket.connected = true; socket.emit('connect'); });
+  socketBoundary.create.mockReturnValue(socket);
+  const sessionId = 'c' + 'b'.repeat(24);
+  const localId = 'input-asking-early';
+  let delivered = false;
+  let pendingPermissionRequestCount = 0;
+  let inputReads = 0;
+  vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/turns')) return { status: 404, data: {} };
+    if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (url.includes('/messages/by-local-id/')) {
+      inputReads += 1;
+      if (!delivered) throw Object.assign(new Error('Message not found'), {
+        isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } } });
+      return { status: 200, data: { message: { id: 'input', seq: 7, localId, createdAt: 1, updatedAt: 1,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } } } } };
+    }
+    if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [] } };
+    if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true,
+      pendingPermissionRequestCount, pendingUserActionRequestCount: 0 }) } };
+    throw new Error(`unexpected_early_permission_read:${url}`);
+  });
+  const controller = new AbortController();
+  const attention: unknown[] = [];
+  const result = waitForSessionInputResult({ credentials: { token: 'token', encryption: null },
+    idOrPrefix: sessionId, localId, observeReply: true, observation: { kind: 'no_deadline' }, signal: controller.signal,
+    onAttentionRequired: async value => { attention.push(value); } });
+  try {
+    await vi.waitFor(() => expect(inputReads).toBeGreaterThan(0));
+    // The Agent asks, and Home pushes the count, before Home confirms that the input was delivered.
+    pendingPermissionRequestCount = 1;
+    socket.emit('update', { id: 'early-approval', seq: 1, createdAt: 2, body: { t: 'update-session', id: sessionId,
+      pendingPermissionRequestCount, pendingUserActionRequestCount: 0 } });
+    delivered = true;
+    socket.emit('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
+    await vi.waitFor(() => expect(attention.at(-1)).toBe('permission'));
+  } finally {
+    controller.abort();
+    await result;
+  }
+});
+
 it('reads settled exact input evidence once even when resolving transport passes the observation deadline', async () => {
   const sessionId = 'c' + 'a'.repeat(24);
   const localId = 'input-1';

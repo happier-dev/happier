@@ -1,6 +1,6 @@
 import type { UpdateContainer } from '@happier-dev/protocol/updates';
 import { readSessionProjectedPendingRequestCount } from '@/session/query/detectSessionTurnInFlight';
-import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 
 export type SessionInputAttention = 'permission' | 'user_action' | null;
 
@@ -8,17 +8,14 @@ export type SessionInputAttention = 'permission' | 'user_action' | null;
 export function createSessionInputAttentionObserver(params: Readonly<{
   token: string;
   sessionId: string;
-  initialSession?: RawSessionRecord;
   signal?: AbortSignal;
   serverFeaturesSnapshot?: Parameters<typeof fetchSessionById>[0]['serverFeaturesSnapshot'];
   resolveAuthorizationHeaders?: Parameters<typeof fetchSessionById>[0]['resolveAuthorizationHeaders'];
   onAttentionRequired: (attention: SessionInputAttention) => Promise<void>;
 }>) {
-  let pendingRequests = {
-    pendingPermissionRequestCount: params.initialSession?.pendingPermissionRequestCount,
-    pendingUserActionRequestCount: params.initialSession?.pendingUserActionRequestCount,
-  };
-  let refresh = false;
+  let pendingRequests: Readonly<{ pendingPermissionRequestCount?: number; pendingUserActionRequestCount?: number }> = {};
+  // The socket may have been connected for a while: a request can precede this observer.
+  let refresh = true;
   let published: SessionInputAttention | undefined;
   return {
     onSessionUpdate(body: Extract<UpdateContainer['body'], { t: 'update-session' }>) {
