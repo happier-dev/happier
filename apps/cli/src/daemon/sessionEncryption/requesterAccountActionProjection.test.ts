@@ -588,12 +588,12 @@ describe('admitted requester Action projection', () => {
       directory: { kind: 'path', path: '/reviewed' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } as const;
     const source = { kind: 'session', message: { kind: 'session', session: { serverId: 'home-profile', sessionId: 'source-session' }, messageId: 'answer' } } as const;
-    const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'reviewed-slot', sourceAccess: 'read' } as const;
+    const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'reviewed-slot' } as const;
     const input = { intent: 'ask', source, title: 'Review', question: 'Check this', reviewers: [reviewer],
       retry: { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' },
       confirmedPreview: { source, sourceAudienceAccountIds: ['bob'], sourceContentReady: true,
         discussionAudienceAccountIds: ['bob'], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
-        reviewers: [{ ...reviewer, runtimeAccountId: 'bob', audienceAccountIds: ['bob'], missingSourceAccountIds: [],
+        reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: 'bob', audienceAccountIds: ['bob'], missingSourceAccountIds: [],
           canGrantSource: true, disclosure: { ok: true } }] } };
     const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'reviewed-opinion',
       target: { kind: 'machine', machineId: 'source-machine' }, input });

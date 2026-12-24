@@ -1348,8 +1348,8 @@ into the shared Invite/Ask presenter. Bots follow ordinary Sessions and use the 
 Ask retains its model-first ordering. Promotion and demotion update the candidate's display
 identity without a second inventory or per-row read. A Bot still selects the same concrete
 Session through `discussion.invite`; its marker changes neither access nor source-disclosure
-admission. The existing second-opinion preview defaults foreign runtime Accounts to quote-only
-and own Sessions/model choices to source read, with disclosure still confirmed on Ask.
+admission. The second-opinion preview offers every reviewer source read, with disclosure still
+confirmed on Ask.
 
 Session invite/reviewer candidates retain the ordinary Session display `label` and
 expose `titleReadable`, derived by the existing Home-qualified
@@ -1677,7 +1677,7 @@ Discussion creation and addressed-post Actions. A content-free server preview
 uses the shared pairwise disclosure owner and current source/key/audience facts;
 the key-holding client opens the exact committed assistant answer or Doc passage
 through its ordinary reader. Missing or mode-mismatched E2EE material is an
-error, never a plaintext or quote-only fallback. Non-Voice source reads do not
+error, never a plaintext fallback. Non-Voice source reads do not
 inherit Voice's transcript-sharing preference.
 
 For a historical owner-readable E2EE Session with no recipient-envelope tuple,
@@ -1706,9 +1706,8 @@ The root token alone never authorizes model birth.
 
 Preview writes no grants or messages. Explicit Ask confirms the current human
 Discussion audience, publishing Agent Session when present, reviewer runtime and
-source access before any mutation. Own Sessions and models default to source
-read; another Account's Session defaults to quote-only, which still requires
-disclosure admission. Confirmed read grants use the ordinary whole-Session or
+source access before any mutation. Every reviewer reads the source; one who can't
+yet needs a confirmed grant. Confirmed read grants use the ordinary whole-Session or
 Artifact view grant and remain until revoked through that resource's owner;
 they are not temporary Discussion-scoped grants.
 

@@ -1105,11 +1105,10 @@ it.each([
       phase = 'approved second opinion source binding';
       const source = { kind: 'session' as const, message: { kind: 'session' as const,
         session: { serverId, sessionId: opinionSourceSessionId }, messageId: 'source-answer' } };
-      const reviewer = { selection: { kind: 'session' as const, session: { serverId, sessionId: 'cmv3secondopinionreviewer' } },
-        sourceAccess: 'quote_only' as const };
+      const reviewer = { selection: { kind: 'session' as const, session: { serverId, sessionId: 'cmv3secondopinionreviewer' } } };
       const preview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: ['owner'],
         sourceContentReady: true, discussionAudienceAccountIds: ['owner'], missingDiscussionSourceAccountIds: [],
-        discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: [{ ...reviewer,
+        discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: [{ ...reviewer, sourceAccess: 'read',
           runtimeAccountId: 'owner', audienceAccountIds: ['owner'], missingSourceAccountIds: [],
           canGrantSource: true, disclosure: { ok: true } }] });
       const secondOpinion = { intent: 'ask' as const, source, title: 'Approved source review', question: 'Check this answer',

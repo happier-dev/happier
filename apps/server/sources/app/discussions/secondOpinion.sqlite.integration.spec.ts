@@ -324,7 +324,7 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await db.sessionGrant.count({ where: { principalKind: 'account', sessionId: source.id } })).toBe(0);
     });
 
-    it('previews the actual reviewer audience even for quote-only without grants, content or allocation', async () => {
+    it('previews the actual reviewer audience without grants, content or allocation', async () => {
         const { owner, reader, source, answer } = await fixture();
         // The reviewer audience must stay a person the owner cannot newly share the source with.
         await db.userRelationship.deleteMany({ where: { fromUserId: owner.id, toUserId: reader.id } });
@@ -333,7 +333,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const sourceRef = { kind: 'session' as const, message: { kind: 'session' as const,
             session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } };
         const request = { source: sourceRef, publisherSessionId: reviewer.id, reviewers: [{ selection: { kind: 'session' as const,
-            session: { serverId: 'home', sessionId: reviewer.id } }, sourceAccess: 'quote_only' as const }] };
+            session: { serverId: 'home', sessionId: reviewer.id } } }] };
         const counts = await Promise.all([db.session.count(), db.discussion.count(), db.sessionGrant.count({ where: { principalKind: 'account' } })]);
         const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request });
         expect(DiscussionSecondOpinionPreviewResponseV1Schema.safeParse(preview).success).toBe(true);
@@ -341,7 +341,7 @@ describe('Second opinion source admission (SQLite)', () => {
             canGrantSource: true, missingDiscussionSourceAccountIds: [],
             publisher: { sessionId: reviewer.id, answerPolicy: 'when_addressed', audienceAccountIds: expect.arrayContaining([owner.id, reader.id]),
                 disclosure: { ok: false, reason: 'destination_audience_broader' } }, reviewers: [{ runtimeAccountId: owner.id,
-            missingSourceAccountIds: [reader.id], canGrantSource: false, sourceAccess: 'quote_only',
+            missingSourceAccountIds: [reader.id], canGrantSource: false, sourceAccess: 'read',
             disclosure: { ok: false, reason: 'destination_audience_broader' } }] } });
         expect(JSON.stringify(preview)).not.toContain('Private answer');
         expect(await Promise.all([db.session.count(), db.discussion.count(), db.sessionGrant.count({ where: { principalKind: 'account' } })])).toEqual(counts);
@@ -491,7 +491,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request: {
             source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
             participants: [{ kind: 'account', accountId: reader.id }],
-            reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } }, sourceAccess: 'read' }],
+            reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: reviewer.id } } }],
         } });
         expect(preview).toMatchObject({ ok: true, value: { discussionDisclosure: { ok: true },
             missingDiscussionSourceAccountIds: [], reviewers: [{ disclosure: { ok: true }, missingSourceAccountIds: [] }] } });

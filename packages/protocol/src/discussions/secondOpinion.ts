@@ -27,7 +27,6 @@ export type DiscussionSecondOpinionPreviewSourceV1 = z.infer<typeof DiscussionSe
 
 export const DiscussionSecondOpinionReviewerV1Schema = lazyZodSchema(() => z.strictObject({
   selection: AuthoredExecutableParticipantSelectionV1Schema,
-  sourceAccess: z.optional(z.enum(['read', 'quote_only'])),
   participantSlotId: z.optional(DiscussionIdSchema),
 }).check(z.refine(value => value.selection.kind === 'session' || value.participantSlotId !== undefined,
   'A new reviewer requires its retry-stable participant slot')));
@@ -62,6 +61,7 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
   })),
   reviewers: z.array(z.strictObject({
     selection: AuthoredExecutableParticipantSelectionV1Schema,
+    /** Always `read`. Apps and daemons released with the strict field refuse an answer without it. */
     sourceAccess: z.enum(['read', 'quote_only']),
     participantSlotId: z.optional(DiscussionIdSchema),
     runtimeAccountId: z.nullable(DiscussionIdSchema),
@@ -76,11 +76,10 @@ export type DiscussionSecondOpinionPreviewV1 = z.infer<typeof DiscussionSecondOp
 /** Only an explicit read grant can repair a missing source audience, never another admission refusal. */
 export function isDiscussionSecondOpinionSourceGrantRepairableV1(audience: Readonly<{
   disclosure: Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>;
-  sourceAccess: string;
   missingSourceAccountIds: readonly string[];
   canGrantSource: boolean;
 }> | null): boolean {
-  return audience !== null && audience.sourceAccess === 'read' && audience.canGrantSource
+  return audience !== null && audience.canGrantSource
     && audience.missingSourceAccountIds.length > 0
     && (audience.disclosure.ok || audience.disclosure.reason === 'destination_audience_broader');
 }
@@ -91,7 +90,7 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
   | Readonly<{ ok: false; errorCode: 'encryption_material_unavailable' | 'discussion_access_forbidden' }> {
   if (!preview.sourceContentReady) return { ok: false, errorCode: 'encryption_material_unavailable' };
   if (preview.publisher && !preview.publisher.disclosure.ok) return { ok: false, errorCode: 'discussion_access_forbidden' };
-  const audiences = [{ disclosure: preview.discussionDisclosure, sourceAccess: 'read',
+  const audiences = [{ disclosure: preview.discussionDisclosure,
     missingSourceAccountIds: preview.missingDiscussionSourceAccountIds, canGrantSource: preview.canGrantSource }, ...preview.reviewers];
   for (const audience of audiences) {
     if ((!audience.disclosure.ok || audience.missingSourceAccountIds.length > 0)

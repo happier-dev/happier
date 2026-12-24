@@ -113,7 +113,7 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
     || !current.missingDiscussionSourceAccountIds.every(id => confirmed.missingDiscussionSourceAccountIds.includes(id))) return false;
   return current.reviewers.every((reviewer, index) => {
     const prior = confirmed.reviewers[index]!;
-    return sameStrictJsonValue(reviewer.selection, prior.selection) && reviewer.sourceAccess === prior.sourceAccess
+    return sameStrictJsonValue(reviewer.selection, prior.selection)
       && reviewer.runtimeAccountId === prior.runtimeAccountId && reviewer.participantSlotId === prior.participantSlotId
       && sameStrictJsonValue(reviewer.audienceAccountIds, prior.audienceAccountIds)
       && reviewer.missingSourceAccountIds.every(id => prior.missingSourceAccountIds.includes(id));
@@ -169,8 +169,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     if (!sameStrictJsonValue(value.source, projectDiscussionSecondOpinionPreviewInputV1(request).source)
       || value.publisher?.sessionId !== actualPublisher
       || value.reviewers.length !== request.reviewers.length
-      || value.reviewers.some((reviewer, index) => !sameStrictJsonValue(reviewer.selection, request.reviewers[index]!.selection)
-        || (request.reviewers[index]!.sourceAccess !== undefined && reviewer.sourceAccess !== request.reviewers[index]!.sourceAccess))) {
+      || value.reviewers.some((reviewer, index) => !sameStrictJsonValue(reviewer.selection, request.reviewers[index]!.selection))) {
       refuse('invalid_action_output');
     }
     return value;

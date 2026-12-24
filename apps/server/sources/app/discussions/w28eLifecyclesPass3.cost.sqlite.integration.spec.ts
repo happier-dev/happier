@@ -86,9 +86,9 @@ describe("W28-E Pass 3 dialect-neutral lifecycle SQL cost & correctness contract
                 },
                 participants: [{ kind: "account", accountId: reader.id }],
                 reviewers: [
-                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[0]!.id } }, sourceAccess: "read" },
-                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[1]!.id } }, sourceAccess: "read" },
-                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[2]!.id } }, sourceAccess: "quote_only" },
+                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[0]!.id } } },
+                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[1]!.id } } },
+                    { selection: { kind: "session", session: { serverId: "home-a", sessionId: reviewers[2]!.id } } },
                 ],
             },
         }));
@@ -103,7 +103,7 @@ describe("W28-E Pass 3 dialect-neutral lifecycle SQL cost & correctness contract
                 reviewers: [
                     { missingSourceAccountIds: [reader.id], canGrantSource: true, disclosure: { ok: false, reason: "destination_audience_broader" } },
                     { missingSourceAccountIds: [reader.id], canGrantSource: true, disclosure: { ok: false, reason: "destination_audience_broader" } },
-                    { missingSourceAccountIds: [reader.id], canGrantSource: true, sourceAccess: "quote_only", disclosure: { ok: false, reason: "destination_audience_broader" } },
+                    { missingSourceAccountIds: [reader.id], canGrantSource: true, sourceAccess: "read", disclosure: { ok: false, reason: "destination_audience_broader" } },
                 ],
             },
         });

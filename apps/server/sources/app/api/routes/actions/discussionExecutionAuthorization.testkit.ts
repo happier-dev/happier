@@ -176,11 +176,11 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     const retry = { creationLocalId: randomUUID(), quoteLocalId: randomUUID(), questionLocalId: randomUUID() };
     const source = { kind: 'session', message: { kind: 'session',
         session: { serverId: 'home-1', sessionId: 'cmv3sourceopinion' }, messageId: 'answer-1' } };
-    const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'model-reviewer', sourceAccess: 'read' };
+    const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'model-reviewer' };
     const input = { intent: 'ask', source, title: 'Review', question: 'Check this', reviewers: [reviewer], retry,
         confirmedPreview: { source, sourceAudienceAccountIds: [f.account.id], sourceContentReady: true,
             discussionAudienceAccountIds: [f.account.id], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
-            reviewers: [{ ...reviewer, runtimeAccountId: f.account.id, audienceAccountIds: [f.account.id], missingSourceAccountIds: [],
+            reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: f.account.id, audienceAccountIds: [f.account.id], missingSourceAccountIds: [],
                 canGrantSource: true, disclosure: { ok: true } }] } };
     const authorization = await f.mint('discussion.second_opinion.start', input, true);
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: authorization.binding.requestId,

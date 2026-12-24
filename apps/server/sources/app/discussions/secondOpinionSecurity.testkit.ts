@@ -106,7 +106,7 @@ export function discussionSecondOpinionSecurityContracts() {
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: reviewer.id, createdByAccountId: reader.id, accountId: owner.id, accessLevel: 'edit' } });
         const request = { source: { kind: 'doc_passage' as const, doc: { ref: { kind: 'doc' as const, serverId: 'home', artifactId },
             revision: { headerVersion: artifact.artifact.headerVersion, bodyVersion: artifact.artifact.bodyVersion } } },
-            reviewers: [{ sourceAccess: 'read' as const, selection: { kind: 'session' as const, session: { serverId: 'home', sessionId: reviewer.id } } }] };
+            reviewers: [{ selection: { kind: 'session' as const, session: { serverId: 'home', sessionId: reviewer.id } } }] };
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request }))
             .toMatchObject({ ok: true, value: { reviewers: [{ canGrantSource: true, missingSourceAccountIds: [reader.id] }] } });
         await db.account.update({ where: { id: reader.id }, data: { status: 'disabled' } });

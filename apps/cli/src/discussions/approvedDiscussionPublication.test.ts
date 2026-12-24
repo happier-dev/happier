@@ -215,10 +215,10 @@ it('posts an approved second opinion question only to the reviewer the person ap
     ['a Preset', { kind: 'model' as const, launch: { ...placement, agentTarget, profileId: 'reader' } }, { ...readOnly, profileId: 'reader', roleId: 'release-reader' }],
     ['a saved choice', { kind: 'agent' as const, choice: { kind: 'preset' as const, presetId: 'reader', presetName: 'Reader' }, placement }, { ...readOnly, profileId: 'reader' }],
   ] as const) {
-    const reviewer = { selection, participantSlotId, sourceAccess: 'quote_only' as const };
+    const reviewer = { selection, participantSlotId };
     const confirmedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ source, sourceAudienceAccountIds: [accountId], sourceContentReady: true,
       discussionAudienceAccountIds: [accountId], missingDiscussionSourceAccountIds: [], discussionDisclosure: { ok: true }, canGrantSource: true,
-      reviewers: [{ ...reviewer, runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
+      reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
     approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
       actionId: 'discussion.second_opinion.start', summary: 'Ask for a second opinion', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
       actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },

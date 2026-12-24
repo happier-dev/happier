@@ -266,7 +266,7 @@ it('requires explicit confirmation of a changed preview, then retries the one or
         runtimeAccountId: 'alice', audienceAccountIds: ['alice'], missingSourceAccountIds: [], canGrantSource: true,
         disclosure: { ok: true } }] });
     const changedPreview = DiscussionSecondOpinionPreviewV1Schema.parse({ ...oldPreview,
-        reviewers: oldPreview.reviewers.map(row => ({ ...row, sourceAccess: 'quote_only' })) });
+        reviewers: oldPreview.reviewers.map(row => ({ ...row, audienceAccountIds: ['alice', 'bob'] })) });
     let previewReads = 0;
     homes.answer(serverId, 'POST /v1/discussions/second-opinion/preview', { select: () => ({ body: {
         ok: true, value: ++previewReads === 1 ? oldPreview : changedPreview,

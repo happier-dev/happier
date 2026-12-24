@@ -240,15 +240,9 @@ function BoundForm(
     });
     return unsubscribe;
   }, [controller, detailEnabled, discuss, availability, binding]);
-  const ask = async (sourceAccess?: 'quote_only') => {
+  const ask = async () => {
     const draft = snapshot.draft;
-    const reviewersFor = sourceAccess
-      ? draft.reviewers.map((reviewer) => ({ ...reviewer, sourceAccess }))
-      : draft.reviewers;
-    if (question !== draft.question || sourceAccess) {
-      controller.updateDraft({ ...draft, question, reviewers: reviewersFor });
-      if (sourceAccess) await controller.preview();
-    }
+    if (question !== draft.question) controller.updateDraft({ ...draft, question });
     await controller.ask({ project });
   };
 
@@ -301,18 +295,6 @@ function BoundForm(
         onPress={props.onClose}
       />}
       {phoneSheet ? null : <View style={styles.footerSpacer} />}
-      {needsGrant && !blocked && !discuss && preview?.missingDiscussionSourceAccountIds.length === 0 ? (
-        <RoundButton
-          testID="second-opinion.quote-only"
-          size={phoneSheet ? 'normal' : 'small'}
-          display="inverted"
-          title={t(
-            'session.collaboration.discussion.secondOpinion.askQuoteOnly',
-          )}
-          disabled={!canAsk}
-          action={() => ask('quote_only')}
-        />
-      ) : null}
       <RoundButton
         testID="second-opinion.ask"
         size={phoneSheet ? 'normal' : 'small'}
@@ -570,22 +552,16 @@ function ReviewerReadRow(
           title: t('session.collaboration.discussion.secondOpinion.cannotAskTitle', { name }),
           body: disclosureReason(reviewer.disclosure.reason),
         }
-      : reviewer.sourceAccess === 'quote_only'
-        ? {
-            icon: 'quotes',
-            title: t('session.collaboration.discussion.secondOpinion.quoteOnlyTitle', { name }),
-            body: t('session.collaboration.discussion.secondOpinion.quoteOnlyBody'),
-          }
-        : reviewer.missingSourceAccountIds.length > 0
-          ? sourceGrantRow(name, props.sourceTitle, reviewer.canGrantSource)
-          : {
-              icon: 'eye',
-              title:
-                reviewer.runtimeAccountId === props.viewerAccountId
-                  ? t('session.collaboration.discussion.secondOpinion.readsAsYouTitle', { name })
-                  : t('session.collaboration.discussion.secondOpinion.readsTitle', { name }),
-              body: t('session.collaboration.discussion.secondOpinion.readsAsYouBody'),
-            };
+      : reviewer.missingSourceAccountIds.length > 0
+        ? sourceGrantRow(name, props.sourceTitle, reviewer.canGrantSource)
+        : {
+            icon: 'eye',
+            title:
+              reviewer.runtimeAccountId === props.viewerAccountId
+                ? t('session.collaboration.discussion.secondOpinion.readsAsYouTitle', { name })
+                : t('session.collaboration.discussion.secondOpinion.readsTitle', { name }),
+            body: t('session.collaboration.discussion.secondOpinion.readsAsYouBody'),
+          };
   return <ReadRow row={row} divider={props.divider} />;
 }
 

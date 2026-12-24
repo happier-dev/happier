@@ -37,7 +37,7 @@ const request = {
   retry: { creationLocalId: 'create-opinion', quoteLocalId: 'quote-opinion', questionLocalId: 'ask-opinion' },
 } as const;
 
-function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceReady?: boolean; lostCreate?: boolean; lostPost?: boolean;
+function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCreate?: boolean; lostPost?: boolean;
   reviewer?: DiscussionSecondOpinionReviewerV1; sourcePages?: 'paged' | 'truncated'; lostGrant?: boolean;
   publisherSessionId?: string; publisherDisclosure?: boolean; noReviewers?: boolean;
   discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean;
@@ -77,7 +77,7 @@ function fixture(options: { needsGrant?: boolean; quoteOnly?: boolean; sourceRea
     ...(options.publisherSessionId ? { publisher: { sessionId: options.publisherSessionId, answerPolicy: 'when_addressed',
       audienceAccountIds: ['alice'], disclosure: options.publisherDisclosure === false
         ? { ok: false, reason: 'destination_audience_broader' } : { ok: true } } } : {}),
-    reviewers: options.noReviewers ? [] : reviewers.map(reviewer => ({ ...reviewer, sourceAccess: options.quoteOnly ? 'quote_only' : 'read',
+    reviewers: options.noReviewers ? [] : reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
       runtimeAccountId: 'alice', audienceAccountIds: ['alice', 'bob'], missingSourceAccountIds: grantReady ? [] : ['bob'],
       canGrantSource: options.canGrantSource ?? true, disclosure: grantReady ? { ok: true } : { ok: false, reason: 'destination_audience_broader' } })),
   });
@@ -562,15 +562,10 @@ describe('Second opinion canonical Action composition', () => {
     if (stage === 'post') expect(f.posts[0]).toEqual(f.posts[1]);
   });
 
-  it('refuses quote-only disclosure and missing source keys before any mutation', async () => {
+  it('refuses missing source keys before any mutation', async () => {
     const locked = fixture({ sourceReady: false });
     expect(await locked.executor.execute('discussion.second_opinion.start', request, locked.context)).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
     expect(locked.events).toEqual(['discussion.second_opinion.start']);
-    const quote = fixture({ needsGrant: true, quoteOnly: true });
-    expect(await quote.executor.execute('discussion.second_opinion.start', { ...request, intent: 'ask', confirmedPreview: quote.preview() }, quote.context))
-      .toMatchObject({ ok: false, errorCode: 'discussion_access_forbidden' });
-    expect(quote.creates).toEqual([]);
-    expect(quote.events).not.toContain('session.access.grant.set');
   });
 
   it.each(['reviewer audience', 'Discussion source gap'])('requires renewed confirmation when the %s expands', async gap => {

@@ -94,12 +94,12 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
     session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } };
   const previewPath = '/v1/discussions/second-opinion/preview';
   boundary.http.answer(serverId, `POST ${previewPath}`, { select: input => {
-    const request = input as { reviewers: Array<{ selection: unknown; participantSlotId?: string; sourceAccess?: string }> };
+    const request = input as { reviewers: Array<{ selection: unknown; participantSlotId?: string }> };
     return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({ source,
       sourceAudienceAccountIds: [boundary.accountId(serverId)], sourceContentReady: true,
       discussionAudienceAccountIds: [boundary.accountId(serverId)], missingDiscussionSourceAccountIds: [],
       discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: request.reviewers.map(reviewer => ({
-        ...reviewer, sourceAccess: reviewer.sourceAccess ?? 'read', runtimeAccountId: boundary.accountId(serverId),
+        ...reviewer, sourceAccess: 'read', runtimeAccountId: boundary.accountId(serverId),
         audienceAccountIds: [boundary.accountId(serverId)], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true },
       })) }) } };
   } });
@@ -249,8 +249,6 @@ it('asks one person who cannot read the Session yet: says it is shared with them
   const words = screen.getTextContent();
   expect(words).toContain(t('session.collaboration.discussion.secondOpinion.shareAndAsk'));
   expect(words).toContain(t('session.collaboration.discussion.secondOpinion.grantTitle', { name: 'Ada' }));
-  // A person reads the Discussion, so "quote only" could not keep the Session from them.
-  expect(screen.findByTestId('second-opinion.quote-only')).toBeNull();
   await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(boundary.http.requestsFor('/v2/sessions/access-grants/set').at(-1)?.input)
     .toMatchObject({ subject: { kind: 'account', accountId: 'human-reviewer' }, accessLevel: 'view' }));
@@ -510,13 +508,13 @@ it('shows the executor consent change when a recipient is added after editing th
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     const accountId = boundary.accountId(serverId);
     boundary.http.answer(serverId, `POST ${previewPath}`, { select: raw => {
-      const request = raw as { reviewers: Array<{ selection: unknown; participantSlotId?: string; sourceAccess?: string }> };
+      const request = raw as { reviewers: Array<{ selection: unknown; participantSlotId?: string }> };
       return { body: { ok: true, value: DiscussionSecondOpinionPreviewV1Schema.parse({
         source: { kind: 'session', message: { kind: 'session', session: { serverId, sessionId: 'source-session' }, messageId: 'committed-answer' } },
         sourceAudienceAccountIds: [accountId], sourceContentReady: true,
         discussionAudienceAccountIds: [accountId], missingDiscussionSourceAccountIds: [],
         discussionDisclosure: { ok: true }, canGrantSource: true,
-        reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: reviewer.sourceAccess ?? 'read',
+        reviewers: request.reviewers.map(reviewer => ({ ...reviewer, sourceAccess: 'read',
           runtimeAccountId: accountId, audienceAccountIds: [accountId, 'new-reader'], missingSourceAccountIds: ['new-reader'],
           canGrantSource: true, disclosure: { ok: false, reason: 'destination_audience_broader' } })),
       }) } };
