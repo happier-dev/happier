@@ -2875,6 +2875,8 @@ async function verifyCommon(
         return refuse('machine_identity');
     }
     if (!signatureCurrent) return refuse('machine_signature');
+    // A deployment receipt must be signed by the computer that carries it out, not by the asking Session's.
+    if (nativeTransition && !verifyBoundMachineKey()) return refuse('machine_signature');
     if (custody?.requesterAccountRefusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, custody.requesterAccountRefusal);
     if (verifiesRequesterConfirmation) {
         const workflowRequesterConfirmation = binding.workflowRequesterConfirmation;

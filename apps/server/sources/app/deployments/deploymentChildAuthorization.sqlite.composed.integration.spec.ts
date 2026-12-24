@@ -3369,7 +3369,10 @@ describe('deployment children retain their controller Action authority', () => {
         }, { input, resolveCurrentSessionMachine: async () => f.builder.id });
         const path = `/v1/deployments/environments/${f.environment.id}/deployments/${f.receipt.id}/transitions`;
         const body = signedStage(f, f.controller, 'running', f.receipt.revision);
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            app.decorate('resolveCurrentSessionMachine', async () => f.builder.id);
+            registerDeploymentRoutes(app);
+        }, async app => {
             const send = (privateKey: Uint8Array) => app.inject({ method: 'POST', url: path, payload: body, headers: {
                 [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                 [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
