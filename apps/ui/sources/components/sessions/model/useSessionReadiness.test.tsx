@@ -88,8 +88,7 @@ it.each(['brokered', 'direct', 'vendor-native'] as const)('uses a stopped Sessio
         sourcePresentation: { kind: 'connected_service', service: {
             pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
     });
-    const teamPath = new URL(bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: teamModel.teamId }).path,
-        'https://readiness-team-route.test').pathname;
+    const teamPath = '/v1/teams/credential-resources/entitled/discover';
     network.resetRequests();
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -103,7 +102,7 @@ it.each(['brokered', 'direct', 'vendor-native'] as const)('uses a stopped Sessio
                 ...response.session.effectiveAccess!, primaryTeamId: teamModel.teamId,
             } } });
         }
-        if (path === teamPath) return Response.json({ resources: [resource()], nextCursor: null });
+        if (path === teamPath) return Response.json({ resources: [resource()], nextCursor: null, failures: [] });
         return null;
     });
     network.setRpcAckResponder(async request => {
