@@ -9,6 +9,7 @@ describe('saved size field declarations', () => {
       { path: 'cores', title: 'CPU', widget: 'integer', role: 'cpu' },
       { path: 'storage', title: 'Storage', widget: 'integer', role: 'disk' },
       { path: 'system', title: 'System image', widget: 'text', role: 'image' },
+      { path: 'plan', title: 'Plan', widget: 'select', options: [{ value: 'small', label: 'Small', size: { cpuCores: 2, memoryBytes: 4_294_967_296 } }] },
     ] });
     expect(normalizeInputHintsText(hints, text => text).fields).toEqual(hints.fields);
     expect(InputHintsSchema.safeParse({ fields: [{ path: 'x', title: 'X', widget: 'integer', role: 'gpu' }] }).success).toBe(false);

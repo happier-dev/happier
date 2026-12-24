@@ -116,7 +116,7 @@ export const PLUGIN = definePlugin({
           options: VERCEL_REGIONS
             .map(value => ({ value, label: label(`region.${value}`), description: value })) },
         // Sandbox.create() defaults resources.vcpus to 2: https://vercel.com/docs/sandbox/sdk/javascript#sandboxcreate
-        { path: 'vcpus', title: label('vcpus'), widget: 'integer', required: true, defaultValue: 2 },
+        { path: 'vcpus', role: 'cpu', title: label('vcpus'), widget: 'integer', required: true, defaultValue: 2 },
         { path: 'timeoutMs', title: label('timeout'), widget: 'integer', unit: 'milliseconds', description: label('timeoutDescription') },
         { path: 'snapshotExpirationMs', title: label('snapshotExpiration'), widget: 'integer', unit: 'milliseconds',
           required: true, defaultValue: 0, description: label('retentionDescription') },

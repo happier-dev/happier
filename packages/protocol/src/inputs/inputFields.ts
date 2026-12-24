@@ -41,6 +41,13 @@ export const InputWidgetSchema = lazyZodSchema(() => z.enum([
 ]));
 export type InputWidget = z.infer<typeof InputWidgetSchema>;
 
+/** What a named size choice ("Small") holds, so its saved value reads as a size without asking the provider. */
+const InputOptionSizeSchema = lazyZodSchema(() => z.strictObject({
+  cpuCores: z.optional(z.number().check(z.positive())),
+  memoryBytes: z.optional(z.number().check(z.int(), z.positive())),
+  diskBytes: z.optional(z.number().check(z.int(), z.positive())),
+}));
+
 const inputFieldRoles = ['cpu', 'memory', 'disk', 'image'] as const;
 
 /**
@@ -177,6 +184,8 @@ export type InputHintOptionDescriptor<TText, TValue = InputOptionValue> = Readon
   source?: PluginProjectionSourceV2;
   /** Version of the declaring plugin, never an installed native package. */
   version?: string;
+  /** Provisioner size choices only: the machine this choice makes. */
+  size?: Readonly<z.infer<typeof InputOptionSizeSchema>>;
 }>;
 
 export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonly<{
@@ -497,6 +506,7 @@ function createInputHintsSchemasForSharedField<
     brand: z.optional(PluginProjectionBrandAssetV2Schema),
     source: z.optional(PluginProjectionSourceV2Schema),
     version: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    size: z.optional(InputOptionSizeSchema),
   });
   const fieldSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InputHintCoreFieldSchema, {
     ...sourceShape,
@@ -645,6 +655,7 @@ export function normalizeInputHintsText<TText>(
           ...(option.brand === undefined ? {} : { brand: option.brand }),
           ...(option.source === undefined ? {} : { source: option.source }),
           ...(option.version === undefined ? {} : { version: option.version }),
+          ...(option.size === undefined ? {} : { size: option.size }),
         })),
       }),
       ...(field.createNew === undefined ? {} : { createNew: field.createNew }),

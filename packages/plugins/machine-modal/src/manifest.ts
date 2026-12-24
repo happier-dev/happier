@@ -97,7 +97,7 @@ export const MODAL_PLUGIN = definePlugin({
       inputHints: { fields: [
         { path: 'appReference', title: configurationLabel('appReference'), widget: 'text', required: true },
         { path: 'imageReference', title: configurationLabel('imageReference'), widget: 'text', required: true },
-        { path: 'resources.cpu', title: configurationLabel('cpu'), widget: 'number', required: true },
+        { path: 'resources.cpu', role: 'cpu', title: configurationLabel('cpu'), widget: 'number', required: true },
         { path: 'resources.memoryMb', title: configurationLabel('memoryMb'), widget: 'integer', required: true },
         { path: 'timeoutMs', title: configurationLabel('timeoutMs'), widget: 'integer', required: true,
           description: configurationLabel('timeoutDescription') },

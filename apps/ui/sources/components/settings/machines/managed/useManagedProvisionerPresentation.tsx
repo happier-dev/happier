@@ -460,7 +460,7 @@ export function ManagedPresetPickerColumns(props: Readonly<{
     const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
     const size = describeManagedPresetSize({ ...props.preset,
         ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
-    return props.phone ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} />;
+    return props.phone ? <MachineSizeFact size={size} /> : <MachineSizeColumns size={size} metrics={MANAGED_PRESET_PICKER_METRICS} omitUnknown />;
 }
 const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 

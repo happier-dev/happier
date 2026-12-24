@@ -201,6 +201,11 @@ For example, `{ path: 'ram', title: 'Memory', widget: 'integer', role: 'memory',
 unit: 'bytes' }` describes a byte-valued memory choice. Older declarations without
 roles retain their ordinary saved-choice presentation.
 
+When a size is a named choice instead, declare what each option holds:
+`{ value: 'small', label: 'Small', size: { cpuCores: 2, memoryBytes: 4294967296 } }`
+on the select field's `options` (`diskBytes` is optional too). A saved choice
+then shows its size without asking the provider.
+
 In 0.3 development, declare `role: 'image'` on a visible text, URL or select
 field to include its saved image in receipts and preset offers without a native
 review call. Secret, JSON and multiline source fields do not become image facts.

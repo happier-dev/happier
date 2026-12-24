@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, describeManagedConfigurationSummary, describeManagedPresetOffer, describeManagedPresetSize, formatManagedSizeBytes, describeLocalHeadroom, managedCredentialReceiptTargets, managedCredentialPresentations } from './managedConfigurationPresentation';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { ValidatedLaunchSnapshotV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
@@ -8,15 +8,18 @@ import { formatPriceSource, presentManagedCost } from '@/components/ui/presentat
 import { describeRetention, describeRetentionPolicy, formatRetentionDuration } from './managedRetentionPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { InputHintsSchema } from '@happier-dev/protocol/inputs/inputFields';
+import { InputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { PLUGIN as E2B_PLUGIN } from '../../../../../../../packages/plugins/machine-e2b/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
+
+const fallbackText = (text: string | Readonly<{ fallback: string }>) => typeof text === 'string' ? text : text.fallback;
 
 describe('saved image roles', () => {
     it('projects the declared Devcontainer image into the offer and receipt without native review', () => {
         const action = DEVCONTAINER_PLUGIN.manifest.contributes?.actions?.find(action => action.id === 'options');
         const provisioner = DEVCONTAINER_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'devcontainer');
-        if (!action || !provisioner) throw new Error('Missing Devcontainer declaration');
-        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: InputHintsSchema.parse(action.inputHints) };
+        if (!action?.inputHints || !provisioner) throw new Error('Missing Devcontainer declaration');
+        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(action.inputHints, fallbackText) };
         const saved = { provider: { pluginId: DEVCONTAINER_PLUGIN.manifest.id, localId: provisioner.id }, schemaVersion: 1,
             name: 'Docker container', choices: { configuration: { kind: 'image', image: 'node:22' } } };
         expect(describeManagedPresetOffer({ launch: saved, savedLaunchPresentation })).toBe('node:22');
@@ -87,6 +90,20 @@ describe('saved option size roles', () => {
 });
 
 describe('a saved size beside the other saved choices (SWEEP-S0VD-164)', () => {
+    it('reads the size behind a named size choice, once, without asking the provider', () => {
+        const action = E2B_PLUGIN.manifest.contributes?.actions?.find(action => action.id === 'options');
+        const provisioner = E2B_PLUGIN.manifest.contributes?.machineProvisioners?.[0];
+        if (!action?.inputHints || !provisioner) throw new Error('Missing E2B declaration');
+        const savedLaunchPresentation = { schema: provisioner.launchSchema, inputHints: normalizeInputHintsText(action.inputHints, fallbackText) };
+        const saved = { provider: { pluginId: E2B_PLUGIN.manifest.id, localId: provisioner.id }, schemaVersion: 1, name: 'B cloud',
+            choices: { templateId: 'base', size: 'small' } };
+        expect(describeManagedPresetSize({ launch: saved, savedLaunchPresentation })).toEqual({ cpuCores: 2, memoryBytes: 4 * 1024 ** 3 });
+        const receipt = buildManagedConfigurationReceipt({ launch: saved, providerTitle: 'E2B', savedLaunchPresentation });
+        expect(receipt.facts.some(fact => fact.id === 'saved:size')).toBe(false);
+        // A template of one's own has the size it was built with, which nobody declared here.
+        expect(describeManagedPresetSize({ launch: { ...saved, choices: { templateId: 'mine' } }, savedLaunchPresentation })).toBeNull();
+    });
+
     it('keeps every other declared saved choice when only the saved size, not the provider, describes the machine', () => {
         const savedLaunchPresentation = { schema: { type: 'object' as const }, inputHints: InputHintsSchema.parse({ fields: [
             { path: 'store', title: 'Lima store', widget: 'text' },

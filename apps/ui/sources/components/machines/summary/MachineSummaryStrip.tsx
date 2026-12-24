@@ -583,21 +583,24 @@ function sizeFigure(metric: 'cpu' | 'memory' | 'disk', size: MachineSizeFacts | 
 /**
  * The same columns as a reporting row's, for a machine that is not reporting (asleep, offline) or a preset: what it
  * has, each figure after its glyph, in the list's `size` cells (machine-pick-1204 p-cols). An unknown size says "—",
- * never a guess. Disk is the whole disk here (what a machine that wakes up has), never a stale free reading.
+ * never a guess; a preset, whose provider may not declare it, leaves it out and keeps the column. Disk is the whole disk here (what a machine that wakes up has), never a stale free reading.
  */
 export const MachineSizeColumns = React.memo(function MachineSizeColumns(props: Readonly<{
     size: MachineSizeFacts | null;
     metrics: readonly MachineSummaryMetric[];
+    omitUnknown?: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const shown = props.metrics.filter((metric): metric is 'cpu' | 'memory' | 'disk' => metric !== 'network');
     const figures = shown.map(metric => [metric, sizeFigure(metric, props.size)] as const);
-    const label = figures.map(([metric, figure]) => `${machineSummaryMetricTitle(metric)} ${figure ?? t('machineSummary.sizeUnknown')}`).join(', ');
+    const told = props.omitUnknown ? figures.filter(([, figure]) => figure !== null) : figures;
+    const label = told.map(([metric, figure]) => `${machineSummaryMetricTitle(metric)} ${figure ?? t('machineSummary.sizeUnknown')}`).join(', ');
     return (
-        <View testID={props.testID} accessible accessibilityLabel={label} style={[styles.columns, styles.sizeColumns]}>
-            {figures.map(([metric, figure]) => (
+        <View testID={props.testID} accessible={told.length > 0} accessibilityLabel={label || undefined} style={[styles.columns, styles.sizeColumns]}>
+            {figures.map(([metric, figure]) => props.omitUnknown && figure === null
+                ? <View key={metric} style={[styles.sizeCell, styles.sizeColumn]} /> : (
                 <View key={metric} style={[styles.sizeCell, styles.sizeColumn]}>
                     <Icon name={SIZE_GLYPHS[metric]} size={SIZE_GLYPH} color={theme.colors.text.tertiary} />
                     <Text numberOfLines={1} style={[styles.sizeFigure, figure === null ? styles.sizeUnknown : null]}>{figure ?? '—'}</Text>

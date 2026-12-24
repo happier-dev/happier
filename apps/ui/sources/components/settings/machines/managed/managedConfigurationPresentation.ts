@@ -27,7 +27,7 @@ import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/cont
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { presentQualifiedConnectedAccountTarget, presentConnectedAccountPurposeTeamResource, type QualifiedConnectedAccountTargetPresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
-import { savedConfigurationFacts } from './savedConfigurationSize';
+import { savedConfigurationFacts, savedOptionSize } from './savedConfigurationSize';
 
 /** These are display targets from already validated selections, never new purpose authorizations. */
 export function managedCredentialReceiptTargets(launch: ValidatedLaunchSnapshotV1) {
@@ -152,7 +152,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
             if (!inputHints?.fields.some(hint => hint.path === field.path) && !declaredSchemaTitle(schema, field.path)) continue;
             const savedValue = readInputPath(savedChoices, field.path);
             if (savedValue === undefined || savedValue === null || savedValue === input.lastSaved?.image?.id) continue;
-            if (field.role === 'image' ? savedFacts.image?.id === savedValue : size && field.role) continue;
+            if (field.role === 'image' ? savedFacts.image?.id === savedValue : size && (field.role || savedOptionSize(field, savedValue))) continue;
             const presentation = resolveActionFieldPresentationForInput(field, savedChoices);
             if (!presentation || presentation.kind === 'text' && presentation.secure) continue;
             const value = presentation.kind === 'text' ? presentation.value : presentation.kind === 'toggle'

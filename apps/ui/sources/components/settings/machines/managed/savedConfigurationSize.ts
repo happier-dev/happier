@@ -1,4 +1,4 @@
-import { resolveEffectiveActionInputFields, type ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { isSameActionInputOptionValue, readActionInputOptionValue, resolveEffectiveActionInputFields, type ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -6,13 +6,20 @@ import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines
 type Size = NonNullable<NonNullable<ManagedConfigurationFactsV1['nativeFacts']>['size']>;
 type SavedFacts = Pick<NonNullable<ManagedConfigurationFactsV1['nativeFacts']>, 'size' | 'image'>;
 
+/** The size a field's saved choice declares ("Small" is 2 cores and 4 GB). */
+export function savedOptionSize(field: ActionInputHints['fields'][number], value: unknown) {
+    const saved = readActionInputOptionValue(value);
+    return saved === undefined ? undefined : field.options?.find(option => isSameActionInputOptionValue(option.value, saved))?.size;
+}
+
 /** Interpret only declared roles on saved choices, using the shared field visibility rules. */
 export function savedConfigurationFacts(launch: ValidatedLaunchSnapshotV1, inputHints?: ActionInputHints): SavedFacts {
     const dimensions: Pick<Size, 'cpuCores' | 'memoryBytes' | 'diskBytes'> = {};
     let image: SavedFacts['image'];
     for (const field of resolveEffectiveActionInputFields({ inputHints }, launch.choices)) {
-        if (!field.role) continue;
         const value = readInputPath(launch.choices, field.path);
+        Object.assign(dimensions, savedOptionSize(field, value));
+        if (!field.role) continue;
         if (field.role === 'image') {
             if ((field.widget === 'text' || field.widget === 'url' || field.widget === 'select')
                 && typeof value === 'string' && value.trim()) image = { id: value, title: value };

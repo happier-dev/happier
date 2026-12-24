@@ -23,6 +23,7 @@ const confirmation = { title: { key: 'plugins.machineE2b.text.manageThisE2bSandb
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createE2bPreparationClient(nativeFetch(context), context.services.http, context.signal);
 const sizeTitle = (size: E2bTemplateSize) => `${HOSTED_COMPUTE_SIZES[size].cpuCores} vCPU · ${HOSTED_COMPUTE_SIZES[size].memoryGb} GB`;
+const sizeDimensions = (size: E2bTemplateSize) => ({ cpuCores: HOSTED_COMPUTE_SIZES[size].cpuCores, memoryBytes: HOSTED_COMPUTE_SIZES[size].memoryGb * 1024 ** 3 });
 const errorCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'e2b_unavailable';
 
 export const MACHINE_PROVISIONER = {
@@ -100,13 +101,12 @@ export const PLUGIN = definePlugin({
         // Another template already has the size it was built with.
         { path: 'size', title: { key: 'plugins.machine.e2b.fields.size', fallback: 'Size' }, widget: 'select', required: true, defaultValue: 'small',
           visibleWhen: { op: 'eq', path: 'templateId', value: E2B_BASE_TEMPLATE },
-          options: (Object.keys(HOSTED_COMPUTE_SIZES) as E2bTemplateSize[]).map(size => ({ value: size, label: sizeTitle(size) })) },
+          options: (Object.keys(HOSTED_COMPUTE_SIZES) as E2bTemplateSize[]).map(size => ({ value: size, label: sizeTitle(size), size: sizeDimensions(size) })) },
       ] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const templateId = input.templateId ?? E2B_BASE_TEMPLATE;
         const launch = templateId === E2B_BASE_TEMPLATE ? sized({ templateId, ...(input.size ? { size: input.size } : {}) }) : { templateId };
-        const size = 'size' in launch ? { id: launch.size, title: sizeTitle(launch.size), cpuCores: HOSTED_COMPUTE_SIZES[launch.size].cpuCores,
-          memoryBytes: HOSTED_COMPUTE_SIZES[launch.size].memoryGb * 1024 ** 3 } : undefined;
+        const size = 'size' in launch ? { id: launch.size, title: sizeTitle(launch.size), ...sizeDimensions(launch.size) } : undefined;
         return { base: { launch, guestPlatform: 'linux' as const, retention: RETENTION, ...(size ? { nativeFacts: { size } } : {}) }, dimensions: {
           // Echoes the form's own choice. A saved launch without a size has nothing a row could match, so the base alone carries it.
           size: size && input.size ? [{ id: size.id, title: size.title, assignments: [{ path: 'size', value: size.id }], nativeFacts: { size } }] : [], location: [], network: [], duration: [],

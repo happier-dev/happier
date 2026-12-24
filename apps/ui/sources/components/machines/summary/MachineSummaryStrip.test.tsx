@@ -10,7 +10,7 @@ import { renderScreen } from '@/dev/testkit';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { t } from '@/text';
 
-import { MachineSummaryStrip } from './MachineSummaryStrip';
+import { MachineSizeColumns, MachineSummaryStrip } from './MachineSummaryStrip';
 import { MACHINE_SUMMARY_METRICS } from './machineSummaryStripModel';
 import { MACHINE_SUMMARY_PREVIEW } from './machineSummaryPreview';
 
@@ -237,6 +237,15 @@ describe('MachineSummaryStrip', () => {
         expect(screen.getTextContent()).toBe(heldText);
         await screen.update(draw(calm));
         expect(screen.getTextContent()).toBe(heldText);
+    });
+    it('names only what a preset\'s provider declares, while a sleeping machine still says it is unknown', async () => {
+        const size = { cpuCores: 4, memoryBytes: null, diskBytes: null };
+        const metrics = ['cpu', 'memory', 'disk'] as const;
+        const preset = await renderScreen(<MachineSizeColumns testID="size" size={size} metrics={metrics} omitUnknown />);
+        expect(preset.getTextContent()).toBe(t('machineSummary.sizeCpu', { count: 4 }));
+        expect(preset.findByTestId('size')?.props.accessibilityLabel).not.toContain(t('machineSummary.sizeUnknown'));
+        const machine = await renderScreen(<MachineSizeColumns testID="size" size={size} metrics={metrics} />);
+        expect(machine.findByTestId('size')?.props.accessibilityLabel).toContain(t('machineSummary.sizeUnknown'));
     });
     it('says swap with its unit once under the memory reading while memory is under pressure (lab a1 "swap 2.6 of 4 GB")', async () => {
         const attention = { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory', kind: 'memory_pressure',
