@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "這次較早爬取的頁面詳細資料已不再保留",
   "plugins.seo.ui.itsSummaryStaysCompareA": "其摘要仍會保留。請比較較新的爬取以查看頁面變更。",
   "plugins.seo.ui.crawlStoppedAtThePage": "爬取達到頁面上限後停止",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "此網站沒有網站地圖，因此缺少的頁面顯示為「資訊」，而不是「嚴重」。",
+  "plugins.seo.ui.crawlPagesRead": "已讀取頁面：{count}。比較中可能缺少其他頁面。",
   "plugins.seo.ui.theSitemapDisappeared": "網站地圖消失了",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "頁面是透過連結找到的，因此網站地圖中缺少的頁面不計為遺失。",
   "plugins.seo.ui.present": "存在",

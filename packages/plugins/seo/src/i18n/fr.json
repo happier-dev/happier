@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Le détail des pages de cette ancienne exploration n’est plus conservé",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Son résumé reste. Compare une exploration plus récente pour voir les changements de pages.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Exploration arrêtée à la limite de pages",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Ce site n’a pas de sitemap ; les pages manquantes s’affichent donc en info, pas en critique.",
+  "plugins.seo.ui.crawlPagesRead": "Pages lues : {count}. D’autres pages peuvent manquer dans la comparaison.",
   "plugins.seo.ui.theSitemapDisappeared": "Le sitemap a disparu",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Les pages ont été trouvées par les liens ; celles qui manquent dans le sitemap ne sont donc pas considérées comme perdues.",
   "plugins.seo.ui.present": "Présent",

@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "这次较早抓取的页面详情已不再保留",
   "plugins.seo.ui.itsSummaryStaysCompareA": "其摘要仍会保留。请比较较新的抓取以查看页面更改。",
   "plugins.seo.ui.crawlStoppedAtThePage": "抓取达到页面上限后停止",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "此站点没有站点地图，因此缺失的页面显示为“信息”，而不是“严重”。",
+  "plugins.seo.ui.crawlPagesRead": "已读取页面：{count}。比较中可能缺少其他页面。",
   "plugins.seo.ui.theSitemapDisappeared": "站点地图消失了",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "页面是通过链接找到的，因此站点地图中缺少的页面不计为丢失。",
   "plugins.seo.ui.present": "存在",

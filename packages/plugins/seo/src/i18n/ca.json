@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Els detalls de pàgina d’aquest rastreig antic ja no es conserven",
   "plugins.seo.ui.itsSummaryStaysCompareA": "El resum es manté. Compara un rastreig més recent per veure els canvis de les pàgines.",
   "plugins.seo.ui.crawlStoppedAtThePage": "El rastreig s’ha aturat al límit de pàgines",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Aquest lloc no té mapa, així que les pàgines que falten es mostren com a informació, no com a crítiques.",
+  "plugins.seo.ui.crawlPagesRead": "Pàgines llegides: {count}. És possible que en faltin d’altres a la comparació.",
   "plugins.seo.ui.theSitemapDisappeared": "El mapa del lloc ha desaparegut",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Les pàgines s’han trobat a través d’enllaços, així que les que falten al mapa del lloc no es compten com a perdudes.",
   "plugins.seo.ui.present": "Present",

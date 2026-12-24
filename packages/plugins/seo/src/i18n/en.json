@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Page detail for this older crawl is no longer kept",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Its summary stays. Compare a newer crawl to see page changes.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Crawl stopped at the page limit",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "This site has no sitemap, so missing pages are shown as Info, not Critical.",
+  "plugins.seo.ui.crawlPagesRead": "Pages read: {count}. The comparison may leave out others.",
   "plugins.seo.ui.theSitemapDisappeared": "The sitemap disappeared",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Pages were found through links instead, so pages missing from the sitemap are not counted as lost.",
   "plugins.seo.ui.present": "Present",

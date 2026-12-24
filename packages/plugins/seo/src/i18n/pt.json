@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Os detalhes das páginas deste rastreamento antigo não são mais guardados",
   "plugins.seo.ui.itsSummaryStaysCompareA": "O resumo permanece. Compare um rastreamento mais recente para ver as alterações das páginas.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Rastreamento interrompido no limite de páginas",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Este site não tem sitemap, então as páginas ausentes aparecem como informação, não como críticas.",
+  "plugins.seo.ui.crawlPagesRead": "Páginas lidas: {count}. Outras podem ficar de fora da comparação.",
   "plugins.seo.ui.theSitemapDisappeared": "O sitemap desapareceu",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "As páginas foram encontradas pelos links, então as que faltam no sitemap não são contadas como perdidas.",
   "plugins.seo.ui.present": "Presente",

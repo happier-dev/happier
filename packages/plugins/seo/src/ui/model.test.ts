@@ -213,6 +213,13 @@ describe('sites, crawls and banners', () => {
       diffBanners(['detail_pruned', 'unknown']).map((banner) => banner.title),
     ).toEqual(['Page detail for this older crawl is no longer kept']);
   });
+
+  it('says after how many pages a crawl stopped, also when the site has a sitemap', () => {
+    expect(diffBanners(['truncated'], undefined, 5_000)).toMatchObject([{
+      title: 'Crawl stopped at the page limit',
+      description: 'Pages read: 5,000. The comparison may leave out others.',
+    }]);
+  });
 });
 
 describe('Growth', () => {

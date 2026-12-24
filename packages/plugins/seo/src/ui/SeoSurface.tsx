@@ -721,7 +721,7 @@ export function SeoSiteSurface(
               ? (diffCrawl?.commitSha?.slice(0, 7) ?? text('plugins.seo.ui.thisCrawl', 'This crawl'))
               : text('plugins.seo.ui.latestCrawl', 'Latest crawl'),
             comparedWith: diff?.previousCrawlId ? text('plugins.seo.ui.theCrawlBefore', 'the crawl before') : null,
-            banners: diff ? diffBanners(diff.banners, words) : [],
+            banners: diff ? diffBanners(diff.banners, words, diffCrawl?.pagesTotal) : [],
             rows: diff ? changeRows(diff, site!.baseUrl, words) : [],
             summary:
               diff &&

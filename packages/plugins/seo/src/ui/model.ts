@@ -548,7 +548,7 @@ export type SeoBanner = Readonly<{
 }>;
 
 /** The four diff banners (plan §3.2), each said once; a pruned or first crawl is never shown as "0 changes". */
-export function diffBanners(banners: readonly string[], { text }: SeoWords = ENGLISH_WORDS): SeoBanner[] {
+export function diffBanners(banners: readonly string[], { text, locale }: SeoWords = ENGLISH_WORDS, pagesRead?: number): SeoBanner[] {
   const copy: Readonly<Record<string, Omit<SeoBanner, 'id'>>> = {
     first_crawl: {
       tone: 'info',
@@ -564,8 +564,8 @@ export function diffBanners(banners: readonly string[], { text }: SeoWords = ENG
     truncated: {
       tone: 'warning',
       title: text('plugins.seo.ui.crawlStoppedAtThePage', 'Crawl stopped at the page limit'),
-      description:
-        text('plugins.seo.ui.thisSiteHasNoSitemap', 'This site has no sitemap, so missing pages are shown as Info, not Critical.'),
+      description: pagesRead === undefined ? '' : text('plugins.seo.ui.crawlPagesRead', 'Pages read: {count}. The comparison may leave out others.',
+        { count: formatSeoNumber(pagesRead, locale) }),
     },
     sitemap_disappeared: {
       tone: 'warning',

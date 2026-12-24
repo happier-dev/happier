@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Die Seitendetails dieses älteren Crawls werden nicht mehr aufbewahrt",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Seine Zusammenfassung bleibt. Vergleiche einen neueren Crawl, um Seitenänderungen zu sehen.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Crawl am Seitenlimit beendet",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Diese Website hat keine Sitemap, daher erscheinen fehlende Seiten als Hinweis und nicht als kritisch.",
+  "plugins.seo.ui.crawlPagesRead": "Gelesene Seiten: {count}. Im Vergleich können weitere Seiten fehlen.",
   "plugins.seo.ui.theSitemapDisappeared": "Die Sitemap ist verschwunden",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Seiten wurden stattdessen über Links gefunden, daher gelten in der Sitemap fehlende Seiten nicht als verloren.",
   "plugins.seo.ui.present": "Vorhanden",

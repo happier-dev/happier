@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Szczegóły stron z tego starszego crawla nie są już przechowywane",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Jego podsumowanie zostaje. Porównaj nowszy crawl, aby zobaczyć zmiany stron.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Crawl zatrzymał się na limicie stron",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Ta witryna nie ma mapy, więc brakujące strony są oznaczone jako informacja, a nie jako krytyczne.",
+  "plugins.seo.ui.crawlPagesRead": "Odczytane strony: {count}. W porównaniu może brakować innych.",
   "plugins.seo.ui.theSitemapDisappeared": "Mapa witryny zniknęła",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Strony znaleziono przez linki, więc te, których brakuje w mapie witryny, nie są liczone jako utracone.",
   "plugins.seo.ui.present": "Jest",

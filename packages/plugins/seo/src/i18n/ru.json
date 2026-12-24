@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "Данные страниц этого старого обхода больше не хранятся",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Его сводка остаётся. Сравните более новый обход, чтобы увидеть изменения страниц.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Обход остановлен на лимите страниц",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "У этого сайта нет карты, поэтому отсутствующие страницы показаны как сведения, а не как критические.",
+  "plugins.seo.ui.crawlPagesRead": "Прочитано страниц: {count}. Другие страницы могут отсутствовать в сравнении.",
   "plugins.seo.ui.theSitemapDisappeared": "Карта сайта исчезла",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Страницы найдены по ссылкам, поэтому отсутствующие в карте сайта не считаются потерянными.",
   "plugins.seo.ui.present": "Есть",

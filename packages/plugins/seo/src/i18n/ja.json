@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "この古いクロールのページの詳細は、もう保存されていません",
   "plugins.seo.ui.itsSummaryStaysCompareA": "概要は残ります。ページの変更を見るには、新しいクロールを比較してください。",
   "plugins.seo.ui.crawlStoppedAtThePage": "ページ数の上限でクロールが停止しました",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "このサイトにはサイトマップがないため、見つからないページは重大ではなく情報として表示されます。",
+  "plugins.seo.ui.crawlPagesRead": "読み取ったページ: {count}。ほかのページは比較に含まれていない可能性があります。",
   "plugins.seo.ui.theSitemapDisappeared": "サイトマップがなくなりました",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "ページはリンクから見つかったため、サイトマップにないページは失われたものとして数えません。",
   "plugins.seo.ui.present": "あり",

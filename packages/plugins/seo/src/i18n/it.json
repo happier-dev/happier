@@ -570,7 +570,7 @@
   "plugins.seo.ui.pageDetailForThisOlder": "I dettagli delle pagine di questa vecchia scansione non sono più conservati",
   "plugins.seo.ui.itsSummaryStaysCompareA": "Il riepilogo resta. Confronta una scansione più recente per vedere le modifiche alle pagine.",
   "plugins.seo.ui.crawlStoppedAtThePage": "Scansione interrotta al limite di pagine",
-  "plugins.seo.ui.thisSiteHasNoSitemap": "Questo sito non ha una sitemap, quindi le pagine mancanti appaiono come informazione e non come critiche.",
+  "plugins.seo.ui.crawlPagesRead": "Pagine lette: {count}. Nel confronto potrebbero mancarne altre.",
   "plugins.seo.ui.theSitemapDisappeared": "La sitemap è scomparsa",
   "plugins.seo.ui.pagesWereFoundThroughLinks": "Le pagine sono state trovate tramite i link, quindi quelle assenti dalla sitemap non sono considerate perse.",
   "plugins.seo.ui.present": "Presente",
