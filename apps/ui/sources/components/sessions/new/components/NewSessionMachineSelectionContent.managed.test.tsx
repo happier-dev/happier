@@ -72,6 +72,8 @@ describe('ordinary managed machine picker demand', () => {
         const onSelectManagedMachine = vi.fn();
         const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
         const { ModalProvider } = await import('@/modal');
+        // The sheet loads when it opens; loading its source for the first time isn't what this case measures.
+        await import('@/components/settings/machines/managed/ManagedOneOffMachineFlow');
         const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
             selectedServerId={serverId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
             onSelectScopedMachine={vi.fn()} onSelectManagedMachine={onSelectManagedMachine} testIdPrefix="pool-picker" showSearch={false} /></ModalProvider>);

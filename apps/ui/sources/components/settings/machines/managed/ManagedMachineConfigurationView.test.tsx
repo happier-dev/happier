@@ -3613,6 +3613,8 @@ describe('mounted managed configurator', () => {
     } });
     harness.answer(serverId, '/v1/actions/machines.managed.get', { status: 403, body: { code: 'permission_denied' } });
     const { MachineAddSheetContent } = await import('@/components/machines/add/MachineAddSheetContent');
+    // The unfinished connection of an earlier page is kept, with its Home; this person has none.
+    (await import('@/components/machines/add/machineAddFlowStore')).discardMachineAddFlowDraft();
     const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
     const { t } = await import('@/text');
     const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
@@ -5166,6 +5168,7 @@ describe('mounted managed configurator', () => {
           type: 'small',
           snapshots: true,
           noEnv: true,
+          failFast: true,
           ttlSeconds: 7200,
           labels: { 'happier-managed-id': `selected-${id}` },
           ...(from ? { from } : {}),
