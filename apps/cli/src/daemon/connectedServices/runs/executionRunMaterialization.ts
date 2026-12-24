@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 
 import { logger } from '@/ui/logger';
+import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
 import { isCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/registry';
@@ -293,6 +294,8 @@ type RunReleaseEntry = {
     selections: ReadonlyMap<string, ConnectedServiceChildSelection> | null;
     isCurrent(): boolean;
     lent: boolean;
+    /** The other person this Run is for; their access is all it may use. */
+    requester?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'];
     activationId: string;
     /**
      * A failed daemon-replacement adoption may retain only exact root-cleanup
@@ -670,6 +673,7 @@ export function createExecutionRunConnectedServicesBridge(
                 selections: readConnectedServiceChildSelectionsFromEnv(input.env),
                 isCurrent: subjectIsCurrent,
                 lent: input.runner.lentConnectedAccounts !== undefined,
+                ...(input.runner.requesterSessionBootstrap ? { requester: input.runner.requesterSessionBootstrap } : {}),
                 activationId: input.activationId,
                 authorityActive: true,
                 runKey: input.runKey,
@@ -1427,6 +1431,8 @@ export function createExecutionRunConnectedServicesBridge(
         const entry = retainedCleanupByRunKey.get(input.runId);
         const runner = await deps.captureRunnerIdentity({ runnerPid: input.runnerPid, runId: input.runId });
         if (runner && 'failureCause' in runner) return { status: 'failed', reason: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
+        // A Home that can't be reached says nothing about the access.
+        if (!runner && entry?.requester && !await entry.requester.isCurrent().catch(() => true)) return { status: 'failed', reason: 'requester_session_not_current' };
         let target = deps.getRunRuntimeTarget?.(input.runId);
         const isCurrent = () => Boolean(!signal.aborted && entry && target && entry.authorityActive && !entry.retiring
             && retainedCleanupByRunKey.get(input.runId) === entry && entry.activationId === input.activationId
@@ -1473,7 +1479,10 @@ export function createExecutionRunConnectedServicesBridge(
                     return refreshed;
                 } });
             return isCurrent() ? result : { status: 'failed', reason: 'runtime_recovery_stale' };
-        } catch { return { status: 'failed', reason: 'runtime_recovery_failed' }; }
+        } catch (error) {
+            return { status: 'failed', reason: CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES
+                .find(code => error instanceof Error && error.message === code) ?? 'runtime_recovery_failed' };
+        }
     };
 
     const recoverRejectedStart: ConnectedServiceRunRejectedStartHandler = async (raw) => {

@@ -2488,6 +2488,8 @@ export async function startDaemonSessionControlRuntime(
       serviceId: ConnectedAccountServiceKey;
       groupId: string;
       sessionId?: string;
+      /** The person this work is for, when no Session names them. */
+      accountContext?: RequesterSessionRuntimeContext | null;
       signal?: AbortSignal;
     }>,
   ) => {
@@ -2498,7 +2500,7 @@ export async function startDaemonSessionControlRuntime(
       input.serviceId,
     );
     if (!service) return null;
-    return await withSessionAccountContext(input.sessionId ?? null, async (accountContext) => {
+    const readGroup = async (accountContext: RequesterSessionRuntimeContext | null) => {
       if (accountContext)
         return await accountContext.qualifiedConnectedAccountApi.readGroup({
           service,
@@ -2510,7 +2512,9 @@ export async function startDaemonSessionControlRuntime(
         group: { service, groupId: input.groupId },
         ...(input.signal ? { signal: input.signal } : {}),
       });
-    }, undefined, input.signal);
+    };
+    return input.accountContext ? await readGroup(input.accountContext)
+      : await withSessionAccountContext(input.sessionId ?? null, readGroup, undefined, input.signal);
   };
   const resolveQualifiedProviderAccountUsagePersistenceTargets = async (
     input: Readonly<{
@@ -10570,7 +10574,7 @@ export async function startDaemonSessionControlRuntime(
           const groupId = selection.kind === 'group' ? selection.groupId : null;
           const resumePromptMode = await resolveContinuationResumePromptMode({ serviceId: selection.serviceId, groupId,
             readAccountSettings: context ? () => context.readAccountSettingsSnapshot().settings : undefined,
-            loadGroupPolicy: groupId ? async () => (await readQualifiedConnectedServiceAuthGroup({ serviceId: selection.serviceId, groupId, ...(parentSessionId ? { sessionId: parentSessionId } : {}) }))?.policy ?? null : undefined });
+            loadGroupPolicy: groupId ? async () => (await readQualifiedConnectedServiceAuthGroup({ serviceId: selection.serviceId, groupId, accountContext: context, ...(parentSessionId ? { sessionId: parentSessionId } : {}) }))?.policy ?? null : undefined });
           const continuation = { interruptedOriginId, resumePromptMode, recoveryKind: classification.kind,
             customResumePrompt: readContinuationCustomResumePrompt(context ? context.readAccountSettingsSnapshot().settings : (getActiveAccountSettingsSnapshot()?.settings ?? null)) };
           const coordinator = await createSessionQualifiedAuthGroupSwitchCoordinator({ sessionId: parentSessionId, accountContext: context,

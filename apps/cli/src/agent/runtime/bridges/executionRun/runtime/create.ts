@@ -82,6 +82,7 @@ import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/ne
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 /**
@@ -589,7 +590,14 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 if (!incumbent) return { status: 'failed' };
                 const result = await incumbent.recoverRuntimeFailure(input);
                 input.signal.throwIfAborted();
-                if (result.status !== 'continue') return { status: 'failed' };
+                if (result.status !== 'continue') {
+                    // The limit alone would hide that nobody's access is left to go on with.
+                    if (CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES.some(code => code === result.reason)) {
+                        throw Object.assign(new Error('The sign-in this Run was started with is no longer available on this computer.'),
+                            { code: result.reason });
+                    }
+                    return { status: 'failed' };
+                }
                 const quota = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
                 const previous = quota?.kind === 'usage_limit' && quota.quotaScope === 'account' && quota.groupId
                     ? readConnectedServiceChildMemberLogContextFromEnv(incumbent.env)
