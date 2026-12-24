@@ -34,6 +34,7 @@ import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/conne
 import { configuration } from '@/configuration';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { readStoredCredentials } from '@/persistence';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
 import type { ExecutionRunLaunchAuthority } from '../requesterScope';
@@ -532,6 +533,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     const { readExecutionRunPresetEnvironment } = await import('./presetEnvironment');
                     presetEnvironment = await readExecutionRunPresetEnvironment({ presetId: opts.presetId, inherited: opts.presetInherited, signal,
                         resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
+                        reservedEnvironmentVariableNames: new Set(AgentProviderRequirementsV1Schema.safeParse(
+                            credentialResolution.agent.definition?.providerRequirements).data?.authIsolation.ownedEnvKeys),
                         ...(opts.launchAuthority === 'installed_account' ? { machineEnvironment: sessionProcessEnvironment() } : {}) });
                 } catch (error) {
                     return await failStartup(error);

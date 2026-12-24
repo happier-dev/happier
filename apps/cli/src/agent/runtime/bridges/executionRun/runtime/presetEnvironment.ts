@@ -6,6 +6,7 @@ import { projectAdmittedSpawnProfileValues } from '@/daemon/spawn/resolveSpawnLa
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { reobserveActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
 import { sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
 import { createExecutionRunCodedError } from '../errors';
 
@@ -33,6 +34,8 @@ export async function readExecutionRunPresetEnvironment(input: Readonly<{
   resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
   /** The computer's own variables a value may refer to. Absent for work that isn't the computer owner's. */
   machineEnvironment?: NodeJS.ProcessEnv;
+  /** The names only the Run's Agent may set. */
+  reservedEnvironmentVariableNames: ReadonlySet<string>;
   signal: AbortSignal;
 }>): Promise<Readonly<{ values: Readonly<Record<string, string>>; secretValues: readonly string[] }>> {
   const builtIn = readBuiltInSessionPreset(input.presetId) !== undefined;
@@ -46,6 +49,11 @@ export async function readExecutionRunPresetEnvironment(input: Readonly<{
     if (input.inherited && refusal?.profileRefusal?.reason === 'profile_resume_unavailable') return { values: {}, secretValues: [] };
     throw Object.assign(createExecutionRunCodedError(refusal?.profileRefusal?.reason ?? 'profile_launch_unavailable',
       refusal?.message ?? 'The Preset is unavailable for launch values'), refusal ? { details: { profileRefusal: refusal.profileRefusal } } : {});
+  }
+  if (projected.admittedEnvironment) {
+    const validation = validateSpawnProfileEnvironment({ admittedEnvironment: projected.admittedEnvironment,
+      reservedEnvironmentVariableNames: input.reservedEnvironmentVariableNames });
+    if (!validation.ok) throw createExecutionRunCodedError(validation.reason, validation.message);
   }
   const authored = stripSessionControlEnvOverrides(sanitizeEnvVarRecord(projected.environment ?? {}));
   const values = expandSpawnProfileEnvironment(authored, undefined, input.machineEnvironment ?? {}, input.machineEnvironment !== undefined);

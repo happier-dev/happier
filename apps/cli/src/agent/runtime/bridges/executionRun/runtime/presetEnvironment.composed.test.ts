@@ -10,12 +10,17 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS } from '../../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { projectExecutionRunError } from '../errors';
 import { readPresetHomeAnswers, type PresetVariables } from '../testkit/presetHome';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
 
 const PRESET = 'shared-id';
+const providerRequirements = { acceptsProtocols: ['openai-responses'], required: { streaming: true },
+  credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+  authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...CODEX_PROVIDER_OWNED_ENV_KEYS] },
+  materialization: 'engineConfig', applyPolicy: 'restart_session', supportsFreeformModelIds: true };
 const tokenFor = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
 /** The computer's own Account and the person who started the Run keep different values under the same Preset id. */
 const values: Record<string, PresetVariables | undefined> = {};
@@ -67,7 +72,7 @@ async function openRun(input: Readonly<{ accountId?: string; own?: boolean; pres
   let opened: Readonly<{ launch: ReturnType<typeof buildLaunchEnvironment>; shown: string }> | undefined;
   const stopped = new Error('Stopped at the Agent boundary');
   const resolution = { backendId: 'codex', agentId: 'codex', provenance: 'first_party', backend: { id: 'codex', agentId: 'codex' },
-    agent: { id: 'codex', provenance: 'first_party' },
+    agent: { id: 'codex', provenance: 'first_party', definition: { providerRequirements } },
     engineAdapter: { runtimeCore: { createExecutionRunBackend(options: CreateCliExecutionRunBackendParams) {
       opened = { launch: buildLaunchEnvironment(options), shown: redactTranscriptSecrets('requester-value typed-secret-value') };
       throw stopped;
@@ -103,6 +108,14 @@ it('hides only the values marked secret from what the Agent writes', async () =>
 it('lets a Saved Secret win over a plain value of the same name', async () => {
   const { launch } = await openRun({ accountId: 'requester', secrets: { CHOICE: 'from-saved-secret' } });
   expect(launch?.values.CHOICE).toBe('from-saved-secret');
+});
+
+it("refuses a Preset with a written value under one of the Agent's own names, as a Session start does", async () => {
+  values.requester = [{ name: 'CODEX_API_KEY', value: 'written-key' }];
+  for (const inherited of [false, true]) {
+    await expect(openRun({ accountId: 'requester', inherited })).resolves.toMatchObject({ launch: undefined,
+      error: { code: 'reserved_environment', message: expect.stringContaining('CODEX_API_KEY') } });
+  }
 });
 
 it('ends with the reason when the Preset is gone', async () => {
