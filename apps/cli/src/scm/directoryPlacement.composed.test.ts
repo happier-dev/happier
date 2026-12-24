@@ -51,7 +51,7 @@ it.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)(
                     return Duplex.from({ readable: child.stdout, writable: child.stdin });
                 } } });
             const source = ProjectSourceV1Schema.parse({ id: 'confirmed-source', revision: 1, name: 'Confirmed',
-                createdByAccountId: 'owner', audience: [], repository: {
+                owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [], repository: {
                     provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'example/confirmed', cloneUrl: 'https://github.com/example/confirmed.git' },
                     protocol: 'https',
@@ -231,6 +231,9 @@ it.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)(
             const next = observe({ sinceRevision: ready.revision });
             await writeFile(tracked, 'changed in the guest\n');
             await expect(next).resolves.toMatchObject({ status: 'changed' });
+            await expect(handlers.get(RPC_METHODS.SCM_DIFF_FILE)!({ v: 1, kind: 'targeted_action_rpc', target: workspace,
+                input: { cwd: rootPath, path: 'notes.txt', area: 'both' } }, context)).resolves.toMatchObject({
+                success: true, diff: expect.stringContaining('+changed in the guest') });
             expect(holderExits).toHaveLength(1);
             presentation.abort();
             await expect(parked).resolves.toEqual({ status: 'cancelled' });
