@@ -14,6 +14,7 @@ describe('Antigravity plugin activation', () => {
       'connectedAccountDescriptors',
       'resources',
       'systemTools',
+      'ui',
     ]);
     expect(await import('./manifest.js')).toEqual(expect.objectContaining({
       ANTIGRAVITY_PLUGIN: expect.objectContaining({ manifest: PLUGIN_MANIFEST, activate }),
