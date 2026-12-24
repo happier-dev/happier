@@ -149,8 +149,8 @@ describe('CodeBuddy selected native API keys', () => {
       expect(native.models).toEqual([expect.objectContaining({ id: 'selected-model', api: row.api, url: row.url, apiKey: row.key, supportsToolCall: true })]);
       expect(native.models[0].supportsReasoning).not.toBe(true);
       expect(env.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1');
-      expect(env.CODEBUDDY_API_KEY).toBe('');
-      expect(env.CODEBUDDY_CUSTOM_HEADERS).not.toContain(row.key);
+      expect(Object.keys(env).filter(name => env[name]!.includes(row.key))).toEqual(['ACC_PRODUCT_CONFIG_V3']);
+      expect(env.CODEBUDDY_AUTH_TOKEN).toBeTruthy();
       expect(options!.transport.args.join(' ')).not.toContain(row.key);
       expect(acquisitions).toBe(1);
     } finally { await session.dispose(); await activation.dispose(); }

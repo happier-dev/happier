@@ -25,7 +25,7 @@ function refuse(code: string, message: string): never {
 }
 
 export function buildCodeBuddyNativeConfiguration(input: Readonly<{
-  modelId: string; api: string; url: string; apiKey?: string; customHeaders: string; supportsReasoning?: true;
+  modelId: string; api: string; url: string; apiKey: string; customHeaders: string; supportsReasoning?: true;
   nativeSandbox?: 'on' | 'off';
 }>) {
   const { modelId, customHeaders } = input;
@@ -34,7 +34,7 @@ export function buildCodeBuddyNativeConfiguration(input: Readonly<{
   // maxOutputTokens makes configureModelConfig delete maxTokens before the
   // Responses serializer. No native home or credential file is replaced.
   const native = { productFeatures: { ResponsesStore: false }, models: [{ id: modelId, name: modelId, tags: ['custom'],
-    api: input.api, url: input.url, ...(input.apiKey ? { apiKey: input.apiKey } : {}), supportsToolCall: true,
+    api: input.api, url: input.url, apiKey: input.apiKey, supportsToolCall: true,
     ...(input.supportsReasoning ? { supportsReasoning: true } : {}) }] };
   // Explicit settings override saved settings.env. Native logs the settings
   // object, so only noncredential headers go here. Native model.apiKey applies
@@ -45,7 +45,8 @@ export function buildCodeBuddyNativeConfiguration(input: Readonly<{
     // Native ProductManager otherwise persists the merged model.apiKey in its cache.
     CODEBUDDY_DISABLE_PRODUCT_CACHE: '1',
     CODEBUDDY_CODE_MAX_OUTPUT_TOKENS: '',
-    CODEBUDDY_AUTH_TOKEN: '', CODEBUDDY_API_KEY: '', CODEBUDDY_BASE_URL: '',
+    // CodeBuddy needs a sign-in to start. This is none; the key stands on the chosen model.
+    CODEBUDDY_AUTH_TOKEN: 'happier', CODEBUDDY_API_KEY: '', CODEBUDDY_BASE_URL: '',
     CODEBUDDY_CUSTOM_HEADERS: customHeaders,
   };
   return { env, args: ['--model', modelId], settings: { alwaysThinkingEnabled: true as const,

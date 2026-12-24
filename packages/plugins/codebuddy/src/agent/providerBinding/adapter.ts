@@ -57,15 +57,10 @@ export const CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
       customHeaders: serializePublicHeaders(input.binding.endpoint.publicHeaders),
       ...(input.binding.selection.model.capabilities?.reasoningControls === 'supported' ? { supportsReasoning: true as const } : {}),
     });
-    const values: Readonly<Record<string, string | null>> = {
-      ...configuration.env,
-      // CodeBuddy needs a sign-in to start. This is none; the key stands on the chosen model.
-      CODEBUDDY_AUTH_TOKEN: 'happier',
-    };
     return {
       v: 1 as const,
       kind: 'spawnEnv' as const,
-      env: CODEBUDDY_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: values[name] ?? null, source: 'provider' as const })),
+      env: CODEBUDDY_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: configuration.env[name], source: 'provider' as const })),
     };
   },
 } satisfies AgentProviderBindingAdapter);
