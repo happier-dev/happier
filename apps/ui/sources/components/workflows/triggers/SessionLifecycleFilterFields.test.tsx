@@ -30,6 +30,23 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
 
+it('asks for the value of a new condition before calling it wrong, and takes plain words', async () => {
+    let current: SessionLifecycleWhen = { kind: 'turnEnds' };
+    function Habit() {
+        const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
+        current = when;
+        return <SessionLifecycleFilterFields when={when} onChange={setWhen} />;
+    }
+    const screen = await renderScreen(<Habit />);
+    const value = () => screen.findByTestId('automation-event-filter-clause-draft-0-value');
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    expect(value()?.props.value).toBe('');
+    expect(screen.getTextContent()).not.toContain('automations.form.trigger.eventFilterInvalid');
+    await act(async () => value()?.props.onChangeText('review-profile'));
+    expect(current.filter).toEqual({ v: 1, all: [{ field: '/launchProfileId', op: 'eq', value: 'review-profile' }] });
+    expect(value()?.props.value).toBe('review-profile');
+});
+
 it('combines selected Attention choices in one clause and lets each be removed', async () => {
     let current: SessionLifecycleWhen = { kind: 'needsYou' };
     function Habit() {
@@ -155,7 +172,7 @@ it('does not present a custom attention constraint as Any or a single-kind short
     for (const option of ['any', 'decision', 'approval', 'blocked']) {
         expect(screen.findHostByTestId(`session-lifecycle-attention-kind-${option}`)?.props['aria-pressed']).toBe(false);
     }
-    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('"decision"');
+    expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('decision');
     expect(onChange).not.toHaveBeenCalled();
 });
 

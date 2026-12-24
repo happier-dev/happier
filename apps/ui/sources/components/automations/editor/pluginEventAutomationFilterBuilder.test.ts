@@ -33,6 +33,21 @@ describe('Plugin Event Automation filter builder', () => {
         });
     });
 
+    it('reads the words a person types for a text field, with or without quotes', () => {
+        const read = (op: 'eq' | 'in', valueText: string) => readPluginEventAutomationFilterDraft(
+            [{ id: 'one', field: '/action', op, valueText }], () => 'string').filter?.all[0];
+        expect(read('eq', 'opened')).toEqual({ op: 'eq', field: '/action', value: 'opened' });
+        expect(read('eq', '42')).toEqual({ op: 'eq', field: '/action', value: '42' });
+        expect(read('eq', '"opened"')).toEqual({ op: 'eq', field: '/action', value: 'opened' });
+        expect(read('eq', 'null')).toEqual({ op: 'eq', field: '/action', value: null });
+        expect(read('in', 'opened, closed')).toEqual({ op: 'in', field: '/action', values: ['opened', 'closed'] });
+        expect(read('eq', ' ')).toBeUndefined();
+        for (const value of ['opened', '42', 'null', '', ' padded ', '"quoted"']) {
+            const [clause] = readPluginEventAutomationFilterClauses({ v: 1, all: [{ op: 'eq', field: '/action', value }] });
+            expect(read('eq', clause!.valueText)).toEqual({ op: 'eq', field: '/action', value });
+        }
+    });
+
     it('rejects a raw object, non-scalar, or invalid bounded operand without accepting a parallel grammar', () => {
         expect(readPluginEventAutomationFilterDraft([
             { id: 'one', field: '/action', op: 'eq', valueText: '{"nested":true}' },
@@ -55,10 +70,10 @@ describe('Plugin Event Automation filter builder', () => {
         });
 
         expect(clauses).toEqual([
-            { id: 'persisted-0', field: '/action', op: 'eq', valueText: '"opened"' },
+            { id: 'persisted-0', field: '/action', op: 'eq', valueText: 'opened' },
             { id: 'persisted-1', field: '/repository/id', op: 'in', valueText: '[42,99]' },
         ]);
-        expect(readPluginEventAutomationFilterDraft(clauses)).toEqual({
+        expect(readPluginEventAutomationFilterDraft(clauses, field => field === '/action' ? 'string' : 'number')).toEqual({
             valid: true,
             filter: {
                 v: 1,

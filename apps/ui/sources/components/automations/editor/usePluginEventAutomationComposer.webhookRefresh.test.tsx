@@ -340,7 +340,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         }));
         await flushHookEffects();
         const clause = hook.getCurrent().filterClauses[0];
-        expect(clause).toMatchObject({ field: '/eventId', op: 'eq', valueText: '"selected"' });
+        expect(clause).toMatchObject({ field: '/eventId', op: 'eq', valueText: 'selected' });
         if (!clause) throw new Error('The initial condition is missing');
         await act(async () => hook.getCurrent().setFilterClauseValueText(clause.id, '"revised"'));
         expect(hook.getCurrent().filterClauses[0]?.valueText).toBe('"revised"');

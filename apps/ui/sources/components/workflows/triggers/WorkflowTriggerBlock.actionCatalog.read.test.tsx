@@ -200,7 +200,7 @@ describe('Action trigger catalog read presentation', () => {
         await act(async () => restoreFilter());
         const restored = screen.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('automation-event-filter-clause-') && node.props.testID.endsWith('-value'))[0];
-        expect(restored?.props.value).toBe('"review-profile"');
+        expect(restored?.props.value).toBe('review-profile');
     });
 
     it.each([

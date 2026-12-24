@@ -141,6 +141,8 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
     const selectableFields = props.model.selectableFields ?? props.model.payloadBrowser.fields;
     const { filterFieldPickerOpenFor, filterOperatorPickerOpenFor, setFilterFieldPickerOpenFor,
         setFilterOperatorPickerOpenFor, pickerTriggerRef, notePickerCollapsed, notePickerTriggerPressed } = props.disclosure;
+    // A condition still waiting for its value is unfinished, not wrong.
+    const showsInvalid = !props.model.filterValid && props.model.filterClauses.every(clause => clause.valueText.trim());
     // "Only when · + Filter" (lab `make-A`): the quiet add follows its label, clauses follow beneath.
     const add = (
         <HappierPressable
@@ -291,20 +293,20 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                 <FieldTextInput
                                                     testID={`automation-event-filter-clause-${clause.id}-value`}
                                                     accessibilityLabel={t('settingsPlugins.eventAutomationComposer.filterValue')}
-                                                    accessibilityHint={!props.model.filterValid
+                                                    accessibilityHint={showsInvalid
                                                         ? t('automations.form.trigger.eventFilterInvalid')
                                                         : undefined}
-                                                    invalid={!props.model.filterValid}
-                                                    monospace
+                                                    invalid={showsInvalid}
                                                     style={styles.fieldInput}
                                                     value={clause.valueText}
                                                     onChangeText={(valueText) => props.model.setFilterClauseValueText(clause.id, valueText)}
-                                                    placeholder={t('settingsPlugins.eventAutomationComposer.filterValuePlaceholder')}
+                                                    placeholder={t(clause.op === 'in' ? 'settingsPlugins.eventAutomationComposer.filterValuePlaceholder'
+                                                        : 'settingsPlugins.eventAutomationComposer.filterValue')}
                                                 />
                                             </View>
                                         ))}
                                     </View>
-                                    {!props.model.filterValid ? (
+                                    {showsInvalid ? (
                                         <Text
                                             accessibilityRole="alert"
                                             accessibilityLiveRegion="polite"

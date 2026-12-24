@@ -2,9 +2,12 @@ import * as React from 'react';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { validateAutomationEventFilterAgainstPayloadSchemaV1 } from '@happier-dev/protocol/automations/event';
-import { readPluginEventAutomationFilterClauses, readPluginEventAutomationFilterDraft,
+import { formatPluginEventAutomationFilterValue, readPluginEventAutomationFilterClauses, readPluginEventAutomationFilterDraft,
     type PluginEventAutomationFilterClauseDraft } from './pluginEventAutomationFilterBuilder';
 import { buildPluginEventAutomationPayloadBrowser } from './pluginEventAutomationPayloadBrowser';
+
+/** A field without a declared example starts empty, for the person to fill. */
+const sampleText = (value: null | boolean | number | string) => value === '' ? '' : formatPluginEventAutomationFilterValue(value);
 
 /** Transient editor state for the one Event filter grammar and payload-schema validator. */
 export function useAutomationEventFilterDraft(params: Readonly<{
@@ -21,11 +24,12 @@ export function useAutomationEventFilterDraft(params: Readonly<{
         : payloadBrowser.fields.filter(field => field.pointer !== params.reservedField),
     [params.reservedField, payloadBrowser.fields]);
     const filter = React.useMemo(() => {
-        const drafted = readPluginEventAutomationFilterDraft(filterClauses);
+        const drafted = readPluginEventAutomationFilterDraft(filterClauses,
+            pointer => payloadBrowser.fields.find(field => field.pointer === pointer)?.scalarKind);
         if (!drafted.valid) return { value: null, valid: false } as const;
         const validation = validateAutomationEventFilterAgainstPayloadSchemaV1({ filter: drafted.filter, payloadSchema: params.payloadSchema });
         return validation.kind === 'valid' ? { value: drafted.filter, valid: true } as const : { value: null, valid: false } as const;
-    }, [filterClauses, params.payloadSchema]);
+    }, [filterClauses, params.payloadSchema, payloadBrowser.fields]);
     const update = React.useCallback((apply: (current: readonly PluginEventAutomationFilterClauseDraft[]) => readonly PluginEventAutomationFilterClauseDraft[]) => {
         setFilterClauses(apply);
         params.onEdit?.();
@@ -34,7 +38,7 @@ export function useAutomationEventFilterDraft(params: Readonly<{
         const first = selectableFields[0];
         if (!first) return;
         const id = `draft-${nextId.current++}`;
-        update(current => [...current, { id, field: first.pointer, op: first.collection ? 'contains' : 'eq', valueText: JSON.stringify(first.sampleValue) }]);
+        update(current => [...current, { id, field: first.pointer, op: first.collection ? 'contains' : 'eq', valueText: sampleText(first.sampleValue) }]);
     }, [selectableFields, update]);
     const removeFilterClause = React.useCallback((id: string) => update(current => current.filter(clause => clause.id !== id)), [update]);
     const setFilterClauseField = React.useCallback((id: string, field: string) => {
@@ -42,8 +46,8 @@ export function useAutomationEventFilterDraft(params: Readonly<{
         if (!selected) return;
         update(current => current.map(clause => {
             if (clause.id !== id || clause.field === field) return clause;
-            if (selected.collection) return { ...clause, field, op: 'contains', valueText: JSON.stringify(selected.sampleValue) };
-            if (clause.op === 'contains') return { ...clause, field, op: 'eq', valueText: JSON.stringify(selected.sampleValue) };
+            if (selected.collection) return { ...clause, field, op: 'contains', valueText: sampleText(selected.sampleValue) };
+            if (clause.op === 'contains') return { ...clause, field, op: 'eq', valueText: sampleText(selected.sampleValue) };
             return { ...clause, field };
         }));
     }, [selectableFields, update]);
