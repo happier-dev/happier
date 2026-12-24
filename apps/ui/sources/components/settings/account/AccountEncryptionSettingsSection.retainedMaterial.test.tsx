@@ -467,7 +467,7 @@ describe('Account encryption historical material custody', () => {
                 expect(replacement.content.t).toBe('encrypted');
                 expect(JSON.stringify(replacement)).not.toContain('retained-private-setup');
                 const envelope = replacement.recipients.find(row => row.accountId === 'account-a')?.envelope;
-                const sourceDataKey = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { dataKeyPurpose: 'machine-preset', workClass: 'background' }) : null;
+                const sourceDataKey = envelope ? await encryption.decryptEncryptionKey(envelope.encryptedDataKey, { dataKeyPurpose: 'machine-preset', workClass: 'bulk' }) : null;
                 if (!sourceDataKey || !envelope) throw new Error('Expected the converted owner envelope');
                 expect(await transitionManagedMachinePresetContentEncryptionModeV1({
                     presetId: 'personal-preset', fromMode: 'e2ee', toMode: 'plain',
