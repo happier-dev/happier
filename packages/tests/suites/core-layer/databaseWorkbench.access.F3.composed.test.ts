@@ -1,3 +1,5 @@
+// @happier-test-preparation host-native
+// @happier-test-required-tools docker
 import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -156,7 +158,8 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
         v: 1, teamId: team.id, accountId, role: 'member', historyAccess: 'all_existing',
       });
       const principal = { kind: 'team', teamId: team.id } as const;
-      await reviewed('machines.access.grant.set', { ...machine.target, principal, level: 'view' });
+      // The Home takes a Machine grant only from the person's App sign-in, never from the CLI's.
+      await asPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view' });
       return { accountId, principal };
     }
 
@@ -254,13 +257,15 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
           machineId, pluginId: materialization.pluginId, materializationId: materialization.materializationId,
         } }, filter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'tables' }] } },
     }));
-    const expectRuns = (count: number) => waitFor(async () => {
-      const result = await asPerson('workflow.run.list', { origin: 'automation' });
-      const runs = WorkflowActionOutputSchemasV1['workflow.run.list'].parse(result).runs.filter(run =>
+    // One App stays signed in while it waits; a sign-in per look runs into the Home's sign-in limit.
+    const expectRuns = (count: number) => owner.withPersonActionClient(execute => waitFor(async () => {
+      const result = await execute('workflow.run.list', { origin: 'automation' });
+      if (!result.ok) throw new Error(`F9 Run list refused (${result.errorCode})`);
+      const runs = WorkflowActionOutputSchemasV1['workflow.run.list'].parse(result.result).runs.filter(run =>
         run.origin.kind === 'automation' && run.origin.automationId === armed.set.automationId);
       expect(runs.length).toBeLessThanOrEqual(count);
       return runs.length === count && runs.every(run => run.state === 'succeeded');
-    }, { timeoutMs: 90_000, intervalMs: 100, failFast: true, context: `F9 Environment Worker settled ${count} Run(s)` });
+    }, { timeoutMs: 90_000, intervalMs: 100, failFast: true, context: `F9 Environment Worker settled ${count} Run(s)` }));
 
     const invokeAsPerson = (account: typeof owner, actionId: DatabaseActionIdV1, input: unknown) => {
       const action = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(actionId) };
@@ -275,8 +280,12 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
     if (!readAsViewer.ok) throw new Error(`F9 Environment reader refused (${readAsViewer.errorCode})`);
     expect(DatabaseOperationResultV1Schema.parse(readAsViewer.result)).toMatchObject(expectedStats);
     step('F9 viewer Receipt and Stats passed; other Team refused without envelopes');
+    const ownerRead = await invoke(DATABASE_STATS_READ_ACTION_ID_V1, stats);
+    if (!ownerRead.ok) throw new Error(`F9 Environment owner read refused (${ownerRead.errorCode})`);
+    expect(DatabaseOperationResultV1Schema.parse(ownerRead.result)).toMatchObject(expectedStats);
+    // One Run after two reads: a viewer's read never starts the owner's trigger.
     await expectRuns(1);
-    step('F9 selected Environment reader and Worker passed');
+    step('F9 the owner read started the armed Run; the Team viewer read started none');
 
     const agent = await startSessionMcpAgent({ testDir, directory: machine.workspaceDir, daemonState: machine.daemon.state,
       executeAsPerson: owner.executeAsPerson });
@@ -296,8 +305,12 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
           operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements,
         }));
       const note = async () => (await admin('SELECT note FROM dbw_f3 WHERE id=1')).stdout.trim();
-      const approvals = async () => ApprovalQueueListResultV1Schema.parse(await asPerson('approval.request.list', {}))
-        .items.filter(item => item.sessionId === agent.sessionId);
+      const approvals = async (execute: (actionId: 'approval.request.list', input: unknown) => ReturnType<typeof owner.executeAsPerson>
+        = owner.executeAsPerson) => {
+        const listed = await execute('approval.request.list', {});
+        if (!listed.ok) throw new Error(`F10 approval list refused (${listed.errorCode})`);
+        return ApprovalQueueListResultV1Schema.parse(listed.result).items.filter(item => item.sessionId === agent.sessionId);
+      };
       const finish = (result: Awaited<ReturnType<typeof execute>>) =>
         settleReviewedSessionMcpAction(result, { serverId: fixture.serverId, serverHttpBaseUrl: fixture.server.baseUrl,
           token: owner.credentials.token, execute: owner.executeAsPerson,
@@ -339,7 +352,7 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
       };
       async function reviewBatch(value: string, priorValue: string) {
         const before = new Set((await approvals()).map(item => item.artifactId));
-        const after = async () => (await approvals()).filter(item => !before.has(item.artifactId));
+        const after = async (execute?: Parameters<typeof approvals>[0]) => (await approvals(execute)).filter(item => !before.has(item.artifactId));
         const statements = [
           { sql: 'SELECT txid_current() AS transaction_id', parameters: [] },
           replaceNote(value),
@@ -348,7 +361,8 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
         const result = await execute(statements);
         if (!result.ok) throw new Error(`Deployed Agent batch refused (${result.errorCode})`);
         ActionOperationAcceptedResultSchema.parse(result.result);
-        await waitFor(async () => (await after()).some(item => item.status === 'open'), { context: 'deployed Agent review' });
+        await owner.withPersonActionClient(execute => waitFor(async () => (await after(execute)).some(item => item.status === 'open'),
+          { context: 'deployed Agent review' }));
         const opened = await after();
         expect(opened).toMatchObject([{ status: 'open' }]);
         const { artifactId } = opened[0]!;

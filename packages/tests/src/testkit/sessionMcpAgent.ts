@@ -53,7 +53,7 @@ export async function startSessionMcpAgent(params: Readonly<{
     testDir: params.testDir, invocationId: randomUUID(), scenario: 'session-mcp-tool',
     captureEnvironmentKeys: [], logFullStdin: false,
   });
-  const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
+  const spawned = await daemonControlPostJson<{ success: boolean; sessionId?: string; error?: string; errorCode?: string }>({
     port: params.daemonState.httpPort, controlToken: params.daemonState.controlToken,
     path: '/spawn-session', body: {
       directory: params.directory, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -66,7 +66,7 @@ export async function startSessionMcpAgent(params: Readonly<{
   });
   const sessionId = spawned.data.sessionId;
   if (spawned.status !== 200 || !spawned.data.success || !sessionId) {
-    throw new Error(`Agent Session failed to start (HTTP ${spawned.status})`);
+    throw new Error(`Agent Session failed to start (HTTP ${spawned.status}): ${spawned.data.errorCode ?? ''} ${spawned.data.error ?? ''}`);
   }
   return bindSessionMcpAgent({ sessionId, executeAsPerson: params.executeAsPerson, logPath: vendor.logPath });
 }

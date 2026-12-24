@@ -1,3 +1,4 @@
+// @happier-test-preparation host-native
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
