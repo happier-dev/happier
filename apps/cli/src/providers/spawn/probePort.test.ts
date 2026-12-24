@@ -416,7 +416,7 @@ describe('provider probe authorization port', () => {
       await expect(port.revalidate(authorized.ticket, request)).resolves.toEqual({ ok: true });
       await expect(port.authorizeDestination(authorized.ticket, request,
         assessProviderEndpoint(request.endpointUrl, { resolvedAddresses: ['1.1.1.1'] }),
-      )).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      )).resolves.toMatchObject({ ok: false, error: { code: 'provider_machine_grant_stale' } });
       const resolved = await port.resolveCredential(authorized.credentialRef);
       if (!resolved.ok) throw new Error(`Expected credential lease, received ${resolved.error.code}`);
       try {

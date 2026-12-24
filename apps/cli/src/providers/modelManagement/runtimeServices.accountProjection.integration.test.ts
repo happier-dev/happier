@@ -68,7 +68,8 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
     const resolved = resolveProviderConnectionForMachine({ connectionId: 'external-a', machineId,
       providerSettings: base, registry, dnsEvidenceByEndpointUrl });
     if (resolved.status !== 'resolved') throw new Error('Expected external source');
-    const settings = ProviderSettingsV1Schema.parse({ ...base, accountGrants: [{ v: 1, connectionId: 'external-a',
+    const settings = ProviderSettingsV1Schema.parse({ ...base, machineGrants: [{ v: 1, connectionId: 'external-a', machineId,
+      endpointSetFingerprint: resolved.record.endpointSetFingerprint,
       connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
     const material = (ownerAccountId: string, value: string) => ({
       resourceId: 'guest-provider-key', ownerAccountId, displayName: 'Probe key', kind: 'apiKey' as const,

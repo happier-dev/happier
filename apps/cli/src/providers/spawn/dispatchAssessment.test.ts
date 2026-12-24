@@ -9,8 +9,9 @@ const connectionId = 'pc_dispatch';
 const machineId = 'machine-a';
 const baseUrl = 'https://dispatch.example/v1';
 const publicAddress = '93.184.216.34';
+const privateAddress = '10.0.0.5';
 
-function admittedConnection() {
+function admittedConnection(grant: 'all Machines' | 'this Machine' = 'all Machines') {
   const definition = ProviderContributionV1Schema.parse({ v: 1, id: 'dispatch', name: 'Dispatch', kind: 'cloud',
     endpointTemplates: [{ id: 'main', protocol: 'ollama-native', baseUrl, capabilities: {
       streaming: 'unsupported', toolRoundTrips: 'unsupported', statefulResponses: 'unsupported', reasoningControls: 'unsupported',
@@ -28,8 +29,10 @@ function admittedConnection() {
   const unconsented = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: initial, registry,
     dnsEvidenceByEndpointUrl: new Map([[baseUrl, [publicAddress]]]) });
   if (unconsented.status !== 'resolved') throw new Error('Fixture endpoint must resolve');
-  const providerSettings = ProviderSettingsV1Schema.parse({ ...initial, accountGrants: [{ v: 1, connectionId,
-    connectionSecurityFingerprint: unconsented.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
+  const { connectionSecurityFingerprint, endpointSetFingerprint } = unconsented.record;
+  const consent = { v: 1, connectionId, connectionSecurityFingerprint, confirmedAt: 1 };
+  const providerSettings = ProviderSettingsV1Schema.parse({ ...initial, ...(grant === 'all Machines'
+    ? { accountGrants: [consent] } : { machineGrants: [{ ...consent, machineId, endpointSetFingerprint }] }) });
   // A destination grant collects no DNS evidence: the admitted endpoint carries no addresses.
   const admitted = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings, registry,
     dnsEvidenceByEndpointUrl: new Map() });
@@ -51,5 +54,16 @@ describe('Provider dispatch assessment', () => {
     expect(f.endpoint.resolvedAddresses).toEqual([]);
     expect(await assessProviderDispatch({ ...f, lifetime: createProviderOperationLifetime({}),
       resolveAddresses: async () => [publicAddress] })).toMatchObject({ ok: true, addresses: [publicAddress] });
+  });
+
+  it.each([
+    { grant: 'this Machine', address: publicAddress, dials: true },
+    { grant: 'this Machine', address: privateAddress, dials: true },
+    { grant: 'all Machines', address: privateAddress, dials: false },
+  ] as const)('with a grant for $grant and the address $address, dials: $dials', async ({ grant, address, dials }) => {
+    const f = admittedConnection(grant);
+    expect(await assessProviderDispatch({ ...f, lifetime: createProviderOperationLifetime({}),
+      resolveAddresses: async () => [address] })).toMatchObject(dials
+      ? { ok: true, addresses: [address] } : { ok: false, error: { code: 'provider_authorization_changed' } });
   });
 });

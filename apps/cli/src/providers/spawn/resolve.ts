@@ -145,12 +145,14 @@ export type ProviderSpawnAuthorizationResult =
 type ProviderDispatchGrantAuthorization = (destination: AssessedProviderEndpoint) =>
   Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>;
 
+/** Consent for one Machine covers its exact origin, public or local. Consent for all Machines covers public addresses only. */
 export function matchesProviderDispatchDestination(
   destination: AssessedProviderEndpoint,
   admittedUrl: string,
   admittedScope: AssessedProviderEndpoint['scope'],
 ): boolean {
-  return destination.origin === new URL(admittedUrl).origin && destination.scope === admittedScope;
+  return destination.origin === new URL(admittedUrl).origin
+    && (admittedScope === 'machine' || destination.scope === 'account');
 }
 
 export function captureProviderDispatchGrantAuthorization(input: Readonly<{
