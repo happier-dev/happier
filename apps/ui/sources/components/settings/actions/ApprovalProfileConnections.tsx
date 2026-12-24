@@ -13,6 +13,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { listApprovalProfileConnections, readApiTokenProfileState, retryApprovalProfileConnections, useApprovalProfileApplyProgress } from '@/sync/engine/settings/approvalProfileConnections';
@@ -128,7 +129,7 @@ export const ApprovalProfileUsedBy = React.memo(function ApprovalProfileUsedBy(p
     const connections = React.useMemo(() => listApprovalProfileConnections(state.tokens, props.profileId), [props.profileId, state.tokens]);
     const { profileId } = props;
     const serverId = useActiveServerAccountScope()?.serverId;
-    const project = React.useCallback((session: Session) => session.metadata?.approvalProfileId === profileId
+    const project = React.useCallback((session: Session) => readSessionOwnerMetadataView(session)?.approvalProfileId === profileId
         ? [session.id, getSessionName(session)] as const : null, [profileId]);
     const chosen = useSessionRowFacts(project);
     const isVisible = useSessionRecordingVisibility(chosen.length > 0);

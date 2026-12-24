@@ -463,8 +463,12 @@ describe('saving a profile that keys use', () => {
     it('counts and names the Sessions that chose the profile, beside its keys', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createSessionFixture } = await import('@/dev/testkit');
-        const session = (id: string, name: string, approvalProfileId?: string) => createSessionFixture({ id, metadata: {
-            ...createSessionFixture().metadata!, name, ...(approvalProfileId ? { approvalProfileId } : {}) } });
+        // A current Session keeps the choice in its owner's part of the record, not in the part it shares.
+        const session = (id: string, name: string, approvalProfileId?: string) => {
+            const metadata = { ...createSessionFixture().metadata!, name };
+            return createSessionFixture({ id, metadata, metadataLayoutVersion: 1,
+                ownerMetadataView: { ...metadata, ...(approvalProfileId ? { approvalProfileId } : {}) } });
+        };
         await React.act(async () => {
             storage.getState().applySessions([session('s1', 'Weekly review', PROFILE), session('s2', 'Something else')]);
             storage.getState().applyReady();
