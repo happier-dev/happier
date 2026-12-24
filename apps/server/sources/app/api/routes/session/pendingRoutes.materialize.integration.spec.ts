@@ -35,7 +35,7 @@ const markPendingDeliveryHandled = vi.fn();
 const updatePendingMessage = vi.fn();
 const listPendingMessages = vi.fn();
 vi.mock("@/app/events/eventRouter", () => ({
-    eventRouter: { emitUpdate },
+    eventRouter: { emitUpdate, announceSessionInputReplyChange: vi.fn() },
     buildNewMessageUpdate,
     buildMessageUpdatedUpdate,
     buildPendingChangedUpdate,
