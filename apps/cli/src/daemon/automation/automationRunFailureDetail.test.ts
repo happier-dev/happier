@@ -172,7 +172,7 @@ describe('Automation Run failure detail sealing', () => {
       expect(opened).toMatchObject({ kind: 'available', detail: expect.stringContaining('agent_not_installed') });
       expect(opened).toMatchObject({ detail: expect.stringContaining('not installed on this Machine') });
       expect(opened).toMatchObject({
-        failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'agent_not_installed' } },
+        failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'agent_not_installed', agentId: expect.any(String) } },
       });
       if (mode === 'e2ee') expect(String(failure?.errorDetailEnvelope)).not.toContain('agent_not_installed');
       return;

@@ -16,6 +16,7 @@ import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/promp
 import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
@@ -50,7 +51,7 @@ import { describeActionExecutionPrerequisite, presentActionExecutionFailure } fr
  *    anywhere else is a second mapping, which is the drift this replaces.
  */
 
-export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'none';
+export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
 export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
@@ -63,6 +64,8 @@ export type WorkflowProblemPresentation = Readonly<{
     message: string;
     repair: WorkflowProblemRepair;
     startRecovery?: 'choose_own_machine';
+    /** The Agent the Run's computer didn't have; the Run's page names it with that computer. */
+    missingAgentId?: string;
     /** Already-translated label, or `null` when nothing the person presses helps. */
     repairLabel: string | null;
     /**
@@ -247,6 +250,7 @@ function repairLabelFor(repair: WorkflowProblemRepair): string | null {
     if (repair === 'retry') return t('workflows.retry');
     if (repair === 'refresh') return t('common.refresh');
     if (repair === 'settings') return t('workflows.readState.openSettings');
+    if (repair === 'agent_setup') return t('machineAgents.setUp');
     return null;
 }
 
@@ -432,7 +436,11 @@ function resolveWorkflowProblemCopy(
         return present(code, { ...workflowProblemShape('content_unavailable'),
             messageKey: WORKFLOW_CONTENT_REASON_KEYS[failure.details.reason] });
     }
-    return code === null ? present(null, GENERIC_SHAPE) : describeWorkflowOperationProblem(code);
+    if (code !== null) return describeWorkflowOperationProblem(code);
+    // A cloud computer that couldn't be made for the Run keeps its own reason.
+    const creation = error instanceof WorkflowActionError && error.rawCode !== null
+        ? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
+    return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}) };
 }
 
 /** A known private-read reason from the metadata owner uses the same presentation as an Action failure. */
@@ -443,6 +451,7 @@ export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCod
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
     platformReason?: 'os' | 'arch';
+    agentId?: string;
     roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
@@ -450,12 +459,24 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+    if (reason === 'agent_not_installed' && diagnostic?.agentId) return { ...presentation, missingAgentId: diagnostic.agentId };
     if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
     const roleName = roleDisplayName({ roleId: diagnostic.roleId ?? '', name: diagnostic.roleName });
     const installed = diagnostic.installedAgents;
     const inventory = installed === undefined ? t('workflows.problem.preExecution.machineCheckFailed')
         : `${t('machineDetailPage.toolsTab.installed')} · ${installed.join(', ') || t('common.none')}`;
     return { ...presentation, message: `${roleName} · ${t('workflows.issue.chooseWorkflowAgent')}\n${inventory}` };
+}
+
+/** Names a missing Agent and the computer it is missing on; a person who manages that computer can set it up there. */
+export function nameMissingAgentProblem<T extends WorkflowProblemPresentation | null>(problem: T,
+    machine: Readonly<{ name: string | null; canManage: boolean }>): T {
+    if (!problem?.missingAgentId) return problem;
+    const agent = resolveAgentCatalogTitle(problem.missingAgentId);
+    const repair = machine.canManage ? 'agent_setup' : 'none';
+    return { ...problem, repair, repairLabel: repairLabelFor(repair),
+        message: machine.name ? t('machineAgents.blockNotInstalled', { agent, machine: machine.name })
+            : `${agent} · ${t('machineAgents.notInstalled')}` };
 }
 
 const GENERIC_RUN_FAILURE: WorkflowProblemShape = {

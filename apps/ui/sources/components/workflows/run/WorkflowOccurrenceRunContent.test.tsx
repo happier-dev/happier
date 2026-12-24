@@ -1645,6 +1645,25 @@ describe('canonical Run page occurrence target', () => {
         })).toBeTruthy());
     });
 
+    it('names the computer a missing Agent belongs on and opens its Agents page', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1',
+            access: { custodian: { accountId: 'account-a', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
+        const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12, claimedByMachineId: 'machine-1' });
+        const screen = await respond(row, {
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain', correspondence: { automationId: 'a1', runId: row.id }, detail: 'The selected Agent is not installed.',
+                failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+                    httpStatus: null, diagnostic: { reason: 'agent_not_installed', agentId: 'opencode' } },
+            })),
+        });
+        await waitForHomeGovernance(() => expect(screen.findByProps({ title: 'machineAgents.blockNotInstalled' })).toBeTruthy());
+        await screen.pressByTestIdAsync('automation-run-agent-setup');
+        const route = routerPushSpy.mock.calls.at(-1)?.[0];
+        expect(JSON.stringify(route)).toContain('machine-1');
+        expect(JSON.stringify(route)).toContain('agents');
+    });
+
     it('points an older preview enrollment to the Previews settings, not to its Trigger', async () => {
         const errorCode = 'workflow_trigger_target_save_required';
         const row = run({ state: 'failed', errorCode, updatedAt: 12 });

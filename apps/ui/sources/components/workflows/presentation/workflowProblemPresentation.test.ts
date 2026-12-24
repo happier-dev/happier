@@ -19,11 +19,13 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './w
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
+        key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}` : key) });
 });
 
 import {
     describeWorkflowTargetUnavailableProblem,
+    nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
     resolveWorkflowRunProblemPresentation,
     resolveWorkflowsUnavailablePresentation,
@@ -308,6 +310,16 @@ describe('workflowProblemPresentation', () => {
             failure: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
                 details: { code: 'target_unavailable', reason: 'agent_not_installed' } } });
         expect(resolveWorkflowProblemPresentation(missing)).toMatchObject({ message: 'machineAgents.notInstalled', repair: 'none' });
+    });
+    it('names the missing Agent with its computer and offers setup only to a person who manages that computer', () => {
+        const problem = describeWorkflowTargetUnavailableProblem({ reason: 'agent_not_installed', agentId: 'opencode' });
+        expect(nameMissingAgentProblem(problem, { name: 'Build box', canManage: true })).toMatchObject({
+            message: 'OpenCode is not installed on Build box', repair: 'agent_setup', repairLabel: 'machineAgents.setUp' });
+        expect(nameMissingAgentProblem(problem, { name: 'Build box', canManage: false })).toMatchObject({
+            message: 'OpenCode is not installed on Build box', repair: 'none', repairLabel: null });
+        expect(nameMissingAgentProblem(problem, { name: null, canManage: false }).message).toBe('OpenCode · machineAgents.notInstalled');
+        const unnamed = describeWorkflowTargetUnavailableProblem({ reason: 'agent_not_installed' });
+        expect(nameMissingAgentProblem(unnamed, { name: 'Build box', canManage: true })).toEqual(unnamed);
     });
     it('keeps unreadable history, encryption setup, key waiting and storage recovery distinct', () => {
         const states = [

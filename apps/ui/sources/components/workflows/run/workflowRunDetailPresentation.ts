@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
@@ -469,11 +469,12 @@ const RECORDED_TRANSPORT_FAILURE_KEYS = {
     [WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE]: 'workflows.recovery.replySecretMasked',
 } as const satisfies Readonly<Record<string, TranslationKeyNoParams>>;
 
-export function formatWorkflowPreExecutionFailure(cause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 | undefined): string | null {
+export function describeWorkflowPreExecutionFailure(cause: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1 | undefined): WorkflowProblemPresentation | null {
     if (cause?.errorCode === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1)
-        return t('errors.workflowPreviewSaveRequired');
+        return { code: null, title: t('workflows.problem.title'), message: t('errors.workflowPreviewSaveRequired'),
+            repair: 'none', repairLabel: null, accessibilitySemantics: 'alert' };
     if (cause?.errorCode !== 'target_unavailable') return null;
-    return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined).message;
+    return describeWorkflowTargetUnavailableProblem('diagnostic' in cause ? cause.diagnostic : undefined);
 }
 
 function describeRecordedTransportFailure(code: string): string | null {

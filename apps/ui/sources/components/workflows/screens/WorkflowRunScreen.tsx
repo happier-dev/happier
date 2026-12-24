@@ -43,6 +43,7 @@ import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1, prepa
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -128,6 +129,7 @@ import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
+    nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -542,7 +544,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         return next;
     }, [invocationEvidenceById, storedInvocations]);
     const [loadState, setLoadState] = React.useState<'loading' | 'ready' | 'failed'>('loading');
-    const [loadProblem, setLoadProblem] = React.useState<WorkflowProblemPresentation | null>(null);
+    const [readProblem, setLoadProblem] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
      * Asking for the Run again.
      *
@@ -845,7 +847,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 void coldHistory?.catch(() => undefined);
                 const detail = exactRead === null ? null : await exactRead.catch(async (error: unknown) => {
                     const code = error instanceof WorkflowActionError ? error.code : null;
-                    if (code !== 'custody_pending' && code !== 'content_unavailable') throw error;
+                    if (code !== 'custody_pending' && code !== 'content_unavailable') {
+                        // Its row still says which Run failed and on which computer; the refusal says why.
+                        if (code === 'target_unavailable' && !refreshedSummary) await refreshWorkflowRunById(runId,
+                            { signal: controller.signal, fence: lifetime, accountLifetime: lifetime }).catch(() => undefined);
+                        throw error;
+                    }
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     refreshedSummary = readStoredSummary();
                     admissionHeld = code === 'custody_pending' && isAdmissionHold(refreshedSummary);
@@ -1141,6 +1148,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const runMachineRevokedAt = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineRevokedAt);
     const runMachineName = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineName);
     const runMachineHomeDir = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineHomeDir);
+    const runMachineManaged = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', canManageMachine) === true;
+    const loadProblem = nameMissingAgentProblem(readProblem, { name: runMachineName ?? null, canManage: runMachineManaged });
     const runMachineConfirmedUnmanaged = useServerScopedMachine(runMachineServerId, summary?.machineId ?? '', selectMachineConfirmedUnmanaged);
     const runMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId,
         activelyViewed ? runMachineId : null, accountLifetime);
@@ -2409,12 +2418,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         router.push({ pathname: SETTINGS_ROUTES.accountSecurity,
             params: { serverId: activeAccountScope.serverId, accountId: activeAccountScope.accountId } } as never);
     }, [activelyViewed, activeAccountScope, contentIdentity, isContentIdentityCurrent, router]);
+    const openAgentSetup = React.useCallback(() => {
+        if (!activelyViewed || !isContentIdentityCurrent(contentIdentity) || !runMachineId || !runMachineServerId) return;
+        router.push(machinePageHref({ door: 'rail', target: { machineId: runMachineId, serverId: runMachineServerId }, page: 'agents' }) as never);
+    }, [activelyViewed, contentIdentity, isContentIdentityCurrent, router, runMachineId, runMachineServerId]);
     const effectiveSelectedReadPending = selectedReadPending || (!contentBelongsToActiveScope && loadingRunContent);
     const effectiveSelectedReadProblem = selectedReadProblem
         ?? (!contentBelongsToActiveScope && !loadingRunContent ? loadProblem : null);
     const repairReadProblem = effectiveSelectedReadProblem?.repair === 'settings' ? openEncryptionSettings
+        : effectiveSelectedReadProblem?.repair === 'agent_setup' ? openAgentSetup
         : effectiveSelectedReadProblem?.repair === 'retry' || effectiveSelectedReadProblem?.repair === 'refresh' ? retryLoad : undefined;
     const repairVisibleProblem = visibleProblem?.repair === 'settings' ? openEncryptionSettings
+        : visibleProblem?.repair === 'agent_setup' ? openAgentSetup
         : visibleProblem?.repair === 'retry' || visibleProblem?.repair === 'refresh' ? retryLoad : undefined;
     // One selected-read state, placed inside Review when it exists (including
     // its phone modal), otherwise inside the exact detail. Outer failures are

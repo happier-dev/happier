@@ -2095,6 +2095,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   blockId?: string;
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
+  targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
   workflowInputReason?: WorkflowValidationIssueCode;
   /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
   stage?: 'preview_source';
@@ -2317,10 +2318,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const nested = details.diagnostic && typeof details.diagnostic === 'object' && !Array.isArray(details.diagnostic)
           ? asRecord(details.diagnostic) : {};
         const platformReason = nested.platformReason ?? details.platformReason;
+        const agentId = nested.agentId ?? details.agentId;
         const diagnostic = reason === 'target_unavailable'
           ? WorkflowTargetUnavailableDiagnosticV1Schema.safeParse({
             reason: nested.reason ?? details.reason,
             ...(platformReason === 'os' || platformReason === 'arch' ? { platformReason } : {}),
+            ...(typeof agentId === 'string' && agentId ? { agentId } : {}),
           }).data : undefined;
         logger.debug('[WORKFLOW] Trigger admission refused before initialization', {
           runId: claim.runId, automationId: claim.automationId, machineId: params.machineId,
@@ -2331,6 +2334,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(stage === 'preview_source' ? { stage } : {}),
           ...(diagnostic === undefined ? {} : { targetUnavailableReason: diagnostic.reason }),
           ...(diagnostic?.platformReason === undefined ? {} : { targetUnavailablePlatformReason: diagnostic.platformReason }),
+          ...(diagnostic?.agentId === undefined ? {} : { targetUnavailableAgentId: diagnostic.agentId }),
         };
       };
       const refuseSourceRead = (stage: string, error: unknown) => {

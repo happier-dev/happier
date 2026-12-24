@@ -1,3 +1,4 @@
+import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
@@ -1168,6 +1169,8 @@ beforeEach(async (context) => {
                     return Response.json(response);
                 }
                 catch (error) {
+                    // A Run refused before it started answers with its sealed failure; the real client opens it.
+                    if (error instanceof WorkflowActionError && error.rawDetails) return Response.json(error.rawDetails, { status: 422 });
                     if (error instanceof WorkflowActionError) return Response.json({ error: error.rawCode }, { status: 409 });
                     throw error;
                 }
@@ -2027,6 +2030,26 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findByTestId('workflow-run-load-failed')).not.toBeNull();
         });
         expect(screen.findByTestId('workflow-run-back')).toBeNull();
+    });
+
+    it('names the computer a missing Agent belongs on and offers setup there while the person manages it', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        const automationId = '66666666-6666-4666-8666-666666666666';
+        const envelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain',
+            correspondence: { automationId, runId: run.id }, detail: 'The selected Agent is not installed.',
+            failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+                diagnostic: { reason: 'agent_not_installed', agentId: 'opencode' } } }));
+        const screen = await renderRunScreen({ run, getRunFailure: new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable',
+            rawDetails: { error: 'target_unavailable', preExecutionFailure: { automationId, envelope } } }) });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineAgents.blockNotInstalled'));
+        const setUp = screen.tree.root.findAll(node => node.props.accessibilityLabel === 'machineAgents.setUp' && typeof node.props.onPress === 'function')[0];
+        await act(async () => { setUp!.props.onPress(); });
+        expect(JSON.stringify(routerSpy.push.mock.calls.at(-1))).toContain('agents');
+        const machine = storeState.state.machines[run.machineId]!;
+        await act(async () => getStorage().getState().applyMachines([{ ...machine, access: { ...machine.access!, role: 'use' } }],
+            true, { sourceServerId: servedHomeId, sourceAccountId: 'account-a' }));
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('machineAgents.setUp'));
+        expect(screen.getTextContent()).toContain('machineAgents.blockNotInstalled');
     });
 
     it('keeps Back in the phone header when the Run no longer exists, even with no history to go back to', async () => {

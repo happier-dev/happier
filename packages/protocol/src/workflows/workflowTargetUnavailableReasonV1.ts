@@ -17,6 +17,8 @@ export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enu
 export const WorkflowTargetUnavailableDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
   reason: WorkflowTargetUnavailableReasonV1Schema,
   platformReason: z.optional(z.enum(['os', 'arch'])),
+  /** The Agent the reason is about. Stored only inside the Run's sealed failure detail. */
+  agentId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type WorkflowTargetUnavailableDiagnosticV1 = z.infer<typeof WorkflowTargetUnavailableDiagnosticV1Schema>;
 

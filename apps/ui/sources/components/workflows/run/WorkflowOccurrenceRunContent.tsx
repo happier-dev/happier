@@ -1,8 +1,8 @@
 import { findLast } from '@/utils/findLast';
 import { AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE } from '@happier-dev/protocol/automations/event';
-import { describeWorkflowReplyHandoffProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { describeWorkflowReplyHandoffProblem, nameMissingAgentProblem, resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 import * as React from 'react';
-import { formatWorkflowPreExecutionFailure, formatWorkflowRunStateLabel } from './workflowRunDetailPresentation';
+import { describeWorkflowPreExecutionFailure, formatWorkflowRunStateLabel } from './workflowRunDetailPresentation';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -19,6 +19,9 @@ import { DockerResult } from '@/components/machines/storage/StorageDockerCleanup
 import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machines/administration/useTargetSelection';
 import { pruneMachineStorageDockerViaAction } from '@/sync/domains/machines/storage/machineRpc';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -530,8 +533,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const detail = useWorkflowOccurrenceRunDetail(props);
     const { accountLifetime, scopeUnavailable, run, runProblem, privateContent, currentDetail, readinessHold, loading, loadFailed, loadFailureCode, cancelling, refresh, handleCancel } = detail;
     const preExecutionFailure = privateContent?.failureDetail.kind === 'available'
-        ? formatWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
-    const problemMessage = preExecutionFailure ?? runProblem?.message;
+        ? describeWorkflowPreExecutionFailure(privateContent.failureDetail.failureCause) : null;
     const unknownDate = t('automations.detail.unknownDate');
     const title = runId ? t('runs.runLabel', { runId }) : t('runs.title');
     const canCancel = run?.state === 'queued' || run?.state === 'claimed' || run?.state === 'running';
@@ -553,6 +555,10 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
             runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
+    const problem = nameMissingAgentProblem(preExecutionFailure ?? runProblem,
+        { name: claimedByLabel, canManage: canManageMachine(claimedByMachine) });
+    const openAgentSetup = problem?.repair === 'agent_setup' && claimedByMachine && accountLifetime ? () => router.push(machinePageHref({
+        door: 'rail', target: { machineId: claimedByMachine.id, serverId: accountLifetime.scope.serverId }, page: 'agents' }) as never) : undefined;
     const heldMachineId = readinessHold?.reason === 'machine_delivery_pending' ? readinessHold.machineId : null;
     const heldMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', heldMachineId ?? '');
     const readinessMessage = readinessHold?.reason === 'machine_delivery_pending'
@@ -644,8 +650,10 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                     detail={heldMachine ? getMachineDisplayName(heldMachine) : heldMachineId ?? undefined}
                                     showChevron={false} mode="info" />
                             ) : null}
-                            {problemMessage ? (
-                                <Item title={problemMessage} subtitleLines={0} showChevron={false} mode="info" />
+                            {problem ? (
+                                <Item title={problem.message} titleLines={0} subtitleLines={0} showChevron={false} mode="info"
+                                    rightElement={openAgentSetup && problem.repairLabel ? <RoundButton testID="automation-run-agent-setup"
+                                        size="small" display="secondary" title={problem.repairLabel} onPress={openAgentSetup} /> : undefined} />
                             ) : null}
                             {run.executionDispatchState === 'outcomeUnknown' ? (
                                 <Item

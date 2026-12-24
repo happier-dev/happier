@@ -386,7 +386,8 @@ export async function executeClaimedRun(params: {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
             diagnostic: { reason: result.targetUnavailableReason,
               ...(result.targetUnavailablePlatformReason === undefined ? {}
-                : { platformReason: result.targetUnavailablePlatformReason }) },
+                : { platformReason: result.targetUnavailablePlatformReason }),
+              ...(result.targetUnavailableAgentId === undefined ? {} : { agentId: result.targetUnavailableAgentId }) },
           } : result.workflowInputReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
             workflowInputReason: result.workflowInputReason,
