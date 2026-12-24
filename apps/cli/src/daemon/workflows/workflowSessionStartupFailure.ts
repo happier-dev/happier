@@ -41,7 +41,9 @@ function workflowSessionStartupRefusalError(
       targetCliRefusal.failureCause?.actionCause);
   }
   const actionFailureCause = ('failureCause' in refusal ? refusal.failureCause : undefined) ?? providerCause?.actionCause;
-  if (actionFailureCause && !launch && !('providerError' in refusal && refusal.providerError)) {
+  // A refused Agent keeps its runtime issue; the installer's reason stands beside it.
+  if (actionFailureCause && !launch && !('providerError' in refusal && refusal.providerError)
+    && !('agentId' in refusal && refusal.agentId)) {
     return new WorkflowSessionCompositionError(code, code, undefined, undefined, undefined, actionFailureCause);
   }
   const failureCause = { phase: 'client_start' as const, failureReason: 'unknown' as const,
