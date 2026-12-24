@@ -745,7 +745,6 @@ describe('ordinary managed creation continuation', () => {
     });
     it('retains the actual enrolled Agent setup target and names its owner for setup refusal', async () => {
         const { presentMachineAgentStartRefusal } = await import('@/components/machines/agents/presentMachineAgentStartRefusal');
-        const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
         const { Modal } = await import('@/modal');
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
         const openSetup = vi.fn();
@@ -756,7 +755,7 @@ describe('ordinary managed creation continuation', () => {
             const setupButton = alert.mock.calls[0]?.[2]?.find(button => button.onPress);
             expect(setupButton).toBeDefined();
             setupButton?.onPress?.();
-            expect(openSetup).toHaveBeenCalledWith(machineCollectionHref({ serverId: 'server', machineId: 'guest' }));
+            expect(openSetup).toHaveBeenCalledWith('/machines/guest/agents?serverId=server');
         } finally { alert.mockRestore(); }
     });
     it('retains the actual enrolled Agent setup target from a failed controller operation', async () => {

@@ -4,7 +4,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/c
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { formatRequesterMachineName, type RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
-import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -87,7 +87,7 @@ export function presentMachineAgentUpdateNotice(
 
 /**
  * A Machine refused to start an Agent that needs setup or sign-in: say which, keep the draft, and
- * lead to that Machine's Agent setup (lab agent-setup ST). This is Machine recovery; Home Account recovery
+ * lead to that Machine's Agents page (lab agent-setup ST). This is Machine recovery; Home Account recovery
  * is a different identity and a different destination.
  *
  * `setupTarget` is null where the person cannot go to the Machine, which leaves the alert informational.
@@ -102,7 +102,7 @@ export function presentMachineAgentStartRefusal(
     /** Present when setup requires the Machine owner's help; null is an unnamed owner. */
     setupOwnerName?: string | null;
     setupTarget: Readonly<{ machineId: string; serverId: string }> | null;
-    openSetup: (href: ReturnType<typeof machineCollectionHref>) => void;
+    openSetup: (href: ReturnType<typeof machinePageHref>) => void;
   }>,
 ): boolean {
   if (!isMachineAgentStartRefusalCode(refusal.code)) return false;
@@ -124,7 +124,7 @@ export function presentMachineAgentStartRefusal(
                 ? t('machineAgents.setUp')
                 : t('machineAgents.actionSignIn'),
               onPress: () =>
-                refusal.openSetup(machineCollectionHref(setupTarget)),
+                refusal.openSetup(machinePageHref({ door: 'rail', target: setupTarget, page: 'agents' })),
             },
           ]
         : []),

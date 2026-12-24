@@ -23,6 +23,13 @@ describe('presentMachineAgentStartRefusal', () => {
         expect(presentMachineAgentStartRefusal({ code: 'not_authenticated', ...names, setupTarget: null, openSetup })).toBe(false);
         expect(Modal.alert).toHaveBeenCalledTimes(1);
     });
+
+    it("opens the Machine's Agents, where the Agent can sign in", () => {
+        const openSetup = vi.fn();
+        presentMachineAgentStartRefusal({ code: 'agent_signed_out', ...names, setupTarget: { machineId: 'guest-1', serverId: 'home-1' }, openSetup });
+        vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.style !== 'cancel')?.onPress?.();
+        expect(openSetup).toHaveBeenCalledWith('/machines/guest-1/agents?serverId=home-1');
+    });
 });
 
 describe('Machine Agent start refusal recovery', () => {
