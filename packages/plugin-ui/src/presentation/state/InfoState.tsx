@@ -175,6 +175,7 @@ export function HappierStateLine(props: Readonly<{
   return (
     <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={{
       minHeight: menu ? HAPPIER_MENU_ROW_METRICS.minHeightPx : metrics.minHeightPx,
+      ...(pageSection?.rowBleedPx && !menu && !onBodyEdge ? { marginHorizontal: -pageSection.rowBleedPx } : {}),
       // A menu row stands inset in its list and then pads its content, so a line among them sits on that same edge.
       paddingHorizontal: menu
         ? HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx

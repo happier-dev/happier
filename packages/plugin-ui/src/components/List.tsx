@@ -3169,11 +3169,14 @@ function ItemGroupPageSheet({ children, surface, takesDefaultSurface, accessibil
   const sheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
   const flat = useFlatPageSection(takesDefaultSurface);
   // A flat section's rows start and end on its heading's edges; their fills reach into the margin.
-  const flatBleedPx = flat ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx - HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx : 0;
+  const rowReachPx = HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - HAPPIER_PAGE_METRICS.headingOpticalInsetPx;
+  const flatBleedPx = flat ? -rowReachPx : 0;
+  // An open area (`none`) also holds words, cards and tables, which keep its edge: only its rows and lines reach out.
+  const rowBleedPx = surface === 'none' && !floating ? rowReachPx : undefined;
   return (
     <View role={accessibilityRole ?? 'group'} accessibilityRole={accessibilityRole}
       accessibilityLabel={accessibilityLabel} aria-label={accessibilityLabel} style={{ marginHorizontal: (floating || inSection ? 0 : sheetInsetPx) + flatBleedPx, marginBottom: flat && !floating && !inSection ? HAPPIER_PAGE_METRICS.flatSectionEndGapPx : 0 }}>
-      <HappierPageSheet surface={flat ? 'flat' : surface} colors={colors} rowDividers={rowDividers}>{children}</HappierPageSheet>
+      <HappierPageSheet surface={flat ? 'flat' : surface} colors={colors} rowDividers={rowDividers} rowBleedPx={rowBleedPx}>{children}</HappierPageSheet>
     </View>
   );
 }

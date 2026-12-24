@@ -300,6 +300,11 @@ export type HappierPageSection = Readonly<{
   framed?: boolean;
   /** A section laid flat whose rows are divided: a list inside it draws them as a framed sheet's list does, touching and divided. */
   flushRows?: boolean;
+  /**
+   * An open section's rows and state lines reach this far past its edges, so their content stands on the heading while
+   * their fills reach into the margin. Free content (words, cards, tables) stays on the section's edge. Absent: none.
+   */
+  rowBleedPx?: number;
 }>;
 
 /**
@@ -422,6 +427,8 @@ export type HappierPageSheetProps = Readonly<{
    * sheet in a pane passes the pane list's own inset, so its rows line up with the list's rows.
    */
   rowInsetPx?: number;
+  /** See {@link HappierPageSection.rowBleedPx}. */
+  rowBleedPx?: number | undefined;
   /**
    * `false` draws no hairline between rows: space, sub-headings and group separators carry the
    * structure (a flat sheet, where a lone rule between two rows reads as a stray line).
@@ -444,7 +451,9 @@ export function HappierPageSheet(props: HappierPageSheetProps) {
   const rowInsetPx = props.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
   const rowDividers = props.rowDividers !== false;
   const flushRows = props.surface === 'flat' && rowDividers;
-  const section = useMemo(() => ({ rowDividerColor, rowInsetPx, framed, flushRows }), [flushRows, framed, rowDividerColor, rowInsetPx]);
+  const { rowBleedPx } = props;
+  const section = useMemo(() => ({ rowDividerColor, rowInsetPx, framed, flushRows, ...(rowBleedPx === undefined ? {} : { rowBleedPx }) }),
+    [flushRows, framed, rowBleedPx, rowDividerColor, rowInsetPx]);
   const withRowDividers = (rows: ReactNode) => (rowDividers ? withHappierPageSectionDividers(rows) : withoutHappierPageSectionDividers(rows));
   const children = flattenSectionRows(props.children);
   const grouped = children.some(isSheetGroup);

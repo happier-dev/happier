@@ -1437,7 +1437,7 @@ export function HappierListItem({
         onFocus: () => setActionsFocused(true),
         onBlur: () => setActionsFocused(false),
       } : {})}
-      style={[itemStyle, isGridRow ? {
+      style={[itemStyle, pageSection?.rowBleedPx && collectionItem === null ? { marginHorizontal: -pageSection.rowBleedPx } : undefined, isGridRow ? {
         flexDirection: stackPageAccessory ? 'column' : 'row',
         alignItems: stackPageAccessory ? 'stretch' : 'center',
         flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
