@@ -59,7 +59,7 @@ function HomeCheckEditSheet({ lifetime, seed, setChrome, onClose }: Props & Cust
   const canSave = check !== null && offer.kind !== 'unavailable' && !saving;
 
   const save = async () => {
-    if (!canSave || !check || offer.kind === 'unavailable') return;
+    if (!canSave) return;
     setSaving(true);
     setStatus(null);
     let line: string | null;
