@@ -4050,16 +4050,27 @@ export class ApiSessionClient extends EventEmitter {
      * at every start, so a moved Session or a renewed installation replaces it. Only the daemon opens what is sealed to it.
      */
     async publishGitIdentityKey(): Promise<void> {
-        const homeId = this.getServerIdentityId();
-        const installation = readInstallationIdentityIfExistsSync();
-        if (!homeId || !installation) return;
-        const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId, sessionId: this.sessionId,
-            installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') });
-        if (this.metadata?.gitIdentityKeyV1?.publicKey === gitIdentityKeyV1.publicKey) return;
+        const gitIdentityKeyV1 = this.readGitIdentityKey();
+        if (!gitIdentityKeyV1 || this.metadata?.gitIdentityKeyV1?.publicKey === gitIdentityKeyV1.publicKey) return;
         const update = (metadata: Metadata): Metadata => ({ ...metadata, gitIdentityKeyV1 });
         // The protected host can publish shared facts with its Session key.
         await (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()
             ? this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)) : this.updateMetadata(update));
+    }
+
+    /** This start's key; the owner's first write already carries it. Absent while the Home id isn't known. */
+    readGitIdentityKey(): Metadata['gitIdentityKeyV1'] {
+        const homeId = this.getServerIdentityId();
+        if (!homeId) return undefined;
+        try {
+            const installation = readInstallationIdentityIfExistsSync();
+            return installation ? deriveSessionGitIdentityKeyV1({ homeId, sessionId: this.sessionId,
+                installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') }) : undefined;
+        } catch (error) {
+            // Git then refuses another person's name; the Session itself still starts.
+            logger.debug('[session] Git identity key unavailable', error);
+            return undefined;
+        }
     }
 
     updateMetadataAsCurrentPublisher(

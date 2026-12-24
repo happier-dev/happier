@@ -137,6 +137,11 @@ async function waitForAttachMetadataWakeup(
   throwIfSignalAborted(signal)
 }
 
+function withGitIdentityKey(session: Pick<ApiSessionClient, 'readGitIdentityKey'>, metadata: Metadata): Metadata {
+  const gitIdentityKeyV1 = session.readGitIdentityKey()
+  return gitIdentityKeyV1 ? { ...metadata, gitIdentityKeyV1 } : metadata
+}
+
 async function applyAttachStartupMetadataUpdateWithRetry(opts: {
   session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'waitForMetadataUpdate'>
   runtimeMetadata: Metadata
@@ -440,7 +445,7 @@ export async function initializeBackendRunSession(
         applyUpdate: async () => {
           await applyStartupMetadataUpdateToSessionFn({
             session,
-            next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
+            next: withGitIdentityKey(session, normalizeLegacySessionModeMetadataCompat(startupMetadata)),
             nowMs: startupNowMs,
             permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
             sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
@@ -482,7 +487,7 @@ export async function initializeBackendRunSession(
           applyUpdate: async () => {
             await applyStartupMetadataUpdateToSessionFn({
               session,
-              next: normalizeLegacySessionModeMetadataCompat(opts.metadata),
+              next: withGitIdentityKey(session, normalizeLegacySessionModeMetadataCompat(opts.metadata)),
               nowMs: startupNowMs,
               permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
               sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,

@@ -20,6 +20,7 @@ function createSessionStub(overrides: Partial<ApiSessionClient> = {}): ApiSessio
     getMetadataSnapshot: () => ({} as Metadata),
     waitForMetadataUpdate: async () => false,
     canWriteOwnerMetadata: () => true,
+    readGitIdentityKey: () => undefined,
     ...overrides,
   } as unknown as ApiSessionClient
 }
