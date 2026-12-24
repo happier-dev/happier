@@ -629,6 +629,8 @@ describe('automationWorker', () => {
       return { data: { run: null, automation: null, accountCurrentness: null } };
     });
     if (failure !== 'empty') vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    // The phase line's log-file flush has its own timer; only the worker's timers count here.
+    vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const deadlineTimers = vi.fn(globalThis.setTimeout);
     if (failure !== 'empty') vi.stubGlobal('setTimeout', deadlineTimers);
     const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },

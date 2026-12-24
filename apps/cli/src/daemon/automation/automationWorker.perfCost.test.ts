@@ -508,6 +508,7 @@ describe('F14: automationWorker perf cost contracts', () => {
       const probeDemands: (string | null)[] = [];
       let legacySelectionQueries = 0;
       let managedTargetQueries = 0;
+      let previewEnrollmentQueries = 0;
       let fallbackListQueries = 0;
 
       const server = createServer((req, res) => {
@@ -529,6 +530,7 @@ describe('F14: automationWorker perf cost contracts', () => {
             const selection = JSON.parse(body) as {
               legacySessionLifecycleSelections?: boolean;
               managedTargetUnindexed?: boolean;
+              retainedPreviewEnrollments?: boolean;
             };
             if (selection.legacySessionLifecycleSelections) {
               legacySelectionQueries += 1;
@@ -537,6 +539,11 @@ describe('F14: automationWorker perf cost contracts', () => {
             }
             if (selection.managedTargetUnindexed) {
               managedTargetQueries += 1;
+              res.end(JSON.stringify({ automations: [], nextCursor: null }));
+              return;
+            }
+            if (selection.retainedPreviewEnrollments) {
+              previewEnrollmentQueries += 1;
               res.end(JSON.stringify({ automations: [], nextCursor: null }));
               return;
             }
@@ -587,7 +594,7 @@ describe('F14: automationWorker perf cost contracts', () => {
         await worker.refreshAssignments();
         await pause(40);
         expect(probeDemands).toEqual(['true', 'false']);
-        return { legacySelectionQueries, managedTargetQueries, fallbackListQueries };
+        return { legacySelectionQueries, managedTargetQueries, previewEnrollmentQueries, fallbackListQueries };
       } finally {
         await worker.stop();
         server.closeAllConnections();
@@ -599,11 +606,13 @@ describe('F14: automationWorker perf cost contracts', () => {
     const skipped = await runBootCase(false);
     expect(skipped.legacySelectionQueries).toBe(0);
     expect(skipped.managedTargetQueries).toBe(0);
+    expect(skipped.previewEnrollmentQueries).toBe(0);
     expect(skipped.fallbackListQueries).toBe(0);
 
     const ran = await runBootCase(true);
     expect(ran.legacySelectionQueries).toBe(1);
     expect(ran.managedTargetQueries).toBe(1);
+    expect(ran.previewEnrollmentQueries).toBe(1);
     expect(ran.fallbackListQueries).toBe(0);
     expect(await runBootCase()).toEqual(ran);
   });
