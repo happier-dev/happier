@@ -1,4 +1,4 @@
-import { hasRawComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
@@ -44,10 +44,10 @@ type RecoverableFollowUpError = Error & {
  * sent. The canonical raw-selection owner answers the question this gate
  * actually asks — is there authored attachment input — and keeps a malformed
  * selection on the fail-closed path to the one admission owner's typed error
- * instead of silently discarding the turn.
+ * instead of silently discarding the turn. Files the Session already took count too.
  */
-function hasComposerAttachmentSelection(metaOverrides: Record<string, unknown> | null | undefined): boolean {
-    return hasRawComposerAttachmentSelectionV1(metaOverrides);
+function hasAttachmentSelection(metaOverrides: Record<string, unknown> | null | undefined): boolean {
+    return hasRawComposerAttachmentSelectionV1(metaOverrides) || hasRawSessionAttachmentSelectionV1(metaOverrides);
 }
 
 function buildRecoverableFollowUpPayload(params: Readonly<{
@@ -57,7 +57,7 @@ function buildRecoverableFollowUpPayload(params: Readonly<{
     profileId?: string | null;
 }>): RecoverableFollowUpPayload | null {
     const draftText = String(params.initialMessageText ?? '');
-    if (!draftText.trim() && !hasComposerAttachmentSelection(params.metaOverrides)) {
+    if (!draftText.trim() && !hasAttachmentSelection(params.metaOverrides)) {
         return null;
     }
 
@@ -209,7 +209,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                 }).sendSessionMessageWithServerScope;
             const trimmedInitialMessage = String(params.initialMessageText ?? '').trim();
             const hasInitialInput = trimmedInitialMessage.length > 0
-                || hasComposerAttachmentSelection(params.metaOverrides);
+                || hasAttachmentSelection(params.metaOverrides);
 
             if (context.scope === 'active') {
                 if (hasInitialInput) {

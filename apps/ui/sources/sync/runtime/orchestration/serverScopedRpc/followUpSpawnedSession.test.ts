@@ -68,6 +68,14 @@ function composerAttachmentOnlyMeta(): Record<string, unknown> {
     };
 }
 
+/** Files the created Session took already: the message names each by its handle. */
+function sessionFileOnlyMeta(): Record<string, unknown> {
+    return { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1,
+        sessionAttachments: [{ v: 1, sessionId: 'sess_target', id: 'issued-file' }] } };
+}
+
+const attachmentOnly = [['plugin attachment', composerAttachmentOnlyMeta], ['file', sessionFileOnlyMeta]] as const;
+
 describe('followUpSpawnedSessionWithServerScope', () => {
     beforeEach(() => {
         syncMock.applySessions.mockClear();
@@ -197,7 +205,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         );
     });
 
-    it('sends an attachment-only post-spawn first turn through the canonical sender', async () => {
+    it.each(attachmentOnly)('sends a first turn that is only a %s through the canonical sender', async (_name, readMeta) => {
         const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
         const storedSession = {
             id: 'sess_target',
@@ -220,7 +228,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             ensureSessionVisibleForMessageRoute: async () => {},
             getStoredSession: () => storedSession,
         });
-        const metaOverrides = composerAttachmentOnlyMeta();
+        const metaOverrides = readMeta();
 
         await followUpSpawnedSessionWithServerScope({
             sessionId: 'sess_target',
@@ -241,7 +249,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
         });
     });
 
-    it('retains an attachment-only post-spawn input as recoverable when canonical admission fails', async () => {
+    it.each(attachmentOnly)('keeps a first turn that is only a %s recoverable when canonical admission fails', async (_name, readMeta) => {
         const sendSessionMessageWithServerScope = vi.fn(async () => ({
             ok: false as const,
             errorCode: 'prepare_failed',
@@ -268,7 +276,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
             ensureSessionVisibleForMessageRoute: async () => {},
             getStoredSession: () => storedSession,
         });
-        const metaOverrides = composerAttachmentOnlyMeta();
+        const metaOverrides = readMeta();
 
         let thrown: unknown = null;
         try {
@@ -506,7 +514,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
     });
 
 
-    it('routes an attachment-only first turn through the selected server scope after hydration', async () => {
+    it.each(attachmentOnly)('routes a first turn that is only a %s through the selected server scope after hydration', async (_name, readMeta) => {
         const sendSessionMessageWithServerScope = vi.fn(async () => ({ ok: true as const }));
         const fetchedSession = {
             id: 'sess_target',
@@ -545,7 +553,7 @@ describe('followUpSpawnedSessionWithServerScope', () => {
                 storedSession = sessions[0] as Session;
             },
         });
-        const metaOverrides = composerAttachmentOnlyMeta();
+        const metaOverrides = readMeta();
 
         await followUpSpawnedSessionWithServerScope({
             sessionId: 'sess_target',
