@@ -167,6 +167,17 @@ test('checks Protocol, the CLI, Server and App first, and everything after a cha
   for (const all of [undefined, ['pnpm-lock.yaml'], ['scripts/workspaces/runTypeScriptCli.mjs']]) assert.equal(folders(all).length, 4);
 });
 
+test('counts an error at the package its file lives in, and sorts what is open by Lane with product code first', () => {
+  const at = (file, lane, times) => ({ file, text: `${file}(1): TS1`, times, folder: 'apps/cli', since: 'old', by: { sha: 'abc', lane, why: 'changed this file' } });
+  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': { sha: 'new' } },
+    failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
+  assert.match(page, /\| apps\/cli \| 3 \| 1 \|/u);
+  assert.match(page, /\| apps\/server \| 1 \| 0 \|/u);
+  assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| (?:ONE \| 1 \| 0|TWO \| 1 \| 1) \|/u);
+  assert.match(page, /### ONE \(1\)\n- apps\/cli\/src\/a\.ts/u);
+  assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);
+});
+
 test('reads messages with and without a file, takes the nearest tests first, shows what did not run', () => {
   assert.deepEqual([...diagnostics("../b/x.ts(1,2): error TS1: One\nerror TS2: Two\n  more\n", 'packages/a').keys()], ['packages/b/x.ts TS1 One', 'packages/a/tsconfig.json TS2 Two']);
   const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",

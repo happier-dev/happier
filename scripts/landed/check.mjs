@@ -22,6 +22,8 @@ const git = (...args) => {
   return run.stdout;
 };
 const lines = text => text.split('\n').filter(Boolean);
+const packageOf = file => /^(?:apps|packages)\/(?:plugins\/)?[^/]+/u.exec(file ?? '')?.[0] ?? 'the repository';
+const inTests = ({ file = '' }) => /\.(?:test|spec|testkit)\.|\/(?:__tests__|__fixtures__|testkit|fixtures)\//u.test(file);
 const MINUTE = 60_000;
 // The worker carries other people's work. A step and all it starts share one unit: whatever outgrows this memory is
 // killed there, and nothing outlives the unit. Nothing starts or goes on when the disk has less than FREE_DISK left.
@@ -196,7 +198,7 @@ async function types({ entry, sha, tell }) {
     // Without the packages it reads, a check reports the gap a thousand times. That is no result.
     if (unbuilt) found.clear();
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types');
-    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, errors: [...found.values()].reduce((sum, { times }) => sum + times, 0), seconds: Math.round((Date.now() - started) / 1000),
+    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     active.delete(folder);
@@ -210,7 +212,6 @@ async function types({ entry, sha, tell }) {
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
-const packageOf = file => /^(?:apps|packages)\/(?:plugins\/)?[^/]+/u.exec(file)[0];
 
 /** Test files from nearest to farthest: a changed test, then tests that import a changed file, then through one more file, ... */
 export function nearestTests(changed, files, read) {
@@ -317,10 +318,10 @@ export function compare(entry, { failures, keep }, sha, name) {
   const events = [];
   const ranges = new Map();
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
-  for (const [key, { file, text, folder, from = entry.sha ?? null }] of failures) {
-    if (before[key]) { entry.failures[key] = { ...before[key], text }; continue; }
+  for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
+    if (before[key]) { entry.failures[key] = { ...before[key], text, times }; continue; }
     if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
-    entry.failures[key] = { file, text, folder, since: sha, known: Boolean(from), by: likelyCommit(file ?? '', ranges.get(from), undefined, from ? undefined : lastChange) };
+    entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from), by: likelyCommit(file ?? '', ranges.get(from), undefined, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
   for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
@@ -403,12 +404,16 @@ export function render(state, { running, landing, restart }) {
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
     const count = Object.keys(entry.failures).length;
     out.push(`- **${name}**: ${own.length ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
-    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || one.errors || one.reason || running?.now?.has(folder));
-    if (shown.length) out.push('', '| package | errors | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|');
+    // An error counts where its file lives, whichever package's check came upon it.
+    const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
+    const sum = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests).reduce((total, { times = 1 }) => total + times, 0);
+    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running?.now?.has(folder));
+    if (shown.length) out.push('', '| package | errors in product code | in tests | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
-    for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || (b[1].errors ?? 0) - (a[1].errors ?? 0))) {
+    for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
       const now = running?.now?.has(folder) ? `running since ${clock(running.now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
-      out.push(`| ${folder} | ${one.errors ?? ''} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
+      const counts = one.sha || errors.has(folder) ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
+      out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
     if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');
@@ -425,7 +430,11 @@ export function render(state, { running, landing, restart }) {
   byLane('New at this revision', all.filter(failure => failure.fresh));
   if (gaps.flat().length) out.push('', '## Not run', ...gaps.flat().map(gap => `- not run: ${gap}`));
   const older = all.filter(failure => !failure.fresh);
-  byLane(`Open, and the file or one it imports changed since ${FIRST_LOOK}. Nobody read the types in between, so the commit is the nearest change, not proof`, older.filter(({ by: commit }) => commit && !commit.before));
+  const near = older.filter(({ by: commit }) => commit && !commit.before);
+  const lanes = [...Map.groupBy(near, ({ by: commit }) => commit.lane || 'no Lane')].map(([lane, own]) => [lane, own.filter(one => !inTests(one)).length, own.filter(inTests).length]);
+  if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'Nobody read the types in between, so the commit is the nearest change, not proof. Those in tests are only in the complete lists.', '',
+    '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => b[1] - a[1] || b[2] - a[2]).map(([lane, product, tests]) => `| ${lane} | ${product} | ${tests} |`));
+  byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
   const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open, with no change near them since ${FIRST_LOOK}: number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   if (all.length) out.push('', 'Complete lists beside this file: LANDED-types.txt, LANDED-generated.txt, LANDED-tests.txt (failure, commit, Lane; separated by tabs).');
@@ -446,7 +455,7 @@ async function follow(folder) {
   let running;
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).map(failure => `${row(failure)}\n`).join(''));
+    for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
     write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, restart }));
   };
