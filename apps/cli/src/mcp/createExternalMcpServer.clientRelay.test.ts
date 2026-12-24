@@ -1,4 +1,5 @@
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
@@ -627,7 +628,7 @@ describe('standalone MCP client Action admission', () => {
     }
   });
 
-  it('delivers certificate management from standalone MCP to the signed-in requester App', async () => {
+  it('runs certificate management the person allowed for MCP: Connect in their App, Disconnect at the Home', async () => {
     const accountId = 'certificate-requester';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -635,12 +636,23 @@ describe('standalone MCP client Action admission', () => {
     const deliveries: ReturnType<typeof UiActionDispatchRequestV1Schema.parse>[] = [];
     const machineId = 'certificate-requester-machine';
     const controlToken = 'private-certificate-control';
+    const disconnects: string[] = [];
+    const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: {
+      'account.identity.connect': ['mcp'], 'account.identity.disconnect': ['mcp'],
+    } });
     const home = createServer((request, response) => {
       response.setHeader('content-type', 'application/json');
       if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify({
         mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
       }));
       else if (request.url === '/v1/account/encryption') response.end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+      else if (request.method === 'DELETE' && request.url === '/v1/connect/external/mtls') {
+        disconnects.push(String(request.headers.authorization));
+        response.end(JSON.stringify({ success: true }));
+      } else if (request.url === '/v2/sessions/mcp-session-active') response.end(JSON.stringify(V2SessionByIdResponseSchema.parse({ session: {
+        id: 'mcp-session-active', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryptionMode: 'plain', metadataVersion: 1,
+        metadata: JSON.stringify({ machineId }), dataEncryptionKey: null, agentState: null, agentStateVersion: 1,
+      } })));
       else { response.statusCode = 404; response.end(JSON.stringify({ error: 'unexpected_route' })); }
     });
     home.listen(0, '127.0.0.1'); await once(home, 'listening');
@@ -648,19 +660,21 @@ describe('standalone MCP client Action admission', () => {
     if (!homeAddress || typeof homeAddress === 'string') throw new Error('Missing Home address');
     const serverHttpBaseUrl = `http://127.0.0.1:${homeAddress.port}`;
     await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
-    // The RPC boundary stands in for the App. Its certificate review is covered
-    // in the mounted Account Security tests with the real App receiver.
+    setActiveAccountSettingsSnapshot({ source: 'network',
+      scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      settings: accountSettingsParse({ actionsSettingsV1 }), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    // The RPC boundary stands in for the App. ProviderIdentityItems.test covers its side.
     const clientActionExecute = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: () => true,
       callConnectedClientRpc: async (_method, raw, options) => {
         const request = UiActionDispatchRequestV1Schema.parse(raw);
         deliveries.push(request); options.onIssued();
-        return { ok: true, result: { v: 1, execution: { ok: true,
-          result: request.actionId === 'account.identity.disconnect' ? { success: true } : { connected: true } } } };
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { connected: true } } } };
       },
     }));
     const { executor } = createCliActionExecutorHarness({ token, credentials, sessionId: '',
       mode: 'plain', ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl,
+      actionsSettingsProvider: { getActionsSettings: () => actionsSettingsV1 },
     }, { clientActionExecute });
     const daemon = createDaemonControlApp({
       getChildren: () => [], machineId, controlToken,
@@ -691,18 +705,17 @@ describe('standalone MCP client Action admission', () => {
       for (const { actionId, input, output } of operations) {
         const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
           arguments: { actionId, input } }));
-        expect(result.isError, JSON.stringify(result)).not.toBe(true);
+        expect(result.isError, JSON.stringify({ actionId, result })).not.toBe(true);
         const content = result.content.find(item => item.type === 'text');
         expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(output);
       }
       expect(deliveries.map(({ actionId, input, context }) => ({ actionId, input, context }))).toEqual(
-        operations.map(({ actionId, input }) => ({ actionId, input,
+        operations.slice(0, 2).map(({ actionId, input }) => ({ actionId, input,
           context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })),
       );
-      for (const delivery of deliveries) {
-        expect(delivery).not.toHaveProperty('sessionId');
-        expect(delivery.context).not.toHaveProperty('defaultSessionId');
-      }
+      expect(disconnects).toEqual([`Bearer ${token}`]);
+      // Any signed-in App of the person answers, not only one that shows this Session.
+      for (const delivery of deliveries) expect(delivery).not.toHaveProperty('sessionId');
     } finally {
       await client.close(); await mcp.close(); await daemon.close();
       home.closeAllConnections(); await new Promise<void>(resolve => home.close(() => resolve()));

@@ -2,7 +2,6 @@ import { stripVTControlCharacters } from 'node:util';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
   AccountIdentityConnectActionInputV1Schema,
   AccountMtlsIdentityConnectChallengeV1Schema,
@@ -31,6 +30,8 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
   ordinaryEndpoint: string;
   /** The person already answered with `--yes`. */
   approve?: boolean;
+  /** A terminal is there to ask in. */
+  canAsk: boolean;
   isCurrentTarget: () => boolean;
 }>): Pick<ActionExecutorDeps, 'accountIdentityConnectAction' | 'presentUserActionConfirmation'> {
   async function isCurrent() {
@@ -72,7 +73,8 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
   }
   return {
     presentUserActionConfirmation: async ({ actionId, input, context }) => {
-      if (!isPresentUserHostInvocation(context) || !await isCurrent()) return false;
+      if (!target.approve && !target.canAsk) throw createActionExecuteFailureError(refusal('action_interactive_review_required'));
+      if (!await isCurrent()) return false;
       if (actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1) {
         if (target.approve) return true;
         const prompt = await describeActionSummaryPrompt(actionId, () => input, 'Disconnect this certificate?');
@@ -96,8 +98,7 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
       approvedClaim = result.claim;
       return true;
     },
-    accountIdentityConnectAction: async ({ input, context, signal }) => {
-      if (!isPresentUserHostInvocation(context)) return refusal('present_user_required');
+    accountIdentityConnectAction: async ({ input, signal }) => {
       if (spent) return refusal('certificate_link_failed');
       spent = true;
       let prepared = approvedClaim;

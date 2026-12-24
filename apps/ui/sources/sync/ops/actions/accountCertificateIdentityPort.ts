@@ -1,6 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import type { MtlsIdentityConnectionPreview } from '@/auth/flows/mtlsAccountIdentity';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
@@ -39,7 +38,7 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
 
     const confirm = (present: Confirm): Confirm => async (request) => {
         const { input, context } = request;
-        if (!isPresentUserHostInvocation(context) || !context.actionRequestId) return false;
+        if (!context.actionRequestId) return false;
         const { AccountIdentityConnectActionInputV1Schema } = await import('@happier-dev/protocol/auth/accountSecurity');
         const parsed = AccountIdentityConnectActionInputV1Schema.safeParse(input);
         if (!parsed.success) return false;
@@ -61,7 +60,6 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
     };
 
     const execute: Execute = async ({ input, context, signal }) => {
-        if (!isPresentUserHostInvocation(context)) return failure('present_user_required');
         const prepared = reviewed;
         reviewed = undefined;
         if (prepared && (prepared.requestId !== context.actionRequestId || prepared.evidence.intent !== input.intent)) {

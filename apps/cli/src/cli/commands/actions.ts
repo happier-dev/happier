@@ -485,14 +485,14 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       && (localInvocation?.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || localInvocation?.actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)) {
     const { hasStoredSessionCredentialProvenance } = await import('@/persistence');
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
-    if (hasStoredSessionCredentialProvenance(credentials) && isInteractiveTerminal()) {
+    if (hasStoredSessionCredentialProvenance(credentials)) {
       const { configuration } = await import('@/configuration');
       const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
       const serverId = fixedServer?.serverId ?? configuration.activeServerId;
       const ordinaryEndpoint = fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl();
       const { createCliCertificateIdentityPorts } = await import('@/cli/actions/adapters/certificateIdentity');
       certificatePorts = createCliCertificateIdentityPorts({
-        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint, approve,
+        credentials, readCredentials, serverId, serverIdentityId, ordinaryEndpoint, approve, canAsk: isInteractiveTerminal(),
         isCurrentTarget: () => fixedServer !== null || (
           configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === ordinaryEndpoint
         ),

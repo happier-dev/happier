@@ -13,7 +13,7 @@ import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCa
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
-import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -1062,13 +1062,10 @@ export function resolveOriginalAccountActionPlacement(
   context: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>,
 ): Readonly<{ ok: true; placement: OriginalActionPlacement; requesterAppReview?: true }> | ActionExecuteFailure {
   try {
-    // Standalone MCP delegates certificate custody and Worker Script review to the requester App.
-    if (context.surface === 'mcp'
-      && (spec.id === PROJECT_SCRIPT_RUN_ACTION_ID_V1 || spec.id === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1
-        || spec.id === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)
+    // Standalone MCP delegates Worker Script review to the requester App.
+    if (context.surface === 'mcp' && spec.id === PROJECT_SCRIPT_RUN_ACTION_ID_V1
       && requiresRequesterAppReview(spec, input, context.actionCaller, context.surface)) {
-      const placement = spec.id === PROJECT_SCRIPT_RUN_ACTION_ID_V1 ? 'client' : spec.executionPlacement;
-      return { ok: true, placement, requesterAppReview: true };
+      return { ok: true, placement: 'client', requesterAppReview: true };
     }
     return { ok: true, placement: resolveActionExecutionPlacementForInput(spec, input, context.actionCaller, context.surface ?? 'cli') };
   } catch (error) {

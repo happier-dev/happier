@@ -33,6 +33,13 @@ const accountPasswordRequestInput = z.strictObject({
   operation: z.enum(['enroll', 'change', 'remove']),
 });
 
+// Only the person's App has their certificate and shows the password form. Callers without them reach it as a client.
+const inThePersonsApp = (ownSurfaces: readonly string[]) => ({
+  executionPlacements: ['account', 'client'] as const,
+  executionPlacementForInput: (_input: unknown, _caller: unknown, surface: string) =>
+    ownSurfaces.includes(surface) ? 'account' as const : 'client' as const,
+});
+
 function createAccountSecurityActionSpecs() {
   const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
   const legacySignOutSummary = 'Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.';
@@ -235,13 +242,13 @@ function createAccountSecurityActionSpecs() {
   {
     id: ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1,
     title: 'Connect a certificate',
-    description: 'Connect or replace the certificate linked to the current Account using verified certificate evidence.',
-    executionPlacement: 'account',
+    description: 'Connect or replace the certificate linked to the current Account. For an Agent, the person’s open Happier app checks the certificate and opens the page to choose one.',
+    executionPlacement: 'account', ...inThePersonsApp(['ui', 'cli']),
     sideEffectClass: 'danger', changesAccount: true,
     safety: 'danger',
     approval: { result: 'required' },
     bindings: { mcpToolName: 'account_identity_connect' },
-    approvalPolicy: { requesterAppReview: true, uiConfirmation: 'direct', uiConfirmationForInput: () => true },
+    approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: () => true },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
     inputSchema: AccountIdentityConnectActionInputV1Schema,
@@ -260,7 +267,7 @@ function createAccountSecurityActionSpecs() {
     safety: 'danger',
     approval: { result: 'required' },
     bindings: { mcpToolName: 'account_identity_disconnect' },
-    approvalPolicy: { requesterAppReview: true, uiConfirmation: 'policy' },
+    approvalPolicy: { uiConfirmation: 'policy' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
     serverTransport: { method: 'DELETE', path: ACCOUNT_IDENTITY_DISCONNECT_PATH_V1 },
@@ -275,13 +282,13 @@ function createAccountSecurityActionSpecs() {
   {
     id: ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1,
     title: 'Manage Account password',
-    description: 'Open the Account Security password form in the signed-in App.',
-    executionPlacement: 'account',
+    description: 'Open the Account Security password form in the signed-in App. The person types the password there; never ask for it in the conversation.',
+    executionPlacement: 'account', ...inThePersonsApp(['ui']),
     requiredAuthority: 'present_user',
     sideEffectClass: 'danger', changesAccount: true,
     safety: 'danger',
     approval: { flow: 'deferred', result: 'required' },
-    approvalPolicy: { requiredSurfaces: ['cli'], deciderRequirementForInput: () => 'person' },
+    approvalPolicy: { requiredSurfaces: ['cli'] },
     approvalPresentation: { summary: input => {
       const { operation } = accountPasswordRequestInput.parse(input);
       if (operation === 'enroll') return 'Set a password for this Account in the App.';
@@ -416,6 +423,8 @@ function createAccountSecurityActionSpecs() {
       const value = AccountApiTokensCreateActionInputV1Schema.parse(input);
       return [
         value.grant === undefined ? 'Full API-eligible access.' : 'Access is defined by the reviewed grant.',
+        ...((value.deployment?.deployApproval ?? value.grant?.deployApproval ?? (value.deployment ? 'automatic' : 'ask')) === 'automatic'
+          ? ['Deploys without asking again.'] : []),
         value.expiresAt ? `Expires ${value.expiresAt}.` : 'No expiry.',
         `Encryption access: ${value.encryption ? 'yes' : 'no'}.`,
         `Unattended Team access: ${value.authorizeUnattendedTeamAccess === true ? 'yes' : 'no'}.`,

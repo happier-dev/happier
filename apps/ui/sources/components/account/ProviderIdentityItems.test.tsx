@@ -8,7 +8,7 @@ import { installAccountCommonModuleMocks } from './accountTestHelpers';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { AuthCredentials } from '@/auth/storage/authCredentials';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -114,13 +114,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const accountId = 'identity-test-account';
 const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
 
-async function runCertificateMcpAction(serverId: string, action: Readonly<{
-    id: 'account.identity.connect';
-    input: { provider: 'mtls'; intent: 'connect' | 'replace' };
-}> | Readonly<{
-    id: 'account.identity.disconnect';
-    input: { provider: 'mtls' };
-}>) {
+async function runCertificateMcpAction(serverId: string, intent: 'connect' | 'replace', settings: ActionsSettingsV1) {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { buildUiActionDispatchRequestV1 } = await import('@happier-dev/protocol/actions/clientDispatchV1');
     const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
@@ -129,8 +123,8 @@ async function runCertificateMcpAction(serverId: string, action: Readonly<{
     const caller = createActionExecutor({ clientActionExecute: async request => {
         const envelope = buildUiActionDispatchRequestV1(request);
         return (await receive(JSON.parse(JSON.stringify(envelope)), { signal })).execution;
-    } });
-    return await caller.execute(action.id, action.input, {
+    }, readActionsSettings: () => settings, approvalsCreate: async () => ({ artifactId: 'certificate-ask' }) });
+    return await caller.execute('account.identity.connect', { provider: 'mtls', intent }, {
         surface: 'mcp', authority: 'account_automation', runtimeAccountId: accountId, serverId, signal,
         actionRequestId: 'certificate-mcp-action',
     });
@@ -231,8 +225,9 @@ describe('ProviderIdentityItems', () => {
         { intent: 'replace', policy: 'ask', consent: true, surface: 'ui' },
         { intent: 'replace', policy: 'default', consent: false, surface: 'ui' },
         { intent: 'connect', policy: 'ask', consent: true, surface: 'mcp' },
-        { intent: 'connect', policy: 'allow', consent: false, surface: 'mcp' },
-        { intent: 'replace', policy: 'ask', consent: false, surface: 'mcp' },
+        { intent: 'connect', policy: 'default', consent: true, surface: 'mcp' },
+        { intent: 'connect', policy: 'allow', consent: true, surface: 'mcp' },
+        { intent: 'replace', policy: 'allow', consent: true, surface: 'mcp' },
     ] as const)('uses the $surface Action for certificate $intent with $policy and consent $consent', async ({ intent, policy, consent, surface }) => {
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const { Modal } = await import('@/modal');
@@ -252,7 +247,7 @@ describe('ProviderIdentityItems', () => {
             const defaults = { v: 1 as const, actions: {} };
             const settings = policy === 'default' ? defaults : policy === 'deny'
                 ? ActionsSettingsV1Schema.parse({ ...defaults, actions: { [actionId]: { enabled: false } } })
-                : setActionApprovalOverride({ settings: defaults, actionId, surface: 'ui', approvalRequired: policy === 'ask' });
+                : setActionApprovalOverride({ settings: defaults, actionId, surface, approvalRequired: policy === 'ask' });
             shared.authEntryReply.current = { status: 200, body: {
                 v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
                 actions: [{
@@ -287,11 +282,10 @@ describe('ProviderIdentityItems', () => {
             expect(admittedSettings).toMatchObject(settings);
             if (policy === 'default') expect(admittedSettings?.actions[actionId]).toBeUndefined();
             if (surface === 'mcp') {
-                const result = await runCertificateMcpAction(connection.serverId, {
-                    id: actionId, input: { provider: 'mtls', intent },
-                });
-                expect(result).toMatchObject(consent ? { ok: true, result: { connected: true } }
-                    : { ok: false, errorCode: 'approval_canceled' });
+                // An Agent gets the ordinary question. Once the person allows it, the App goes straight on with the certificate.
+                const result = await runCertificateMcpAction(connection.serverId, intent, settings);
+                expect(result).toMatchObject(policy === 'allow' ? { ok: true, result: { connected: true } }
+                    : { ok: true, result: { kind: 'approval_request_created', artifactId: 'certificate-ask', actionId } });
                 expect(JSON.stringify(result)).not.toContain('pending-synthetic-certificate');
             } else {
                 await renderScreen(<ProviderIdentityItems profile={intent === 'replace' ? linkedCertificateProfile : profileDefaults}
@@ -307,8 +301,8 @@ describe('ProviderIdentityItems', () => {
                     else expect(button()).toMatchObject({ disabled: false });
                 });
             }
-            expect(events).toEqual(policy === 'deny' ? [] : [
-                'preview', ...(surface === 'mcp' || policy === 'ask' || policy === 'default' ? ['review:Verified certificate name'] : []), ...(consent ? [intent] : []),
+            expect(events).toEqual(policy === 'deny' || (surface === 'mcp' && policy !== 'allow') ? [] : [
+                'preview', ...(policy === 'ask' || policy === 'default' ? ['review:Verified certificate name'] : []), ...(consent ? [intent] : []),
             ]);
         } finally {
             vi.unstubAllGlobals();
@@ -374,7 +368,7 @@ describe('ProviderIdentityItems', () => {
         }
     });
 
-    it.each(['ui', 'mcp'] as const)('confirms an eligible Disconnect through the %s Account Action', async surface => {
+    it('confirms an eligible Disconnect through the Account Action', async () => {
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm');
@@ -403,22 +397,17 @@ describe('ProviderIdentityItems', () => {
             const { sync } = await import('@/sync/sync');
             await sync.refreshAccountSettingsFromServer(1, storage.getState().settingsScope);
             expect(storage.getState().settings.actionsSettingsV1).toMatchObject(settings);
-            if (surface === 'mcp') {
-                await expect(runCertificateMcpAction(connection.serverId, { id: actionId, input: { provider: 'mtls' } }))
-                    .resolves.toMatchObject({ ok: true, result: { success: true } });
-            } else {
-                const management = linkedCertificateProfile.linkedIdentityManagementV1[0];
-                await renderScreen(<ProviderIdentityItems profile={{
-                    ...linkedCertificateProfile,
-                    linkedIdentityManagementV1: [{ ...management, canDisconnect: true, disconnectReason: null }],
-                }} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
-                const button = () => certificateMenuAction('disconnect');
-                await vi.waitFor(() => expect(button()).toMatchObject({ disabled: false }));
-                expect(itemProps().find(item => item.title === 'Company certificate')?.subtitle)
-                    .toBe('settingsAccount.certificateConnected');
-                await act(async () => { button()?.onPress?.(); });
-                await vi.waitFor(() => expect(events).toEqual(['review', 'disconnect']));
-            }
+            const management = linkedCertificateProfile.linkedIdentityManagementV1[0];
+            await renderScreen(<ProviderIdentityItems profile={{
+                ...linkedCertificateProfile,
+                linkedIdentityManagementV1: [{ ...management, canDisconnect: true, disconnectReason: null }],
+            }} credentials={credentials} applyProfile={() => {}} returnTo="/settings/account" />);
+            const button = () => certificateMenuAction('disconnect');
+            await vi.waitFor(() => expect(button()).toMatchObject({ disabled: false }));
+            expect(itemProps().find(item => item.title === 'Company certificate')?.subtitle)
+                .toBe('settingsAccount.certificateConnected');
+            await act(async () => { button()?.onPress?.(); });
+            await vi.waitFor(() => expect(events).toEqual(['review', 'disconnect']));
             expect(events).toEqual(['review', 'disconnect']);
         } finally {
             confirm.mockRestore();

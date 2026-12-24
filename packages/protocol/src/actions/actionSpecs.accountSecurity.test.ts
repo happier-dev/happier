@@ -6,7 +6,7 @@ import {
   ACTION_ID_FAMILIES_V1,
   type ActionId,
 } from './actionIds.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { bindHomeDomainActionHttpRequestV1, readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
@@ -23,18 +23,29 @@ const operations = [
 ] as const;
 
 describe('Account Security Action admission', () => {
-  it.each(['connect', 'replace'] as const)('applies the selected approval policy to certificate %s', (intent) => {
-    const actionId = 'account.identity.connect';
+  // An Agent asks for these like for a token revoke: the ordinary question, which the person may waive for good.
+  it.each([
+    { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'connect' }, placement: 'client' },
+    { actionId: 'account.identity.connect', input: { provider: 'mtls', intent: 'replace' }, placement: 'client' },
+    { actionId: 'account.identity.disconnect', input: { provider: 'mtls' }, placement: 'account' },
+    { actionId: 'account.password.request', input: { v: 1, operation: 'change' }, placement: 'client' },
+    { actionId: 'account.password.request', input: { v: 1, operation: 'remove' }, placement: 'client' },
+  ] as const)('asks once for $actionId $input and lets the person allow it', ({ actionId, input, placement }) => {
     expect(ACTION_ID_FAMILIES_V1.account_security).toContain(actionId);
     const spec = getActionSpec(actionId);
     for (const surface of ['agent', 'mcp'] as const) {
       expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
-      const invocation = { actionId, spec, input: { provider: 'mtls', intent },
-        context: { surface, authority: 'account_automation' as const } };
-      expect(resolveActionApprovalRouting({ ...invocation, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+      // The certificate and the password form are on the person's device.
+      expect(resolveActionExecutionPlacementForInput(spec, input, { kind: 'host' }, surface)).toBe(placement);
+      expect(requiresRequesterAppReview(spec, input, { kind: 'host' }, surface)).toBe(false);
+      const invocation = { actionId, spec, input, context: { surface, authority: 'account_automation' as const } };
+      const asks = resolveActionApprovalRouting({ ...invocation, settings: normalizeActionsSettingsV1({ v: 1 }) });
+      expect(asks.required).toBe(true);
+      expect(asks.deciderRequirement).toBeUndefined();
       const allowed = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
       expect(resolveActionApprovalRouting({ ...invocation, settings: allowed }).required).toBe(false);
     }
+    expect(resolveActionExecutionPlacementForInput(spec, input, { kind: 'host' }, 'ui')).toBe('account');
   });
 
   // PLAN 2026-11-27 §Actions opens list, single sign-out and Sign out everywhere to agents; the older-sign-ins group stays the person's.
@@ -99,20 +110,6 @@ describe('Account Security Action admission', () => {
     const projected = spec.projectObservationInput?.(input);
     expect(projected).toEqual({ v: 1, kind: 'plain', expectedCredentialRevision: 7 });
     expect(JSON.stringify(projected)).not.toContain('secret');
-  });
-
-  it('uses ordinary Account approval preferences for certificate disconnect', () => {
-    const actionId = 'account.identity.disconnect';
-    expect(ACTION_ID_FAMILIES_V1.account_security).toContain(actionId);
-    const input = { provider: 'mtls' } as const;
-    const spec = getActionSpec(actionId);
-    for (const surface of ['agent', 'mcp'] as const) {
-      expect(isActionDiscoverableOnToolSurface(spec, surface)).toBe(true);
-      const execution = { actionId, spec, input, context: { surface, authority: 'account_automation' as const } };
-      expect(resolveActionApprovalRouting({ ...execution, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
-      const allowed = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-      expect(resolveActionApprovalRouting({ ...execution, settings: allowed }).required).toBe(false);
-    }
   });
 
   it('carries a refused certificate disconnect back through the Home Action', () => {

@@ -15,15 +15,16 @@ import { captureStdout } from '@/testkit/logger/captureOutput';
 import { handleActionsCommand } from './actions';
 import { handleAuthCommand } from './auth';
 
-const terminal = vi.hoisted(() => ({ confirm: vi.fn<(question: string) => Promise<boolean>>() }));
+const terminal = vi.hoisted(() => ({ confirm: vi.fn<(question: string) => Promise<boolean>>(), interactive: true }));
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: terminal.confirm }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
-  isInteractiveTerminal: () => true,
+  isInteractiveTerminal: () => terminal.interactive,
 }));
 vi.mock('ink', () => ({ render: vi.fn() }));
 
 afterEach(() => {
+  terminal.interactive = true;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -40,6 +41,11 @@ it.each([
   { operation: 'disconnect', policy: 'default', allow: true, entry: 'security' },
   { operation: 'connect', policy: 'ask', allow: true, yes: true, entry: 'actions' },
   { operation: 'replace', policy: 'ask', allow: true, yes: true, entry: 'security' },
+  // A script or an Agent's shell has no terminal to ask in; `--yes` or a saved permission is the answer there.
+  { operation: 'connect', policy: 'default', allow: true, yes: true, headless: true, entry: 'actions' },
+  { operation: 'replace', policy: 'allow', allow: true, headless: true, entry: 'actions' },
+  { operation: 'disconnect', policy: 'default', allow: true, yes: true, headless: true, entry: 'security' },
+  { operation: 'connect', policy: 'default', allow: false, headless: true, entry: 'actions' },
   { operation: 'disconnect', policy: 'ask', allow: true, yes: true, entry: 'security' },
   { operation: 'disconnect', policy: 'ask', allow: true, entry: 'security' },
   { operation: 'replace', policy: 'ask', allow: true, entry: 'actions' },
@@ -53,6 +59,7 @@ it.each([
     const origin = 'https://account.test';
     const base = `${origin}/managed`;
     const yes = 'yes' in scenario ? ['--yes'] : [];
+    terminal.interactive = !('headless' in scenario);
     const actionId = scenario.operation === 'disconnect' ? 'account.identity.disconnect' : 'account.identity.connect';
     const token = `e30.${Buffer.from(JSON.stringify({
       sub: 'account-1', sid: 'terminal-sign-in', tokenEpoch: 0,
@@ -123,7 +130,8 @@ it.each([
           await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), ...yes, '--json']);
         }
       });
-      const expectedEvents = scenario.policy === 'deny' ? []
+      const unanswered = 'headless' in scenario && scenario.policy === 'default' && !yes.length;
+      const expectedEvents = scenario.policy === 'deny' || unanswered ? []
         : scenario.operation === 'disconnect' ? [...(yes.length ? [] : ['review']), 'disconnect']
         : ['preview', ...(!yes.length && (scenario.policy === 'ask' || scenario.policy === 'default') ? ['review'] : []), ...(scenario.allow ? ['claim'] : [])];
       expect(events).toEqual(expectedEvents);
@@ -131,6 +139,7 @@ it.each([
       if ('isLastRoute' in scenario) expect(envelope).toMatchObject({ ok: false, error: { code: 'last_login_method' } });
       else if ('losesClaimAcknowledgement' in scenario) expect(envelope).toMatchObject({ ok: false, error: { code: 'outcome_unknown' } });
       else if (scenario.policy === 'deny') expect(envelope).toMatchObject({ ok: false, error: { code: 'action_disabled' } });
+      else if (unanswered) expect(envelope).toMatchObject({ ok: false, error: { code: 'action_interactive_review_required' } });
       else expect(envelope).toMatchObject({ ok: scenario.allow });
       expect(output.text()).not.toContain('pending-synthetic');
     } finally {

@@ -10689,6 +10689,11 @@ and `account.security.get` are ordinary Agent/MCP-exposed reads. Agents and MCP
 clients can request `account.apiTokens.revokeAll` and
 `account.sessions.signOutEverywhere` through the normal approval flow. The
 sign-out approval shows whether the request also revokes all API tokens.
+`account.identity.connect`, `account.identity.disconnect` and
+`account.password.request` follow the same flow and honor a saved Allow. Connect
+and the password request finish in the person's own App, which picks the
+certificate or shows the password form. Without an open App they return
+`noClient`, and the agent asks the person to open it. Disconnect runs at the Home.
 When these Actions run directly from an installed Session, Home binds the
 signed request to the Action's declared HTTP transport and applies it to the
 Session requester's Account.
