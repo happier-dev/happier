@@ -678,6 +678,14 @@ export function isOrdinaryFocusedRequest(request) {
     && isDirectVitestCommand(readExactTreeCommand(request.command).argv, request.component);
 }
 
+/** One exact tree with named test files is the same work as a lane's own tree, so it may take a warm slot. */
+export function quickSlotRequest(request) {
+  if (request.seedFocusedCheckout) return request;
+  const tests = request.tests?.length && !request.tests.some(file => CLI_INTEGRATION_RE.test(file)) ? request.tests : undefined;
+  const quick = { ...request, focusedWorktree: true, tests: [], literalTests: request.literalTests ?? tests };
+  return isOrdinaryFocusedRequest(quick) ? quick : request;
+}
+
 async function main(argv, signal, focused) {
   if (argv[0] === '--focused-worktree') return await runFocusedWorktree(argv.slice(1), signal);
   if (argv[0] === '--focused-tree') return await runFocusedWorktree(argv.slice(1), signal, true);
@@ -696,11 +704,12 @@ async function main(argv, signal, focused) {
     arrivedAt = admissionArrival(process.env);
   }
   const retry = argv[0]?.startsWith('--retry-stale=') ? argv.shift().slice('--retry-stale='.length) : undefined;
-  const { repo, ...request } = focused
+  let { repo, ...request } = focused
     ? await reportExactPreflight(focused, () => prepareExactTreeRequest(process.cwd(), argv), signal)
     : await prepareExactTreeRequest(process.cwd(), argv);
   if (focused) request.focusedWorktree = true;
   if (focused?.focusedTree) request.focusedTree = true;
+  if (!focused && replaceExactClient) request = quickSlotRequest(request);
   if (retry !== undefined) {
     arrivedAt = takeStaleArrival(retry, repo, request);
   }
@@ -728,7 +737,7 @@ async function main(argv, signal, focused) {
       const prepared = { ...input, arrivedAt };
       const runnerTree = () => git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
       const toolingTree = request.red ? runnerTree() : undefined;
-      const directFocused = Boolean(focused) && !supersessionKeyFile && isOrdinaryFocusedRequest(request);
+      const directFocused = !request.seedFocusedCheckout && !supersessionKeyFile && isOrdinaryFocusedRequest(request);
       const submission = replaceExactClient && await prepareExactTreeSubmission({ ...prepared, toolingTree, directFocused });
       if (submission?.focusedWorkers?.length) {
         const result = await runDirectFocusedValidation({ ...prepared, toolingTree: runnerTree(), workers: submission.focusedWorkers });

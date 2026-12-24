@@ -33,7 +33,8 @@ function staleFrame(id) {
 
 // Compare caller inputs on both sides. The launcher regenerates install,
 // selection and baseline metadata from the same trees and command on retry.
-function staleInput({ revisionInstalls, focusedTestTrees, literalTests, cliTestPreparations, baseline, ...input }) {
+// The command names the test files too, so a quick-slot form equals the queued form of the same request.
+function staleInput({ revisionInstalls, focusedTestTrees, literalTests, tests, focusedWorktree, cliTestPreparations, baseline, ...input }) {
   return input;
 }
 

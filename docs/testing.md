@@ -2759,7 +2759,7 @@ HAPPIER_EXEC_CONFIG_PATH=<stack>/dev-targets.json node scripts/workspaces/checkC
 | `happier.directTests` | Run named tests in this checkout on this host |
 | `happier.directTestFreeMemory` | Gigabytes this host always keeps free (`10`) |
 | `happier.directTestMemory` | The memory cap of each run (`8G`) |
-| `happier.workerConfig` | The `dev-targets.json` that names the workers for `--worker` |
+| `happier.workerConfig` | The `dev-targets.json` that names the workers for `--worker`, exact runs and the commit gate |
 | `happier.peerCheckout` | Another clone that follows origin after each landing here. Repeatable |
 | `happier.rolling` | `false` leaves the rolling checks and generated files to the other clone |
 

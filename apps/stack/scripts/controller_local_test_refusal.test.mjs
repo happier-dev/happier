@@ -285,6 +285,26 @@ test('--worker sends a whole group to the workers with the open edits of the che
   assert.equal(git('ls-files', 'scripts').stdout, '', 'the checkout index stays as it was');
 });
 
+test('a checkout that names its workers finds them while another checkout owns the shared projection', { skip: process.platform !== 'linux' }, async t => {
+  const { checkout, direct, root } = await directFixture(t);
+  await symlink(join(repoRoot, 'apps/ui'), join(checkout, 'apps/ui'));
+  const stack = join(root, 'stacks/repo-shared');
+  await mkdir(stack, { recursive: true });
+  const config = join(stack, 'dev-targets.json');
+  await writeFile(config, JSON.stringify({ version: 3,
+    targets: [{ name: 'worker', platform: 'posix', ssh: 'worker-host', repoDir: checkout, cliHomeDir: join(root, 'worker'), remotePath: ['/usr/bin', '/bin'] }],
+    runtimePlacement: { server: { mode: 'local' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
+    commandExecution: { mode: 'auto', targets: ['worker'], includeLocal: false, fallback: 'error' } }));
+  const shared = join(stack, 'dev-target-exec-v1.sh');
+  const sibling = "HSTACK_EXEC_PROJECTION_VERSION='3'\nprojection_repo_root='/another/checkout'\ncommand_mode='auto'\ntarget_count='0'\n";
+  await writeFile(shared, sibling);
+  assert.equal(spawnSync('git', ['config', 'happier.workerConfig', config], { cwd: checkout }).status, 0);
+  const listed = direct(['--execution-worker-endpoints=focused-validation-cli']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout.split('\0')[0], 'worker', listed.stderr);
+  assert.equal(await readFile(shared, 'utf8'), sibling, 'the other checkout keeps its projection');
+});
+
 test('direct tests start in order of arrival once memory is free', { skip: process.platform !== 'linux' }, async t => {
   const { checkout, direct, root } = await directFixture(t);
   const keepFree = gigabytes => assert.equal(spawnSync('git', ['config', 'happier.directTestFreeMemory', gigabytes], { cwd: checkout }).status, 0);

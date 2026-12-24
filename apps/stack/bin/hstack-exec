@@ -1537,6 +1537,18 @@ if [ -z "${CI-}" ] && [ -z "${HAPPIER_STACK_SANDBOX_DIR-}" ] \
 fi
 
 storage_root=${HAPPIER_STACK_STORAGE_DIR-}
+# A checkout that names its workers asks that file about them. It keeps its own projection beside it:
+# another checkout that uses the same file writes its own path into the shared projection.
+projection_name=dev-target-exec-v1.sh
+if checkout_worker_config=$(git -C "$repo_root" config --local --path happier.workerConfig 2>/dev/null) && [ -f "$checkout_worker_config" ]; then
+  if [ -z "${HAPPIER_EXEC_CONFIG_PATH-}" ] && { [ "$list_execution_workers" = 1 ] || [ "$select_git_worker" = 1 ]; }; then
+    HAPPIER_EXEC_CONFIG_PATH=$checkout_worker_config
+    export HAPPIER_EXEC_CONFIG_PATH
+  fi
+  [ "${HAPPIER_EXEC_CONFIG_PATH-}" != "$checkout_worker_config" ] \
+    || projection_name=dev-target-exec-v1.checkout-$(printf '%s' "$repo_root" | cksum | tr ' ' -).sh
+fi
+
 if [ -z "${HAPPIER_EXEC_CONFIG_PATH-}" ]; then
   resolve_execution_storage_root || run_local_without_target_config "$@"
 
@@ -1629,7 +1641,7 @@ if [ "$has_stack_config" -gt 1 ]; then
   [ -f "$candidate_config" ] || candidate_config=
 fi
 if [ -n "$candidate_config" ]; then
-  candidate_projection=$(dirname -- "$candidate_config")/dev-target-exec-v1.sh
+  candidate_projection=$(dirname -- "$candidate_config")/$projection_name
   if [ ! -f "$candidate_config" ]; then
     printf '%s\n' '[preferred-execution] explicit execution config is unavailable' >&2
     exit 1
@@ -1673,7 +1685,7 @@ fi
 # parse. It only refreshes this native projection; it never selects or executes.
 if [ -z "$projection_path" ]; then
   if [ -n "${HAPPIER_EXEC_CONFIG_PATH-}" ] && [ -f "$HAPPIER_EXEC_CONFIG_PATH" ]; then
-    candidate_projection=$(dirname -- "$HAPPIER_EXEC_CONFIG_PATH")/dev-target-exec-v1.sh
+    candidate_projection=$(dirname -- "$HAPPIER_EXEC_CONFIG_PATH")/$projection_name
     run_dependency_free_node "$projection_generator" "$HAPPIER_EXEC_CONFIG_PATH" "$candidate_projection" "$repo_root" || exit $?
     restart_launcher "$@"
   fi

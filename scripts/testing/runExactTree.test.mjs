@@ -22,7 +22,7 @@ import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dep
 import { runExactTreeValidation, runGitTypecheckWorker, stageExactTreePhase } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput, prepareExactTreeRequest, retainStaleSubmission, takeStaleArrival } from './lib/exactTreeInput.mjs';
 import { exactTestFailureKey } from './lib/exactTreeVerdict.mjs';
-import { runTest } from './runExactTree.mjs';
+import { quickSlotRequest, runTest } from './runExactTree.mjs';
 
 function fixture(t, { component = 'component', setupSource, changeLayout = true } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-exact-input-'));
@@ -321,6 +321,25 @@ function cliSourceOnlyFixture(t) {
   writeFileSync(patch, git('diff', '--binary', 'HEAD', '--', parserPath) + '\n');
   return { repo, git, parser, parserPath, unknown, input, patch };
 }
+
+test('one exact tree with named tests can take a quick slot, and pairs, priority runs and seeds stay in the queue', t => {
+  const { repo, baseTree, patch } = fixture(t, { component: 'apps/ui', setupSource(root) {
+    writeFileSync(join(root, 'apps/ui/package.json'), '{"name":"fixture-ui"}');
+    writeFileSync(join(root, 'apps/ui/case.test.ts'), 'export {};\n');
+  } });
+  const input = (options, command = ['--', 'pnpm', 'exec', 'vitest', 'run', 'case.test.ts']) => quickSlotRequest(
+    prepareExactTreeInput(repo, ['--base', baseTree, '--component', 'apps/ui', ...options, ...command]));
+  assert.equal(input(['--patch', patch]).focusedWorktree, true);
+  const named = input(['--patch', patch, '--test', 'case.test.ts'], []);
+  assert.equal(named.focusedWorktree, true);
+  assert.deepEqual(named.literalTests, ['case.test.ts'], 'a --test selection names the same files as a literal command');
+  assert.equal(input(['--red', '--patch', patch]).focusedWorktree, undefined);
+  assert.equal(input(['--queue-first', '--patch', patch]).focusedWorktree, undefined);
+  assert.equal(input(['--patch', patch], ['--', 'pnpm', 'run', 'typecheck']).focusedWorktree, undefined);
+  const { parser, input: cli } = cliSourceOnlyFixture(t);
+  const seed = cli([parser], { launcherOptions: ['--seed-focused-checkout'] });
+  assert.equal(quickSlotRequest(seed), seed);
+});
 
 test('one checkout seed requests focused custody for the exact CLI tree', t => {
   const { parser, input, patch } = cliSourceOnlyFixture(t);
