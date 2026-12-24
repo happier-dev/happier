@@ -18036,6 +18036,7 @@ settingsSession: {
               startDaemon: 'Reconecta esta máquina',
 
               machinesStopped: "Ninguna de tus máquinas está en marcha",
+              oneMoreStep: "Un paso más en ese ordenador",
 
               createSession: 'Crea una sesión',
 
@@ -18052,7 +18053,10 @@ settingsSession: {
 
                   `Usa el flujo de configuración de escritorio para conectar esta máquina a ${targetLabel}.`,
 
-              machinesStopped: "Enciende una o ejecuta esto en su terminal. Así Happier seguirá en marcha allí.",
+              machinesStopped: ({ command }: { command: string }) =>
+                `Enciende una o ejecuta «${command}» en su terminal. Así Happier seguirá en marcha allí.`,
+              oneMoreStep: ({ command }: { command: string }) =>
+                `Ejecuta «${command}» en su terminal. Así Happier seguirá en marcha allí.`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

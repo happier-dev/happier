@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
 import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
@@ -12,7 +12,6 @@ import { Image } from 'expo-image';
 import { useConnectTerminal } from '@/hooks/session/useConnectTerminal';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
-import { resolveCliInvokerNameForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
@@ -26,16 +25,9 @@ import { resolveViewerAccountDisplayName } from '@/sync/domains/account/formatAc
 import type { SessionGettingStartedDecisionKind } from './gettingStartedModel';
 import { Text } from '@/components/ui/text/Text';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
-import { listSessionGettingStartedCliCommands } from './listSessionGettingStartedCliCommands';
-import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { getSessionGettingStartedSubtitle, getSessionGettingStartedTitle } from './sessionGettingStartedText';
 import { SessionGettingStartedSummary } from './SessionGettingStartedSummary';
 import { useSessionGettingStartedGuidanceBaseModel } from './useSessionGettingStartedGuidanceBaseModel';
-import { CopiedPill } from '@/components/ui/copy/CopiedPill';
-import { HAPPIER_PAGE_METRICS, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { Icon } from '@/components/ui/icons/Icon';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
 import {
     shouldForceFreshNewSessionEntryFromPressEvent,
 } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
@@ -62,8 +54,6 @@ export type SessionGettingStartedGuidanceViewModel = Readonly<{
 type SessionGettingStartedGuidanceViewProps = Readonly<{
     variant: SessionGettingStartedGuidanceVariant;
     model: SessionGettingStartedGuidanceViewModel;
-    /** What the host adds beneath the setup card, in the same column (Home's own setup asks). */
-    accessory?: React.ReactNode;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -107,12 +97,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default(),
         textAlign: 'center',
     },
-    // A compact measure under the card: the asks read as quiet notes, not a second card as wide as the page.
-    accessory: {
-        width: '100%',
-        maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.default,
-        marginTop: theme.space.s12,
-    },
     primaryCard: {
         width: '100%',
         maxWidth: 720,
@@ -121,68 +105,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s12,
         paddingVertical: theme.space.s12,
         alignItems: 'center',
-    },
-    sectionTitle: {
-        width: '100%',
-        maxWidth: 720,
-        marginBottom: 14,
-        ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.text.secondary,
-    },
-    terminalText: {
-        ...Typography.mono(),
-        fontSize: 12,
-        color: theme.colors.status.connected,
-    },
-    stepsContainer: {
-        width: '100%',
-        maxWidth: 720,
-        gap: 28,
-    },
-    // One command under its sentence, in the asks' measure below it.
-    stoppedCommand: {
-        maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.default,
-    },
-    stepHeader: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
-        marginBottom: theme.space.s10,
-    },
-    stepTitle: {
-        ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    stepDescription: {
-        marginTop: theme.space.s2,
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-        maxWidth: 560,
-    },
-    stepTextCol: {
-        flex: 1,
-        flexBasis: 0,
-    },
-    codeBlock: {
-        backgroundColor: theme.colors.surface.elevated,
-        borderRadius: 8,
-        paddingHorizontal: theme.space.s12,
-        paddingTop: theme.space.s10,
-        paddingBottom: theme.space.s10,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        justifyContent: 'space-between',
-        gap: theme.space.s12,
-    },
-    codeText: {
-        flex: 1,
-        flexBasis: 0,
-    },
-    codeCopyButton: {
-        marginTop: 1,
     },
     buttonsContainer: {
         alignItems: 'center',
@@ -194,55 +116,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         width: 260,
     },
 }));
-
-type SessionGettingStartedGuidanceStep = Readonly<{
-    id: string;
-    title?: string;
-    description?: string;
-    command?: string;
-    copyLabel?: string;
-}>;
-
-function buildSteps(model: SessionGettingStartedGuidanceViewModel): SessionGettingStartedGuidanceStep[] {
-    const invoker = resolveCliInvokerNameForCurrentApp();
-    switch (model.kind) {
-        case 'connect_machine':
-            return [];
-        case 'start_daemon': {
-            return [
-                {
-                    id: 'daemon_install',
-                    command: `${invoker} service install`,
-                    copyLabel: t('sessionGettingStarted.steps.daemonInstall.copyLabel'),
-                },
-            ];
-        }
-        case 'create_session': {
-            return [
-                {
-                    id: 'start_session',
-                    title: t('sessionGettingStarted.steps.startSession.title'),
-                    description: t('sessionGettingStarted.steps.startSession.description'),
-                    command: invoker,
-                    copyLabel: t('sessionGettingStarted.steps.startSession.copyLabel'),
-                },
-            ];
-        }
-        case 'select_session':
-        case 'loading':
-        default: {
-            return [];
-        }
-    }
-}
-
-async function copyTextToClipboard(text: string, writeClipboard: (text: string) => Promise<boolean>): Promise<boolean> {
-    const copied = await writeClipboard(text);
-    if (!copied) {
-        Modal.alert(t('common.error'), t('textSelection.failedToCopy'));
-    }
-    return copied;
-}
 
 /**
  * "No machines yet", explained in one sentence with one action. Mounted only for `connect_machine`,
@@ -304,15 +177,9 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { model } = props;
-    const copyFeedback = useHappierCopyFeedback();
-    const writeClipboard = useClipboardWrite();
 
-    // Desktop repairs the machine it runs on. A browser or phone is not that machine: it gives the command to run there.
-    const stoppedElsewhere = model.kind === 'start_daemon' && !isDesktopHost();
-    const title = stoppedElsewhere ? t('sessionGettingStarted.title.machinesStopped') : getSessionGettingStartedTitle(model.kind);
-    const subtitle = stoppedElsewhere
-        ? t('sessionGettingStarted.subtitle.machinesStopped')
-        : getSessionGettingStartedSubtitle(model.kind, model.targetLabel);
+    const title = getSessionGettingStartedTitle(model.kind);
+    const subtitle = getSessionGettingStartedSubtitle(model.kind, model.targetLabel);
     const showSummaryOnly = model.kind === 'create_session' || model.kind === 'select_session';
     const wholePane = props.variant === 'primaryPane';
     // A whole pane without a machine draws its Daybreak scene in the logo's place.
@@ -320,16 +187,7 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
         && model.kind !== 'create_session'
         && model.kind !== 'select_session'
         && model.kind !== 'connect_machine';
-    const showSetupPrimaryCard = model.kind === 'connect_machine' || (model.kind === 'start_daemon' && !stoppedElsewhere);
-    const shouldBuildCliFollowUpSteps = !showSetupPrimaryCard && !showSummaryOnly;
-    const steps = React.useMemo(() => (
-        shouldBuildCliFollowUpSteps ? buildSteps(model) : []
-    ), [
-        model.kind,
-        shouldBuildCliFollowUpSteps,
-    ]);
-    const showCliFollowUp = steps.length > 0 && shouldBuildCliFollowUpSteps;
-    const showCliFollowUpTitle = false;
+    const showSetupPrimaryCard = model.kind === 'connect_machine' || model.kind === 'start_daemon';
     const handleOpenSetup = React.useCallback(() => {
         if (model.onOpenSetup) {
             model.onOpenSetup();
@@ -351,7 +209,7 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
             style={styles.scrollContainer}
             contentContainerStyle={[
                 styles.contentContainer,
-                props.variant === 'primaryPane' && (showSummaryOnly || showSetupPrimaryCard || stoppedElsewhere)
+                props.variant === 'primaryPane' && (showSummaryOnly || showSetupPrimaryCard)
                     ? styles.contentContainerCentered
                     : null,
             ]}
@@ -404,54 +262,6 @@ function SessionGettingStartedGuidanceViewImpl(props: SessionGettingStartedGuida
                     </>
                 )
             )}
-
-            {showCliFollowUp ? (
-                <View testID="session-getting-started-cli-follow-up" style={[styles.stepsContainer, stoppedElsewhere ? styles.stoppedCommand : null]}>
-                    {showCliFollowUpTitle ? (
-                        <Text style={styles.sectionTitle}>{t('sessionGettingStarted.cliFollowUpTitle')}</Text>
-                    ) : null}
-                    {steps.map((step) => (
-                        <View key={step.id} testID={`session-getting-started-step-${step.id}`}>
-                            {step.title ? (
-                                <View style={styles.stepHeader}>
-                                    <View style={styles.stepTextCol}>
-                                        <Text style={styles.stepTitle}>{step.title}</Text>
-                                        {step.description ? <Text style={styles.stepDescription}>{step.description}</Text> : null}
-                                    </View>
-                                </View>
-                            ) : null}
-                            {step.command ? (
-                                <View style={styles.codeBlock}>
-                                    <Text style={[styles.terminalText, styles.codeText]}>{step.command}</Text>
-                                      <Pressable
-                                          testID={`session-getting-started-copy-${step.id}`}
-                                          accessibilityRole="button"
-                                          accessibilityLabel={t('common.copyWithLabel', { label: step.copyLabel ?? t('common.command') })}
-                                          style={styles.codeCopyButton}
-                                          onPress={async () => {
-                                              if (await copyTextToClipboard(step.command ?? '', writeClipboard)) {
-                                                  copyFeedback.markCopied(step.id);
-                                              }
-                                          }}
-                                      >
-                                          {normalizeNodeForView(
-                                              <Icon name="copy" size={16} color={theme.colors.text.secondary} />,
-                                          )}
-                                      </Pressable>
-                                      <CopiedPill
-                                          visible={copyFeedback.isCopied(step.id)}
-                                          testID={`session-getting-started-copy-feedback-${step.id}`}
-                                      />
-                                </View>
-                            ) : null}
-                        </View>
-                    ))}
-                </View>
-            ) : null}
-
-            {(showSetupPrimaryCard || stoppedElsewhere) && props.accessory ? (
-                <View style={styles.accessory}>{props.accessory}</View>
-            ) : null}
 
             <View style={styles.buttonsContainer}>
                 {model.kind === 'create_session' && model.onStartNewSession ? (
@@ -515,7 +325,6 @@ function areSessionGettingStartedGuidanceViewPropsEqual(
     next: SessionGettingStartedGuidanceViewProps,
 ): boolean {
     return previous.variant === next.variant
-        && previous.accessory === next.accessory
         && areSessionGettingStartedGuidanceViewModelsEqual(previous.model, next.model);
 }
 
@@ -594,17 +403,15 @@ function SessionGettingStartedPhoneGuidanceEnabled(): React.ReactElement {
 }
 
 function SessionGettingStartedGuidanceEnabled(
-    props: Readonly<{ variant: Exclude<SessionGettingStartedGuidanceVariant, 'phone'>; accessory?: React.ReactNode }>,
+    props: Readonly<{ variant: Exclude<SessionGettingStartedGuidanceVariant, 'phone'> }>,
 ): React.ReactElement {
     const viewModel = useSessionGettingStartedGuidanceViewModelBase();
 
-    return <SessionGettingStartedGuidanceView variant={props.variant} model={viewModel} accessory={props.accessory} />;
+    return <SessionGettingStartedGuidanceView variant={props.variant} model={viewModel} />;
 }
 
 export function SessionGettingStartedGuidance(props: Readonly<{
     variant: SessionGettingStartedGuidanceVariant;
-    /** Beneath the setup card, in its column: the host's own asks (Home's "Add your name"). */
-    accessory?: React.ReactNode;
 }>): React.ReactElement | null {
     if (getFeatureBuildPolicyDecision(SESSION_GETTING_STARTED_GUIDANCE_FEATURE_ID) === 'deny') {
         return null;
@@ -612,5 +419,5 @@ export function SessionGettingStartedGuidance(props: Readonly<{
     if (props.variant === 'phone') {
         return <SessionGettingStartedPhoneGuidanceEnabled />;
     }
-    return <SessionGettingStartedGuidanceEnabled variant={props.variant} accessory={props.accessory} />;
+    return <SessionGettingStartedGuidanceEnabled variant={props.variant} />;
 }

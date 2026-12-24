@@ -18137,6 +18137,7 @@ settingsSession: {
             connectMachine: 'Diesen Rechner einrichten',
             startDaemon: 'Diesen Rechner neu verbinden',
             machinesStopped: "Keiner deiner Rechner läuft",
+            oneMoreStep: "Noch ein Schritt auf diesem Computer",
             createSession: 'Eine Session anlegen',
             selectSession: 'Eine Session wählen',
             loading: 'Wird geladen…',
@@ -18145,7 +18146,10 @@ settingsSession: {
         subtitle: {
             connectMachine: ({ targetLabel }: { targetLabel: string }) =>
                 `Nutze die Desktop-Einrichtung, um diesen Rechner zu verbinden mit ${targetLabel}.`,
-            machinesStopped: "Schalte einen ein oder führe das in seinem Terminal aus. Dann läuft Happier dort weiter.",
+            machinesStopped: ({ command }: { command: string }) =>
+              `Schalte einen ein oder führe „${command}“ in seinem Terminal aus. Dann läuft Happier dort weiter.`,
+            oneMoreStep: ({ command }: { command: string }) =>
+              `Führe „${command}“ in seinem Terminal aus. Dann läuft Happier dort weiter.`,
             startDaemon: ({ targetLabel }: { targetLabel: string }) =>
                 `Nutze die Desktop-Einrichtung, um den Hintergrunddienst neu zu verbinden für ${targetLabel}.`,
             createSession: 'Starte eine neue Session mit dem +-Button oder aus deinem Terminal.',

@@ -17912,6 +17912,7 @@ settingsSession: {
               startDaemon: 'Reconnecter cette machine',
 
               machinesStopped: "Aucune de tes machines n’est en marche",
+              oneMoreStep: "Encore une étape sur cet ordinateur",
 
               createSession: 'Créer une session',
 
@@ -17928,7 +17929,10 @@ settingsSession: {
 
                   `Utilise le flux de configuration desktop pour connecter cette machine à ${targetLabel}.`,
 
-              machinesStopped: "Allumes-en une ou lance ceci dans son terminal. Happier y restera alors en marche.",
+              machinesStopped: ({ command }: { command: string }) =>
+                `Allumes-en une ou lance « ${command} » dans son terminal. Happier y restera alors en marche.`,
+              oneMoreStep: ({ command }: { command: string }) =>
+                `Lance « ${command} » dans son terminal. Happier y restera alors en marche.`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

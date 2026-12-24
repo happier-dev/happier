@@ -1160,6 +1160,24 @@ describe('Machines widget presentation', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('says what the only computer still needs while it is not running, and invites a second once it runs', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const scope = { serverId, accountId: 'owner' };
+    const at = Date.now();
+    const fresh = createMachineFixture({ id: 'first', active: false, activeAt: at - 86_400_000, daemonState: null, daemonStateVersion: 0 });
+    await publishMachineInventoryForTest(scope, [fresh]);
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
+      <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="only-fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('sessionGettingStarted.title.oneMoreStep'));
+      expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.oneMachineTitle');
+      expect(screen.findByTestId('only-fleet.empty.action')).toBeTruthy();
+      await act(async () => { await publishMachineInventoryForTest(scope, [{ ...fresh, active: true, activeAt: at, daemonStateVersion: 1 }]); });
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.oneMachineTitle'));
+    } finally { await screen.unmount(); }
+  });
+
   it('updates the folded singleton name, native status and locale while Fleet stays mounted', async () => {
     const text = await import('@/text');
     const real = await import('@/text/i18n');

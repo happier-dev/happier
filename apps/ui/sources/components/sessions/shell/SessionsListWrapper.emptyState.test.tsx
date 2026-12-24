@@ -304,8 +304,8 @@ describe('SessionsListWrapper (empty state)', () => {
         await screen.unmount();
     });
 
-    it('lands a phone with no machine yet on Home, under the tab shell line (owner 2026-11-04)', async () => {
-        gettingStartedState.kind = 'connect_machine';
+    it.each(['connect_machine', 'start_daemon'] as const)('lands a phone whose Home has no machine running (%s) on Home, under the tab shell line (owner 2026-11-04)', async (kind) => {
+        gettingStartedState.kind = kind;
 
         const screen = await renderScreen(
             <PhoneTabNavRowProvider leading="home-line" trailing="glyphs">

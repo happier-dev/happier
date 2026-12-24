@@ -17867,6 +17867,7 @@ settingsSession: {
               startDaemon: 'Połącz ponownie tę maszynę',
 
               machinesStopped: "Żadna z Twoich maszyn nie działa",
+              oneMoreStep: "Jeszcze jeden krok na tym komputerze",
 
               createSession: 'Utwórz sesję',
 
@@ -17883,7 +17884,10 @@ settingsSession: {
 
                   `Użyj desktopowego procesu konfiguracji, aby połączyć tę maszynę z ${targetLabel}.`,
 
-              machinesStopped: "Włącz którąś lub uruchom to w jej terminalu. Happier będzie tam potem działać cały czas.",
+              machinesStopped: ({ command }: { command: string }) =>
+                `Włącz którąś lub uruchom „${command}” w jej terminalu. Happier będzie tam potem działać cały czas.`,
+              oneMoreStep: ({ command }: { command: string }) =>
+                `Uruchom „${command}” w jego terminalu. Happier będzie tam potem działać cały czas.`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

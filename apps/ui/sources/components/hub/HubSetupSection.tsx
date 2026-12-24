@@ -31,6 +31,8 @@ import { useHomeSetupDismissals } from './layout/useHomeSetupDismissals';
 import { useHasHomeArrived } from './homeArrival';
 import { useHomeHubBuiltinWidgetShown } from './layout/useHomeHubArtifactLayout';
 import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
+import { resolveMachineStartStep, useMachineStartStepPresentation, type MachineStartStep } from '@/components/machines/add/machineStartStep';
+import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
 import { useSetupDevice } from './setup/useSetupDevice';
 import { PERSONALIZE_SETUP_ENTRY_ID } from '@/components/onboarding/personalize/personalizeFlowModel';
 import { usePersonalizeSetupItem } from '@/components/onboarding/personalize/usePersonalizeSetupItem';
@@ -95,11 +97,12 @@ const PROGRESS_METER_WIDTH = 72;
  */
 export const HubSetupSection = React.memo(function HubSetupSection(props: HubSectionProps & Readonly<{
     presentation?: SetupPresentation;
-    onMachineSetupOpenChange?: (open: boolean) => void;
+    /** Home knows computers but none is running: the machine step says what that computer still needs. */
+    machineStopped?: boolean;
 }>) {
     return props.presentation === 'checklist'
         ? <HubSetupChecklist menu={props.menu} />
-        : <HubSetupTiles menu={props.menu} onMachineSetupOpenChange={props.onMachineSetupOpenChange} />;
+        : <HubSetupTiles menu={props.menu} machineStopped={props.machineStopped} />;
 });
 
 /** The entries this device shows, from the canonical owners of each step's truth. */
@@ -246,14 +249,8 @@ function useKeyedLatestCallbacks(): (key: string, run: () => void) => () => void
 }
 
 /** Home's Get set up: tiles on a computer, rows on a phone; each grows in place when it can. */
-function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenChange?: (open: boolean) => void }>) {
+function HubSetupTiles(props: HubSectionProps & Readonly<{ machineStopped?: boolean }>) {
     const [openPanelId, setOpenPanelId] = React.useState<string | null>(null);
-    const onMachineSetupOpenChange = props.onMachineSetupOpenChange;
-    const handleOpenChange = React.useCallback((id: string | null) => {
-        setOpenPanelId(id);
-        onMachineSetupOpenChange?.(id === 'addMachine');
-    }, [onMachineSetupOpenChange]);
-    React.useEffect(() => () => onMachineSetupOpenChange?.(false), [onMachineSetupOpenChange]);
     const { entries, runAction, tileLayout, settled, hidden, dismiss } = useSetupEntries('tiles', openPanelId);
     const stable = useKeyedLatestCallbacks();
     const phone = tileLayout === 'row';
@@ -264,6 +261,13 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenCha
     // use Happier?"); they share this row's morph and its dismissed-steps store.
     const journeyItems = useHomesJourneySetupItems({ onDismiss: dismiss, layout: tileLayout, canShow });
     const capacityWidgetShown = useHomeHubBuiltinWidgetShown('usage_capacity');
+    const thisComputerMachineId = useThisComputerMachineId();
+    const selectStartStep = React.useCallback((machines: Parameters<typeof resolveMachineStartStep>[0]) =>
+        resolveMachineStartStep(machines, thisComputerMachineId), [thisComputerMachineId]);
+    const startStep = useAllMachines(selectStartStep);
+    // The Machines widget says it itself, and an open Add a machine follows its own computer to the end.
+    const machinesWidgetShown = useHomeHubBuiltinWidgetShown('machine_fleet');
+    const machineStep = props.machineStopped && !machinesWidgetShown && openPanelId !== 'addMachine' ? startStep : null;
     const voice = useHostedSetupBlock();
     const personalize = useHostedSetupBlock();
     const firstAgent = useHostedSetupBlock();
@@ -299,7 +303,8 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenCha
         ...(entry.panel ? { renderPanel: ({ close }: Readonly<{ close: () => void }>) => renderSetupPanel(entry.panel!, close, () => dismiss('addPhone')) } : {}),
     }));
 
-    const allItems = [
+    const allItems: SetupBlockItem[] = [
+        ...(machineStep ? [{ id: 'startMachine', renderTile: () => <StartMachineTile step={machineStep} layout={tileLayout} /> }] : []),
         ...teamSetupItems,
         ...(personalize.item && phone ? [personalize.item] : []),
         ...(firstAgent.item ? [firstAgent.item] : []),
@@ -328,10 +333,17 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ onMachineSetupOpenCha
                 <AddNameSetupBlockHost store={addName.store} layout={tileLayout} hidden={hidden} onDismiss={dismiss} />
             ) : null}
             {allItems.length > 0 ? (
-                <HubSetupGridView items={allItems} phone={phone} menu={props.menu} onOpenChange={handleOpenChange} />
+                <HubSetupGridView items={allItems} phone={phone} menu={props.menu} onOpenChange={setOpenPanelId} />
             ) : null}
         </>
     );
+}
+
+/** The machine step while no known computer runs. It leaves by itself once one does, so it has no dismissal. */
+function StartMachineTile(props: Readonly<{ step: MachineStartStep; layout: SetupBlockLayout }>) {
+    const { title, reason, action } = useMachineStartStepPresentation(props.step);
+    return <SetupBlockTile testID="hub-setup.startMachine" layout={props.layout} icon="hard-drives" title={title} subtitle={reason}
+        action={{ ...action, testID: 'hub-setup.startMachine.action' }} />;
 }
 
 type HostedSetupBlockStore = Readonly<{

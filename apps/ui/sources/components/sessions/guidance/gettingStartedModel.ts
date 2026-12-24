@@ -19,15 +19,6 @@ export type SessionGettingStartedDecisionKind =
     | 'create_session'
     | 'select_session';
 
-/**
- * Whether the getting-started guidance is Home itself. Only "none of your machines is running" replaces
- * Home: with no machine yet, Home stays the showcase and its Machines and Capacity widgets carry the first
- * steps (58d AF1), so a person who installed only the app lands on Home, not on a setup page.
- */
-export function isSessionGettingStartedGuidanceHome(kind: SessionGettingStartedDecisionKind): boolean {
-    return kind === 'start_daemon';
-}
-
 export type ServerTargetLabel = Readonly<{
     kind: 'server' | 'group';
     label: string;

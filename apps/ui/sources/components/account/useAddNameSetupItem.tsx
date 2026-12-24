@@ -7,8 +7,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useHomeSetupDismissals } from '@/components/hub/layout/useHomeSetupDismissals';
-import { SetupBlockGrid, type SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
+import type { SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -74,18 +73,6 @@ export function useAddNameSetupItem(
       />
     ),
   };
-}
-
-/**
- * The same block on its own, for a Home page that has no Get set up row (the getting-started guidance
- * before the Account has a machine): one row-shaped block that grows in place, with the same
- * dismissal. Nothing renders once the Account has a name or the step is hidden.
- */
-export function AddNameSetupBlock(): React.ReactElement | null {
-  const { hidden, dismiss } = useHomeSetupDismissals();
-  const item = useAddNameSetupItem({ layout: 'row', hidden, onDismiss: dismiss });
-  if (!item) return null;
-  return <SetupBlockGrid testID="home-add-name" items={[item]} columns={1} />;
 }
 
 /** The block grown in place: why, the Name field, Save and Not now. */

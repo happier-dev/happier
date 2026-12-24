@@ -170,7 +170,7 @@ afterEach(async () => {
     // one shared state is driven through its storage boundary (`state.dismissed`) in case order.
 });
 
-async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void) {
+async function renderSection(presentation?: 'tiles' | 'checklist', children?: React.ReactNode, onCommit?: () => void, machineStopped?: boolean) {
     if (!connection) {
         artifact.seed({ v: 1, items: [], ...state.layout });
         await loadSyncSingletonForTests();
@@ -197,7 +197,7 @@ async function renderSection(presentation?: 'tiles' | 'checklist', children?: Re
     storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope, machines: Object.fromEntries(state.machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: state.machines }, machineListStatusByServerId: { [scope.serverId]: state.machineListSettled ? 'idle' : 'loading' } });
     // Both hubs are pages: the checklist's progress lives in the page section header.
-    const section = <HubSetupSection presentation={presentation} />;
+    const section = <HubSetupSection presentation={presentation} machineStopped={machineStopped} />;
     const screen = await renderScreen(
         <AccountShell><ListPresentationProvider value="page">
             {onCommit ? <React.Profiler id="home-setup" onRender={onCommit}>{section}</React.Profiler> : section}
@@ -437,6 +437,26 @@ describe('HubSetupSection on Home (tiles)', () => {
         state.machineListSettled = false;
         const unknown = await renderSection();
         expect(unknown.findByTestId('hub-setup.addMachine')).toBeTruthy();
+    });
+
+    it('says the one step left on a computer that signed in but never ran, and how to start one that is off', async () => {
+        state.dismissed = true;
+        const computer = createMachineFixture({ id: 'm1', active: false, daemonState: null, daemonStateVersion: 0 });
+        state.machines = [computer];
+        const fresh = await renderSection(undefined, undefined, undefined, true);
+        expect(fresh.findByTestId('hub-setup.startMachine')).toBeTruthy();
+        expect(fresh.getTextContent()).toContain('sessionGettingStarted.title.oneMoreStep');
+        expect(fresh.findByTestId('hub-setup.startMachine.action')).toBeTruthy();
+        expect(fresh.findByTestId('hub-setup.addMachine')).toBeNull();
+
+        state.machines = [{ ...computer, daemonStateVersion: 3 }];
+        const stopped = await renderSection(undefined, undefined, undefined, true);
+        expect(stopped.getTextContent()).toContain('sessionGettingStarted.title.machinesStopped');
+
+        // A created computer that is asleep wakes on its own: there is no command to run on it.
+        state.machines = [{ ...computer, managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } }];
+        const asleep = await renderSection(undefined, undefined, undefined, true);
+        expect(asleep.findByTestId('hub-setup.startMachine')).toBeNull();
     });
 
     it('drops its machine and agent sign-in items while Home places the Machines and Capacity widgets (58d AF1)', async () => {

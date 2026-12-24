@@ -33,7 +33,8 @@ export type HomeHubBuiltinSection = HomeHubBuiltinDefinition & Readonly<{
         viewport: NearViewportTracker;
         /** How the composer's suggestions stand here: Home decides it once, for the hero and for a moved composer. */
         composerSuggestions: HubComposerSuggestionsPresentation;
-        onMachineSetupOpenChange?: (open: boolean) => void;
+        /** Home knows computers but none is running (Get set up says what comes next). */
+        machineStopped?: boolean;
         /** A card's declared size where it landed (`resolveHomeHubCardPresentation`). */
         widgetPresentation?: HubSectionProps['widgetPresentation'];
     }>) => React.ReactNode;
@@ -100,7 +101,7 @@ export const HOME_HUB_BUILTIN_SECTIONS: readonly HomeHubBuiltinSection[] = Objec
         ...builtin('setup'),
         icon: 'check-circle',
         description: () => t('homeIndex.builtIn'),
-        render: ({ menu, onMachineSetupOpenChange }) => <HubSetupSection menu={menu} onMachineSetupOpenChange={onMachineSetupOpenChange} />,
+        render: ({ menu, machineStopped }) => <HubSetupSection menu={menu} machineStopped={machineStopped} />,
     },
     {
         ...builtin('automations'),

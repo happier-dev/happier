@@ -17116,6 +17116,7 @@ settingsSession: {
             connectMachine: 'Configura aquesta màquina',
             startDaemon: 'Reconnecta aquesta màquina',
             machinesStopped: "Cap de les teves màquines està en marxa",
+            oneMoreStep: "Un pas més en aquell ordinador",
             createSession: 'Crea una sessió',
             selectSession: 'Selecciona una sessió',
             loading: 'Carregant…',
@@ -17124,7 +17125,10 @@ settingsSession: {
         subtitle: {
             connectMachine: ({ targetLabel }: { targetLabel: string }) =>
                 `Fes servir el flux de configuració de l’escriptori per connectar aquesta màquina amb ${targetLabel}.`,
-            machinesStopped: "Engega’n una o executa això al seu terminal. Així Happier hi continuarà en marxa.",
+            machinesStopped: ({ command }: { command: string }) =>
+              `Engega’n una o executa «${command}» al seu terminal. Així Happier hi continuarà en marxa.`,
+            oneMoreStep: ({ command }: { command: string }) =>
+              `Executa «${command}» al seu terminal. Així Happier hi continuarà en marxa.`,
             startDaemon: ({ targetLabel }: { targetLabel: string }) =>
                 `Fes servir el flux de configuració de l’escriptori per reconnectar el servei en segon pla de ${targetLabel}.`,
             createSession: 'Comença una sessió nova amb el botó + o des del terminal.',

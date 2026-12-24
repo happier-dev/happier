@@ -17550,6 +17550,7 @@ settingsSession: {
               startDaemon: '重新连接这台机器',
 
               machinesStopped: "你的机器都没有在运行",
+              oneMoreStep: "在那台电脑上还差一步",
 
               createSession: '创建会话',
 
@@ -17566,7 +17567,10 @@ settingsSession: {
 
                   `使用桌面设置流程将这台机器连接到 ${targetLabel}。`,
 
-              machinesStopped: "请打开其中一台，或在它的终端运行这条命令。之后 Happier 会在那里持续运行。",
+              machinesStopped: ({ command }: { command: string }) =>
+                `请打开其中一台，或在它的终端运行“${command}”。之后 Happier 会在那里持续运行。`,
+              oneMoreStep: ({ command }: { command: string }) =>
+                `请在它的终端运行“${command}”。之后 Happier 会在那里持续运行。`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

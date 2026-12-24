@@ -18322,6 +18322,7 @@ settingsSession: {
               startDaemon: 'このマシンを再接続',
 
               machinesStopped: "稼働中のマシンがありません",
+              oneMoreStep: "そのコンピューターであと 1 ステップ",
 
               createSession: 'セッションを作成',
 
@@ -18338,7 +18339,10 @@ settingsSession: {
 
                   `デスクトップのセットアップフローを使って、このマシンを ${targetLabel} に接続します。`,
 
-              machinesStopped: "マシンの電源を入れるか、そのターミナルでこれを実行してください。以後、Happier はそこで動き続けます。",
+              machinesStopped: ({ command }: { command: string }) =>
+                `マシンの電源を入れるか、そのターミナルで「${command}」を実行してください。以後、Happier はそこで動き続けます。`,
+              oneMoreStep: ({ command }: { command: string }) =>
+                `そのターミナルで「${command}」を実行してください。以後、Happier はそこで動き続けます。`,
 
               startDaemon: ({ targetLabel }: { targetLabel: string }) =>
 

@@ -214,7 +214,7 @@ function PhoneSessionsFirstRun(props: SessionsListPaneContentViewProps) {
         && props.sessionListPaneState.summary.sessionCount === 0
         && !props.sessionListPaneState.hasHiddenInactiveSessions;
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel(presented && canShowHome);
-    if (canShowHome && gettingStarted.kind === 'connect_machine') {
+    if (canShowHome && (gettingStarted.kind === 'connect_machine' || gettingStarted.kind === 'start_daemon')) {
         return (
             <View style={stylesheet.loadingContainerWrapper}>
                 <React.Suspense fallback={<HomeHubLoading testID="home-hub.loading" />}>

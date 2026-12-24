@@ -7,6 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { resolveMachineStartStep, useMachineStartStepPresentation, type MachineStartStep } from '@/components/machines/add/machineStartStep';
 import { MachineAddWays } from '@/components/machines/add/MachineAddWays';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import {
@@ -81,6 +82,7 @@ import { selectMachineCollectionMembership } from '@/components/settings/machine
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { WidgetMachineAddRecoveryContext } from '@/components/widgets/surface/WidgetMachineNotice';
 import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnapshots';
@@ -384,6 +386,11 @@ function FleetContent(props: FleetViewProps) {
     return { rows: rows.slice(0, visibleOnline), offlineRows: offlineRows.slice(0, visibleOffline), compact,
       omitted: rows.length + offlineRows.length - visibleOnline - visibleOffline };
   }, [allowance, foldedHeight, freshnessHeight, summaryHeight, offlineRows, quietLineHeight, ranked.length, rows, size, theme.space, width]);
+  // Leading a first run it answers for every computer; elsewhere several offline machines keep their rows.
+  const leadsFirstRun = React.useContext(WidgetMachineAddRecoveryContext);
+  const thisComputerMachineId = useThisComputerMachineId();
+  const startStep = fleet.length > 0 && (leadsFirstRun || !hasFleetRows) && offline.length === fleet.length
+    ? resolveMachineStartStep(fleet.map(readFleetMachine), thisComputerMachineId) : null;
   const overflow = React.useCallback((count: number) => count > 0 ? <SectionActionButton testID={`${props.testID}.more`}
     title={t('homeWidgets.yourHomeMore', { count })} destination onPress={openIndex} /> : null,
   [language, openIndex, props.testID]);
@@ -401,6 +408,7 @@ function FleetContent(props: FleetViewProps) {
   ) : null;
   // No machine yet (58d AF1): the empty state is the ways to add one, each opening the one Add chooser.
   if (fleet.length === 0) return <MachineAddWays serverId={serverId} testIDPrefix={props.testID} />;
+  if (startStep) return <>{freshness}<FleetStartStep step={startStep} testID={props.testID} /></>;
   // With one machine, Vitals says it all: this widget invites a second one instead of a list of one (lab FL).
   if (!hasFleetRows) {
     return <>{freshness}<MachineWidgetState kind="empty" title={t('machines.widgets.body.fleet.oneMachineTitle')}
@@ -461,6 +469,12 @@ function FleetContent(props: FleetViewProps) {
       {overflow(fit.omitted)}
     </MachineWidgetColumn>
   );
+}
+
+/** None of the machines runs: what the person does next, instead of an invitation to add another. */
+function FleetStartStep(props: Readonly<{ step: MachineStartStep; testID: string }>) {
+  const { title, reason, action } = useMachineStartStepPresentation(props.step);
+  return <MachineWidgetState kind="empty" title={title} reason={reason} action={action} testID={props.testID} />;
 }
 
 type FleetRowPresentation = Readonly<{
