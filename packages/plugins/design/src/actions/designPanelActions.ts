@@ -168,6 +168,8 @@ export const designPanelStartAction = {
             }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
         }),
     confirmVerb: { key: 'plugins.design.text.draw', fallback: 'Draw' },
+    // The person who presses Draw or Keep improving chose the engines and rounds on the same sheet.
+    confirmationWhen: { presentUserUi: false },
     confirmation: {
         // A first round, Try again, Regenerate and Explore again all draw, with any number of engines.
         title: { key: 'plugins.design.text.drawDesignsQuestion', fallback: 'Draw designs?' }, body: { key: 'plugins.design.text.theseEnginesDrawFromTheBriefThe', fallback: 'These engines draw from the brief. The designs appear on the session’s Board.' }, confirmLabel: { key: 'plugins.design.text.draw', fallback: 'Draw' },

@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "Biblioteca del projecte",
   "plugins.design.ui.sharedWithTeam": "Compartida amb l’equip",
   "plugins.design.ui.linkedToAProject": "Enllaçada a un projecte",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "Aprova la sol·licitud per acabar d’afegir el bloc de la biblioteca. La carpeta triada no s’ha aplicat; després de l’aprovació, mou la biblioteca a aquella carpeta.",
   "plugins.design.ui.savedTo": "{title} s’ha desat a {title2}.",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "No s’ha pogut inserir el bloc de la biblioteca.",
   "plugins.design.ui.updated": "S’ha actualitzat {title}.",

@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "Biblioteka projektu",
   "plugins.design.ui.sharedWithTeam": "Udostępnione zespołowi",
   "plugins.design.ui.linkedToAProject": "Połączono z projektem",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "Zatwierdź prośbę, aby dokończyć dodawanie bloku z biblioteki. Wybrany folder nie został zastosowany; po zatwierdzeniu przenieś bibliotekę do tego folderu.",
   "plugins.design.ui.savedTo": "Zapisano {title} w {title2}.",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "Nie udało się wstawić bloku z biblioteki.",
   "plugins.design.ui.updated": "Zaktualizowano {title}.",

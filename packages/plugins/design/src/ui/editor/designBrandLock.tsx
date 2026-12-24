@@ -2,7 +2,7 @@
  * Brand lock: Unlocked · Style locked · Full lock, written as `data-design-lock` (`content` keeps text and images
  * editable while position and style hold; `full` holds text and style too). The lock owner (`applyDesignLayerEdits`)
  * refuses edits a lock covers, including a change to the lock itself, so a locked layer changes its lock only through
- * the host's confirmed unlock (`allowLocked`); without one the other choices stay disabled.
+ * the person's Unlock (`allowLocked`); without one the other choices stay disabled.
  */
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';

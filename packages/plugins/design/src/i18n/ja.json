@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "プロジェクトのライブラリ",
   "plugins.design.ui.sharedWithTeam": "チームと共有中",
   "plugins.design.ui.linkedToAProject": "プロジェクトにリンク済み",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "ライブラリブロックの追加を完了するには、リクエストを承認してください。選んだフォルダーは適用されませんでした。承認後にライブラリをそのフォルダーへ移動してください。",
   "plugins.design.ui.savedTo": "{title} を {title2} に保存しました。",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "ライブラリブロックを挿入できませんでした。",
   "plugins.design.ui.updated": "{title} を更新しました。",

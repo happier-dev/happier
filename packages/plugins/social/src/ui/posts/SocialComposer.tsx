@@ -409,7 +409,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     : null, [designPreflight]);
   usePublishCurrentUiContext(props.contextHost, designContext);
   const missingDesignAlt = designPreflight.some(image => image.altTextMissing);
-  const designWarnings = designPreflight.some(({ report }) => report.issues.length > 0);
+  // Design checks inform; the person still decides to post.
+  const designWarnings = missingDesignAlt || designPreflight.some(({ report }) => report.issues.length > 0);
   const preview =
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const known = props.campaigns.find((entry) => entry.tag === tag);
@@ -507,7 +508,6 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     chosen.length > 0 &&
     over.length === 0 &&
     !missingRequirement &&
-    !missingDesignAlt &&
     unlinked.length === 0 &&
     (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
     (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined && cloudDisclosureAccepted &&
@@ -518,8 +518,6 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const hint =
     chosen.length === 0
       ? (settled.size === 0 ? t('plugins.social.compose.hint.none', 'Choose at least one account') : null)
-      : missingDesignAlt
-        ? t('plugins.social.compose.hint.designAlt', 'Add alt text to each Design image before posting.')
       : when === 'schedule' && sendFrom === 'cloud' && project === undefined
         ? t('plugins.social.compose.hint.project', 'Choose a Machine project to prepare this scheduled post.')
       : missingRequirement
@@ -1206,7 +1204,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           /> : null}
           {hint === null ? null : <Text
             variant="meta"
-            tone={over.length > 0 || missingRequirement || missingDesignAlt ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
+            tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
             value={hint}
             testID="social.compose.hint"
           />}

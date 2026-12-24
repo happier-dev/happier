@@ -2785,6 +2785,22 @@ describe('Social surface: Send to Social', () => {
     expect(byTestId('social.compose.handoffRefused.0')).toBeNull();
   });
 
+  it('names a Design image without alt text and still lets the person post it', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const { altText: _altText, ...undescribed } = capture;
+    await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { text: 'Lumen 1.43 is out.', media: [{ ...undescribed, designReport: { issues: [], summary: { errors: 0, warnings: 0 } } }] } });
+    expect(byTestId('social.compose.media.0.alt-missing')).not.toBeNull();
+    expect(byTestId('social.compose.designPreflight')?.textContent).toContain('Missing alt text');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+  });
+
   it('previews the same three attachments as an X grid, LinkedIn carousel and Instagram pages', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const altTexts = ['First slide', 'Second slide', 'Third slide'];

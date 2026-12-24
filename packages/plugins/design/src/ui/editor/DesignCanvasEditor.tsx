@@ -1075,7 +1075,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       return true;
     }
     if (command.kind === 'lock') {
-      // A lock owner decision: the selection locks unless every layer is locked; then it unlocks, once confirmed.
+      // A lock owner decision: the selection locks unless every layer is locked; then it unlocks.
       if (selected.every(id => designInspectorLock(frame, id).own)) onEdit(frameId, designLockEdits(selected, null), { allowLocked: true });
       else onEdit(frameId, designLockEdits(selected, 'full'));
       return true;

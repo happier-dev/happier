@@ -157,7 +157,6 @@
   "plugins.social.compose.oneImage": "1 张图片",
   "plugins.social.compose.images": "{count} 张图片",
   "plugins.social.compose.over": "{network} · {count}，已超出限制",
-  "plugins.social.compose.hint.designAlt": "发布前，请为每张 Design 图片添加替代文本。",
   "plugins.social.compose.hint.designWarnings": "{count} 个就绪 · Design 警告显示在每张图片下方",
   "plugins.social.compose.hint.none": "请至少选择一个账户",
   "plugins.social.compose.hint.project": "请选择一个 Machine 项目来准备此定时帖子。",

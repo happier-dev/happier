@@ -18,7 +18,7 @@ import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, Desig
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { completed, conflict, defineDesignAccountAction, designAccountActionSurfaces, designActionJsonSchema, designArtifactRef, designArtifactRevision,
+import { completed, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
@@ -278,7 +278,7 @@ export const designMixActions = {
             const basis = { ...destination, artifact: { ...destination.artifact, revision: input.destination.revision } };
             const saved = await save(context, basis, prepared.work);
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
-        }, { invokingUi: true, confirmInUi: true, surfaces: [...designAccountActionSurfaces] }),
+        }, { invokingUi: true }),
         confirmVerb: { key: 'plugins.design.text.apply', fallback: 'Apply' },
         confirmation: { title: { key: 'plugins.design.text.applyThesePartsQuestion', fallback: 'Apply these parts?' }, body: { key: 'plugins.design.text.theDesignGetsANewRevisionIn', fallback: 'The design gets a new revision. In a shared design it becomes a proposal instead.' }, confirmLabel: { key: 'plugins.design.text.apply', fallback: 'Apply' } },
     },
@@ -327,7 +327,7 @@ export const designMixActions = {
             });
             const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
             return projectNativeJsonValueForTransport(result);
-        }, { confirmInUi: true, surfaces: [...designAccountActionSurfaces] }),
+        }),
         confirmVerb: { key: 'plugins.design.text.implement', fallback: 'Implement' },
         confirmation: { title: { key: 'plugins.design.text.implementThisDesignQuestion', fallback: 'Implement this design?' }, body: { key: 'plugins.design.text.thisSessionGetsTheDesignAndStarts', fallback: 'This session gets the design and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields,
             variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: { key: 'plugins.design.text.implementThisUnsavedRoundQuestion', fallback: 'Implement this unsaved round?' },

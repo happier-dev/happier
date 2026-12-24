@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "Библиотека проекта",
   "plugins.design.ui.sharedWithTeam": "Доступно команде",
   "plugins.design.ui.linkedToAProject": "Связано с проектом",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "Одобрите запрос, чтобы завершить добавление блока из библиотеки. Выбранная папка не применена; после одобрения переместите библиотеку в эту папку.",
   "plugins.design.ui.savedTo": "{title} сохранён в {title2}.",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "Не удалось вставить блок из библиотеки.",
   "plugins.design.ui.updated": "Обновлено: {title}.",

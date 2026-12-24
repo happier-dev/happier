@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "專案資料庫",
   "plugins.design.ui.sharedWithTeam": "已與團隊共用",
   "plugins.design.ui.linkedToAProject": "已連結到專案",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "核准要求以完成資料庫區塊的新增。所選資料夾未套用；核准後請將資料庫移動到該資料夾。",
   "plugins.design.ui.savedTo": "已將 {title} 儲存到 {title2}。",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "無法插入資料庫區塊。",
   "plugins.design.ui.updated": "已更新 {title}。",

@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "Project library",
   "plugins.design.ui.sharedWithTeam": "Shared with Team",
   "plugins.design.ui.linkedToAProject": "Linked to a Project",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "Approve the request to finish adding the library block. The chosen folder was not applied; move the library to that folder after approval.",
   "plugins.design.ui.savedTo": "Saved {title} to {title2}.",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "The library block could not be inserted.",
   "plugins.design.ui.updated": "Updated {title}.",

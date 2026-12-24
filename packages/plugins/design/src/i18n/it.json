@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "Libreria del progetto",
   "plugins.design.ui.sharedWithTeam": "Condiviso con il team",
   "plugins.design.ui.linkedToAProject": "Collegato a un progetto",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "Approva la richiesta per finire di aggiungere il blocco della libreria. La cartella scelta non è stata applicata; sposta la libreria in quella cartella dopo l’approvazione.",
   "plugins.design.ui.savedTo": "{title} salvato in {title2}.",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "Impossibile inserire il blocco della libreria.",
   "plugins.design.ui.updated": "{title} aggiornato.",

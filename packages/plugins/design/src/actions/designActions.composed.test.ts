@@ -18,7 +18,7 @@ describe('inline Design scene', () => {
         DESIGN_ACTION_IDS.restore, DESIGN_ACTION_IDS.attach, DESIGN_ACTION_IDS.previewPublish, DESIGN_ACTION_IDS.mixApply,
         DESIGN_ACTION_IDS.mixHandoff,
     ])(
-        'requires agent approval by default and respects the Account waiver for %s', async (id) => {
+        'asks before an agent runs %s, respects the Account waiver, and takes the person\'s own press as their answer', async (id) => {
             const action = manifest.contributes.actions.find(candidate => candidate.id === id);
             if (!action) throw new Error(`Missing Design Action ${id}`);
             const authorize = (approvalRequiredByActionSettings?: boolean) => createPluginActionPresentUserGate({
@@ -42,8 +42,10 @@ describe('inline Design scene', () => {
                 expect(await authorize().admit(invocation)).toMatchObject({ status: 'deferred', artifactId: 'design-approval' });
                 expect(await authorize(false).admit(invocation)).toMatchObject({ status: 'admitted' });
             }
-            expect(await authorize().admit({ ...agent, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' }))
-                .toMatchObject({ status: 'admitted', artifactId: 'design-approval' });
+            const pressed = await authorize().admit({ ...agent, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' });
+            expect(pressed).toMatchObject({ status: 'admitted' });
+            // Publishing a preview is the one press that still asks: the copy is for people outside this Home.
+            expect('artifactId' in pressed).toBe(id === DESIGN_ACTION_IDS.previewPublish);
         },
     );
 

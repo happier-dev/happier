@@ -369,7 +369,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     try {
       const result = await operation();
       const issues = result || undefined;
-      setStatus({ work, key, message: success, issues, failed: issues?.some(({ issue }) => issue.severity === 'error') });
+      setStatus({ work, key, message: success, issues });
     } catch (error) {
       if (isPluginError(error) && error.code === PDF_NEEDS_MACHINE) {
         setStatus({ work, key, failed: true, needsMachine: true, message: '' });
@@ -484,7 +484,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
 
   const statusLine = current && !current.needsMachine ? (
     <div role={current.failed ? 'alert' : 'status'} className="dce-xfacts">
-      {current.failed && current.issues?.length ? null : current.message}
+      {current.message}
       {current.issues?.length ? <ul>{current.issues.map(item => {
         const { issue, viewportId } = item;
         const node = work.frames[issue.frameId]?.layerTree.nodes[issue.nodeId];

@@ -241,7 +241,7 @@ export function DesignLayerFramingSections({
   );
 }
 
-/** Brand lock for one layer: locks while nothing covers it, and changes its own lock through a confirmed unlock. */
+/** Brand lock for one layer: locks while nothing covers it, and changes its own lock with Unlock. */
 export function DesignLayerBrandLock({
   frame,
   layerId,

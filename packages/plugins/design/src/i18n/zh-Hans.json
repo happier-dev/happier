@@ -1487,7 +1487,6 @@
   "plugins.design.ui.projectLibrary": "项目库",
   "plugins.design.ui.sharedWithTeam": "已与团队共享",
   "plugins.design.ui.linkedToAProject": "已链接到项目",
-  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe": "批准请求以完成库区块的添加。所选文件夹未应用；批准后请将库移动到该文件夹。",
   "plugins.design.ui.savedTo": "已将 {title} 保存到 {title2}。",
   "plugins.design.ui.theLibraryBlockCouldNotBe": "无法插入库区块。",
   "plugins.design.ui.updated": "已更新 {title}。",

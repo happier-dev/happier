@@ -157,7 +157,6 @@
   "plugins.social.compose.oneImage": "1 imagem",
   "plugins.social.compose.images": "{count} imagens",
   "plugins.social.compose.over": "{network} · {count}, acima do limite",
-  "plugins.social.compose.hint.designAlt": "Adicione texto alternativo a cada imagem do Design antes de publicar.",
   "plugins.social.compose.hint.designWarnings": "{count} prontas · Os avisos do Design estão abaixo de cada imagem",
   "plugins.social.compose.hint.none": "Escolha pelo menos uma conta",
   "plugins.social.compose.hint.project": "Escolha um projeto de máquina para preparar esta publicação agendada.",

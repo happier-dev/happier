@@ -16,7 +16,6 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import { designHandoffDefaults } from '../designWorkIntents.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact } from '../designArtifactWrites.js';
 import { readDesignHandoff, errorMessage, type PresentDesignFailure } from '../designMessages.js';
 import type {
@@ -56,8 +55,7 @@ export type ProjectDesignSystemFlowProps = Readonly<{
   phone: boolean;
   mode: 'light' | 'dark';
   /** The saved system's Artifact, once it is saved (and attached to the Project when it has a Project Source). */
-  onSaved(artifactId: string, folderWarning?: string): void;
-  folderHost?: DesignArtifactFolderHost;
+  onSaved(artifactId: string): void;
   /** The person closed the flow without saving. */
   onLeave(): void;
 }>;
@@ -95,8 +93,6 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const projectName = project?.name;
   const title = projectName ? say('plugins.design.ui.designSystem2', '{projectName} design system', { projectName }) : say('plugins.design.ui.newDesignSystem', 'New design system');
   const save = async (outcome: DesignBlendOutcome) => {
-    const folderId = await chooseDesignArtifactFolder(props.folderHost, signal);
-    if (folderId === undefined) return;
     let targetSource: ProjectSourceV1 | undefined;
     if (sourceId) {
       const read = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, options);
@@ -132,8 +128,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
       if (!(attached as { source?: ProjectSourceV1 } | null)?.source)
         throw new Error(say('plugins.design.ui.theSavedDesignSystemAttachment', 'The saved Design System attachment is unavailable.'));
     }
-    const warning = await fileDesignArtifact(props.folderHost, folderId, created.artifactId, signal);
-    props.onSaved(created.artifactId, warning);
+    props.onSaved(created.artifactId);
   };
   const blendOne = useCallback(
     async (reference: DesignReference, evidence: DesignEvidenceV1) => {

@@ -394,7 +394,7 @@ export async function mountDesignPage(context: RenderContext) {
         const page = document.createElement('div');
         page.style.cssText = 'position:fixed;inset:0';
         selected.before(page);
-        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, folderHost: hostApi, presentFailure: failureWords, view });
+        const unmount = mountDesignStudioView({ element: page, executeAction, signal, appearance, presentFailure: failureWords, view });
         detachView = () => { unmount(); page.remove(); detachView = undefined; };
         showStatus('');
     }
@@ -421,10 +421,8 @@ export async function mountDesignPage(context: RenderContext) {
             onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
     }
 
-    function finishSystemSave(artifactId: string, folderWarning?: string) {
-        void openSavedSystem(artifactId).then(() => {
-            if (folderWarning && !signal.aborted) showStatus(folderWarning);
-        }).catch(unavailable);
+    function finishSystemSave(artifactId: string) {
+        void openSavedSystem(artifactId).catch(unavailable);
     }
 
     async function openSavedSystem(artifactId: string) {

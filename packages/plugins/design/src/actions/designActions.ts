@@ -461,7 +461,7 @@ export async function readDesignFrameCode(input: z.output<z.ZodObject<typeof des
 }
 
 const accountExecution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
-const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
+export const userAndAgentSurfaces = ['ui', 'cli', 'mcp', 'agent'] as const;
 export const designAccountActionSurfaces = [...userAndAgentSurfaces, 'plugin'] as const;
 
 type DesignAccountAction = Extract<PluginActionDeclaration, { execution: { target: 'account' } }> & {
@@ -478,7 +478,6 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
         surfaces?: DesignAccountAction['surfaces'];
-        confirmUnlock?: boolean;
         confirmInUi?: boolean;
         confirmation?: DesignAccountAction['confirmation'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
@@ -502,7 +501,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
         ...(write && !options.personOnly && !options.confirmInUi
-            ? { confirmationWhen: { presentUserUi: options.confirmUnlock ? { op: 'eq', path: 'allowLocked', value: true } : false } } : {}),
+            ? { confirmationWhen: { presentUserUi: false } } : {}),
         ...(options.settings ? { hostAccess: [accountStorageId] } : {}),
         inputSchema: designActionJsonSchema(input),
         run(value: JsonValue, context: PluginAccountActionContext) {
@@ -904,7 +903,7 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { invokingUi: true, confirmUnlock: true,
+    }, { invokingUi: true,
         description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
             + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
             + 'A null parentId is the top level of the frame, and mutationId is any new id.' }),
@@ -1017,8 +1016,7 @@ export const designActions = {
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
-        invokingUi: true, confirmInUi: true,
-        surfaces: [...designAccountActionSurfaces],
+        invokingUi: true,
         confirmVerb: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         confirmation: {
             title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },

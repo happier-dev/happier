@@ -79,7 +79,6 @@ import {
   type DesignEditorChrome,
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
-import { chooseDesignArtifactFolder, fileDesignArtifact } from './designArtifactFolder.js';
 import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
 import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
@@ -1844,11 +1843,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function saveToLibrary(request: DesignLibrarySaveRequest) {
     await pending;
     const { artifactId, title: libraryTitle } = request.destination;
-    const host = input.hostApi;
-    const folderHost = host?.selectActionInput && host.executeAction
-      ? { selectActionInput: host.selectActionInput.bind(host), executeAction: host.executeAction.bind(host) } : undefined;
-    const folderId = artifactId ? null : await chooseDesignArtifactFolder(folderHost, input.signal);
-    if (folderId === undefined) return false;
     const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
     const listed = systemRef ? await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
       { ref: systemRef, includeLayerTrees: false }, options) : undefined;
@@ -1869,14 +1863,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         ...(request.editableParameterKeys === undefined ? {} : { editableParameterKeys: [...request.editableParameterKeys] }),
       },
     }, options);
-    if (awaitingApproval(result, 'library block')) {
-      if (folderId) input.onStatus(say('plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe', 'Approve the request to finish adding the library block. The chosen folder was not applied; move the library to that folder after approval.'));
-      return;
-    }
-    let folderWarning: string | undefined;
+    if (awaitingApproval(result, 'library block')) return;
     if (isRecord(result)) {
       const libraryId = artifactId ?? (typeof result.artifactId === 'string' ? result.artifactId : undefined);
-      if (libraryId && !artifactId) folderWarning = await fileDesignArtifact(folderHost, folderId, libraryId, input.signal);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
         const snapshot = openLibrary(libraryId,
@@ -1896,8 +1885,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         { title: request.title, library: request.destination.title }));
       return;
     }
-    const saved = say('plugins.design.ui.savedTo', 'Saved {title} to {title2}.', { title: request.title, title2: request.destination.title });
-    input.onStatus(folderWarning ? `${saved} ${folderWarning}` : saved);
+    input.onStatus(say('plugins.design.ui.savedTo', 'Saved {title} to {title2}.', { title: request.title, title2: request.destination.title }));
   }
 
   const libraryInsert = {
@@ -2079,8 +2067,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       onCreate: createFromTemplate,
       ...(addFormat ? { onAddFormat: addFillFormat } : {}),
       ...(!input.readOnly && openSurface ? { onSendToSocial: async (formats: readonly DesignFilledFormat[], values: DesignBulkRow['values']) => {
-        const issues = await sendFormatsToSocial(formats.map(({ altText, ...target }) => ({ target, altText })), values);
-        return issues.find(({ issue }) => issue.severity === 'error')?.issue.message;
+        await sendFormatsToSocial(formats.map(({ altText, ...target }) => ({ target, altText })), values);
       } } : {}),
       canCreatePerRow: !repo,
       ...(input.hostApi ? { onAskAgent: (frameId: string) => {
@@ -2195,7 +2182,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { addressed, check, altText };
     }));
     const issues = scenes.flatMap(({ addressed, check }) => check.issues.map(issue => ({ issue, viewportId: addressed.viewportId })));
-    if (scenes.some(({ check }) => check.summary.errors > 0)) return issues;
     const captures = await Promise.all(scenes.map(async ({ addressed, check, altText }) => ({
       result: await captureImage(addressed, filledValues),
       altText,
@@ -2229,7 +2215,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
       const addressed = renderTarget(target);
       const check = await checkedFrame(addressed);
-      if (check.summary.errors === 0 && !readDesignCaptureReceipt(await captureImage(addressed))) {
+      if (!readDesignCaptureReceipt(await captureImage(addressed))) {
         throw new Error(say('plugins.design.ui.theSavedImageReceiptIs', 'The saved image receipt is unavailable.'));
       }
       return check.issues.map(issue => ({ issue, viewportId: target.viewportId }));

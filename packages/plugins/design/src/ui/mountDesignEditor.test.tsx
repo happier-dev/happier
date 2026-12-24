@@ -807,8 +807,9 @@ describe('hosted Design editor mounted observation', () => {
         if (hasHeadline && !carousel) {
             await click('Image');
             await click('Save as image');
+            // A check informs; the person's image is saved all the same.
+            await vi.waitFor(() => expect(host.textContent).toContain('Image saved to Artifacts.'));
             expect(host.textContent).toContain('Image needs non-empty alternative text.');
-            expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toHaveLength(0);
             expect(openSurface).not.toHaveBeenCalled();
 
             missingAlt = false;
@@ -870,7 +871,7 @@ describe('hosted Design editor mounted observation', () => {
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
         const hint = document.querySelector('[data-testid="social.compose.hint"]')!;
         expect(altField.value).toBe(hasHeadline ? altText : '');
-        expect(submit.getAttribute('aria-disabled') === 'true').toBe(!hasHeadline);
+        expect(submit.getAttribute('aria-disabled')).not.toBe('true');
         async function editAlt(value: string) {
             await act(async () => {
                 Object.getOwnPropertyDescriptor(Object.getPrototypeOf(altField), 'value')?.set?.call(altField, value);
@@ -878,8 +879,9 @@ describe('hosted Design editor mounted observation', () => {
             });
         }
         await editAlt('');
-        expect(submit.getAttribute('aria-disabled')).toBe('true');
-        expect(hint.textContent).toContain('Add alt text');
+        // A missing description is named under the image; posting stays the person's choice.
+        expect(submit.getAttribute('aria-disabled')).not.toBe('true');
+        expect(document.querySelector('[data-testid="social.compose.designPreflight"]')?.textContent).toContain('Missing alt text');
         const blankAltContext = publishContext.mock.lastCall?.[0];
         const blankAltPublicationCount = publishContext.mock.calls.length;
         await editAlt('Pricing plans');
@@ -893,7 +895,7 @@ describe('hosted Design editor mounted observation', () => {
             expect(document.querySelector('[data-testid="social.compose.media.0.checks"]')?.textContent)
                 .toContain('The text backdrop could not be measured.');
         }
-        expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 2 : 1);
+        expect(effects.persist).toHaveBeenCalledTimes(hasHeadline ? 3 : 1);
         expect(artifactGet).toHaveBeenCalledTimes(1);
         expect(open).not.toHaveBeenCalled();
         const lintScales = executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.lint)
@@ -3775,32 +3777,17 @@ describe('Studio editing commands', () => {
         expect(f.confirm).not.toHaveBeenCalled();
     });
 
-    it('keeps Unlock and its acknowledged Undo and Redo behind host confirmation', async () => {
+    it('unlocks on the person\'s press, and undoes and redoes it, without a second question', async () => {
         const f = await studio({ locked: true });
         const before = f.nodes()[f.layerId];
-        const unlock = () => [...f.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Unlock')!;
-        f.confirm.mockResolvedValueOnce(false);
-        await act(async () => unlock().click());
-        expect(f.confirm).toHaveBeenCalledTimes(1);
-        expect(f.persist).not.toHaveBeenCalled();
-        expect(f.nodes()[f.layerId]).toEqual(before);
-        await act(async () => unlock().click());
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Unlock')!.click());
         const unlocked = f.nodes()[f.layerId];
         expect(unlocked).not.toEqual(before);
-        expect(f.persist).toHaveBeenCalledTimes(1);
-        f.confirm.mockResolvedValueOnce(false);
-        await act(async () => { f.key('z', { ctrlKey: true }); });
-        expect(f.nodes()[f.layerId]).toEqual(unlocked);
-        expect(f.persist).toHaveBeenCalledTimes(1);
         await act(async () => { f.key('z', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(before);
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(unlocked);
-        expect(f.confirm).toHaveBeenCalledTimes(5);
-        expect(f.persist).toHaveBeenCalledTimes(3);
-        await act(async () => { f.key('d', { ctrlKey: true }); });
-        expect(f.persist).toHaveBeenCalledTimes(4);
-        expect(f.confirm).toHaveBeenCalledTimes(5);
+        expect(f.confirm).not.toHaveBeenCalled();
     });
 
     it('submits a parameterized repository Work from Studio Fill using the template Action contract', async () => {
