@@ -173,14 +173,16 @@ it.each(['sequential', 'concurrent'])('recognizes a committed Task result in a f
   const context = { surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: sessionId,
     serverId: scope.serverId, runtimeAccountId: scope.accountId, approvalProfileId: null, runtimeRunId: runId,
     actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } as const;
-  const settled = { ok: true, result: { status: 'applied', todo: { id: taskId, state: 'ready_for_review', version: 7,
-    report: 'Previous check report', branch: 'previous-work' } } };
+  const settled = { ok: true, result: { status: 'applied', todo: { id: taskId, state: 'ready_for_review', version: 7 } } };
   try {
     const runResult = () => createExecutor().execute('tasks.internal.transition', input, context);
     const initial = delivery === 'concurrent' ? await Promise.all([runResult(), runResult()]) : [await runResult()];
     for (const result of initial) {
       expect(result).toMatchObject(settled);
       expect(result).not.toHaveProperty('result.todo.settledClaim');
+      // This result names no report or branch, so the earlier attempt's don't stay beside it.
+      expect(result).not.toHaveProperty('result.todo.report');
+      expect(result).not.toHaveProperty('result.todo.branch');
     }
     const saved = resource;
     expect(await runResult()).toMatchObject(settled);
