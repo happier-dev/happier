@@ -2389,8 +2389,10 @@ Team credential binding (`writeSessionPoolTeamAccount.ts`), a Run in its launch'
 `teamCredentialModel`. When one of the pool's own accounts is active again, the next start clears that
 record. The saved choice stays the pool, which is how a start tells this record from an account the
 person picked directly; that one is never cleared here. If the record can't be written or the
-share has ended, the start is refused with that reason and no other account is used. A start by
-another person decides nothing here: it neither reads the owner's pool nor changes the record.
+share has ended, the start is refused with that reason and no other account is used. A start that
+names another person as its requester neither reads the owner's pool nor changes the record. A
+guest's message that wakes the owner's closed Session names nobody and counts as the owner's own
+start: it records the account the owner made active.
 Renewal, the usage pause and the pool move belong to the Account that owns the binding, not to
 the Session: a guest's account uses the guest's own runtime or none, and a shared account
 stays with the Account that shares it (`resolveBindingAccountRuntime`).

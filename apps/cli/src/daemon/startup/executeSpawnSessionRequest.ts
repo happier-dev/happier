@@ -964,8 +964,9 @@ export async function executeSpawnSessionRequest(
                 modelSelection = preparedProviderRestart.modelSelection;
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
-            // Only the pool's owner decides which of its accounts pays. Another person's start in this Session
-            // runs on what the owner's last start recorded and reads nothing of the pool.
+            // Only the pool's owner decides which of its accounts pays. A start that names another person as
+            // its requester runs on what the owner's last start recorded and reads nothing of the pool. A
+            // guest's message that wakes the owner's closed Session names nobody: it counts as the owner's start.
             const requesterOwnsPool = requesterAccountId === credentialAccountId;
             const poolConnectedServices = ConnectedServiceBindingsV2Schema.safeParse(options.connectedServices).data ?? null;
             let poolTeamLaunch: Awaited<ReturnType<typeof preparePoolTeamCredentialLaunch>> | null = null;
