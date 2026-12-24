@@ -6,7 +6,7 @@ import { canonicalizePathSync, resolveHomeDirFromEnvironment } from '@happier-de
 import { CODEBUDDY_NATIVE_HOME, prepareOpenedCodeBuddyTranscriptSource } from '../externalSessions/source.js';
 import { CODEBUDDY_TERMINAL_SURFACE } from '../terminal/contribution.js';
 import { prepareCodeBuddyConnectedAccount } from './connectedAccounts.js';
-import { codeBuddyNativeSandboxSettings } from './launchSettings.js';
+import { codeBuddyNativeSandboxSettings, readCodeBuddySavedEnvironment } from './launchSettings.js';
 import { createCodeBuddyPromptUsage } from './usage.js';
 export { codeBuddyExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -38,10 +38,13 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnv
   // In the home folder itself, CodeBuddy takes the settings of this computer's user, sign-in included, for the
   // project's. A Session with a home of its own (another person's) then reads only its own settings.
   const launched = request.launchEnvironment?.values ?? {};
-  const ownSettingsArgs = launched[CODEBUDDY_NATIVE_HOME.environmentKey]
-    && canonicalizePathSync(request.cwd) === canonicalizePathSync(resolveHomeDirFromEnvironment({ ...process.env, ...launched }))
-    ? ['--setting-sources', 'user'] : [];
-  const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...ownSettingsArgs, ...(account?.args ?? nativeSettingsArgs)], ...(account ? { env: account.env } : {}) },
+  const environment = { ...process.env, ...launched };
+  const ownSettingsOnly = Boolean(launched[CODEBUDDY_NATIVE_HOME.environmentKey])
+    && canonicalizePathSync(request.cwd) === canonicalizePathSync(resolveHomeDirFromEnvironment(environment));
+  const ownSettingsArgs = ownSettingsOnly ? ['--setting-sources', 'user'] : [];
+  const env = account || request.providerBinding
+    ? { ...readCodeBuddySavedEnvironment({ environment, ...(ownSettingsOnly ? {} : { cwd: request.cwd }) }), ...account?.env } : undefined;
+  const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...ownSettingsArgs, ...(account?.args ?? nativeSettingsArgs)], ...(env ? { env } : {}) },
     prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
     definition: { ...definition, toolNameResolver: resolveCodeBuddyAcpToolName, usage: createCodeBuddyPromptUsage(),
       sessionUpdates: { project: () => null,

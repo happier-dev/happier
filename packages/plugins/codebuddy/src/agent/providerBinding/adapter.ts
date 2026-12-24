@@ -5,12 +5,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildCodeBuddyNativeConfiguration } from '../runtime/connectedAccounts.js';
-
-export const CODEBUDDY_PROVIDER_OWNED_ENV_KEYS = Object.freeze([
-  'ACC_PRODUCT_CONFIG_V3', 'ACC_PRODUCT_CONFIG_PATH', 'CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE',
-  'CODEBUDDY_RESPONSES_STORE_ENABLED', 'CODEBUDDY_DISABLE_PRODUCT_CACHE', 'CODEBUDDY_CODE_MAX_OUTPUT_TOKENS',
-  'CODEBUDDY_AUTH_TOKEN', 'CODEBUDDY_API_KEY', 'CODEBUDDY_BASE_URL', 'CODEBUDDY_CUSTOM_HEADERS',
-] as const);
+import { CODEBUDDY_PROVIDER_OWNED_ENV_KEYS } from '../runtime/launchSettings.js';
 
 function serializePublicHeaders(headers: Readonly<Record<string, string>>): string {
   return Object.entries(headers).map(([name, value]) => `${name}: ${value}`).join('\\ ');

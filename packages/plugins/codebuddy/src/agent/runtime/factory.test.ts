@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunRuntimeContextV1, AgentRuntimeContext, AgentSessionOpenRequest, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -99,6 +102,59 @@ describe('CodeBuddy in somebody\'s home folder', () => {
       launchEnvironment: { values: { HOME: '/home/owner', ...values }, unset: [] } }, context);
     const { transport } = open.mock.calls[0]![1];
     expect(transport.kind === 'stdio' && transport.args?.join(' ').includes('--setting-sources user')).toBe(own);
+  });
+});
+
+describe('CodeBuddy with a chosen account or Provider and saved variables', () => {
+  // CodeBuddy 2.191.6 takes the `env` of the last settings that have one, `--settings` included.
+  it.each((['account', 'provider'] as const).flatMap(road => [
+    { road, who: 'their own', home: 'user', cwd: 'empty', kept: 'user' },
+    { road, who: 'the project\'s before their own', home: 'user', cwd: 'project', kept: 'project' },
+    { road, who: 'only their own as a guest in the owner\'s home folder', home: 'guest', cwd: '.', kept: 'guest' },
+  ]))('keeps $who on the $road road, without account, key or address', async ({ road, home, cwd, kept }) => {
+    const root = mkdtempSync(join(tmpdir(), 'codebuddy-saved-'));
+    const save = (folder: string, name: string) => {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(join(root, folder, 'settings.json'), JSON.stringify({ env: { DISABLE_TELEMETRY: '1', KEPT: name,
+        CODEBUDDY_AUTH_TOKEN: 'other', CODEBUDDY_API_KEY: 'other', CODEBUDDY_BASE_URL: 'https://other.test',
+        CODEBUDDY_CUSTOM_HEADERS: 'X-Other: other', CODEBUDDY_MODEL: 'other', CODEBUDDY_CONFIG_DIR: '/other' } }));
+    };
+    save('user', 'user'); save('guest', 'guest'); save('.codebuddy', 'owner'); save('project/.codebuddy', 'project');
+    mkdirSync(join(root, 'empty'));
+    let env: Readonly<Record<string, string>> | undefined;
+    let given = '';
+    const open = vi.fn(async (_request: unknown, { transport }: AgentAcpRuntimeOptions) => {
+      const args = transport.kind === 'stdio' ? transport.args ?? [] : [];
+      env = transport.kind === 'stdio' ? transport.env : undefined;
+      const settings = args[args.indexOf('--settings') + 1]!;
+      given = settings.startsWith('{') ? settings : readFileSync(settings, 'utf8');
+      return { async dispose() {} };
+    });
+    const { service, purpose, key } = CODEBUDDY_KEY_ACCOUNTS[0];
+    const account = { service, accountId: 'chosen' };
+    const context = { services: { connectedAccounts: {
+      getBinding: async (name: string) => road === 'account' && name === purpose
+        ? { purpose, service, account, target: { kind: 'account', displayName: 'Chosen' } } : null,
+      materialize: async () => ({ kind: 'environment', env: { [key]: 'chosen-key' } }),
+    } }, protocols: { acp: { open } } } as unknown as AgentRuntimeContext;
+    try {
+      const start = async () => { const runtime = await createCodeBuddyAgentRuntime().sessions!.open({ kind: 'create', sessionId: 'saved', cwd: join(root, cwd),
+        launchEnvironment: { values: { HOME: root, CODEBUDDY_CONFIG_DIR: join(root, home) }, unset: [] },
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'chosen', updatedAtMs: 0, selectionSource: 'explicit' },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
+        ...(road === 'provider' ? { providerBinding: { source: { kind: 'team_resource', resourceId: 'muse', resourceRevision: 1 },
+          model: { id: 'chosen', name: 'Chosen' }, upstream: { protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:41234/v1', credential: 'apiKey' },
+          materialization: { v: 1, kind: 'spawnEnv' } } as const } : {}) }, context);
+      await runtime.dispose('session_closed'); };
+      await start();
+      expect(env).toMatchObject({ DISABLE_TELEMETRY: '1', KEPT: kept });
+      expect(Object.values(env!).filter(value => /other/iu.test(value))).toEqual([]);
+      // CodeBuddy writes these into its log.
+      expect(given).not.toContain('KEPT');
+      save(cwd === 'project' ? 'project/.codebuddy' : home, 'changed since');
+      await start();
+      expect(env).toMatchObject({ KEPT: 'changed since' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 

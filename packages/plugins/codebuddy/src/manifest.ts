@@ -5,10 +5,11 @@ import { CODEBUDDY_ACP_COMMAND } from './agent/acp/preflight.js';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from './agent/acp/runtimeDeclaration.js';
 import { createCodeBuddyAgentRuntime } from './agent/runtime/factory.js';
 import { CODEBUDDY_KEY_ACCOUNTS, prepareCodeBuddyConnectedAccount } from './agent/runtime/connectedAccounts.js';
+import { CODEBUDDY_PROVIDER_OWNED_ENV_KEYS, readCodeBuddySavedEnvironment } from './agent/runtime/launchSettings.js';
 import { CODEBUDDY_CONNECTED_ACCOUNT_LAUNCH } from './agent/runtime/continuity.js';
 import { CODEBUDDY_NATIVE_HOME } from './agent/externalSessions/source.js';
 import { CODEBUDDY_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1, CODEBUDDY_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
+import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from './agent/providerBinding/adapter.js';
 
 import { codeBuddyExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 
@@ -93,7 +94,7 @@ export const CODEBUDDY_PLUGIN = definePlugin({
     preflightSessionControls: {
       async prepareLaunchEnvironment({ environment, connectedAccounts, signal, modelId }) {
         const prepared = await prepareCodeBuddyConnectedAccount({ modelId }, { services: { connectedAccounts }, signal });
-        return { environment: { ...environment, ...prepared?.env },
+        return { environment: { ...environment, ...(prepared ? { ...readCodeBuddySavedEnvironment({ environment }), ...prepared.env } : {}) },
           ...(prepared ? { commandArgsSuffix: prepared.args, catalogConfidence: prepared.models.catalogConfidence } : {}),
           dispose() { prepared?.dispose(); } };
       },
