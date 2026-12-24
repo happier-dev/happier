@@ -62,6 +62,13 @@ if (witnessDir && axiosUrl) {
   const record = (event) => {
     try { appendFileSync(file, JSON.stringify(event) + '\n'); } catch { /* fixture teardown */ }
   };
+  const cliFrames = () => {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 60;
+    const stack = new Error().stack ?? '';
+    Error.stackTraceLimit = limit;
+    return stack.split('\n').flatMap(line => /\/apps\/cli\/src\/([^)]+?:\d+):\d+\)?$/u.exec(line)?.[1] ?? []).filter(frame => !frame.startsWith('api/client/credentialAxios.ts')).slice(0, 40);
+  };
   const callers = new AsyncLocalStorage();
   const pendingPush = new AsyncLocalStorage();
   // Read the source sites with the fixture so a line shift cannot silently relabel a Home read.
@@ -104,8 +111,12 @@ if (witnessDir && axiosUrl) {
     };
     const emitWithAck = Socket.prototype.emitWithAck;
     Socket.prototype.emitWithAck = function (event, ...args) {
-      const result = emitWithAck.call(this, event, ...args);
       const payload = args[0];
+      // A protected runner commits the same Session patch on its socket.
+      if (typeof payload?.sid === 'string' && payload.patch) {
+        record({ kind: 'origin', at: order(), method: 'SOCKET', path: `/v2/sessions/${payload.sid}`, frames: cliFrames(), body: payload.patch });
+      }
+      const result = emitWithAck.call(this, event, ...args);
       if (event === 'pending-materialize-next' && typeof payload?.sid === 'string') {
         void result.then(ack => {
           const localId = ack?.localId ?? ack?.message?.localId;
@@ -122,6 +133,12 @@ if (witnessDir && axiosUrl) {
   const original = Axios.prototype._request;
   Axios.prototype._request = function (config, ...args) {
     const url = typeof config === 'string' ? config : config?.url;
+    if (typeof url === 'string') {
+      const method = String(args[0]?.method ?? config?.method ?? 'get').toUpperCase();
+      const path = url.replace(/^https?:\/\/[^/]+/u, '');
+      const writesSession = method === 'POST' && path === '/v1/sessions' || method === 'PATCH' && /^\/v2\/sessions\/[^/?]+$/u.test(path);
+      record({ kind: 'origin', at: order(), method, path, frames: cliFrames(), ...(writesSession ? { body: config.data } : {}) });
+    }
     if (typeof url !== 'string' || !/\/v[12]\/sessions\/[^/?]+(?:\/(?:pending(?:\?|$)|messages\?)|\?|$)/u.test(url)) {
       return original.call(this, config, ...args);
     }

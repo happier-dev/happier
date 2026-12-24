@@ -27,9 +27,13 @@ import { SESSION_MEMORY_TRANSCRIPT_ROLES } from '@happier-dev/protocol/sessions/
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    FeaturesResponseSchema,
+    openSessionOwnerMetadataEnvelopeV1,
+    type AccountScopedCryptoMaterial,
 } from '@happier-dev/protocol';
 
-import { createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestTerminalAuth } from '../../src/testkit/auth';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { fetchJson } from '../../src/testkit/http';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { spawnLoggedProcess } from '../../src/testkit/process/spawnProcess';
@@ -40,10 +44,11 @@ import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy, type RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { decryptDataKeyBase64, encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { sleep } from '../../src/testkit/timing';
+import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -78,7 +83,15 @@ const firstClaimAckSchema = z.object({
     version: z.number().int().nonnegative(),
     localId: z.string(),
 });
-const witnessSchema = z.discriminatedUnion('kind', [getWitnessSchema, localMemoryPostSchema, memoryWakeSchema, firstClaimAckSchema]);
+const originSchema = z.object({
+    kind: z.literal('origin'),
+    at: z.string().regex(/^\d+$/u),
+    method: z.string(),
+    path: z.string(),
+    frames: z.array(z.string()),
+    body: z.unknown().optional(),
+});
+const witnessSchema = z.discriminatedUnion('kind', [getWitnessSchema, localMemoryPostSchema, memoryWakeSchema, firstClaimAckSchema, originSchema]);
 type RequestWitness = z.infer<typeof witnessSchema> & { pid: number };
 type TurnRequests = Readonly<{
     sessionId: string;
@@ -215,6 +228,69 @@ function tally(requests: readonly CountedRequest[]): Record<string, number> {
     return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/** Names the CLI source that issued each request, so an excess request can be traced to its caller. */
+function printOrigins(flow: string, witnesses: readonly RequestWitness[]): void {
+    for (const witness of witnesses) {
+        if (witness.kind === 'origin') console.info(`[${flow}.origin] pid=${witness.pid} ${witness.method} ${routeOf(witness.path)} ${witness.frames.join(' < ')}`);
+    }
+}
+
+function printSessionWrites(flow: string, writes: readonly SessionWrite[]): void {
+    for (const write of writes) console.info(`[${flow}.write] ${JSON.stringify(write)}`);
+}
+
+const sessionPatchSchema = z.object({
+    mode: z.string().optional(),
+    sharedMetadata: z.object({ ciphertext: z.string(), expectedVersion: z.number().optional() }),
+    expectedOwnerMetadata: z.unknown().optional(),
+    ownerMetadata: z.unknown().optional(),
+    agentState: z.object({ ciphertext: z.string().nullable() }).optional(),
+});
+type SessionWrite = Readonly<{ caller: Caller; via: string; version: number | null; fields: readonly string[]; frames: readonly string[] }>;
+
+/** Names the fields every Session write changed, over HTTP and over the socket. Names only, never values. */
+function createSessionWriteReader(sessionKey: Uint8Array, material: AccountScopedCryptoMaterial) {
+    const openShared = (ciphertext: string | null | undefined): unknown => ciphertext
+        ? unwrapSerializedJsonValue(decryptDataKeyBase64(ciphertext, sessionKey)) : null;
+    const openOwner = (envelope: unknown): unknown => {
+        const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope, material });
+        return opened.ok ? opened.ownerMetadata : null;
+    };
+    const changed = (prefix: string, before: unknown, after: unknown): string[] => {
+        if (!after || typeof after !== 'object') return [`${prefix}.<unreadable>`];
+        const previous = new Map(Object.entries(before && typeof before === 'object' ? before : {}));
+        const next = new Map(Object.entries(after));
+        return [...new Set([...previous.keys(), ...next.keys()])]
+            .filter(key => JSON.stringify(previous.get(key)) !== JSON.stringify(next.get(key))).map(key => `${prefix}.${key}`);
+    };
+    let last = { version: -2, base: { shared: null as unknown, agentState: 'null' }, next: { shared: null as unknown, agentState: 'null' } };
+    return (witnesses: readonly RequestWitness[], sessionId: string, callerOf: (pid: number) => Caller): SessionWrite[] => witnesses
+        .flatMap(witness => {
+            if (witness.kind !== 'origin' || witness.body === undefined) return [];
+            if (witness.method !== 'POST' && witness.path !== `/v2/sessions/${encodeURIComponent(sessionId)}`) return [];
+            const patch = sessionPatchSchema.safeParse(witness.body);
+            return patch.success ? [{ witness, patch: patch.data }] : [];
+        })
+        .sort((left, right) => (left.patch.sharedMetadata.expectedVersion ?? -1) - (right.patch.sharedMetadata.expectedVersion ?? -1)
+            || (BigInt(left.witness.at) < BigInt(right.witness.at) ? -1 : 1))
+        .flatMap(({ witness, patch }) => {
+            const version = patch.sharedMetadata.expectedVersion ?? -1;
+            // Two writes expecting one version: the first lost, so both are compared with the same earlier content.
+            const base = version === last.version ? last.base : last.next;
+            const next = { shared: openShared(patch.sharedMetadata.ciphertext),
+                agentState: patch.agentState ? JSON.stringify(openShared(patch.agentState.ciphertext)) : base.agentState };
+            last = { version, base, next };
+            const fields = [
+                ...changed('shared', base.shared, next.shared),
+                ...(patch.expectedOwnerMetadata ? changed('owner', openOwner(patch.expectedOwnerMetadata), openOwner(patch.ownerMetadata)) : []),
+                ...(next.agentState === base.agentState ? [] : ['agentState']),
+            ];
+            if (witness.method === 'POST') return [];
+            return [{ caller: callerOf(witness.pid), via: `${witness.method} ${patch.mode ?? ''}`.trim(),
+                version: patch.sharedMetadata.expectedVersion ?? null, fields, frames: witness.frames }];
+        });
+}
+
 const isModeRead = (r: CountedRequest) => r.method === 'GET' && r.route.startsWith('/v1/account/encryption');
 const isFeedRead = (r: CountedRequest) => r.method === 'GET' && r.route.startsWith('/v2/changes');
 const isSessionSnapshotRead = (r: CountedRequest) => r.method === 'GET' && /^\/v2\/sessions\/:id$/u.test(r.route);
@@ -261,6 +337,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         witnesses: RequestWitness[];
         launches: string[][];
         newProcesses: Caller[];
+        writes: SessionWrite[];
     } | null = null;
     const f1Turns: TurnRequests[] = [];
     let runTurns: () => Promise<void>;
@@ -320,7 +397,11 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             return readdirSync(timerCensusDir).filter((name) => name.endsWith('.json'))
                 .map((name) => JSON.parse(readFileSync(join(timerCensusDir, name), 'utf8')) as TimerCensusSnapshot);
         };
-        const auth = await createTestAuth(server.baseUrl);
+        const features = await fetchJson<unknown>(`${server.baseUrl}/v1/features`);
+        const homeId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+        if (!homeId) throw new Error('Home did not publish its identity');
+        // The daemon would otherwise enroll the Account itself, sometimes while the first Session starts.
+        const { auth, terminal: observer } = await createPqEnrolledTestAccount(server.baseUrl, homeId);
         let daemonPid = -1;
         let proxyPort = -1;
         proxy = await startHttpRequestRecordingProxy({
@@ -353,7 +434,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
         await mkdir(daemonHomeDir, { recursive: true });
-        await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: proxy.baseUrl, auth, mode: 'legacy' });
+        const daemonAuth = await createTestTerminalAuth(server.baseUrl, auth, 'ml-dsa-65');
+        await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: proxy.baseUrl, auth: daemonAuth, mode: 'legacy' });
 
         // Counts every Agent CLI process (Turn runtime and probes such as `auth status`/`--help`).
         const launchDir = resolve(join(testDir, 'claude-launch'));
@@ -422,8 +504,10 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         const serverTree = descendantsOf(serverPid, processesBeforeIdle);
         const timersBefore = new Map(readTimerCensus().map((snapshot) => [snapshot.pid, snapshot.fires]));
         proxy.clear();
+        collectWitnesses();
         await sleep(IDLE_WINDOW_MS);
         f4 = counted(proxy.entries());
+        printOrigins('p03redesign.F4', collectWitnesses());
         await sleep(2_000);
         const table = processTable();
         const serverTreeAfter = descendantsOf(serverPid, table);
@@ -452,14 +536,32 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
         const sessionId = await spawn('workspace-2');
         await quiesce(5_000, 180_000);
         const after = processTable();
+        const requests = counted(proxy.entries());
+        const witnesses = collectWitnesses();
+        // Read past the proxy: these reads belong to the test, not to the flow.
+        const accountMaterial: AccountScopedCryptoMaterial = { type: 'legacy', secret: auth.accountSigningSeed,
+            contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed) };
+        const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
+            baseUrl: server.baseUrl, token: auth.token, sessionId,
+            machineKeys: [auth.accountMachineKey], accountEncryptionMaterials: [accountMaterial],
+        });
+        if (!selectedSecret || !selectedUsesDataKeyVariant) {
+            throw new Error('Expected the spawned Session to have its own content key');
+        }
+        const readSessionWrites = createSessionWriteReader(selectedSecret, accountMaterial);
+        const callerOfPid = (pid: number) => classify(pid, daemonPid, processTable().get(pid)?.command ?? '');
         f2 = {
             sessionId,
-            requests: counted(proxy.entries()),
-            witnesses: collectWitnesses(),
+            requests,
+            witnesses,
+            writes: readSessionWrites(witnesses, sessionId, callerOfPid),
             launches: (await readLaunches()).slice(launchesBefore),
             newProcesses: [...descendantsOf(daemonPid, after)].filter((pid) => !beforeTree.has(pid))
                 .map((pid) => classify(pid, daemonPid, after.get(pid)?.command ?? '')),
         };
+
+        printOrigins('p03redesign.F2', f2.witnesses);
+        printSessionWrites('p03redesign.F2', f2.writes);
 
         runTerminalLaunch = async () => {
             const directory = resolve(testDir, 'terminal-workspace');
@@ -467,7 +569,6 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             const launch = await resolveCliTestLaunchSpec({ testDir, env }, {
                 snapshotDir: resolve(testDir, 'terminal-cli'), preferSourceEntrypoint: true,
             });
-            const observer = await createTestTerminalAuth(server!.baseUrl, auth);
             const listSessions = async (): Promise<readonly { id: string }[]> => {
                 const response = await fetchJson<{ sessions: Array<{ id: string }> }>(`${server!.baseUrl}/v2/sessions?limit=25`, {
                     headers: {
@@ -516,15 +617,6 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         const turnProxy = proxy;
         runTurns = async () => {
-            // Resolve the spawned Session's content key before starting the per-Turn census.
-            const { selectedSecret, selectedUsesDataKeyVariant } = await readDecryptedSessionMetadataV2({
-                baseUrl: turnProxy.baseUrl, token: auth.token, sessionId,
-                machineKeys: [auth.accountMachineKey],
-                accountEncryptionMaterials: [{ type: 'legacy', secret: auth.accountSigningSeed }],
-            });
-            if (!selectedSecret || !selectedUsesDataKeyVariant) {
-                throw new Error('Expected the spawned Session to have its own content key');
-            }
             // F1: steady Turns on Session 2 (the first Turn's birth metadata writes are measured too).
             for (let turn = 0; turn < TURNS; turn += 1) {
                 const resultsBefore = await turnResults();
@@ -546,14 +638,15 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
                 }
                 await quiesce(5_000, 120_000);
                 const entries = turnProxy.entries();
+                const turnWitnesses = collectWitnesses();
+                printSessionWrites(`p03redesign.F1.turn${turn}`, readSessionWrites(turnWitnesses, sessionId, callerOfPid));
                 f1Turns.push({
                     sessionId,
                     pendingLocalId: localId,
-                    witnesses: collectWitnesses(),
+                    witnesses: turnWitnesses,
                     requests: counted(entries),
                 });
             }
-
         };
     }, 900_000);
 
@@ -592,7 +685,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
     // host `0 host + 1 holder + 1 Agent`, 0 CLI probes. Kept: ≤1 forced Account-settings read per spawn (ledger);
     // daemon feed reads are the recorded term `a`.
     it.fails('p03redesign.F2: one plain create on a warm host costs the target requests and processes', () => {
-        const { sessionId, requests, witnesses, launches, newProcesses } = f2!;
+        const { sessionId, requests, witnesses, launches, newProcesses, writes } = f2!;
         console.info(`[p03redesign.F2] requests=${requests.length} ${JSON.stringify(tally(requests))} launches=${JSON.stringify(launches)} newProcesses=${JSON.stringify(newProcesses)}`);
         const kept = (r: CountedRequest) => (r.caller === 'daemon' && isFeedRead(r))
             || (r.caller === 'daemon' && r.method === 'GET' && r.route === '/v2/account/settings');
@@ -609,7 +702,8 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             sessionSnapshotReads: detailReads.s2LaunchOrUnclassified.length,
             initialAccountViewRecoveryReadsOverOne: Math.max(0, detailReads.s2InitialAccountViewRecovery - 1),
             forcedSettingsReadsOverOne: Math.max(0, requests.filter((r) => r.caller === 'daemon' && r.route === '/v2/account/settings').length - 1),
-            hostMetadataWritesOverOne: Math.max(0, measured.filter((r) => r.caller === 'host' && r.method !== 'GET' && /metadata/u.test(r.route)).length - 1),
+            // Metadata writes are `PATCH /v2/sessions/:id`, or the same patch on the socket of a protected runner.
+            hostMetadataWritesOverOne: Math.max(0, writes.filter((write) => write.caller === 'host').length - 1),
             agentCliProbes: launches.filter((argv) => argv.includes('--help') || (argv[0] === 'auth' && argv[1] === 'status') || argv.includes('--version')).length,
             hostProcesses: newProcesses.filter((c) => c === 'host').length,
         }).toEqual({
@@ -637,6 +731,7 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
 
         it.fails('p03redesign.F1: a steady Turn costs only enqueue, claim and the recorded terms', () => {
             console.info(`[p03redesign.F1] perTurn=${JSON.stringify(f1Turns.map(({ requests }) => ({ total: requests.length, ...tally(requests) })))}`);
+            f1Turns.forEach((turn, index) => printOrigins(`p03redesign.F1.turn${index}`, turn.witnesses));
             console.info(`[p03redesign.F1.memory-detail] perTurn=${JSON.stringify(f1Turns.map(({ requests }) => requests.filter(
                 ({ caller, recorded }) => caller === 'daemon' && recorded.headers['x-happier-request-purpose'] === 'session-detail:memory-change',
             ).length))}`);
