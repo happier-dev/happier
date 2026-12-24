@@ -81,17 +81,12 @@ vi.mock('expo-updates', () => ({
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function stubFeatureResponse(otaEnabled: boolean): void {
-    vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => Response.json(createRootLayoutFeaturesResponse({
-            features: {
-                updates: {
-                    ota: { enabled: otaEnabled },
-                },
-            },
-        }))) as typeof fetch,
-    );
+/** The Home's answer about updates, already read as the running app has it. */
+async function stubFeatureResponse(otaEnabled: boolean): Promise<void> {
+    const features = createRootLayoutFeaturesResponse({ features: { updates: { ota: { enabled: otaEnabled } } } });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(features)) as typeof fetch);
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features } });
 }
 
 async function flushMore(): Promise<void> {
@@ -148,7 +143,7 @@ afterEach(() => {
 
 describe('useUpdates (OTA runtime)', () => {
     it('exposes current OTA operations through Actions and retires them with their last mounted app owner', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             appUpdateAction: executeAppUpdateAction,
             presentUserActionConfirmation: async () => true,
@@ -184,7 +179,7 @@ describe('useUpdates (OTA runtime)', () => {
         await expect(executor.execute('app.updates.get', {}, context)).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     });
     it('gates OTA checks and OTA-only state when updates.ota is disabled', async () => {
-        stubFeatureResponse(false);
+        await stubFeatureResponse(false);
         expoUpdatesStateRef.current = {
             ...expoUpdatesStateRef.current,
             isChecking: true,
@@ -218,7 +213,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('reports OTA runtime as unsupported on web and hides OTA-only state', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
         platformRef.current = 'web';
         expoUpdatesStateRef.current = {
             ...expoUpdatesStateRef.current,
@@ -251,7 +246,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('shares startup checks across multiple consumers and exposes detailed OTA state', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
         const lastChecked = new Date('2026-04-10T09:00:00.000Z');
         expoUpdatesStateRef.current = {
             ...expoUpdatesStateRef.current,
@@ -292,7 +287,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('rechecks when the app becomes active through the shared runtime listener', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
 
         const harness = await renderHook(() => useUpdates());
         await flushMoreInAct();
@@ -312,7 +307,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('stops shared OTA app-state checks after updates.ota is disabled', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
 
         const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 
@@ -325,7 +320,7 @@ describe('useUpdates (OTA runtime)', () => {
         await firstHarness.unmount();
         resetServerFeaturesClientForTests();
 
-        stubFeatureResponse(false);
+        await stubFeatureResponse(false);
 
         const secondHarness = await renderHook(() => useUpdates());
         await flushMoreInAct();
@@ -345,7 +340,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('dedupes concurrent manual checkForUpdates calls', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
 
         const harness = await renderHook(() => useUpdates());
         await flushMoreInAct();
@@ -380,7 +375,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('swallows manual OTA check failures from expo-updates', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
         checkForUpdateAsyncMock.mockRejectedValueOnce(new Error('check failed'));
 
         const harness = await renderHook(() => useUpdates());
@@ -399,7 +394,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('swallows reload failures from expo-updates', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
 
         const harness = await renderHook(() => useUpdates());
         await flushMoreInAct();
@@ -416,7 +411,7 @@ describe('useUpdates (OTA runtime)', () => {
     });
 
     it('runs OTA row recovery through the shared check-and-download owner, and restarts only a downloaded update', async () => {
-        stubFeatureResponse(true);
+        await stubFeatureResponse(true);
         expoUpdatesStateRef.current = {
             ...expoUpdatesStateRef.current,
             checkError: new Error('check failed'),
