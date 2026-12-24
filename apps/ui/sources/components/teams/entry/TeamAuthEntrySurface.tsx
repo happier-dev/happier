@@ -1145,7 +1145,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         >
                             {entryStatus}
                         </Text> : null}
-                        {invitation ? (
+                        {invitation && projection.state !== 'already_member' ? (
                             <TeamInvitationPreviewDetails state={previewState} onRetry={retry} />
                         ) : null}
                         {chosenMethod ?? entryActionList}

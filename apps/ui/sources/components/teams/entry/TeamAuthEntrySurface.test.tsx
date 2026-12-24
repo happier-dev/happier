@@ -1080,6 +1080,8 @@ describe('TeamAuthEntrySurface', () => {
 
     it('opens an invitation Team directly when the authenticated producer proves effective membership', async () => {
         entryScope = 'invitation';
+        // The person's own accept used the link up.
+        previewResult = { outcome: 'ok', preview: activePreview({ state: 'accepted' }) };
         authorityFetch.mockResolvedValueOnce(new Response(JSON.stringify({
             v: 1,
             state: 'already_member',
@@ -1105,6 +1107,9 @@ describe('TeamAuthEntrySurface', () => {
         await waitForTestId(screen, 'team-auth-entry-continue');
 
         expect(screen.getTextContent()).toContain('Open Acme Team');
+        await vi.waitFor(() => expect(home.requestsFor(PREVIEW_PATH)).toHaveLength(1));
+        // A member needs no new link, so the page doesn't say this one is used.
+        expect(screen.findAll((node) => String(node.props.testID ?? '').startsWith('team-join-preview'))).toHaveLength(0);
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(0);
         await screen.pressByTestIdAsync('team-auth-entry-continue');
         expect(onAdmissionComplete).toHaveBeenCalledWith({ outcome: 'already_member', teamId: 'team-1' });
