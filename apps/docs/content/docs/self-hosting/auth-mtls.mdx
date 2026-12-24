@@ -38,6 +38,60 @@ account sign-in, your certificate authority must issue a personal identifier
 that remains unique to the same person. Keep another working administrator
 sign-in route before requiring certificates at the gateway.
 
+There are two ways to tell Happier about the gateway:
+
+- As the owner, [in Home administration](#set-up-certificate-sign-in-in-home-administration-03-development).
+  Start here in 0.3 development builds.
+- With [environment variables](#environment-variables-for-unattended-setups), for
+  a server that is deployed without anyone opening the app, and for earlier
+  releases.
+
+A value set in the server's environment wins. Home administration then shows it
+as set by your deployment and can't change it.
+
+## Set up certificate sign-in in Home administration (0.3 development)
+
+You need the owner role, a gateway that already verifies client certificates, and
+another way to sign in for yourself. Nothing changes until you save, and
+certificate sign-in stays off until you turn it on in the last step.
+
+1. Open **Settings → Home administration → Sign-in providers**, open
+   **Certificate** and choose **Set up**.
+2. **Get your gateway ready.** Choose what your gateway sends: **Identity headers**,
+   **Whole certificate (nginx)** or **Whole certificate (RFC 9440)**. The page
+   shows a template for each to adapt for your gateway. Check the list on the page
+   against your gateway before you continue.
+3. **Which gateway do you trust?** Add your gateway's own address, such as
+   `10.20.0.4`, and turn on **Trust certificate details from these proxies**. A
+   range, or trusting every address, isn't accepted for certificates. `127.0.0.1`
+   can be any program on that computer, so give the Home a path only the gateway
+   can use.
+4. **How should Happier recognise people?** Choose the certificate field that says
+   who someone is. See [Stable identity mapping](#stable-identity-mapping-multi-device-behavior)
+   before you choose. You can also limit the email domains.
+5. **What happens when people open Happier?** Choose whether Happier tries the
+   certificate by itself or shows every way to sign in.
+6. Choose **Save and continue**. A changed gateway address applies after you restart the
+   server, and the page says so when a restart is needed.
+7. Connect through your gateway's address and choose **Test my certificate**. The
+   test changes nothing. It says which account you would reach once certificates
+   are on, or why your certificate isn't accepted.
+8. Open **Settings → Home administration → Policies**, turn on **Certificate**
+   under **Sign-in methods** and save.
+
+By default, only people whose certificate is already connected to an account can
+sign in with it. To let a certificate create an account, open **New accounts** on
+the **Certificate** card and turn on **Create an account at first sign-in**. Read
+[Auto-provisioning](#auto-provisioning) and the
+[keyless rollout warning](#keyless-behavior-contract-activation-pending) first.
+
+To change something later, open **Certificate** on **Sign-in providers** again. Each
+setting opens in place. Changing how people are recognised can affect certificates
+that are already linked, so Happier shows a review before it saves.
+
+**Account type** on the same card says who can read what people keep on this Home.
+You change it in **Policies**, for every way to sign in.
+
 ### Managed computer certificates (0.3 development)
 
 For 0.3 development clients with a native managed certificate provider, configure
@@ -49,6 +103,54 @@ When a required identity is unavailable, unlock the certificate provider or ask
 IT to restore your access. The unattended daemon needs a certificate it can use
 under its own service account. An interactive certificate selection belongs to
 the signed-in person.
+
+### Show a helpful page when a certificate is missing
+
+A gateway that requires a certificate on every connection answers before Happier
+loads, so a person without one sees only the gateway's error, such as nginx's
+**400 Bad Request**. Replace it with a page that says what to install and whom to
+ask. For nginx, add this to the `server` block:
+
+```nginx
+error_page 496 =400 /certificate-missing.html;
+error_page 495 =400 /certificate-refused.html;
+location ~ ^/certificate-(missing|refused)\.html$ {
+  internal;
+  root /etc/nginx/happier;
+  default_type text/html;
+}
+```
+
+nginx uses `496` when no certificate was sent and `495` when it refused the one it
+got. Save this as `/etc/nginx/happier/certificate-missing.html` and put in your own
+company, link and contact:
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You need a certificate to open Happier</title>
+<body style="font: 16px/1.5 system-ui; max-width: 34rem; margin: 15vh auto; padding: 0 1.5rem">
+<h1>You need a certificate to open Happier</h1>
+<p>This device didn't show a certificate from Example Company.</p>
+<ol>
+  <li>Install your personal certificate: <a href="https://help.example.com/certificate">how to install it</a>.</li>
+  <li>Close your browser completely, then open this page again.</li>
+  <li>When the browser asks, choose your Example Company certificate.</li>
+</ol>
+<p>Still not working? Ask the IT help desk: <a href="mailto:help@example.com">help@example.com</a>.</p>
+<p><small>No required SSL certificate was sent</small></p>
+</body>
+</html>
+```
+
+Copy it to `certificate-refused.html` for the second case. Say there that the
+certificate may have expired and how to get a new one, and end with
+`The SSL certificate error` instead of `No required SSL certificate was sent`.
+
+Keep the status `400` and those exact sentences. The 0.3 development app reads them
+to tell people that a certificate is missing or was refused.
 
 ## Stable identity mapping (multi-device behavior)
 
@@ -113,7 +215,12 @@ then pair mTLS with **plaintext storage mode** (encryption opt-out). In that mod
 
 Note: switching encryption mode does not retroactively decrypt or re-encrypt historical data.
 
-## Environment variables (overview)
+## Environment variables for unattended setups
+
+Use these when the server is configured without anyone opening the app, for example
+from a deployment template. If you run a 0.3 development build and can open the app,
+[set it up in Home administration](#set-up-certificate-sign-in-in-home-administration-03-development)
+instead.
 
 ### Enable mTLS
 
@@ -230,7 +337,7 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 1. Configure your reverse proxy / load balancer to require a valid client certificate.
 2. Configure your proxy to forward a stable identity (fingerprint and/or user principal).
 3. Ensure the proxy strips any incoming identity headers from the public internet and overwrites them with verified values.
-4. Enable forwarded mode in Happier and enable auto-provisioning if desired.
+4. Enable forwarded mode in Happier, [in Home administration](#set-up-certificate-sign-in-in-home-administration-03-development) or with [environment variables](#environment-variables-for-unattended-setups), and enable auto-provisioning if desired.
 
 ## Managing a linked certificate in 0.3 development
 
@@ -267,11 +374,12 @@ history. See [Account Security](/accounts/account-security#if-you-lose-a-device-
 ### “mTLS login isn’t offered in the UI”
 
 - Confirm `GET /v1/features` advertises mTLS as enabled.
-- Confirm you restarted the server after changing env vars.
+- In 0.3 development builds, confirm the owner turned on **Certificate** in **Settings → Home administration → Policies**.
+- Confirm you restarted the server after changing env vars or the gateway's address.
 
 ### “Auto-provisioning doesn’t create accounts”
 
-- Confirm `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION=1`.
+- Confirm **New accounts** on the Certificate card says **Created at first sign-in**, or that `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION=1` is set.
 - Confirm your identity mapping is producing a stable id (use `san_email`/`san_upn` when possible).
 - Confirm domain allowlists are not rejecting the cert.
 
