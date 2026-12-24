@@ -973,7 +973,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }, changedConsented);
                 else await Promise.all(changedConsented.map(retire));
                 // Inventory disappearance is not permission to drop custody or an override.
-                await Promise.all(changedConsented.map(sourceId => activate(sourceId)));
+                // Reading again after a failed import is that import's next try, so its result replaces the failure.
+                await Promise.all(changedConsented.map(sourceId => activate(sourceId, requireSource(sourceId).latestImport?.status === 'failed')));
                 return sources.map(source => {
                     const discoveredFileCount = fileCounts.get(source.sourceId);
                     return { ...view(source), ...(discoveredFileCount === undefined ? {} : { discoveredFileCount }) };

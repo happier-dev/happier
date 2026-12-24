@@ -1330,7 +1330,8 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(source.sourceId))[0]).toMatchObject({ status: 'error', errorCode: 'read_failed', consent: 'enabled' });
             readable = true;
             await collector.discover();
-            await vi.waitFor(async () => expect((await collector.get(source.sourceId))[0]).toMatchObject({ status: 'ready', consent: 'enabled' }));
+            await vi.waitFor(async () => expect((await collector.get(source.sourceId))[0])
+                .toMatchObject({ status: 'ready', consent: 'enabled', latestImport: { status: 'complete' } }));
             const settled = reads;
             await collector.discover();
             await collector.flushPending();

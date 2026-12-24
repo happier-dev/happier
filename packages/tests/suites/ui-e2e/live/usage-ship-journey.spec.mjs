@@ -283,11 +283,13 @@ function journey(live, fixture) {
                 await openOverview(native.codex.tokens);
                 await expect(page.getByTestId('usage-page.header')).toContainText(/partial/iu);
                 await expect(page.getByTestId(daily)).toBeVisible();
+                // Opening Sources looks again by itself, so the page is open before the folder can be read.
+                await openUsage('sources');
+                await expect(page.getByTestId(`${claudeRow}.failed`)).toBeVisible({ timeout: 2 * minute });
             } finally { await chmod(native.claude.projects, 0o755); }
-            await openUsage('sources');
+            // The source is allowed already: Retry reads it without another question.
             await page.getByTestId(`${claudeRow}.failed`).getByRole('button', { name: 'Retry', exact: true }).click();
-            // Retry restarts capture through the consent Action, which always discloses what it collects.
-            await approveInApp(page);
+            await expect(page.getByTestId(`${claudeRow}.failed`)).toHaveCount(0, { timeout: minute });
             total = native.codex.tokens + native.claude.recent + native.claude.older;
             await reaches(total, 'released source');
             await openOverview(total);
