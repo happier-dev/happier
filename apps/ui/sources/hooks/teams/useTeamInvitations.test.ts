@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderHook, teamInvitationRowFixture } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -18,17 +20,19 @@ describe('useTeamInvitations', () => {
         const serverId = await harness.addHome({ name: 'Invitations', serverUrl: 'https://invitation-demand.example.test', accountId: 'account-a', teamsEnabled: true });
         const path = '/v1/teams/invitations/list';
         await harness.requireUiApproval(serverId, 'teams.invitations.list');
+        const answers = [createDeferred<boolean>(), createDeferred<boolean>()];
+        const { Modal } = await import('@/modal');
+        const confirm = vi.mocked(Modal.confirm).mockReturnValueOnce(answers[0]!.promise).mockReturnValueOnce(answers[1]!.promise);
         harness.answer(serverId, path, { body: { items: [], nextCursor: null, emailDelivery: 'available', linkDelivery: 'available' } });
         const rendered = await renderHook((props: Readonly<{ state: 'active' | 'revoked' }>) => useTeamInvitations({
             scope: { serverId, accountId: 'account-a' }, address: { serverId, teamId: 'team-1' }, state: props.state, enabled: true,
         }), { initialProps: { state: 'active' } });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list().length).toBe(1));
-        const obsolete = harness.artifacts(serverId).list()[0]!;
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(1));
         await rendered.rerender({ state: 'revoked' });
-        await waitForHomeGovernance(() => expect(harness.artifacts(serverId).list().length).toBe(2));
-        await act(async () => { await decideApprovalAsInbox(serverId, obsolete.id, 'approve'); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+        await act(async () => { answers[0]!.resolve(true); });
         expect(harness.requestsFor(path)).toHaveLength(0);
-        await act(async () => { await decideApprovalAsInbox(serverId, harness.artifacts(serverId).list()[1]!.id, 'approve'); });
+        await act(async () => { answers[1]!.resolve(true); });
         await waitForHomeGovernance(() => expect(rendered.getCurrent().status).toBe('ready'));
         expect(harness.requestsFor(path).map(request => request.input)).toEqual([expect.objectContaining({ state: 'revoked' })]);
         await rendered.unmount();

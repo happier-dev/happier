@@ -108,6 +108,8 @@ it('carries a linked repair journey through proposal, command evidence, redeploy
     };
     // Artifact persistence, remote Workflow runtime and native command IO are external ports.
     const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+        // This profile left the catalog; the Account's own rows then decide, as in the real App host.
+        readApprovalProfile: async id => ({ profile: null, resolution: { status: 'missing', requestedId: id } }),
         readActionApprovalProfileId: async context => ({ approvalProfileId: context.actionCaller?.kind === 'session' ? 'builtin:read-propose' : null,
             approvalProfileTeamOrGroupDerived: false }),
         isApprovalExecutionOriginCurrent: async () => true,

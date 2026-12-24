@@ -50,7 +50,7 @@ describe('W19 useConnectedMetadataCatalog Providers & Connected Accounts demand 
     vi.restoreAllMocks();
   });
 
-  it('gates ProviderConnectionDetailScreen so empty connected entities issue 0 observations and non-empty observes once', async () => {
+  it('reads no account labels for a provider connection that shows no account', async () => {
     const accountHarness = await createVoiceSettingsAccountTestHarness(settingsDefaults);
     onTestFinished(accountHarness.dispose);
     const observeSpy = vi.spyOn(metadataEngine, 'observeConnectedMetadataCatalog').mockImplementation(() => () => {});
@@ -95,7 +95,9 @@ describe('W19 useConnectedMetadataCatalog Providers & Connected Accounts demand 
       }));
     });
     await flushHookEffects();
-    expect(observeSpy).toHaveBeenCalledTimes(1);
+    // This connection has no account purpose, so another connected account is no reason to read.
+    // ProviderConnectionDetailScreen.test.tsx covers the gateway that names its account.
+    expect(observeSpy).toHaveBeenCalledTimes(0);
     await screen.unmount();
   });
 
