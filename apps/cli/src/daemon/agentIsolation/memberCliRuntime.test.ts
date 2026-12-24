@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createDaemonAgentIsolationEffects } from './createDaemonAgentIsolationEffects';
+import { resolveAgentIsolationEffectIntentResult } from './effectIntent';
 import {
   buildAgentIsolationMemberCliRuntimeSteps,
   isAgentIsolationMemberCliCurrent,
@@ -650,6 +651,54 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
       fdReadSpy.mockRestore();
       hashUpdateSpy.mockRestore();
     }
+  });
+
+  it.skipIf(process.platform !== 'linux')('reviews the same member runtime before and after the file sync engine arrives on a new computer', async () => {
+    const installHome = await createTempDir('happier-new-computer-');
+    vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', installHome);
+    await mkdir(join(installHome, 'cli', 'versions', 'v1'), { recursive: true });
+    await writeFile(join(installHome, 'cli', 'versions', 'v1', 'happier'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    await symlink('versions/v1', join(installHome, 'cli', 'current'));
+    const installSyncEngine = async () => {
+      if (await lstat(join(installHome, 'mutagen')).catch(() => null)) return;
+      await writeValidMutagenPayload(join(installHome, 'mutagen', 'versions', MUTAGEN_ENGINE_VERSION));
+      await symlink(`versions/${MUTAGEN_ENGINE_VERSION}`, join(installHome, 'mutagen', 'current'));
+    };
+    const observation = {
+      version: 1 as const, observedAt: 1, daemonUid: 1001, daemonUsername: 'happier', daemonPrimaryGroup: 'happier',
+      daemonIdentity: 'nonRoot' as const, rootEquivalentGroups: [], groupMembership: { state: 'current' as const },
+      passwordlessSudoToRoot: 'allowed' as const, managedDropIn: 'valid' as const,
+      tailscaledOperator: { authorization: 'unknown' as const },
+      daemonAccount: { passwordLocked: true, loginShell: '/usr/sbin/nologin' },
+      daemonService: { mode: null, startsAtBoot: null },
+    };
+    const makeEffects = (prepareSyncEngine: () => Promise<unknown>) => createDaemonAgentIsolationEffects({
+      getMachineClient: () => null,
+      adminAccess: { target: () => null, observer: { read: () => observation, inspect: async () => ({ observation, checkedAt: 1 }) } },
+      readRoots: () => [], trackedSessions: new Map(), protectedRoots: [], privateRoots: [installHome],
+      releaseChannel: 'stable', prepareSyncEngine,
+    });
+    const review = async (effects: ReturnType<typeof makeEffects>) => {
+      const result = await resolveAgentIsolationEffectIntentResult(true, effects, undefined, undefined, 'linuxUsersV1');
+      if (result.kind !== 'ready') throw new Error('Expected a reviewable plan');
+      return result.intent.steps;
+    };
+
+    // A computer that can't get the engine is still reviewed; it runs Agents without it.
+    // Its later checks don't download again, or the plan would differ from itself.
+    let attempts = 0;
+    const offline = makeEffects(async () => {
+      if (++attempts === 1) throw new Error('download failed');
+      await installSyncEngine();
+    });
+    const withoutEngine = await review(offline);
+    expect(withoutEngine.find(step => step.id === 'member-cli-payload')).toBeDefined();
+    expect(await review(offline)).toEqual(withoutEngine);
+
+    const reviewed = await review(makeEffects(installSyncEngine));
+    await installSyncEngine();
+    expect(await review(makeEffects(installSyncEngine))).toEqual(reviewed);
+    expect(reviewed).not.toEqual(withoutEngine);
   });
 
   it.skipIf(process.platform !== 'linux')('propagates releaseChannel in createDaemonAgentIsolationEffects to matching mutagen-engine and happier-cli install roots', async () => {

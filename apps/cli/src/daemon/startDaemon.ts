@@ -2077,6 +2077,8 @@ export async function startDaemon(
       privateRoots: [configuration.happyHomeDir],
       legacyPluginCodeRoot: resolveLegacyPluginGenerationRoot(configuration.happyHomeDir),
       releaseChannel: configuration.publicReleaseRing,
+      prepareSyncEngine: async () => await (await import('@/workspaces/sync/workspaceSyncNativeRuntime'))
+        .resolveWorkspaceSyncNativeRuntime({ releaseChannel: configuration.publicReleaseRing }),
       readMemberBindingScope: () => {
         const target = machineAdminAccessRoutes.target();
         const homeServerIdentityId = resolveBoundHomeServerIdentityId();

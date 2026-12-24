@@ -21,6 +21,8 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
   privateRoots: readonly string[];
   legacyPluginCodeRoot?: string;
   releaseChannel?: PublicReleaseRingId;
+  /** The file sync engine's own installer; a daemon start already runs it, and both share one download. */
+  prepareSyncEngine?(): Promise<unknown>;
   readMemberBindingScope?: AgentIsolationEffectDependencies['readMemberBindingScope'];
 }>): AgentIsolationEffectDependencies {
   const channel = input.releaseChannel
@@ -46,7 +48,14 @@ export function createDaemonAgentIsolationEffects(input: Readonly<{
         && state.agentIsolation?.kind === 'applying' && state.agentIsolation.phase === 'runtime_replacement';
     }).catch(() => logger.warnLocalFile('[agentIsolation] Failed to publish retired runtime status'));
   });
-  return { platform: process.platform, installedCli, memberCliRuntime, sharedCliRuntime, legacyPluginCodeRoot: input.legacyPluginCodeRoot, readRoots: input.readRoots, nativeReadiness: { privateRoots: input.privateRoots },
+  const { prepareSyncEngine } = input;
+  // One attempt for every check of a plan. Agents also run without the engine, so a failed
+  // download doesn't stop the review, and a later check must not succeed where the plan did not.
+  let syncEngineAttempt: Promise<void> | undefined;
+  return { platform: process.platform, installedCli, memberCliRuntime, sharedCliRuntime,
+    ...(prepareSyncEngine ? { prepareSyncEngine: () => syncEngineAttempt ??= prepareSyncEngine().then(() => undefined, error =>
+      logger.warnLocalFile('[agentIsolation] File sync engine is not installed yet', error)) } : {}),
+    legacyPluginCodeRoot: input.legacyPluginCodeRoot, readRoots: input.readRoots, nativeReadiness: { privateRoots: input.privateRoots },
     // Retained entries remain in custody until the existing exit observer
     // finishes retirement. A requested stop, pause or unknown identity is live.
     readSessionsToReplace: () => input.trackedSessions.size,

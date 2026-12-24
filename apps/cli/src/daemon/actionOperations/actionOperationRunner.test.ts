@@ -242,11 +242,14 @@ describe('action operation canonical execution observer', () => {
       .toEqual({ ok: true, result: pendingReceipt });
     expect(await runner.observe({ ...identity, input: { ...firstInput, expectedPlanDigest: 'not-reviewed' },
       rejoinPendingApproval: true, execute: mustNotExecute })).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
+    // Nothing runs while the change waits for a person, so it can't keep a cloud computer on.
+    expect(store.readLiveWork().items).toEqual([]);
     // The approved continuation may itself discover new facts. Its original
     // Artifact cannot answer the newly reviewed operands on the next native submit.
     await runner.observe({ ...identity, input: firstInput, execute: async operation => {
       executions++;
       expect(operation.resumeActionRequest).toBe(true);
+      expect(store.readLiveWork().items).toMatchObject([{ ownerRef: 'reviewed-owner' }]);
       operation.publishOwnerUpdate({ state: 'running', observation: { kind: 'review_required', code: 'agent_isolation_effect_changed',
         machineId: scope.machineId, enabled: true, current: nextReview } });
       return { ok: true, result: { kind: 'plan_changed', operationId: 'reviewed-owner', current: nextReview } };

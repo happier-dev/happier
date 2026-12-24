@@ -59,6 +59,7 @@ export async function resolveAgentIsolationEffectIntentResult(enabled: boolean, 
   let runtimeSteps: MachineRecipeStepV1[] = [];
   const cliRuntime = requesterIdentity || memberProvisioning === 'linuxUsersV1' ? effects.memberCliRuntime : effects.sharedCliRuntime;
   if (cliRuntime) {
+    await effects.prepareSyncEngine?.();
     try { runtimeSteps = await buildAgentIsolationMemberCliRuntimeSteps(cliRuntime); }
     catch { return { kind: 'unavailable' as const, status: { kind: 'unavailable', code: 'payload_not_accessible' } satisfies UnavailableStatus }; }
   }

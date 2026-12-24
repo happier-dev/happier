@@ -28,6 +28,8 @@ export type AgentIsolationEffectDependencies = Readonly<{
   installedCli: string;
   memberCliRuntime?: AgentIsolationMemberCliRuntime;
   sharedCliRuntime?: AgentIsolationMemberCliRuntime;
+  /** Lets the file sync engine arrive before a plan reads the runtime, so its own download can't change a reviewed plan. */
+  prepareSyncEngine?(): Promise<void>;
   /** Former code root whose named-UID ancestor grants retire at provisioning. */
   legacyPluginCodeRoot?: string;
   readRoots(): readonly Readonly<{ rootId: string; path: string }>[] | null;

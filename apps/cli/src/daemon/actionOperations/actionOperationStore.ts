@@ -218,6 +218,8 @@ export function createActionOperationStore(options?: Readonly<{
       && !isTerminal(snapshot) && !snapshot.observation && snapshot.progress?.kind === 'phase'
       && (snapshot.progress.phase === 'managed.intent.waiting-idle'
         || snapshot.progress.phase === 'managed.intent.waiting-deadline')) return null;
+    // Nothing runs while a change waits for a person's review; going on clears the observation first.
+    if (snapshot.observation?.kind === 'review_required') return null;
     const category = materialCategory(snapshot);
     return {
       category: category ?? 'setup',
