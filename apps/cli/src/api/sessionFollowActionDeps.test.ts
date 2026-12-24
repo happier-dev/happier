@@ -115,6 +115,7 @@ describe('Follow HTTP family adapter', () => {
     let mode: 'plain' | 'e2ee' = 'e2ee';
     let revoked = false;
     let reads = 0;
+    let writes = 0;
     let holdRules = false;
     let ruleRequested!: () => void;
     let releaseRules!: () => void;
@@ -131,6 +132,7 @@ describe('Follow HTTP family adapter', () => {
       return { rules: [rule] };
     });
     app.put('/v2/account/session-follow-rules/:ruleId', async request => {
+      writes++;
       const body = SetSessionFollowRuleRequestV1Schema.parse(request.body);
       expect(body.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
       return { rule: { ruleId: 'authored-rule', receiver: body.receiver, content: body.content, version: body.expectedVersion + 1 } };
@@ -143,6 +145,7 @@ describe('Follow HTTP family adapter', () => {
       warm: () => holder.read(),
       read: () => deps.readSessionFollowRules!({ context: {}, serverId: 'home' }),
       reads: () => reads,
+      writes: () => writes,
       hold: () => { holdRules = true; },
       change(change: 'mode' | 'epoch') { if (change === 'epoch') revoked = true; else mode = 'plain'; },
       async close() { releaseRules(); await holder.dispose(); await channel.close(); },
@@ -173,7 +176,7 @@ describe('Follow HTTP family adapter', () => {
       await expect(read).resolves.toEqual({ kind: 'unavailable' });
     } finally { await f.close(); }
   });
-  it('freshly admits Follow rule sealing after a mode change before socket delivery', async () => {
+  it('freshly admits Follow rule sealing and refuses an unconfirmed switch to unencrypted before socket delivery', async () => {
     const f = await createRuleAuthorityFixture();
     try {
       await f.warm();
@@ -181,8 +184,8 @@ describe('Follow HTTP family adapter', () => {
       await expect(f.deps.sessionFollowAction!({ context: {}, actionId: 'follow.set', serverId: 'home', input: {
         receiver: f.receiver, source: { kind: 'rule', ruleId: 'authored-rule' }, expectedVersion: -1,
         ruleDefinition: { v: 1, enabled: true, filter: f.definition.filter }, policy: f.definition.policy,
-      } })).resolves.toMatchObject({ rule: { ruleId: 'authored-rule', definition: f.definition } });
-      expect(f.reads()).toBe(2);
+      } })).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      expect({ reads: f.reads(), writes: f.writes() }).toEqual({ reads: 2, writes: 0 });
     } finally { await f.close(); }
   });
   it('qualifies portable tracked-target reads through the saved profile Home', async () => {
@@ -555,7 +558,7 @@ describe('Follow HTTP family adapter', () => {
       .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
   });
   it.each([
-    { error: 'credential_scope_denied', details: { sessionId: 'private' } },
+    { error: 'credential_scope_denied', unknownTransitFact: true },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (payload) => {
     app.get('/v2/sessions/:sessionId/follows/sessions', async (_request, reply) => reply.code(403).send(payload));
