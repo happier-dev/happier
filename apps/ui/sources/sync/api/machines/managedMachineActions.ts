@@ -3,7 +3,7 @@ import {
     ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1,
     managedMachineActionEndpointPathV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { ServerFetch } from '@/sync/http/client';
+import { readHomeTransportFailure, type ServerFetch } from '@/sync/http/client';
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isAbortError } from '@/sync/http/abortError';
@@ -40,7 +40,7 @@ export function createManagedMachineActionClient(params: Readonly<{ request: Ser
             recoveryRead: getActionSpec(actionId).sideEffectClass === 'read' ? 'unbounded' : false,
         }).catch((error: unknown) => {
             if (isAbortError(error)) throw new ManagedMachineActionError(0, 'cancelled');
-            if (error instanceof TypeError) throw new ManagedMachineActionError(0, 'managed_request_failed');
+            if (error instanceof TypeError) throw new ManagedMachineActionError(0, readHomeTransportFailure(error) ?? 'managed_request_failed');
             throw error;
         });
         let payload: unknown;

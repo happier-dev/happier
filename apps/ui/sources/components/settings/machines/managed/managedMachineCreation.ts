@@ -92,9 +92,7 @@ export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'delete_requested'; managedId: string }>
     | Readonly<{ kind: 'failed'; code: string; agentStartFailure?: Extract<
         NonNullable<NonNullable<ActionOperationSnapshotV1['error']>['details']>, { kind: 'managedAgentStart' }
-    >;
-        /** The create request itself was refused before anything was begun. Absent means a computer may exist. */
-        effectAttempted?: false }>;
+    > }>;
 
 type ManagedMachineCreationDraft = ManagedMachineCreationIntent & Readonly<{
     archiveEffect?: 'keep' | 'stop' | 'delete';
@@ -283,7 +281,7 @@ export async function runManagedMachineCreation(input: Readonly<{
             : buildManagedMachineAcquireInput(input.draft, input.agentStart);
         if (!actionInput) return fail('content_unavailable');
         const accepted = await awaitActionApprovalResult<ManagedAcceptedV1, { kind: 'accepted'; value: ManagedAcceptedV1 }
-            | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure; effectAttempted?: false }>({
+            | { kind: 'failed'; code: string; diagnosticDetail?: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
                 input.onProgress({ kind: 'acquiring', ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
@@ -300,8 +298,7 @@ export async function runManagedMachineCreation(input: Readonly<{
                 if (outcome.kind === 'failed') {
                     const code = homeDomainFailureCode(outcome.failure);
                     const failure = result.ok ? undefined : result;
-                    // Only this direct answer proves it: a settled approval also records a plain failure after dispatch as not attempted.
-                    return { kind: 'failed' as const, code, failure, ...(failure?.effectAttempted === false ? { effectAttempted: false as const } : {}), diagnosticDetail: describeManagedActionFailureDiagnostic(code,
+                    return { kind: 'failed' as const, code, failure, diagnosticDetail: describeManagedActionFailureDiagnostic(code,
                         failure?.details, failure?.requestId ?? acquisition.requestId, failure?.failureCause) };
                 }
                 if (outcome.kind === 'approval_pending') {
@@ -319,8 +316,7 @@ export async function runManagedMachineCreation(input: Readonly<{
             aborted: () => ({ kind: 'failed', code: 'continuation_retired' }),
         });
         if (accepted.kind === 'failed') {
-            const failed = fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
-            return failed.kind === 'failed' && accepted.effectAttempted === false ? { ...failed, effectAttempted: false } : failed;
+            return fail(accepted.code, undefined, accepted.diagnosticDetail, accepted.failure);
         }
         if (acquisition.managedId && acquisition.managedId !== accepted.value.managedId) return fail('resource_mismatch');
         acquisition = { ...acquisition, managedId: accepted.value.managedId, operation: accepted.value.operation };

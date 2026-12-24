@@ -721,9 +721,7 @@ export function useCreateNewSession(params: Readonly<{
     const managedProgressRef = React.useRef<ManagedMachineCreationProgress>({ kind: 'idle' });
     /** The Start sent with an acquisition, in memory only. Asking for it again needs the exact same one. */
     const sentAgentStartRef = React.useRef<Readonly<{ requestId: string; signature: string; agentStart: ManagedAcquireAgentStartV1;
-        sentRequest: UiActionSentRequest;
-        /** Every try so far was refused before anything was begun. Otherwise its computer may exist. */
-        nothingBegun?: true }> | null>(null);
+        sentRequest: UiActionSentRequest }> | null>(null);
     const sentStartRetirementRef = React.useRef<Readonly<{ dispose(): void }> | null>(null);
     /** The kept Start ends with the sign-in that sent it. */
     const keepSentAgentStart = React.useCallback((sent: NonNullable<typeof sentAgentStartRef.current> | null, signIn?: ServerAccountScopeLifetime) => {
@@ -1057,7 +1055,7 @@ export function useCreateNewSession(params: Readonly<{
                 && (account === null || account.accountLifetime.isCurrent());
             const progress = (value: ManagedMachineCreationProgress) => {
                 if (isCurrent()) setManagedProgress({ signature: deletesManagedMachine ? readLaunchIntent(latestParamsRef.current) : signature,
-                    value: keepsEditedDraft && value.kind === 'acquiring' ? { ...value, keepsEdits: true } : value });
+                    value: keepsEditedDraft && (value.kind === 'acquiring' || value.kind === 'failed') ? { ...value, keepsEdits: true } : value });
             };
             if (!isDeferredManagedMachineAuthorPresetDraft(managedDraft) && managedDraft.archiveEffect !== 'keep'
                 && resolveMachineRetentionNativeIntentV1(managedDraft.archiveEffect, managedDraft.receipt.retentionCapabilities.supportedIntents) === null) {
@@ -1078,7 +1076,7 @@ export function useCreateNewSession(params: Readonly<{
             const askedAgain = sentAgentStartRef.current;
             keepsEditedDraft = askedAgain !== null && askedAgain.requestId === managedAcquisitionRef.current?.requestId
                 && askedAgain.signature !== signature
-                && (managedAcquisitionRef.current.managedId ? opts.managedMachineStartAgain === true : !askedAgain.nothingBegun);
+                && managedAcquisitionRef.current.managedId !== undefined && opts.managedMachineStartAgain === true;
             if ((managedProgressRef.current.kind === 'failed' || keepsEditedDraft) && !opts.managedMachineSetupRecovery) {
                 const managedId = managedAcquisitionRef.current?.managedId;
                 progress({ kind: 'acquiring', ...(managedId ? { managedId } : {}) });
@@ -1118,7 +1116,10 @@ export function useCreateNewSession(params: Readonly<{
                     submitted.onLaunchUserAttemptIdChange?.(null);
                 };
                 // Home takes one request per id, exactly as it was sent. An earlier try whose answer named no computer
-                // may have left one: an ended one spent the id, and a reopened draft no longer holds what was sent.
+                // may have left one: an ended one spent the id, and a reopened draft no longer holds what was sent. A changed
+                // Start is a new Start only when Home holds none. Otherwise the last one is asked for as it was sent.
+                const lastSent = sentAgentStartRef.current;
+                let replacesSent = false;
                 if (retained && !retained.managedId) {
                     const earlier = await readManagedMachineCreation(createFrontDoorActionExecute(),
                         { homeId: retained.selection.homeId, creationRequestId: retained.requestId },
@@ -1128,15 +1129,10 @@ export function useCreateNewSession(params: Readonly<{
                     if (earlier && isManagedMachineCreationEnded(earlier)) {
                         retireAttempt(retained.requestId);
                         retained = null;
-                    } else if (earlier && sentAgentStartRef.current?.requestId !== retained.requestId) {
-                        retained = { ...retained, managedId: earlier.id };
-                    }
+                    } else if (lastSent?.requestId !== retained.requestId) {
+                        if (earlier) retained = { ...retained, managedId: earlier.id };
+                    } else replacesSent = !earlier && !createsMachineOnly && lastSent.signature !== signature;
                 }
-                // A changed Start is a new Start only when nothing was begun for the last one. Otherwise its computer may
-                // exist, so it is asked for as it was sent.
-                const lastSent = sentAgentStartRef.current;
-                const replacesSent = !createsMachineOnly && !retained?.managedId && lastSent?.nothingBegun === true
-                    && lastSent.requestId === retained?.requestId && lastSent.signature !== signature;
                 const acquisition = retained && !replacesSent ? retained : {
                     requestId: launchUserAttemptIdForCurrentIntentRef.current ?? createNewSessionLaunchAttempt({
                         prompt: opts.inputTextOverride ?? '', displayText: opts.inputTextOverride ?? '',
@@ -1170,7 +1166,7 @@ export function useCreateNewSession(params: Readonly<{
                 }) : submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] };
                 if (!isCurrent()) return;
                 if (preparesStart && submitted.authoringDraft) {
-                    keepSentAgentStart({ requestId: acquisition.requestId, signature, sentRequest: {}, nothingBegun: true,
+                    keepSentAgentStart({ requestId: acquisition.requestId, signature, sentRequest: {},
                         agentStart: buildManagedAcquireAgentStartV1FromAuthoringDraft({
                             draft: { ...submitted.authoringDraft, organizationPlacement: preparedOrganizationPlacement,
                                 // The new computer has no memory of the Agent shown here, so the Start names it.
@@ -1203,17 +1199,11 @@ export function useCreateNewSession(params: Readonly<{
                         credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }));
                     if (!isCurrent()) return;
                 }
-                let sentAgentStart = sentAgentStartRef.current;
+                const sentAgentStart = sentAgentStartRef.current;
                 // Once its computer exists, a Start is only asked for again by the Retry of its failure.
                 const agentStart = (!acquisition.managedId || opts.managedMachineStartAgain) && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
-                const nothingBegunBefore = sentAgentStart?.nothingBegun;
-                if (agentStart && sentAgentStart) {
-                    // Until this try is answered, its computer may exist.
-                    const { nothingBegun: _before, ...sent } = sentAgentStart;
-                    sentAgentStart = sentAgentStartRef.current = sent;
-                }
                 const result = await runManagedMachineCreation({
                     draft: managedDraft, acquisition, scope, signal: cancellation.signal, isCurrent,
                     teamCredentialPresentation: current.teamCredentialPresentation,
@@ -1226,10 +1216,6 @@ export function useCreateNewSession(params: Readonly<{
                         if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                 });
-                if (nothingBegunBefore && sentAgentStart && sentAgentStartRef.current === sentAgentStart
-                    && result.kind === 'failed' && result.effectAttempted === false) {
-                    sentAgentStartRef.current = { ...sentAgentStart, nothingBegun: true };
-                }
                 if (isCurrent() && result.kind === 'delete_requested') {
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.
                     retireAttempt(acquisition.requestId);
@@ -3523,8 +3509,7 @@ export function useCreateNewSession(params: Readonly<{
     const retryKeepsEdits = observedManagedProgress.kind === 'failed' && sentAgentStartRef.current !== null
         && sentAgentStartRef.current.requestId === managedAcquisitionRef.current?.requestId
         && sentAgentStartRef.current.signature !== launchIntentSignature
-        && (managedAcquisitionRef.current.managedId ? isManagedAgentStartFailure(observedManagedProgress)
-            : !sentAgentStartRef.current.nothingBegun);
+        && managedAcquisitionRef.current.managedId !== undefined && isManagedAgentStartFailure(observedManagedProgress);
     const managedMachineCreationProgress: ManagedMachineCreationProgress = retryKeepsEdits
         ? { ...observedManagedProgress, keepsEdits: true } : observedManagedProgress;
     managedProgressRef.current = managedMachineCreationProgress;

@@ -1305,19 +1305,24 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     if (!profile?.serverIdentityId) throw new Error('Expected the restored Home identity');
     const acquireRequests: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1[] = [];
     const requestIds: Array<string | undefined> = [];
-    let refusal: Readonly<{ errorCode: string; error: string; effectAttempted?: false }> = {
-      errorCode: 'policy_denied_field', error: 'policy_denied_field', effectAttempted: false };
+    // What Home answers when it is asked for the earlier try's computer.
+    let left: 'none' | 'live' | 'unreachable' = 'none';
     const boundary = await createExternalActionAccountHttpBoundary({
       serverUrl: profile.serverUrl, serverIdentityId: profile.serverIdentityId, accountId: scope.accountId,
       machineId: 'controller', actionId: 'machines.managed.acquire', tokenEpoch: 0,
       execute: (input, { requestId }) => { acquireRequests.push(ManagedAcquireInputV1Schema.parse(input)); requestIds.push(requestId); return null; },
-      failure: () => refusal,
+      failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
     });
     const managedActionRequests: string[] = [];
     context.additionalBoundary.http = async (url, init) => {
       if (url.pathname.startsWith('/v1/actions/machines.managed.') || url.pathname.startsWith('/v1/actions/action.operations.')) managedActionRequests.push(url.pathname);
-      // These refused tries left no computer at Home.
-      if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json({ code: 'managed_not_found' }, { status: 404 });
+      if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
+        if (left === 'unreachable') throw new TypeError('Network request failed');
+        return left === 'none' ? Response.json({ code: 'managed_not_found' }, { status: 404 })
+          : Response.json({ id: 'left-behind', homeId: profile.serverIdentityId, custodianAccountId: scope.accountId, launch, controller,
+            allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+      }
       return boundary.handle(url, init);
     };
     const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };
@@ -1379,8 +1384,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(confirm).toHaveBeenCalledTimes(3);
       expect(acquireRequests).toHaveLength(2);
       expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
-      // Nothing was begun for the refused Start, so the changed one goes out under its own request.
-      refusal = { errorCode: 'target_unavailable', error: 'target_unavailable' };
+      // Home holds no computer of the refused Start, so the changed one goes out under its own request.
       confirm.mockResolvedValueOnce(true);
       promptStore.setPrompt('Only list the tests');
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
@@ -1388,21 +1392,25 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(acquireRequests[2]).toMatchObject({ agentStart: { initialInput: { text: 'Only list the tests' } } });
       expect(requestIds[2]).not.toBe(requestIds[0]);
       expect(hook.getCurrent().managedMachineCreationProgress).not.toHaveProperty('keepsEdits');
-      // That failure doesn't say that nothing was begun: its computer may exist, so it is repeated and the edit stays with the person.
-      refusal = { errorCode: 'policy_denied_field', error: 'policy_denied_field', effectAttempted: false };
+      // While Home can't say what that try left, nothing is sent and the request is kept.
+      left = 'unreachable';
       launchIntentSignature = 'changed-while-uncertain';
       await hook.rerender();
       promptStore.setPrompt('Edited while uncertain');
-      let resent: Promise<void> | undefined;
-      act(() => { resent = hook.getCurrent().handleCreateSession(); });
-      expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring', keepsEdits: true });
-      await act(async () => { await resent; });
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(acquireRequests).toHaveLength(3);
+      const { describeManagedCreationProgress } = await import('@/components/settings/machines/managed/managedCreationProgressPresentation');
+      const { t } = await import('@/text');
+      expect(describeManagedCreationProgress('Guest', hook.getCurrent().managedMachineCreationProgress).failureMessage, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+      // Home holds its computer: that Start is repeated as it was sent, and the edit stays with the person.
+      left = 'live';
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field', keepsEdits: true });
       expect(acquireRequests).toHaveLength(4);
       expect(acquireRequests[3]).toEqual(acquireRequests[2]);
       expect(requestIds[3]).toBe(requestIds[2]);
       expect(promptStore.getPrompt()).toBe('Edited while uncertain');
-      // The later refusal says nothing about the first try: another edit still repeats the original.
+      // Another edit still repeats the original.
       launchIntentSignature = 'changed-again';
       await hook.rerender();
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
@@ -1410,6 +1418,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(acquireRequests[4]).toEqual(acquireRequests[2]);
       expect(requestIds[4]).toBe(requestIds[2]);
       // The kept Start ends with the sign-in that sent it: after signing in again nothing is repeated.
+      left = 'none';
       const { TokenStorage } = await import('@/auth/storage/tokenStorage');
       const signIn = { serverId: profile.id };
       const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, signIn);
