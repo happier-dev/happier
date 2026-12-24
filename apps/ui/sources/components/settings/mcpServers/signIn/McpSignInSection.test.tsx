@@ -87,7 +87,7 @@ afterAll(() => browser.restore());
 describe('MCP signing display lifecycle', () => {
   it('says it is checking a saved sign-in instead of asking for a new one', async () => {
     const tree = await renderScreen(<McpSignInSection name="linear" signIn={{ start: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
-      complete: vi.fn(async () => {}), signOut: vi.fn(async () => true), busy: false, view: { state: 'checking' } }} />);
+      complete: vi.fn(async () => true), signOut: vi.fn(async () => true), busy: false, view: { state: 'checking' } }} />);
     expect(tree.findByTestId('mcp.server.signin:checking')).not.toBeNull();
     expect(tree.getTextContent()).not.toContain('notConnectedTitle');
   });
