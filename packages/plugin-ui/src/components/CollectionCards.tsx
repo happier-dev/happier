@@ -886,12 +886,15 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
   const card = useCardLayout();
   const { theme, palette } = useCardColors();
   const { viewport, scrollRequest } = useHappierCollectionViewport(model, 'grid');
-  const resolveGeometry = useGridGeometryResolver(props.width, props.minCardWidth ?? CARD.gridMinCardWidth,
+  // A scrollbar that takes room leaves the cards less than the measured width; a hidden pane reports none at all.
+  const [scrolledWidth, setScrolledWidth] = useState(0);
+  const width = props.width === null || scrolledWidth <= 0 ? props.width : Math.min(props.width, scrolledWidth);
+  const resolveGeometry = useGridGeometryResolver(width, props.minCardWidth ?? CARD.gridMinCardWidth,
     anatomy.card?.body?.heightAtNormalText ?? null, anatomy.previewAspectRatio);
   const gridSlots = useGridSlots(model, anatomy);
   const { textScale } = useHappierUiAccessibility();
   const gutter = useGridGutterPx();
-  const inner = props.width === null ? null : props.width - 2 * gutter;
+  const inner = width === null ? null : width - 2 * gutter;
   const longestGroup = Math.max(0, ...model.sections.map((section) => section.items.length));
   // A lone card has nothing to page to: it stacks like any one-column grid.
   const pageWidth = props.narrowGrid === 'page' && inner !== null && (longestGroup > 1 || props.loading === true)
@@ -991,7 +994,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
     // table and list do, with no count until its cards arrive.
     const loadingShelf = model.sections.find((section) => section.group !== null && section.group.title !== '')?.group ?? null;
     return (
-      <GridScroller paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
+      <GridScroller onContentWidth={setScrolledWidth} paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
         {loadingShelf === null ? null : (
           <View style={card.shelfHeaderStyle}
             {...(props.testID === undefined ? {} : { testID: `${props.testID}:shelf:${loadingShelf.key}` })}>
@@ -1022,7 +1025,7 @@ function CollectionGrid<Item>(props: CollectionCardsProps<Item>): ReactElement {
 
   const selectedKey = props.selectedKey;
   return (
-    <GridScroller paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
+    <GridScroller onContentWidth={setScrolledWidth} paged={paged} singleChoice={single !== undefined} pageScroll={props.pageScroll === true} viewport={viewport} request={scrollRequest} accessibilityLabel={props.accessibilityLabel}>
       {(tracker) => inner === null ? null : model.sections.map((section, sectionIndex) => {
         const group = section.group;
         const shelf = group !== null && group.title !== '';
@@ -1231,6 +1234,8 @@ function GridScroller(props: Readonly<{
   viewport: HappierCollectionViewport;
   request: Readonly<{ offset: number }>;
   accessibilityLabel: string;
+  /** The width its own scroller leaves the cards. */
+  onContentWidth: (width: number) => void;
   children?: ReactNode | ((tracker: PluginUiScrollActivityTracker | null) => ReactNode);
 }>): ReactElement {
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
@@ -1241,8 +1246,8 @@ function GridScroller(props: Readonly<{
   const content = <View role={props.singleChoice ? 'radiogroup' : 'grid'} accessibilityLabel={props.accessibilityLabel}
     style={[gridContentStyle, { paddingHorizontal: gutter }]}>{children}</View>;
   return props.pageScroll ? content
-    : <ScrollView ref={scroll} style={fillStyle} scrollEventThrottle={16}
-        onLayout={tracker?.onLayout} onContentSizeChange={tracker?.onContentSizeChange} onScroll={onScroll}>
+    : <ScrollView ref={scroll} style={gridScrollerStyle} scrollEventThrottle={16} onScroll={onScroll} onLayout={tracker?.onLayout}
+        onContentSizeChange={(width, height) => { tracker?.onContentSizeChange(width, height); props.onContentWidth(width); }}>
         {tracker === null ? content : <PluginUiScrollActivityProvider tracker={tracker}>{content}</PluginUiScrollActivityProvider>}
       </ScrollView>;
 }
@@ -1304,6 +1309,8 @@ function revealNearest(node: unknown): void {
 }
 
 const fillStyle: HappierPortableStyle = { flex: 1, minWidth: 0, minHeight: 0 };
+/** The scrollbar's room is kept on the web, so cards never change size, and its need, as it comes and goes. */
+const gridScrollerStyle = { ...fillStyle, ...(Platform.OS === 'web' ? { scrollbarGutter: 'stable' } : {}) } as HappierPortableStyle;
 const shrinkStyle: HappierPortableStyle = { flex: 1, minWidth: 0, flexShrink: 1 };
 const lineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', minWidth: 0 };
 const titleStyle: HappierPortableStyle = { fontWeight: '600' };

@@ -7399,6 +7399,19 @@ describe('grid', () => {
     id: `art-${index}`, title: `Artifact ${index + 1}`, group: 'rest', repo: 'notes', reason: '', age: '1d',
   }));
 
+  it('keeps its columns beside a scrollbar that takes room', () => {
+    // The geometry a browser reports with a classic scrollbar: the scroller is 866 wide and leaves its content 850.
+    const view = mount({ presentation: 'grid', grouped: false, detail: 'none', items: library(4), minCardWidth: 220 });
+    view.measure(866);
+    const content = view.query('row:art-0:card')!.closest('[role="grid"]')!.parentElement as HTMLElement & {
+      __reactLayoutHandler: (event: HappierLayoutChangeEvent) => void;
+    };
+    act(() => content.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 850, height: 900 } } }));
+    const card = Number.parseFloat(view.query('row:art-0:card')!.style.width);
+    expect(3 * card + 2 * HAPPIER_PAGE_METRICS.cardGapPx).toBeCloseTo(850 - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx);
+    view.unmount();
+  });
+
   it.each([
     { mode: 'own scroller', platform: 'web', page: false, enclosingPage: false, delegated: false },
     { mode: 'own scroller inside a page', platform: 'web', page: false, enclosingPage: true, delegated: false },
