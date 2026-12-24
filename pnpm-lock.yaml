@@ -1679,6 +1679,12 @@ importers:
       '@happier-dev/plugins-bot-templates':
         specifier: 0.0.0
         version: link:../../packages/plugins/bot-templates
+      '@happier-dev/plugins-channel-discord':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-discord
+      '@happier-dev/plugins-channel-slack':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-slack
       '@happier-dev/plugins-channel-telegram':
         specifier: 0.0.0
         version: link:../../packages/plugins/channel-telegram
@@ -1808,6 +1814,9 @@ importers:
       '@happier-dev/plugins-machine-maritime':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-maritime
+      '@happier-dev/plugins-machine-modal':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-modal
       '@happier-dev/plugins-machine-railway':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-railway
