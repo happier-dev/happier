@@ -2376,6 +2376,8 @@ A service without a usage reader has nothing to probe, so its pool moves on the 
 The same holds for a pool picked as the model source, directly or through a managed gateway,
 and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
 account (`memberPools` names the pool it came from); the next request uses the new member.
+A Session whose model source is that pool shows the same account-switch notice as one that signs its
+Agent in with a pool. The refused message ends as `usage_limit` and isn't sent again by itself.
 When the owner makes an account borrowed from a Team the active one, a running Session or
 Run that asks the pool for its account per request keeps the account it used last. A borrowed
 account runs through its Team's broker, which is entered only at a start. So each start and

@@ -252,6 +252,9 @@ import { resolveConnectedServiceMaterializedRootDir } from '../connectedServices
 import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
 import { createBrowserDaemonFeatureGate } from '../browser/featureGate';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '../connectedServices/connectedServiceChildEnvironment';
 import { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import { authorizeConnectedServiceRuntimeAuthFailureSource } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
@@ -8149,6 +8152,81 @@ describe('startDaemonSessionControlRuntime', () => {
                 }));
             }
         } finally {
+            await runtime.stopControlServer();
+        }
+    });
+
+    it.each([
+        { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
+            type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
+            fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply',
+            fromProfileLabel: 'Connected account', toProfileLabel: 'Connected account' } }] },
+        // Its runner reports the failed turn, and that recovery writes the notice.
+        { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
+    ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {
+        const service = { pluginId: 'acme.accounts', localId: 'keys' };
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        let active = 'first';
+        let generation = 1;
+        const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'two-keys' }, incarnation: 'incarnation', displayName: 'Two keys',
+            policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
+            activeConnectedAccountId: active, generation, runtimeStateRevision: generation, state: {}, createdAt: 1, updatedAt: 1,
+            members: ['first', 'second'].map((connectedAccountId, priority) => ({
+                v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) });
+        const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
+            '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
+        const stubbedCoordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.getMockImplementation()!;
+        // Only the Home's saved pool is substituted beneath the real switch.
+        createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(((params: Parameters<
+            typeof actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator>[0]) =>
+            actual.createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({ ...params, probeQuotaSnapshotsForGroup: undefined, api: {
+                readGroup,
+                listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+                    accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
+                        revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })) }),
+                setActiveAccount: async ({ mutation }) => { active = mutation.connectedAccountId; generation += 1; return await readGroup(); },
+                updateRuntimeState: async () => { throw new Error('Unexpected runtime state'); },
+            } })) as never);
+        const accountRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: null });
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), startedBy: 'daemon', happySessionId: 'pool-session', pid: 7791 };
+        const staged: unknown[] = [];
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+            api: { push: () => ({}) } as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            daemonSessionMutationCustody: { stageTranscriptEvent: async ({ sessionId, data }) => {
+                staged.push({ sessionId, data }); return { persisted: true, delivered: true };
+            } },
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            resolveQualifiedConnectedAccountV4Support: () => 'advertised', connectedServiceRuntimeRegistry: registry,
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+            sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        try {
+            registry.registerTarget({ pid: 7791, sessionId: 'pool-session', agentId: 'opencode',
+                connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                    'acme.accounts/keys': { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
+                ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
+                    serviceId: 'acme.accounts/keys', groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1 }]) } } : {}) });
+            const dependencies = connectedAccountRequestAuthServiceDependenciesCapture.current;
+            if (!dependencies) throw new Error('Expected the daemon request-auth owner');
+            await dependencies.reportQuotaFailure({
+                subject: { subjectId: 'agent-session:pool-session', parentSessionId: 'pool-session', isCurrent: () => true,
+                    registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
+                resolved: { account: { service, accountId: 'first' }, group: { groupId: 'two-keys', generation: 1 }, credentialRevision },
+                failure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
+                    providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } },
+                signal: new AbortController().signal,
+            });
+            expect(active).toBe('second');
+            await new Promise(resolve => setImmediate(resolve));
+            expect(staged).toEqual(notices);
+        } finally {
+            createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(stubbedCoordinator);
+            accountRead.mockRestore();
             await runtime.stopControlServer();
         }
     });

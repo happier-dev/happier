@@ -2757,13 +2757,26 @@ export async function startDaemonSessionControlRuntime(
       return null;
     }
     const { accountContext, parentSessionId } = input;
+    const serviceKey = buildQualifiedPluginContributionKey(input.service);
+    // A Session that signs its Agent in with this service reports its failed turn itself,
+    // and that recovery writes the notice. A pool used as its model source has no such report.
+    const noticeSessionId = parentSessionId && !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+      .getBySessionId(parentSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey)
+      ? parentSessionId : null;
     const coordinator = parentSessionId || accountContext
       ? await createSessionQualifiedAuthGroupSwitchCoordinator({
           sessionId: parentSessionId,
           accountContext,
-          serviceId: buildQualifiedPluginContributionKey(input.service),
+          serviceId: serviceKey,
           reason: 'request_auth_recovery',
-          applyGeneration: async () => ({ ok: true }),
+          // The running process asks for the current account on its next request.
+          applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+          ...(noticeSessionId ? { emitEvent: (event) => {
+            if (event.resultStatus !== 'switched') return;
+            void commitConnectedServiceAccountSwitchSessionEventWithNotification({
+              sessionId: noticeSessionId, event: { ...event, serviceId: serviceKey }, logContext: 'request-auth',
+            }).catch(() => logger.warn('[DAEMON RUN] Pool switch notice could not be written to the Session'));
+          } } : {}),
           ...(!parentSessionId && accountContext ? { assertCurrent: async (signal?: AbortSignal) => {
             if (!await accountContext.isCurrent(signal)) throw new Error('requester_session_not_current');
           } } : {}),
@@ -6922,6 +6935,9 @@ export async function startDaemonSessionControlRuntime(
       prepareCandidateForSwitch?: Parameters<
         typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator
       >[0]['prepareCandidateForSwitch'];
+      emitEvent?: Parameters<
+        typeof createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator
+      >[0]['emitEvent'];
       assertCurrent?: (signal?: AbortSignal) => Promise<void>;
     }>,
   ) => {
@@ -7013,6 +7029,7 @@ export async function startDaemonSessionControlRuntime(
         accountContext?.bootstrap.credentials.token ?? params.credentials.token,
       nowMs: () => Date.now(),
       leases: qualifiedConnectedAccountAuthGroupSwitchLeases,
+      ...(input.emitEvent ? { emitEvent: input.emitEvent } : {}),
       prepareCandidateForSwitch: async (candidate) => {
         await assertCoordinatorCurrent(candidate.signal);
         if (input.prepareCandidateForSwitch) return await input.prepareCandidateForSwitch(candidate);
