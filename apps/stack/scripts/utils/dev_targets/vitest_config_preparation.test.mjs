@@ -23,6 +23,8 @@ async function siblingFixture(t) {
     'apps/cli/src/test-setup.unit.ts', 'apps/cli/src/test-setup.integration.ts',
     'apps/ui/vitest.integration.config.ts', 'apps/ui/vitest.config.ts',
     'apps/server/vitest.config.ts', 'apps/server/vitestWorkspacePackageResolution.ts',
+    'apps/server/vitest.integration.config.ts', 'apps/server/scripts/prepareIntegrationRedis.ts',
+    'apps/server/scripts/resolveRedisAdapterValidationRedisUrl.ts',
   ]) {
     await mkdir(dirname(fixture.path(file)), { recursive: true });
     await copyFile(join(repoRoot, file), fixture.path(file));
@@ -147,6 +149,20 @@ test('UI and server focused policies agree between primary and sibling checkouts
     assert.equal(primary.workspaceLock, '', component);
     assert.deepEqual(probe(fixture.root, component, config), primary, component);
     assert.equal(probe(fixture.root, component, 'vitest.unknown.config.ts').kind, 'runtime', component);
+  }
+});
+
+// Server integration runs rebuilt Protocol and its dependents behind one lock although the tests read source.
+test('a global setup that uses no workspace package leaves the packages unbuilt', async t => {
+  const fixture = await siblingFixture(t);
+  const config = 'vitest.integration.config.ts';
+  assert.equal(probe(repoRoot, 'apps/server', config).kind, 'source-test');
+  assert.equal(probe(fixture.root, 'apps/server', config).kind, 'source-test');
+  const helper = fixture.path('apps/server/scripts/resolveRedisAdapterValidationRedisUrl.ts');
+  for (const use of ["import { value } from '@happier-dev/protocol';", "import { spawn } from 'node:child_process';",
+    "import { build } from './missing';"]) {
+    await writeFile(helper, use);
+    assert.equal(probe(fixture.root, 'apps/server', config).kind, 'runtime', use);
   }
 });
 

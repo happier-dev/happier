@@ -19,6 +19,21 @@ function pluginListText(source, declaration = /\bplugins\s*:\s*\[/u) {
   return null;
 }
 
+// A setup that names no workspace package and starts no process cannot build or read package output.
+function setupIgnoresPackages(path, source, visited = new Set([path])) {
+  if (/@happier-dev\/|\bchild_process\b/u.test(source)) return false;
+  for (const [, specifier] of source.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](\.\.?\/[^'"]+)['"]/gu)) {
+    const target = resolve(dirname(path), /\.[cm]?[jt]s$/u.test(specifier) ? specifier : `${specifier}.ts`);
+    if (visited.has(target)) continue;
+    visited.add(target);
+    let imported;
+    try { imported = readFileSync(target, 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    if (!setupIgnoresPackages(target, imported, visited)) return false;
+  }
+  return true;
+}
+
 /** Read resolver declarations without evaluating configs or running global setup. */
 export function readVitestSourcePreparation(repoRoot, configPath, env = {}) {
   const sourceResolver = resolve(repoRoot, 'scripts/testing/vitestWorkspacePackageResolution.ts');
@@ -106,9 +121,11 @@ export function readVitestSourcePreparation(repoRoot, configPath, env = {}) {
     for (const entry of setup[1].split(',').map(value => value.trim()).filter(Boolean)) {
       const literal = /^['"](.+)['"]$/u.exec(entry);
       if (!literal) return null;
+      const setupPath = resolve(dirname(path), literal[1]);
       let setupSource;
-      try { setupSource = readFileSync(resolve(dirname(path), literal[1]), 'utf8'); }
+      try { setupSource = readFileSync(setupPath, 'utf8'); }
       catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+      if (setupIgnoresPackages(setupPath, setupSource)) continue;
       // Both core setups consume the same decisions as the runtime launchers.
       // Keep arbitrary setup modules on the conservative preparation path.
       if (dirname(path) === resolve(repoRoot, 'packages/tests')
