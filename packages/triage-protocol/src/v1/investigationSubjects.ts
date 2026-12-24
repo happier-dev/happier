@@ -2,14 +2,14 @@ import { INTERNAL_TASK_SOURCE_V1, type TriageActionSubjectV1, type TriageEntryRe
 import type { TriageFailureSubjectV1, TriageSessionHandoffInputV1 } from './sessionHandoff.js';
 
 const kinds = {
-    deploymentReceipt: { id: 'deployment-receipt', workflowSubject: 'other', displayName: 'Deployment' },
-    managedMachineOperation: { id: 'managed-machine-operation', workflowSubject: 'other', displayName: 'Machine operation' },
-    backupRun: { id: 'backup-run', workflowSubject: 'other', displayName: 'Backup' },
-    service: { id: 'native-service', workflowSubject: 'other', displayName: 'Service' },
-    domain: { id: 'native-domain', workflowSubject: 'other', displayName: 'Domain' },
-    deploymentEnvironment: { id: 'deployment-environment', workflowSubject: 'other', displayName: 'Environment' },
-    workflowRun: { id: 'workflow-run', workflowSubject: 'other', displayName: 'Workflow Run' },
-    healthNotice: { id: 'health-notice', workflowSubject: 'other', displayName: 'Health notice' },
+    deploymentReceipt: { id: 'deployment-receipt', workflowSubject: 'other', displayName: 'Deployment', displayNameKey: 'plugins.triage.kind.deployment' },
+    managedMachineOperation: { id: 'managed-machine-operation', workflowSubject: 'other', displayName: 'Machine operation', displayNameKey: 'plugins.triage.kind.machineOperation' },
+    backupRun: { id: 'backup-run', workflowSubject: 'other', displayName: 'Backup', displayNameKey: 'plugins.triage.kind.backup' },
+    service: { id: 'native-service', workflowSubject: 'other', displayName: 'Service', displayNameKey: 'plugins.triage.kind.service' },
+    domain: { id: 'native-domain', workflowSubject: 'other', displayName: 'Domain', displayNameKey: 'plugins.triage.kind.domain' },
+    deploymentEnvironment: { id: 'deployment-environment', workflowSubject: 'other', displayName: 'Environment', displayNameKey: 'plugins.triage.kind.environment' },
+    workflowRun: { id: 'workflow-run', workflowSubject: 'other', displayName: 'Workflow Run', displayNameKey: 'plugins.triage.kind.workflowRun' },
+    healthNotice: { id: 'health-notice', workflowSubject: 'other', displayName: 'Health notice', displayNameKey: 'plugins.triage.kind.healthNotice' },
 } as const;
 
 /** Native records join the incumbent internal source without entering its Task inventory. */

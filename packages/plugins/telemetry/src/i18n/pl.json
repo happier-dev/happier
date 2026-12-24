@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "Zakres",
   "plugins.telemetry.text.show": "Pokaż",
   "plugins.telemetry.text.requests": "Żądania",
-  "plugins.telemetry.text.numberFigure": "Liczba"
+  "plugins.telemetry.text.numberFigure": "Liczba",
+  "plugins.telemetry.exceptions.source": "Wyjątki Happier",
+  "plugins.telemetry.exceptions.kind.one": "Wyjątek",
+  "plugins.telemetry.exceptions.kind.other": "Wyjątki",
+  "plugins.telemetry.exceptions.environments": "Środowiska"
 }

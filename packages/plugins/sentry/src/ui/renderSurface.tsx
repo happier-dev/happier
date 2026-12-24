@@ -50,6 +50,7 @@ import {
   defineUiSurface,
   usePluginHostApi,
   usePluginTranslation,
+  type PluginTranslate,
   useSurfaceContext,
   useTabPanelActivity,
   type MetadataEntry,
@@ -72,6 +73,7 @@ import {
   describeTriageSourceFailureV1 as failureDescription,
   formatTriageCountV1 as formatNumber,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -154,10 +156,10 @@ const STATE_TONES = Object.freeze({
  * would make a reader draw a conclusion about *when* from a fact that is about
  * *which* (`SENTRY.md` §7.3).
  */
-function selectionLabel(controller: SentrySelectedEventControllerV1): string {
+function selectionLabel(controller: SentrySelectedEventControllerV1, text: PluginTranslate): string {
   return controller.selected.kind === 'representative'
-    ? 'Sentry’s recommended occurrence'
-    : 'the selected occurrence';
+    ? text('plugins.sentry.ui.selection.recommended', 'Sentry’s recommended occurrence')
+    : text('plugins.sentry.ui.selection.selected', 'the selected occurrence');
 }
 
 /**
@@ -184,8 +186,8 @@ function innermostAppFrame(
   return undefined;
 }
 
-function frameLabel(frame: SentryFrameV1): string {
-  const where = frame.filename ?? 'unknown file';
+function frameLabel(frame: SentryFrameV1, text: PluginTranslate): string {
+  const where = frame.filename ?? text('plugins.sentry.ui.unknownFile', 'unknown file');
   const line = frame.lineNo === null ? '' : `:${String(frame.lineNo)}`;
   return frame.function === null ? `${where}${line}` : `${frame.function} — ${where}${line}`;
 }
@@ -281,7 +283,7 @@ function SelectedOccurrenceSummary({
               <Row gap="small" align="center">
                 {exception === null || frame === undefined ? null : (
                   <Stack style={FRAME_LINE_STYLE}>
-                    <Text variant="code" tone="secondary" numberOfLines={1}>{frameLabel(frame)}</Text>
+                    <Text variant="code" tone="secondary" numberOfLines={1}>{frameLabel(frame, text)}</Text>
                   </Stack>
                 )}
                 {!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined ? null : (
@@ -306,7 +308,7 @@ function SelectedOccurrenceSummary({
         fallback={when === null
           ? 'Showing {selection}.'
           : 'Showing {selection}, recorded {when}.'}
-        values={{ selection: selectionLabel(controller), when: when ?? '' }}
+        values={{ selection: selectionLabel(controller, text), when: when ?? '' }}
       />
       <SelectedEventRefreshNotice read={read} />
       <Button
@@ -856,7 +858,7 @@ function OverviewPanel({
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
-              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${factLabel(field)}: ${field.value}`} />
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${factLabel(field)}: ${presentTriageStatusWordV1(field.value, text)}`} />
             ))}
           </Row>
         )}
@@ -890,7 +892,7 @@ function OverviewPanel({
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
-              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${factLabel(field)}: ${field.value}`} />
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${factLabel(field)}: ${presentTriageStatusWordV1(field.value, text)}`} />
             ))}
           </Row>
         )}
@@ -1567,7 +1569,7 @@ function StackTracePanel({
             fallback={when === null
               ? 'This is {selection}.'
               : 'This is {selection}, recorded {when}.'}
-          values={{ selection: selectionLabel(controller), when: when ?? '' }}
+          values={{ selection: selectionLabel(controller, text), when: when ?? '' }}
           />
           <SelectedEventRefreshNotice read={read} />
           <RedactionNotice projection={projection} />
@@ -1613,16 +1615,16 @@ function StackTracePanel({
         if (!hasContext) {
           return (
             <Item
-              title={frameLabel(row.frame)}
+              title={frameLabel(row.frame, text)}
               {...(row.frame.contextLine === null ? {} : { subtitle: row.frame.contextLine })}
-              {...(row.frame.inApp ? {} : { detail: 'system' })}
+              {...(row.frame.inApp ? {} : { detail: text('plugins.sentry.ui.systemFrame', 'system') })}
             />
           );
         }
         return (
           <Stack gap="xsmall">
             <Item
-              title={frameLabel(row.frame)}
+              title={frameLabel(row.frame, text)}
               {...(row.frame.contextLine === null ? {} : { subtitle: row.frame.contextLine })}
               detail={expanded
                 ? text('plugins.sentry.ui.hideFrameContext', 'Hide code')

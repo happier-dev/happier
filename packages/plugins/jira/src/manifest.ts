@@ -80,8 +80,8 @@ export const JIRA_PLUGIN = definePlugin({
     contributesTo: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: { [TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1]: {
         [JIRA_SOURCE_ID]: sources.contribute({
             descriptor: { v: 1, purpose: JIRA_ACCOUNT_PURPOSE, sortFields: Array.from(JIRA_SORT_COLUMNS.keys()), displayName: 'Jira', settingsPageId: 'jira-sources',
-                scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
-                kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', pluralDisplayName: 'Issues',
+                scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects', pluralLabelKey: 'plugins.jira.kind.projects' },
+                kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', displayNameKey: 'plugins.jira.kind.issue', pluralDisplayName: 'Issues', pluralDisplayNameKey: 'plugins.jira.settings.issues',
                     task: true, taskCapabilities: { completedScan: true, createFields: JIRA_TASK_FIELDS, editFields: JIRA_TASK_FIELDS },
                     detailTabs: [{ kind: 'shared', id: 'overview' }] }] },
             operations: {

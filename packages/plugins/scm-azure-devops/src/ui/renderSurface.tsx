@@ -95,6 +95,7 @@ import {
   resolveTriageRowFactStatusToneV1,
   describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -109,7 +110,8 @@ import type {
 } from '../triage/detail/projection.js';
 
 import { AZURE_MERGE_STATUS_FACT_ID } from '../triage/observation.js';
-import { AzureMutationControls, AzureThreadStatusControl } from './detail/mutations.js';
+import { AZURE_REQUESTABLE_THREAD_STATUSES_V1 } from '../triage/mutations/contracts.js';
+import { AzureMutationControls, AzureThreadStatusControl, threadStatusLabel } from './detail/mutations.js';
 import {
   AzureReviewPublicationControls,
   AzureThreadReplyPublicationControl,
@@ -408,7 +410,7 @@ function OverviewPanel({
           // Whole statuses move to the next line on a narrow pane rather than one being cut at the edge.
           <Row gap="small" wrap>
             {statusFields.map((field) => (
-              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${azureFactLabel(field, text)}: ${field.value}`} />
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${azureFactLabel(field, text)}: ${presentTriageStatusWordV1(field.value, text)}`} />
             ))}
           </Row>
         )}
@@ -523,7 +525,7 @@ function FilesPanel({
   const { state } = controller;
   useTriageDetailFilesCount(state);
   const { active } = useTabPanelActivity();
-  const loadMore = useTriageSourcePanelPagingV1('files', 'Show more files',
+  const loadMore = useTriageSourcePanelPagingV1('files', text('plugins.azureDevops.ui.showMoreFiles', 'Show more files'),
     state.canLoadMore, state.pending, controller.loadMore);
   const pullRequestUrl = input.observation.locator.webUrl;
   // The page's one refresh re-reads the iterations and these files; the panel draws no refresh of its own.
@@ -602,7 +604,7 @@ function FilesPanel({
       endContent={(
         <PagedFooter
           state={state}
-          loadMoreTitle="Show more files"
+          loadMoreTitle={text('plugins.azureDevops.ui.showMoreFiles', 'Show more files')}
           onLoadMore={loadMore}
         />
       )}
@@ -764,13 +766,16 @@ function PoliciesPanel({ controller }: Readonly<{ controller: ReturnType<typeof 
 
 /* --------------------------------------------------------------------- Threads */
 
-function threadHeadline(row: AzureProjectedThreadRowV1): string {
+function threadHeadline(row: AzureProjectedThreadRowV1, text: PluginTranslate): string {
   const anchor = row.path === undefined
-    ? 'On the pull request'
+    ? text('plugins.azureDevops.ui.thread.onPullRequest', 'On the pull request')
     : row.rightFileStartLine === undefined
       ? row.path
       : `${row.path}:${String(row.rightFileStartLine)}`;
-  return row.status === undefined ? anchor : `${anchor} · ${row.status}`;
+  if (row.status === undefined) return anchor;
+  // A status Azure adds later is shown as Azure names it.
+  const known = AZURE_REQUESTABLE_THREAD_STATUSES_V1.find((status) => status === row.status);
+  return `${anchor} · ${known === undefined ? row.status : threadStatusLabel(known, text)}`;
 }
 
 /**
@@ -783,16 +788,17 @@ function threadHeadline(row: AzureProjectedThreadRowV1): string {
 export function projectAzureThreadSubtitle(
   row: AzureProjectedThreadRowV1,
   replyWindow: number,
+  text: PluginTranslate = (key, fallback, values) => (fallback ?? key).replace('{count}', String(values?.count)),
 ): string {
   const shown = row.comments.slice(-replyWindow);
   const earlier = row.comments.length - shown.length;
   const bodies = shown.map((comment) => comment.content).filter((body) => body !== '').join(' — ');
   const omitted = row.omittedCommentCount === 0
     ? ''
-    : ` (${String(row.omittedCommentCount)} further comment(s) were not published)`;
+    : ` (${text('plugins.azureDevops.ui.thread.omitted', 'comments not shown here: {count}', { count: row.omittedCommentCount })})`;
   return earlier === 0
     ? `${bodies}${omitted}`
-    : `${String(earlier)} earlier repl(y/ies) · ${bodies}${omitted}`;
+    : `${text('plugins.azureDevops.ui.thread.earlier', 'Earlier replies: {count}', { count: earlier })} · ${bodies}${omitted}`;
 }
 
 export function advanceAzureThreadReplyWindow(current: number, commentCount: number): number {
@@ -938,8 +944,8 @@ function ActivityStreamPanel({
       atMs: row.comments[0]?.publishedAtMs ?? null,
       kind: 'comment',
       actor: row.comments[0]?.author ?? null,
-      summary: threadHeadline(row),
-      quote: projectAzureThreadSubtitle(row, replyWindows[row.id] ?? AZURE_THREAD_REPLY_WINDOW_V1),
+      summary: threadHeadline(row, text),
+      quote: projectAzureThreadSubtitle(row, replyWindows[row.id] ?? AZURE_THREAD_REPLY_WINDOW_V1, text),
       inset: (
         <Stack gap="small">
           <ThreadControls
@@ -1014,6 +1020,7 @@ function ActivityStreamPanel({
         ...(commits.state.kind === 'ready' && commits.state.canLoadMore ? [{
           key: 'commits',
           title: 'Show 30 more commits',
+          titleKey: 'plugins.azureDevops.ui.showMoreCommits',
           pending: commits.state.pending,
           onLoadMore: commits.loadMore,
           reads: 'earlier' as const,

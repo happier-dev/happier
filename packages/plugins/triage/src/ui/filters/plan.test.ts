@@ -179,6 +179,17 @@ describe('the filter rail facet plan', () => {
     ]);
   });
 
+  it('says the all placeholder with the source\'s own keyed unit word', () => {
+    const plan = planTriageFilterFacetsV1({
+      configuredSources: [{ ...configured(GITHUB, 'instance-1', 'Work account'), scope: {
+        unit: { singularLabel: 'Repository', pluralLabel: 'Repositories', pluralLabelKey: 'k.repositories' },
+        projection: { kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [] },
+      } }],
+      filters: TRIAGE_LIST_NO_FILTERS_V1,
+    }, (key, fallback = '') => ({ 'k.repositories': 'Repositorys', 'plugins.triage.surface.filters.allUnits': 'Alle {units}' })[key] ?? fallback);
+    expect(facetOf(plan, 'scopes').options.map((option) => option.label)).toEqual(['Alle Repositorys']);
+  });
+
   it('offers one option per configured connection under the reader own name for it', () => {
     const plan = planTriageFilterFacetsV1({
       configuredSources: [

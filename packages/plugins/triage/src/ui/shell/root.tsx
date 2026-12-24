@@ -591,8 +591,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * wrong fix `core/SURFACE.md` §4.3 names.
    */
   const durableStateReachable = marks.unavailableReason === null;
-  const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions),
-    [surfaceContext.targetedContributions]);
+  const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions, text),
+    [surfaceContext.targetedContributions, text]);
   const viewInventory = React.useMemo(() => surface.filters.tasks === undefined ? TRIAGE_PR_VIEW_INVENTORY_V1
     : planTriageTaskViewInventoryV1(source => readSourceDescriptor(source)?.kinds),
   [readSourceDescriptor, surface.filters.tasks]);
@@ -1808,17 +1808,17 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const sourcePanel = useTriageSourcePanelActionsV1(sharedScope, mountId, selectedKey, surfaceActivity.active, hostApi);
   const configureOffers = React.useMemo(
     () => (hostApi.version().methods.includes('openSurface')
-      ? planTriageConfigureSourceOffersV1(surfaceContext.targetedContributions)
+      ? planTriageConfigureSourceOffersV1(surfaceContext.targetedContributions, { text })
       : []),
-    [hostApi, surfaceContext.targetedContributions],
+    [hostApi, surfaceContext.targetedContributions, text],
   );
   // The trackers the Tasks first run offers: the same destinations, only the sources that bring tasks.
   const taskTrackerOffers = React.useMemo(
     () => (taskAudience !== undefined && hostApi.version().methods.includes('openSurface')
-      ? [...planTriageConfigureSourceOffersV1(surfaceContext.targetedContributions, { tasks: true })].sort(
+      ? [...planTriageConfigureSourceOffersV1(surfaceContext.targetedContributions, { tasks: true, text })].sort(
         (left, right) => left.displayName.localeCompare(right.displayName, surfaceContext.locale))
       : []),
-    [hostApi, surfaceContext.locale, surfaceContext.targetedContributions, taskAudience],
+    [hostApi, surfaceContext.locale, surfaceContext.targetedContributions, taskAudience, text],
   );
   /**
    * The source whose page the host refused to open, if one did.
@@ -2836,7 +2836,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         workflowSubject={routedIdentity.kind.workflowSubject ?? null}
         entryTabs={routedIdentity.kind.detailTabs}
         tabSelection={detailTabSelection}
-        reading={readTriageDetailReadingLineV1(text, routedIdentity.kind.displayName, routedIdentity.sourceLabel)}
+        reading={readTriageDetailReadingLineV1(text, routedIdentity.kind.displayName, routedIdentity.sourceLabel, surfaceContext.locale)}
         pushed={pushed}
       />
     ) : (
@@ -2857,7 +2857,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         </> : readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
           retry={completePostMutation} manageSources={manageSourcesFromDetail} />
           : routedRosterFailure !== undefined ? <TriageDetailReadFailure rosterFailure={routedRosterFailure} retry={requestRefresh} />
-          : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null)} />}
+          : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null, surfaceContext.locale)} />}
       </Stack>
     )
   );

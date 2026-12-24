@@ -1,5 +1,6 @@
 import {
   formatTriageTimestampV1,
+  presentTriageStatusWordV1,
   type TriageSourceEntrySnapshotV1,
   type TriageSourceDescriptorV1,
   type TriageEntryRefV1,
@@ -35,9 +36,10 @@ import { readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1 } fr
  * Structurally the same resolver the rest of the surface uses
  * (`ui/shell/windowState.ts`), declared here rather than imported so a
  * projection every non-UI reader also calls — the search Action, the Composer
- * picker's facts — does not pull the shell in behind it. Provider text is never
- * passed through it: a source's own title, summary and state word are quoted
- * verbatim, because they are the source's statement and not ours to translate.
+ * picker's facts — does not pull the shell in behind it. A source's own title
+ * and summary are quoted verbatim, because they are the source's statement and
+ * not ours to translate; only the status words our sources author themselves
+ * (`presentTriageStatusWordV1`) are said in the reader's language.
  */
 export type TriageEntryDisplayTextV1 = (key: string, fallback?: string) => string;
 
@@ -80,21 +82,6 @@ const LIFECYCLE_COPY_V1: Readonly<Record<
   suppressed: Object.freeze({ key: 'plugins.triage.surface.row.state.suppressed', fallback: 'Suppressed' }),
   unknown: Object.freeze({ key: 'plugins.triage.surface.row.state.unknown', fallback: 'State unknown' }),
 });
-
-/** The state words our own sources write, in English. Any other word is the provider's own and stays as it came. */
-const STATE_WORD_KEYS_V1: ReadonlyMap<string, string> = new Map([
-  ['Open', 'plugins.triage.surface.filters.state.open'],
-  ['Closed', 'plugins.triage.surface.row.state.closed'],
-  ['Merged', 'plugins.triage.surface.detail.fixPr.merged'],
-  ['Draft', 'plugins.triage.surface.merge.line.draft'],
-  ['Resolved', 'plugins.triage.surface.row.state.resolved'],
-  ['Ignored', 'plugins.triage.surface.row.state.ignored'],
-]);
-
-export function presentTriageStateWordV1(nativeLabel: string, text: TriageEntryDisplayTextV1): string {
-  const key = STATE_WORD_KEYS_V1.get(nativeLabel);
-  return key === undefined ? nativeLabel : text(key, nativeLabel);
-}
 
 /**
  * `attention` is a required-attention reason (the row's one loud fact);
@@ -200,7 +187,8 @@ export function projectTriageEntryDisplay(
   // Attention outranks a presence note only when the row is actually present:
   // "your review is requested" over an entry the source no longer reports would
   // send the reader somewhere that is not there.
-  const detail = presence.detail ?? row.attention?.reasonLabel ?? snapshot?.summary ?? null;
+  const reason = row.attention == null ? null : presentTriageStatusWordV1(row.attention.reasonLabel, text);
+  const detail = presence.detail ?? reason ?? snapshot?.summary ?? null;
   const detailKind: TriageEntryDetailKindV1 | null = presence.detail !== null
     ? 'presence'
     : row.attention != null
@@ -243,7 +231,7 @@ export function projectTriageEntryDisplay(
       : snapshot.state.nativeLabel === undefined ? text(
           LIFECYCLE_COPY_V1[snapshot.state.presentation].key,
           LIFECYCLE_COPY_V1[snapshot.state.presentation].fallback,
-        ) : presentTriageStateWordV1(snapshot.state.nativeLabel, text),
+        ) : presentTriageStatusWordV1(snapshot.state.nativeLabel, text),
     // Presence is the roll-up of every connection's answer for this entry, so
     // it is the row's own last observation moment; the content observation is
     // one connection's. They agree for an ordinary row and presence is the

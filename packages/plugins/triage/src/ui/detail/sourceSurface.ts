@@ -129,6 +129,40 @@ export function resolveTriageSourceDescriptorV1(
   return descriptor;
 }
 
+/** The translation resolver of the mount that shows the names; `usePluginTranslation()` satisfies it. */
+type DescriptorTextV1 = (key: string, fallback?: string) => string;
+
+const LOCALIZED_DESCRIPTORS = new WeakMap<TriageSourceDescriptorV1, Readonly<{ text: DescriptorTextV1; value: TriageSourceDescriptorV1 }>>();
+
+/**
+ * The descriptor with its names in the reader's language: the one place a source's name keys are resolved, so
+ * every reader of `displayName` and `pluralDisplayName` stays a plain read. The same resolver gives the same object.
+ */
+export function localizeTriageSourceDescriptorV1(
+  descriptor: TriageSourceDescriptorV1,
+  text: DescriptorTextV1,
+): TriageSourceDescriptorV1 {
+  const known = LOCALIZED_DESCRIPTORS.get(descriptor);
+  if (known?.text === text) return known.value;
+  const value: TriageSourceDescriptorV1 = {
+    ...descriptor,
+    displayName: descriptor.displayNameKey === undefined ? descriptor.displayName : text(descriptor.displayNameKey, descriptor.displayName),
+    kinds: descriptor.kinds.map((kind) => ({
+      ...kind,
+      displayName: kind.displayNameKey === undefined ? kind.displayName : text(kind.displayNameKey, kind.displayName),
+      ...(kind.pluralDisplayName === undefined || kind.pluralDisplayNameKey === undefined ? {}
+        : { pluralDisplayName: text(kind.pluralDisplayNameKey, kind.pluralDisplayName) }),
+    })),
+  };
+  LOCALIZED_DESCRIPTORS.set(descriptor, { text, value });
+  return value;
+}
+
+/** A kind name inside a sentence ("Reading this pull request"). German keeps its nouns capitalized. */
+export function readTriageKindNameInSentenceV1(name: string, locale: string | undefined): string {
+  return locale?.toLowerCase().startsWith('de') === true ? name : name.toLocaleLowerCase(locale);
+}
+
 export type TriageSourceDescriptorReaderV1 = (
   source: TriageEntryRefV1['source'],
 ) => TriageSourceDescriptorV1 | null;
@@ -136,6 +170,8 @@ export type TriageSourceDescriptorReaderV1 = (
 /** Admit the current source vocabulary once; row projections consume its typed result. */
 export function projectTriageSourceDescriptorsV1(
   targetedContributions: SurfaceContext['targetedContributions'],
+  /** Every reader that shows a name passes its resolver; one that reads only structure needs none. */
+  text?: DescriptorTextV1,
 ): TriageSourceDescriptorReaderV1 {
   const descriptors = new Map<string, TriageSourceDescriptorV1 | null>();
   const point = targetedContributions?.points.find(candidate => candidate.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1);
@@ -143,7 +179,9 @@ export function projectTriageSourceDescriptorsV1(
     && candidate.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1);
   for (const contribution of protocol?.contributions ?? []) {
     const source = { pluginId: contribution.contributor.pluginId, localId: contribution.contributor.contributionId };
-    descriptors.set(renderSourceQualifiedId(source), resolveTriageSourceDescriptorV1(targetedContributions, source));
+    const descriptor = resolveTriageSourceDescriptorV1(targetedContributions, source);
+    descriptors.set(renderSourceQualifiedId(source), descriptor === null || text === undefined ? descriptor
+      : localizeTriageSourceDescriptorV1(descriptor, text));
   }
   return source => descriptors.get(renderSourceQualifiedId(source)) ?? null;
 }
@@ -260,8 +298,10 @@ export function readTriageSourceDetailContributionV1(
 export function readTriageSourceDescriptorV1(
   context: SurfaceContext,
   source: TriageEntryRefV1['source'],
+  text?: DescriptorTextV1,
 ): TriageSourceDescriptorV1 | null {
-  return resolveTriageSourceDescriptorV1(context.targetedContributions, source);
+  const descriptor = resolveTriageSourceDescriptorV1(context.targetedContributions, source);
+  return descriptor === null || text === undefined ? descriptor : localizeTriageSourceDescriptorV1(descriptor, text);
 }
 
 /** The same capability, read from the mount's own host-stamped surface context. */

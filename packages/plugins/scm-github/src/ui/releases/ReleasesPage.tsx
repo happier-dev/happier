@@ -381,7 +381,7 @@ function ReleasesBody(
             try {
               await context.hostApi.notify(t('plugins.github.releases.published.refreshWarning',
                 'Published. The latest release details could not be refreshed. Open the release again to refresh. ({code})',
-                { code: warning.code }) + (warning.requestId ? `\nRequest ID: ${warning.requestId}` : ''),
+                { code: warning.code }) + (warning.requestId ? `\n${t('plugins.github.ui.readFailure.requestId', 'Request ID')}: ${warning.requestId}` : ''),
               { severity: 'warning', signal: context.signal });
             } catch { /* Notification delivery cannot rewrite the publication receipt. */ }
           })();

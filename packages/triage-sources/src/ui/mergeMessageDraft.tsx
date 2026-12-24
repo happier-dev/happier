@@ -54,7 +54,7 @@ export function prepareTriageMergeMessageV1(
 }
 
 export function triageMergeMessageToggleLabelV1(text: PluginTranslate): string {
-  return text('happier.triage.operation.removeAgentCoAuthors', 'Remove agent co-author credits');
+  return text('plugins.triage.operation.removeAgentCoAuthors', 'Remove agent co-author credits');
 }
 
 /** The draft's one choice: a form draws it with `Form.Toggle`, a merge menu as a checkbox row. */

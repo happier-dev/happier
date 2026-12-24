@@ -189,6 +189,18 @@ describe('projectTriageEntryDisplay', () => {
     expect(display.tone).toBe('neutral');
   });
 
+  it('says the attention reason in the reader\'s language', () => {
+    const german = (key: string, fallback = ''): string => (
+      key === 'plugins.triage.status.reviewRequested' ? 'Review angefragt' : fallback
+    );
+    const display = projectTriageEntryDisplay(row({
+      attention: { level: 'required', fromSourceInstanceId: INSTANCE_A,
+        reasonId: 'involvement/review-requested', reasonLabel: 'Review requested' },
+    }), german);
+
+    expect(display.detail).toBe('Review angefragt');
+  });
+
   it('carries the reason\'s icon and who opened the entry, saying "You" when the reader did', () => {
     const attention = {
       level: 'required' as const,
@@ -263,7 +275,7 @@ describe('projectTriageEntryDisplay', () => {
     { nativeLabel: 'In Review', shown: 'In Review' },
   ])('says the state $nativeLabel in the App language only when the word is ours', ({ nativeLabel, shown }) => {
     const german = (key: string, fallback = ''): string => (
-      key === 'plugins.triage.surface.filters.state.open' ? 'Offen' : fallback
+      key === 'plugins.triage.status.open' ? 'Offen' : fallback
     );
     const display = projectTriageEntryDisplay(row({
       observations: [{

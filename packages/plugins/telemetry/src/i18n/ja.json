@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "期間",
   "plugins.telemetry.text.show": "表示",
   "plugins.telemetry.text.requests": "リクエスト",
-  "plugins.telemetry.text.numberFigure": "数値"
+  "plugins.telemetry.text.numberFigure": "数値",
+  "plugins.telemetry.exceptions.source": "Happier の例外",
+  "plugins.telemetry.exceptions.kind.one": "例外",
+  "plugins.telemetry.exceptions.kind.other": "例外",
+  "plugins.telemetry.exceptions.environments": "環境"
 }

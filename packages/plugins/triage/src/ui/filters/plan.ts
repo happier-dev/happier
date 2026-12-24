@@ -68,6 +68,11 @@ export type TriageFilterFacetPlanV1 = Readonly<{
 }>;
 
 const ENGLISH_TEXT: TriageTextResolverV1 = (_key, fallback = '') => fallback;
+
+function readUnitsWord(unit: Readonly<{ pluralLabel: string; pluralLabelKey?: string }> | undefined, text: TriageTextResolverV1): string {
+  if (unit === undefined) return '';
+  return unit.pluralLabelKey === undefined ? unit.pluralLabel : text(unit.pluralLabelKey, unit.pluralLabel);
+}
 type ReadSourceNameV1 = (source: PluginContributionIdentity) => string | undefined;
 
 /** The four canonical lifecycle facts a reader can filter by. */
@@ -302,7 +307,7 @@ function planScopeFacet(input: Readonly<{
     if (projection?.kind !== 'page') continue;
     if (projection.selection.kind === 'all') {
       add(base, text('plugins.triage.surface.filters.allUnits', 'All {units}')
-        .replace('{units}', summary.scope?.unit.pluralLabel ?? ''));
+        .replace('{units}', readUnitsWord(summary.scope?.unit, text)));
     } else {
       const unitsById = new Map(projection.units.map((unit) => [unit.id, unit]));
       for (const unitId of projection.selection.unitIds) {

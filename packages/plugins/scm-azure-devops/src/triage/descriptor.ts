@@ -81,7 +81,9 @@ export const AZURE_DEVOPS_TRIAGE_DESCRIPTOR = {
     id: AZURE_DEVOPS_TRIAGE_KIND_ID,
     workflowSubject: 'pullRequest',
     displayName: 'Pull request',
+    displayNameKey: 'plugins.scmAzureDevops.kind.pullRequest',
     pluralDisplayName: 'Pull requests',
+    pluralDisplayNameKey: 'plugins.scmAzureDevops.kind.pullRequests',
     // r0.42: the Triage detail frame draws these tabs and asks this source for
     // each as a panel; the writes render as the header `actions` panel.
     detailTabs: [

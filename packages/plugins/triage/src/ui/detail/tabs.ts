@@ -1,4 +1,5 @@
 import {
+  presentTriageStatusWordV1,
   resolveTriageRowFactStatusToneV1,
   TRIAGE_DETAIL_SHARED_TABS_V1,
   type TriageDetailSharedTabIdV1,
@@ -9,6 +10,7 @@ import {
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
 import { formatTriageNumber } from '../triageIntlCache.js';
+import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 
 /**
  * Which tabs the entry detail shows, and whose source renders each (r0.42).
@@ -151,6 +153,7 @@ export function planTriageDetailTabsV1(input: Readonly<{
 export function readTriageDetailTabSummaryV1(
   value: TriageRowFactValueV1,
   locale: string,
+  text: TriageEntryDisplayTextV1 = (_key, fallback = '') => fallback,
 ): Readonly<{ value: string; tone: TriageRowFactStatusPresentationToneV1 }> | null {
   switch (value.kind) {
     case 'number': {
@@ -158,7 +161,7 @@ export function readTriageDetailTabSummaryV1(
       return { value: value.approximate === true ? `~${formatted}` : formatted, tone: 'secondary' };
     }
     case 'status':
-      return { value: value.value, tone: resolveTriageRowFactStatusToneV1(value.tone) };
+      return { value: presentTriageStatusWordV1(value.value, text), tone: resolveTriageRowFactStatusToneV1(value.tone) };
     case 'text':
       return { value: value.value, tone: 'secondary' };
     case 'timestamp':

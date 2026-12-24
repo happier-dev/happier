@@ -66,6 +66,7 @@ import {
   resolveTriageRowFactStatusToneV1,
   describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -340,7 +341,7 @@ function OverviewPanel({
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
-              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${text(`plugins.bitbucket.ui.field.${field.id.replace('bitbucket/', '')}`, field.label)}: ${field.value}`} />
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${text(`plugins.bitbucket.ui.field.${field.id.replace('bitbucket/', '')}`, field.label)}: ${presentTriageStatusWordV1(field.value, text)}`} />
             ))}
           </Row>
         )}

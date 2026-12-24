@@ -83,12 +83,12 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     [review, input.readRequirements, input.refresh]);
   const primaryWrite = React.useMemo((): TriageDetailPrimaryWriteV1 | null => {
   if (!input.operations) return null;
-  const unknown = text('happier.triage.operation.unknown', 'The outcome is unknown. Re-read before trying again.');
+  const unknown = text('plugins.triage.operation.unknown', 'The outcome is unknown. Re-read before trying again.');
   const offer = (source: TriagePullRequestOperationOfferV1): TriageDetailPrimaryWriteV1 => {
     const key = actionKey(source);
     const record = records.get(key);
     const state = record?.signal === input.signal ? record : undefined;
-    const disabledReason = input.signal.aborted ? text('happier.triage.operation.retired', 'This choice is no longer available.')
+    const disabledReason = input.signal.aborted ? text('plugins.triage.operation.retired', 'This choice is no longer available.')
       : input.unavailableReason ?? (state?.blocked ? unknown : source.disabledReason === null ? null
         : source.disabledReasonKey === undefined ? source.disabledReason : text(source.disabledReasonKey, source.disabledReason));
     const variant = (id?: string) => {
@@ -144,7 +144,7 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
         const failure = projectPluginActionRejectionV1(error, text);
         const value: PluginActionExecution = failure.status === 'outcomeUnknown'
           ? { ...failure, status: 'error', retryable: true, effectAttempted: false,
-            message: text('happier.triage.operation.prepareMergeMessageTimeout', 'Couldn’t read the merge message. Try again.') }
+            message: text('plugins.triage.operation.prepareMergeMessageTimeout', 'Couldn’t read the merge message. Try again.') }
           : failure;
         retire({ kind: 'transport', value, recoveryHint: text('happier.triage.operation.mergeWithoutPreview',
           "Turn off “{switchLabel}” to merge with GitHub's default message. The agent co-author credits stay in it.", { switchLabel: triageMergeMessageToggleLabelV1(text) }) });
@@ -183,7 +183,7 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
   const feedback = recent && (recent.kind !== 'transport' || recent.value.status === 'error' || recent.value.status === 'outcomeUnknown')
     ? recent : blocked?.feedback;
   let node: React.ReactNode;
-  const recovery = blocked && input.refresh ? <Button title="Re-read" variant="plain" size="small" onPress={refresh} /> : undefined;
+  const recovery = blocked && input.refresh ? <Button title="Re-read" titleKey="plugins.triage.operation.reread" variant="plain" size="small" onPress={refresh} /> : undefined;
   if (feedback?.kind === 'source') node = <Banner title={feedback.value.presentation.title}
     description={feedback.value.presentation.description} tone={feedback.value.presentation.tone}
     {...(feedback.value.presentation.titleKey === undefined ? {} : { titleKey: feedback.value.presentation.titleKey })}
@@ -191,11 +191,13 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     {...(feedback.value.kind === 'refused' && feedback.value.unmetRequirements !== undefined
       ? { points: feedback.value.unmetRequirements.map(item => [item.label]) } : {})}
     {...(recovery ? { action: recovery } : {})} />;
-  else if (feedback?.kind === 'unreadable') node = <Banner title="Outcome unknown" description={unknown} tone="warning" {...(recovery ? { action: recovery } : {})} />;
-  else if (feedback?.kind === 'approval') node = <Banner title="Approval requested" description="The host is waiting for approval." tone="neutral"
+  else if (feedback?.kind === 'unreadable') node = <Banner title="Outcome unknown" titleKey="plugins.triage.operation.outcomeUnknown" description={unknown} tone="warning" {...(recovery ? { action: recovery } : {})} />;
+  else if (feedback?.kind === 'approval') node = <Banner title="Approval requested" titleKey="plugins.triage.operation.approvalRequested"
+    description="The host is waiting for approval." descriptionKey="plugins.triage.operation.approvalWaiting" tone="neutral"
     {...(recovery ? { action: recovery } : {})} />;
   else if (feedback?.kind === 'transport' && (feedback.value.status === 'error' || feedback.value.status === 'outcomeUnknown')) {
     node = <Banner title={feedback.value.status === 'outcomeUnknown' ? 'Outcome unknown' : 'Change not completed'}
+      titleKey={feedback.value.status === 'outcomeUnknown' ? 'plugins.triage.operation.outcomeUnknown' : 'plugins.triage.operation.notCompleted'}
       description={feedback.value.message} tone="warning"
       {...(feedback.recoveryHint ? { points: [[feedback.recoveryHint]] } : {})}
       {...(recovery ? { action: recovery } : {})} />;
@@ -204,8 +206,9 @@ export function useTriagePullRequestPrimaryWriteV1(input: TriagePullRequestPrima
     unmetRequirements: input.operations.unmetRequirements,
     ...(input.nativeStatus === undefined ? {} : { nativeStatus: input.nativeStatus }),
     ...(input.refresh === undefined && input.readRequirements === undefined ? {} : { readRequirements }),
-    readiness: { label: input.operations.readiness === 'ready' ? 'Ready to merge'
-      : input.operations.readiness === 'blocked' ? 'Merge requirements unmet' : 'Merge requirements unknown',
+    readiness: { label: input.operations.readiness === 'ready' ? text('plugins.triage.operation.readiness.ready', 'Ready to merge')
+      : input.operations.readiness === 'blocked' ? text('plugins.triage.operation.readiness.blocked', 'Merge requirements unmet')
+        : text('plugins.triage.operation.readiness.unknown', 'Merge requirements unknown'),
       enabled: primary.disabledReason === null, reason: primary.disabledReason },
     ...(node === undefined ? {} : { feedback: node }),
   };

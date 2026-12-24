@@ -618,7 +618,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
     }>>(),
   }), [fallbackContributionFingerprint, locale, readSourceDescriptor, text, withSignal]);
   return React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => {
-    const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions);
+    const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions, text);
     const descriptorOf = (item: TriageListItemV1) => readDescriptor(item.row.entryRef.source);
     // Hoist constant row-wrapper copy once per anatomy instead of calling text() 5-7x per row (300+ calls/render).
     const linkSessionVerb = text('plugins.triage.surface.drop.linkSession', 'Link Session');

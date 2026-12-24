@@ -238,7 +238,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   connectedAccountPurpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
   sourceDisplayName: POSTHOG_SOURCE_DISPLAY_NAME,
   scopeSelection: {
-    unitLabel: 'Environments',
+    unitLabel: 'Environments', unitLabelKey: 'plugins.posthog.ui.settings.environments',
     listScopeUnitsLocalActionId: POSTHOG_ACTION_IDS.listScopeUnits,
     readSelection: (draft) => {
       if (!isTriageSourceConnectedAccountInstanceV1(draft)) return null;

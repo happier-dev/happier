@@ -143,7 +143,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
     connectedAccountServiceLocalId: JIRA_ACCOUNT_PURPOSE, sourceDisplayName: 'Jira',
     connectedAccountPurpose: JIRA_ACCOUNT_PURPOSE, configuredInstanceKeyStability: 'locatorDerived', DraftFields,
     scopeSelection: {
-        unitLabel: 'Projects', listScopeUnitsLocalActionId: JIRA_ACTIONS.listScopeUnits,
+        unitLabel: 'Projects', unitLabelKey: 'plugins.jira.kind.projects', listScopeUnitsLocalActionId: JIRA_ACTIONS.listScopeUnits,
         readSelection: (draft) => parseJiraConfiguration(draft.configuration.token)?.scope ?? null,
         writeSelection: (draft, scope, units) => {
             const configuration = selectJiraProjects(draft.configuration.token, scope, units);

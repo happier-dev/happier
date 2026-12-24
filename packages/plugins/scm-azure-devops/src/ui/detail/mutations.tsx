@@ -615,7 +615,7 @@ export function AzureMutationControls({
  * status, not an intent anybody expresses, and offering it would let a reader "set" a thread to
  * *we do not know*.
  */
-function threadStatusLabel(
+export function threadStatusLabel(
   status: AzureRequestableThreadStatusV1,
   text: PluginTranslate,
 ): string {

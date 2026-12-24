@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "Zeitraum",
   "plugins.telemetry.text.show": "Anzeigen",
   "plugins.telemetry.text.requests": "Anfragen",
-  "plugins.telemetry.text.numberFigure": "Zahl"
+  "plugins.telemetry.text.numberFigure": "Zahl",
+  "plugins.telemetry.exceptions.source": "Happier-Ausnahmen",
+  "plugins.telemetry.exceptions.kind.one": "Ausnahme",
+  "plugins.telemetry.exceptions.kind.other": "Ausnahmen",
+  "plugins.telemetry.exceptions.environments": "Umgebungen"
 }

@@ -57,9 +57,10 @@ export const TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1 =
     v: 1,
     purpose: 'exceptions',
     displayName: LABEL,
+    displayNameKey: 'plugins.telemetry.exceptions.source',
     issueWatch: TELEMETRY_EXCEPTION_ISSUE_WATCH_V1,
     // `scopeUnitId` below is the Environment the exception was observed in.
-    scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments', subject: 'deploymentEnvironment' },
+    scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments', pluralLabelKey: 'plugins.telemetry.exceptions.environments', subject: 'deploymentEnvironment' },
     accountDataInstance: { sourceInstanceId: '6d04cf37-0f5b-4ccd-9a4b-370491c8c393', configurationRowId: 'happier-exceptions', draft: TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1 },
     // Resolve, Reopen and Ignore are the issue's own header actions, routed to the collector's single writer.
     kinds: [
@@ -67,7 +68,9 @@ export const TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1 =
         id: TELEMETRY_EXCEPTION_KIND_ID_V1,
         workflowSubject: 'errorIssue',
         displayName: 'Exception',
+        displayNameKey: 'plugins.telemetry.exceptions.kind.one',
         pluralDisplayName: 'Exceptions',
+        pluralDisplayNameKey: 'plugins.telemetry.exceptions.kind.other',
         detailActions: true,
         // The Triage frame draws these tabs (r0.42); Overview carries Triage's own agent step.
         detailTabs: [

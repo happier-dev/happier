@@ -38,7 +38,8 @@ import { projectTriageUnavailableLinkSources, type TriageUnavailableLinkSourceV1
 import type { TriageSessionLinkedEntryCandidateV1 } from './linkedEntrySearch.js';
 import { linkTriageSessionEntry, useTriageSessionLinkCandidates } from './useSessionLinkCandidates.js';
 import { formatTriageCompactAgeV1 } from '@happier-dev/triage-protocol/v1';
-import { presentTriageStateWordV1, readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
+import { presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
+import { readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { useTriageUnlinkLinkedEntry } from './useUnlinkLinkedEntry.js';
@@ -208,7 +209,7 @@ function LinkedRowFacts(props: Readonly<{ row: LinkedRow }>): React.ReactElement
                 {entry.stateLabel === '' || entry.lifecycle === 'open' ? null : (
                     <>
                         <Text variant="micro" tone="muted" value="·" />
-                        <Text variant="micro" tone={lifecycleTone(entry)} value={entry.stateLabel === 'Closed as completed' ? text('plugins.triage.sessionLinks.done', 'Done') : presentTriageStateWordV1(entry.stateLabel, text)} />
+                        <Text variant="micro" tone={lifecycleTone(entry)} value={entry.stateLabel === 'Closed as completed' ? text('plugins.triage.sessionLinks.done', 'Done') : presentTriageStatusWordV1(entry.stateLabel, text)} />
                     </>
                 )}
                 {entry.comments === null || entry.comments === 0 ? null : (
@@ -290,7 +291,7 @@ function LinkedRowPeek(props: Readonly<{
             ...(linked === null ? [] : [{ label: text('plugins.triage.sessionLinks.fact.linked', 'Linked'), value: linked }]),
         ]
         : [
-            { label: text('plugins.triage.sessionLinks.fact.state', 'State'), value: entry.stateLabel === '' ? text('plugins.triage.sessionLinks.fact.unknown', 'Unknown') : presentTriageStateWordV1(entry.stateLabel, text) },
+            { label: text('plugins.triage.sessionLinks.fact.state', 'State'), value: entry.stateLabel === '' ? text('plugins.triage.sessionLinks.fact.unknown', 'Unknown') : presentTriageStatusWordV1(entry.stateLabel, text) },
             ...(entry.author === null ? [] : [{ label: text('plugins.triage.sessionLinks.fact.author', 'Author'), value: entry.author.name }]),
             ...(entry.review === null ? [] : [{
                 label: text('plugins.triage.sessionLinks.fact.review', 'Review'),
@@ -384,7 +385,7 @@ function LinkedEntryRow(props: Readonly<{
             title={title}
             titleNumberOfLines={1}
             accessibilityLabel={title}
-            {...(entry === null ? {} : { accessibilityHint: [whereLabel(entry), presentTriageStateWordV1(entry.stateLabel, text)].filter(Boolean).join(', ') })}
+            {...(entry === null ? {} : { accessibilityHint: [whereLabel(entry), presentTriageStatusWordV1(entry.stateLabel, text)].filter(Boolean).join(', ') })}
             tone={row.presentation.kind === 'unreadable' ? 'warning' : linked ? 'neutral' : 'muted'}
             busy={row.presentation.kind === 'reading'}
             icon={<Icon name={mark.name} size="small" tone={mark.tone} />}

@@ -143,12 +143,13 @@ export function TriagePickerRow(props: Readonly<{
     accessory?: React.ReactNode;
 }>): React.ReactElement {
     const surface = useSurfaceContext();
+    const text = usePluginTranslation();
     const context = readTriageEntryRowContextV1({
         kindId: props.row.entryRef.kindId,
         scopeLabel: props.row.scopeLabel,
         identifierLabel: props.row.identifierLabel,
         lifecycleLabel: props.row.lifecycleLabel ?? null,
-    }, readTriageSourceDescriptorV1(surface, props.row.entryRef.source), props.row.entryRef.source);
+    }, readTriageSourceDescriptorV1(surface, props.row.entryRef.source, text), props.row.entryRef.source);
     return <List.Item
         title={props.row.title}
         icon={<TriageSourceMark source={props.row.entryRef.source} />}

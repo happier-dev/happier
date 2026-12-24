@@ -113,12 +113,14 @@ const SENTRY_SOURCE_DESCRIPTOR = {
   // qualifies it with the contributor identity the host already admitted.
   settingsPageId: SENTRY_TRIAGE_SETTINGS_PAGE_ID,
   displayName: SENTRY_SOURCE_DISPLAY_NAME,
-  scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
+  scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects', pluralLabelKey: 'plugins.sentry.kind.projects' },
   kinds: [{
     id: SENTRY_ENTRY_KIND_ID,
     workflowSubject: 'errorIssue' as const,
     displayName: 'Error issue',
+    displayNameKey: 'plugins.sentry.kind.errorIssue',
     pluralDisplayName: 'Error issues',
+    pluralDisplayNameKey: 'plugins.sentry.kind.errorIssues',
     // r0.42: the Triage detail frame draws these tabs and asks this source for
     // each as a panel. Files and Checks come from the linked fix PR; this
     // source's own views follow the shared tabs.

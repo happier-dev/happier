@@ -127,8 +127,8 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
   const text = usePluginTranslation();
   const hostApi = usePluginHostApi();
   const surfaceContext = useSurfaceContext();
-  const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions),
-    [surfaceContext.targetedContributions]);
+  const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions, text),
+    [surfaceContext.targetedContributions, text]);
   const sharedScope = usePluginUiEphemeralSharedScope();
   const window = useTriageListWindow();
   const activity = usePluginSurfaceActivity();

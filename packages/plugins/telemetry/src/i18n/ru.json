@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "Период",
   "plugins.telemetry.text.show": "Показать",
   "plugins.telemetry.text.requests": "Запросы",
-  "plugins.telemetry.text.numberFigure": "Число"
+  "plugins.telemetry.text.numberFigure": "Число",
+  "plugins.telemetry.exceptions.source": "Исключения Happier",
+  "plugins.telemetry.exceptions.kind.one": "Исключение",
+  "plugins.telemetry.exceptions.kind.other": "Исключения",
+  "plugins.telemetry.exceptions.environments": "Среды"
 }

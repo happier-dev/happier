@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "Interval",
   "plugins.telemetry.text.show": "Mostra",
   "plugins.telemetry.text.requests": "Peticions",
-  "plugins.telemetry.text.numberFigure": "Número"
+  "plugins.telemetry.text.numberFigure": "Número",
+  "plugins.telemetry.exceptions.source": "Excepcions de Happier",
+  "plugins.telemetry.exceptions.kind.one": "Excepció",
+  "plugins.telemetry.exceptions.kind.other": "Excepcions",
+  "plugins.telemetry.exceptions.environments": "Entorns"
 }

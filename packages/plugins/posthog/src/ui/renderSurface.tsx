@@ -68,6 +68,7 @@ import {
   resolveTriageRowFactStatusToneV1,
   formatTriageCountV1 as formatNumber,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -344,7 +345,7 @@ function SampledOccurrenceSummary({
     onOpenStackTrace: (() => void) | undefined;
 }>): React.ReactElement | null {
     const text = usePluginTranslation();
-    const trace = React.useMemo(() => posthogStackTrace(controller.selectedEvent), [controller.selectedEvent]);
+    const trace = React.useMemo(() => posthogStackTrace(controller.selectedEvent, text), [controller.selectedEvent, text]);
     // A step's own first read is one quiet line in its place (Sentry's "What happened", the Checks step), not a
     // centred loading page inside the story: the step stays short, so it offers no "Read more" of nothing.
     if (controller.state.kind === 'loading') {
@@ -479,8 +480,8 @@ function OverviewPanel({
                             tone="secondary"
                             title="PostHog reports a different status"
                             titleKey="plugins.posthog.ui.differentStatus"
-                            description={model.nativeStateNow.nativeLabel
-                                ?? model.nativeStateNow.presentation}
+                            description={presentTriageStatusWordV1(model.nativeStateNow.nativeLabel
+                                ?? model.nativeStateNow.presentation, text)}
                         />
                     )}
                 {projected.statusFields.length === 0
@@ -491,7 +492,7 @@ function OverviewPanel({
                                 <Status
                                     key={field.id}
                                     tone={resolveTriageRowFactStatusToneV1(field.tone)}
-                                    label={`${posthogFactLabel(field, text)}: ${field.value}`}
+                                    label={`${posthogFactLabel(field, text)}: ${presentTriageStatusWordV1(field.value, text)}`}
                                 />
                             ))}
                         </Row>
@@ -510,7 +511,7 @@ function OverviewPanel({
                                 : <Metadata entries={projected.entries.filter((entry) => !entry.lead)} />}
                             {projected.disclosures.map((disclosure) => (
                                 <Text key={disclosure.id} variant="micro" tone="neutral">
-                                    {`${disclosure.label}: ${disclosure.disclosure}`}
+                                    {`${disclosure.label}: ${text('plugins.posthog.ui.occurrencesDisclosure', disclosure.disclosure)}`}
                                 </Text>
                             ))}
                         </Stack>
@@ -527,7 +528,7 @@ function OverviewPanel({
                     )}
                 {story ? null : projected.disclosures.map((disclosure) => (
                     <Text key={disclosure.id} variant="micro" tone="neutral">
-                        {`${disclosure.label}: ${disclosure.disclosure}`}
+                        {`${disclosure.label}: ${text('plugins.posthog.ui.occurrencesDisclosure', disclosure.disclosure)}`}
                     </Text>
                 ))}
                 {projected.pendingFields.length === 0
@@ -702,9 +703,10 @@ function OccurrencesPanel({
     locale: string;
     nowMs: number;
 }>): React.ReactElement {
+    const text = usePluginTranslation();
     const rows = useActiveDerivation(
-        () => posthogOccurrenceRows(controller.state.rows),
-        [controller.state.rows],
+        () => posthogOccurrenceRows(controller.state.rows, text),
+        [controller.state.rows, text],
     );
     const commands = React.useMemo<readonly TriageSourcePanelCommandV1[]>(() => rows.map((row) => ({
         title: row.headline, operation: { kind: 'selectSourceOccurrence', occurrenceId: row.uuid },
@@ -741,6 +743,7 @@ function OccurrencesPanel({
                     title="No sampled occurrences"
                     titleKey="plugins.posthog.ui.noSamples"
                     description={SAMPLE_DISCLOSURE}
+                    descriptionKey="plugins.posthog.ui.sampleDisclosure"
                 />
             )}
             footer={<SampleFooter controller={controller} />}
@@ -820,10 +823,11 @@ function StackTracePanel({
     input: TriageDetailSurfaceInputV1;
     controller: PosthogOccurrenceControllerV1;
 }>): React.ReactElement {
+    const text = usePluginTranslation();
     const codeVariables = usePosthogCodeVariablesController(input, controller);
     const trace = useActiveDerivation(
-        () => posthogStackTrace(controller.selectedEvent),
-        [controller.selectedEvent],
+        () => posthogStackTrace(controller.selectedEvent, text),
+        [controller.selectedEvent, text],
     );
 
     if (controller.state.kind === 'loading') {

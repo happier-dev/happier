@@ -24,9 +24,9 @@ const protocol = TriageSourcesContributionProtocolV1;
 const fields = INTERNAL_TASK_EDIT_FIELDS_V1;
 const statuses = INTERNAL_TASK_STATES_V1.map(id => ({ id, label: internalTaskStateV1(id).nativeLabel, state: internalTaskStateV1(id) }));
 export const INTERNAL_TASK_DESCRIPTOR_V1: TriageSourceDescriptorV1 = {
-  v: 1, purpose: 'tasks', displayName: INTERNAL_TASK_SOURCE_LABEL_V1, settingsPageId: 'internal-tasks',
+  v: 1, purpose: 'tasks', displayName: INTERNAL_TASK_SOURCE_LABEL_V1, displayNameKey: 'plugins.triage.source.tasks', settingsPageId: 'internal-tasks',
   accountDataInstance: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1,
-  kinds: [{ id: 'task', workflowSubject: 'issue', displayName: 'Task', pluralDisplayName: 'Tasks', task: true,
+  kinds: [{ id: 'task', workflowSubject: 'issue', displayName: 'Task', displayNameKey: 'plugins.triage.text.task', pluralDisplayName: 'Tasks', pluralDisplayNameKey: 'plugins.triage.tasks.title', task: true,
     taskCapabilities: { completedScan: true, createFields: fields, editFields: fields, completingTransitionId: 'completed',
       initialStatuses: statuses.map(status => ({ ...status, ...(status.id === 'unstarted' ? { isDefault: true } : {}) })),
       transitions: statuses } }, ...TRIAGE_NATIVE_INVESTIGATION_KINDS_V1],

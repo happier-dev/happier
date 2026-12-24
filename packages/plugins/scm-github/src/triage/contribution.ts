@@ -192,13 +192,15 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
   settingsPageId: GITHUB_TRIAGE_SETTINGS_PAGE_ID_V1,
   pullRequestLocalFormActionId: LOCAL_ACT_ACTION_IDS.form,
   displayName: 'GitHub',
-  scopeUnit: { singularLabel: 'Repository', pluralLabel: 'Repositories' },
+  scopeUnit: { singularLabel: 'Repository', pluralLabel: 'Repositories', pluralLabelKey: 'plugins.github.kind.repositories' },
   kinds: Object.freeze([
     Object.freeze({
       id: 'pull-request',
       workflowSubject: 'pullRequest',
       displayName: 'Pull request',
+      displayNameKey: 'plugins.github.kind.pullRequest',
       pluralDisplayName: 'Pull requests',
+      pluralDisplayNameKey: 'plugins.github.kind.pullRequests',
       // r0.42: the Triage detail frame draws these tabs and asks this source
       // for each as a panel; the writes render as the header `actions` panel.
       detailTabs: Object.freeze([
@@ -217,7 +219,9 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
       id: 'issue',
       workflowSubject: 'issue',
       displayName: 'Issue',
+      displayNameKey: 'plugins.github.kind.issue',
       pluralDisplayName: 'Issues',
+      pluralDisplayNameKey: 'plugins.github.kind.issues',
       task: true,
       taskCapabilities: {
         completedScan: true,
@@ -238,10 +242,10 @@ export const GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
       ]),
       detailActions: true,
     }),
-    { id: 'dependabot-alert', workflowSubject: 'errorIssue', glyph: 'shield', displayName: 'Dependabot alert',
-      pluralDisplayName: 'Dependabot alerts', detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: githubDetailTabDeclaration('overview').scrollOwner }], detailActions: true },
-    { id: 'code-scanning-alert', workflowSubject: 'errorIssue', glyph: 'shield', displayName: 'Code scanning alert',
-      pluralDisplayName: 'Code scanning alerts', detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: githubDetailTabDeclaration('overview').scrollOwner },
+    { id: 'dependabot-alert', workflowSubject: 'errorIssue', glyph: 'shield', displayName: 'Dependabot alert', displayNameKey: 'plugins.github.kind.dependabotAlert',
+      pluralDisplayName: 'Dependabot alerts', pluralDisplayNameKey: 'plugins.github.settings.alerts.dependabot', detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: githubDetailTabDeclaration('overview').scrollOwner }], detailActions: true },
+    { id: 'code-scanning-alert', workflowSubject: 'errorIssue', glyph: 'shield', displayName: 'Code scanning alert', displayNameKey: 'plugins.github.kind.codeScanningAlert',
+      pluralDisplayName: 'Code scanning alerts', pluralDisplayNameKey: 'plugins.github.settings.alerts.codeScanning', detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: githubDetailTabDeclaration('overview').scrollOwner },
         { kind: 'source', id: 'locations', scrollOwner: githubDetailTabDeclaration('locations').scrollOwner, title: 'Locations' }], detailActions: true },
   ]),
   });

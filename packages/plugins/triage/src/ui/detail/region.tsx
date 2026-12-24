@@ -457,7 +457,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     const target = props.target;
     // A transient prompt feeds the incumbent controller; it is not Account action configuration.
     const action: TriageActionV1 = {
-      actionId: 'orchestrate-issue', label: 'Orchestrate this', enabled: true,
+      actionId: 'orchestrate-issue', label: text('plugins.triage.surface.orchestrate.title', 'Orchestrate this'), enabled: true,
       appliesTo: ['issue'], profileId: null, workspaceMode: 'repository',
       target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
     };
@@ -629,7 +629,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         if (!mounted.current) return;
         if (comparison?.kind !== 'pullRequest') { setComparisonFailure(null); return; }
         const action: TriageActionV1 = {
-          actionId: 'walk-comparison', label: 'Walk through', enabled: true,
+          actionId: 'walk-comparison', label: text('plugins.triage.surface.walkthrough', 'Walk through'), enabled: true,
           appliesTo: ['pullRequest'], profileId: null, workspaceMode: 'reference_only',
           target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         };
@@ -1132,7 +1132,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const linkedSessionsHasMore = detail?.kind === 'ready'
     ? detail.linkedSessionsNextCursor !== undefined
     : false;
-  const sourceDescriptor = props.lastKnown === true ? null : readTriageSourceDescriptorV1(context, row.entryRef.source);
+  const sourceDescriptor = props.lastKnown === true ? null : readTriageSourceDescriptorV1(context, row.entryRef.source, text);
   // The header's change facts read the source's own live status offer, the value its write carries: never a second read.
   const detailSourceStatus = sourceStatus?.kind === 'detail' ? sourceStatus : undefined;
   const pullRequestStatus = sourceStatus?.kind === 'current' || sourceStatus?.kind === 'stale' ? sourceStatus.value : null;
@@ -1424,7 +1424,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         )}
       />
     );
-    const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel);
+    const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel, context.locale);
     return <Stack style={DETAIL_FILL_STYLE_V1}>
       {readFailure !== undefined ? (
         <TriageDetailReadFailure sourceFailure={readFailure}

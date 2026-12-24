@@ -1,4 +1,5 @@
 import {
+  presentTriageStatusWordV1,
   formatTriageTimestampV1,
   isReviewTriageEntryRefV1,
   type TriageEntryRefV1,
@@ -17,6 +18,7 @@ import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservat
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
 import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { readTriageSourceStatusSignalV1, type TriageListRowSignalV1 } from '../list/sections.js';
+import { readTriageKindNameInSentenceV1 } from './sourceSurface.js';
 import { projectTriageEntryDisplay, type TriageEntryDisplayTextV1, type TriageEntryDisplayV1 } from '../window/entryDisplay.js';
 
 /**
@@ -219,11 +221,11 @@ export function readTriageDetailRouteIdentityV1(
   };
 }
 
-export function readTriageDetailReadingLineV1(text: DetailText, kindLabel: string | null, sourceLabel: string | null): string {
+export function readTriageDetailReadingLineV1(text: DetailText, kindLabel: string | null, sourceLabel: string | null, locale?: string): string {
+  const kind = kindLabel === null ? '' : readTriageKindNameInSentenceV1(kindLabel, locale);
   const reading = kindLabel === null
     ? text('plugins.triage.surface.detail.reading', 'Reading this entry')
-    : text('plugins.triage.surface.detail.readingKind', 'Reading this {kind}', { kind: kindLabel.toLowerCase() })
-      .replace('{kind}', kindLabel.toLowerCase());
+    : text('plugins.triage.surface.detail.readingKind', 'Reading this {kind}', { kind }).replace('{kind}', kind);
   return sourceLabel === null ? reading : text('plugins.triage.surface.detail.readingFromSource',
     '{reading} from {source}', { reading, source: sourceLabel }).replace('{reading}', reading).replace('{source}', sourceLabel);
 }
@@ -274,7 +276,7 @@ export function projectTriageDetailHeaderV1(
       && candidate.source.localId === row.entryRef.source.localId).length,
     attention: row.attention === null ? null : Object.freeze({
       level: row.attention.level,
-      reasonLabel: row.attention.reasonLabel,
+      reasonLabel: presentTriageStatusWordV1(row.attention.reasonLabel, input.text ?? fallbackText),
       // The same mark the row's chip leads with, from the one reason-icon owner.
       icon: readTriageAttentionReasonIconV1(row.attention.reasonId),
       danger: readTriageAttentionReasonDangerV1(row.attention.reasonId),
@@ -291,7 +293,7 @@ export function projectTriageDetailHeaderV1(
         { reading: input.pullRequestStatusReading === true }),
     ...(input.statusOffered === undefined ? {} : { statusOffered: input.statusOffered }),
     ...(input.sourceStatus === undefined ? {} : { sourceStatus: input.sourceStatus }),
-    sourceSignal: readTriageSourceStatusSignalV1(present?.snapshot.facts),
+    sourceSignal: readTriageSourceStatusSignalV1(present?.snapshot.facts, input.text),
     review: isReviewTriageEntryRefV1(row.entryRef),
   });
 }

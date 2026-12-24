@@ -228,6 +228,21 @@ describe('the way out of an unconfigured PRs & Issues', () => {
     expect(offer?.kindNames).toEqual(['Pull requests', 'Issue']);
   });
 
+  it('says those kinds in the reader\'s language when the source keyed them', () => {
+    const github = descriptor({ displayName: 'GitHub', settingsPageId: 'triage-sources' });
+    const [offer] = planTriageConfigureSourceOffersV1(snapshot([
+      contribution({
+        pluginId: 'happier.scm-github',
+        contributionId: 'github',
+        descriptor: {
+          ...github,
+          kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', pluralDisplayName: 'Issues', pluralDisplayNameKey: 'k.issues' }],
+        },
+      }),
+    ]), { text: (key, fallback = '') => (key === 'k.issues' ? 'Tickets' : fallback) });
+    expect(offer?.kindNames).toEqual(['Tickets']);
+  });
+
   it('offers nothing for a source that named no page', () => {
     // A source may omit the optional page. A control must never invent a route.
     expect(planTriageConfigureSourceOffersV1(snapshot([

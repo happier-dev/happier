@@ -97,6 +97,26 @@ const VALID_DESCRIPTOR = Object.freeze({
 });
 
 describe('the source detail contribution lookup', () => {
+    it('says the names the source keyed in the reader\'s words, and keeps the declared name where no key exists', () => {
+        const words: Readonly<Record<string, string>> = { 'k.source': 'Eigene Aufgaben', 'k.one': 'Merge-Anfrage', 'k.many': 'Merge-Anfragen' };
+        const text = (key: string, fallback?: string) => words[key] ?? fallback ?? key;
+        const contributions = snapshot({ descriptor: {
+            ...VALID_DESCRIPTOR, displayNameKey: 'k.source',
+            kinds: [
+                { id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Merge request', displayNameKey: 'k.one',
+                    pluralDisplayName: 'Merge requests', pluralDisplayNameKey: 'k.many' },
+                { id: 'issue', workflowSubject: 'issue', displayName: 'Ticket' },
+            ],
+        } });
+        const localized = projectTriageSourceDescriptorsV1(contributions, text)(SOURCE);
+        expect(localized?.displayName).toBe('Eigene Aufgaben');
+        expect(localized?.kinds.map(kind => [kind.id, kind.displayName, kind.pluralDisplayName]))
+            .toEqual([['pull-request', 'Merge-Anfrage', 'Merge-Anfragen'], ['issue', 'Ticket', undefined]]);
+        // Mounted readers get the same object back, so a render never rebuilds what depends on it.
+        const context = createSurfaceContextFixture({ targetedContributions: contributions });
+        expect(readTriageSourceDescriptorV1(context, SOURCE, text)).toBe(localized);
+    });
+
     it('admits declarations once, reads rows without admission, and replaces changed or withdrawn declarations', () => {
         const admission = vi.spyOn(triageProtocol, 'admitTriageSourceDescriptorV1');
         try {

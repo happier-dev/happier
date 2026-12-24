@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
 import { TaskStatusGlyph, type PropertyListItem, type usePluginTranslation } from '@happier-dev/plugin-ui';
 import { triageTaskStatusCategoryV1, type TriageTaskCapabilitiesV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -20,10 +21,10 @@ export function projectTriageTaskDraftStatusV1(input: Readonly<{
     initialStatusId: selected?.id,
     property: statuses.length === 0 ? null : {
       id: 'initialStatusId', label: input.text('plugins.triage.tasks.column.status', 'Status'),
-      value: shown?.label ?? input.text('plugins.triage.tasks.initialStatus.default', 'Default'),
+      value: shown === undefined ? input.text('plugins.triage.tasks.initialStatus.default', 'Default') : presentTriageStatusWordV1(shown.label, input.text),
       ...(category === null ? {} : { valueLeading: createElement(TaskStatusGlyph, { category }) }),
       editor: { kind: 'choice', value: shown?.id ?? null,
-        choices: statuses.map(status => ({ id: status.id, label: status.label })),
+        choices: statuses.map(status => ({ id: status.id, label: presentTriageStatusWordV1(status.label, input.text) })),
         onCommit: input.onChange },
     },
   };

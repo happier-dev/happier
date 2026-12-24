@@ -76,7 +76,9 @@ export const BITBUCKET_TRIAGE_DESCRIPTOR: TriageSourceDescriptorV1 = Object.free
       id: BITBUCKET_PULL_REQUEST_KIND_ID,
       workflowSubject: 'pullRequest',
       displayName: 'Pull request',
+      displayNameKey: 'plugins.scmBitbucket.kind.pullRequest',
       pluralDisplayName: 'Pull requests',
+      pluralDisplayNameKey: 'plugins.scmBitbucket.kind.pullRequests',
       // r0.42: the Triage detail frame draws these tabs and asks this source
       // for each as a panel; the writes render as the header `actions` panel.
       detailTabs: Object.freeze([

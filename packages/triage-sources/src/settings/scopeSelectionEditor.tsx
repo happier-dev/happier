@@ -120,8 +120,9 @@ export function TriageSourceScopeSelectionEditor({
 
   const selected = TriageSourceScopeSelectionV1Schema.safeParse(mode === 'all'
     ? { kind: 'all' } : { kind: 'selected', unitIds: ids });
-  const units = ids.map((id) => known.get(id) ?? { id, label: id });
-  const nextDraft = selected.success ? adapter.writeSelection(editedDraft, selected.data, units) : null;
+  const units = adapter.unitLabelKey === undefined ? adapter.unitLabel : text(adapter.unitLabelKey, adapter.unitLabel);
+  const selectedUnits = ids.map((id) => known.get(id) ?? { id, label: id });
+  const nextDraft = selected.success ? adapter.writeSelection(editedDraft, selected.data, selectedUnits) : null;
   const cancel = <Button title={text('plugins.triage.sourceSettings.selection.cancel', 'Cancel')} variant="plain" size="small" disabled={busy} onPress={onCancel} />;
   if (initial === null) {
     return <ErrorState layout="line" title={text('plugins.triage.sourceSettings.selection.invalid', 'This version cannot read the saved selection.')} action={cancel} />;
@@ -152,25 +153,25 @@ export function TriageSourceScopeSelectionEditor({
       />
     </Form.Field>
     {mode === 'selected' ? <Stack gap="small">
-      <TextField label={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units: adapter.unitLabel })}
-        placeholder={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units: adapter.unitLabel })}
+      <TextField label={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units })}
+        placeholder={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units })}
         presentation="field" value={queryDraft} onChange={setQueryDraft} disabled={busy}
         autoCapitalize="none" autoCorrect={false}
         onSubmitEditing={() => { if (!listing.pending) setQuery(queryDraft.trim()); }} />
       <Button title={text('plugins.triage.sourceSettings.selection.searchAction', 'Search')} variant="secondary" size="small"
         disabled={busy || listing.pending} onPress={() => { if (queryDraft.trim() === query) void load(); else setQuery(queryDraft.trim()); }} />
       {/* A next page loads under the units already listed (Load more is busy); only a first read takes their place. */}
-      {listing.pending && options.length === 0 ? <LoadingState rows={2} title={text('plugins.triage.sourceSettings.selection.loading', 'Reading {units}', { units: adapter.unitLabel })} /> : null}
-      {options.length > 0 ? <Select label={adapter.unitLabel} multiple value={ids} options={options} disabled={busy}
+      {listing.pending && options.length === 0 ? <LoadingState rows={2} title={text('plugins.triage.sourceSettings.selection.loading', 'Reading {units}', { units })} /> : null}
+      {options.length > 0 ? <Select label={units} multiple value={ids} options={options} disabled={busy}
         onChange={(value) => { if (Array.isArray(value)) setIds(value.filter((id): id is string => typeof id === 'string')); }} /> : null}
       {!listing.pending && listing.error === null && options.length === 0 ? <EmptyState layout="line"
-        title={text('plugins.triage.sourceSettings.selection.empty', 'No matching {units}', { units: adapter.unitLabel })}
+        title={text('plugins.triage.sourceSettings.selection.empty', 'No matching {units}', { units })}
         description={text('plugins.triage.sourceSettings.selection.emptyHelp', 'Try another search or choose All.')} /> : null}
       {listing.error !== null ? <ErrorState layout="line" title={listing.error}
         action={<Button title={text('plugins.triage.sourceSettings.tryAgain', 'Try again')} variant="secondary" size="small"
           disabled={listing.pending || busy} onPress={() => { void load(listing.nextCursor ?? undefined); }} />} /> : null}
       {listing.partial && listing.error === null && listing.nextCursor === null ? <Banner tone="warning"
-        title={text('plugins.triage.sourceSettings.selection.partial', 'More {units} may be available', { units: adapter.unitLabel })} /> : null}
+        title={text('plugins.triage.sourceSettings.selection.partial', 'More {units} may be available', { units })} /> : null}
       {listing.nextCursor !== null ? <Button title={text('plugins.triage.sourceSettings.selection.more', 'Load more')} variant="secondary" size="small"
         busy={listing.pending} disabled={listing.pending || busy} onPress={() => { void load(listing.nextCursor ?? undefined); }} /> : null}
     </Stack> : null}

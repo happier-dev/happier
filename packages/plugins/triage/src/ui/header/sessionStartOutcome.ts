@@ -307,9 +307,11 @@ export function describeTriageEntrySessionPhaseV1(
           }
         }
         case 'uncertain':
-          return notice('warning', 'plugins.triage.surface.session.handoffUncertain',
-            result.phase === 'link' ? 'The Session link could not be confirmed. Press again to resume the same request.'
-              : 'Happier could not confirm this action’s input. Press again to resume the same request.');
+          return result.phase === 'link'
+            ? notice('warning', 'plugins.triage.surface.session.linkUncertain',
+              'The Session link could not be confirmed. Press again to resume the same request.')
+            : notice('warning', 'plugins.triage.surface.session.handoffUncertain',
+              'Happier could not confirm this action. Press again to resume the same request.');
         case 'unavailable': {
           const labels: Record<typeof result.reason, string> = {
             configuredActionUnavailable: 'This configured action is no longer available.',

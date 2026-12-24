@@ -43,7 +43,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   repositoryHostingSignIn: gitlabHostingSignIn.purpose,
   sourceDisplayName: GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1.displayName,
   scopeSelection: {
-    unitLabel: 'Projects',
+    unitLabel: 'Projects', unitLabelKey: 'plugins.gitlab.kind.projects',
     listScopeUnitsLocalActionId: GITLAB_TRIAGE_ACTION_IDS.listScopeUnits,
     readSelection: (draft) => decodeGitlabConfiguration(draft.configuration)?.selection ?? null,
     writeSelection: (draft, selection, units) => {

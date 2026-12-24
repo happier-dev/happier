@@ -8,9 +8,10 @@ const REVIEW_SOURCE_SCAN_ACTION_ID_V1 = 'internal/reviews/scan-v1';
 const REVIEW_SOURCE_GET_ACTION_ID_V1 = 'internal/reviews/get-v1';
 
 const protocol = TriageSourcesContributionProtocolV1;
-export const REVIEW_DESCRIPTOR_V1: TriageSourceDescriptorV1 = { v: 1, purpose: 'reviews', displayName: 'Reviews',
+export const REVIEW_DESCRIPTOR_V1: TriageSourceDescriptorV1 = { v: 1, purpose: 'reviews', displayName: 'Reviews', displayNameKey: 'plugins.triage.kind.reviews',
     accountDataInstance: REVIEW_ACCOUNT_DATA_INSTANCE_V1,
-    kinds: [{ id: 'review', workflowSubject: 'issue', displayName: 'Review', pluralDisplayName: 'Reviews' }] };
+    kinds: [{ id: 'review', workflowSubject: 'issue', displayName: 'Review', displayNameKey: 'plugins.triage.kind.review',
+        pluralDisplayName: 'Reviews', pluralDisplayNameKey: 'plugins.triage.kind.reviews' }] };
 const read = { surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [], dangerLevel: 'safe',
     execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true }, readOnly: true, returnsContent: 'none' as const } as const;
 export const REVIEW_ACTIONS_V1 = {

@@ -21,8 +21,8 @@ function FileBody({ row, input }: Readonly<{ row: GithubChangedFileViewV1; input
     void read(row, abort.signal).then(value => { if (!abort.signal.aborted) setResult(value); });
     return () => abort.abort();
   }, [read, row]);
-  if (result === null) return <LoadingState title="Reading file diff" />;
-  if (result.kind === 'failed') return <GithubReadFailure title="File diff unavailable" failures={[result.failure]} />;
+  if (result === null) return <LoadingState title="Reading file diff" titleKey="plugins.github.ui.fileDiffReading" />;
+  if (result.kind === 'failed') return <GithubReadFailure title="File diff unavailable" titleKey="plugins.github.ui.fileDiffFailed" failures={[result.failure]} />;
   return <FileDiff row={row} diff={result.value} />;
 }
 

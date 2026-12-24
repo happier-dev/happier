@@ -16,7 +16,7 @@ import {
   usePluginTranslation,
   type StepMarker,
 } from '@happier-dev/plugin-ui';
-import { TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1, resolveTriageRowFactStatusToneV1, type TriageEntryRefV1, type TriageRowFactValueV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1, presentTriageStatusWordV1, resolveTriageRowFactStatusToneV1, type TriageEntryRefV1, type TriageRowFactValueV1 } from '@happier-dev/triage-protocol/v1';
 
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageFixPullRequestV1 } from '../../corpus/marks/fixPullRequests.js';
@@ -218,7 +218,7 @@ export function TriageFixPullRequests(props: Readonly<{
         // A chapter keeps its number once a fix is found (the card says its state); a lone fix step wears the state.
         <Step marker={props.chapter === undefined ? fixMarker(lead, text) : unsettled} title={fixHeading(lead, text)} testID="triage-story-fix-pr"
           {...(props.checksSummary?.kind !== 'status' || lead !== state.primary ? {} : {
-            trailing: <Text variant="micro" tone={resolveTriageRowFactStatusToneV1(props.checksSummary.tone)} value={props.checksSummary.value} />,
+            trailing: <Text variant="micro" tone={resolveTriageRowFactStatusToneV1(props.checksSummary.tone)} value={presentTriageStatusWordV1(props.checksSummary.value, text)} />,
           })}>
           <Stack gap="small">
             <WidgetFrame

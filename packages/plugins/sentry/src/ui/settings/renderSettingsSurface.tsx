@@ -35,7 +35,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   sourceDisplayName: SENTRY_SOURCE_DISPLAY_NAME,
   configuredInstanceKeyStability: 'locatorDerived',
   scopeSelection: {
-    unitLabel: 'Projects',
+    unitLabel: 'Projects', unitLabelKey: 'plugins.sentry.kind.projects',
     listScopeUnitsLocalActionId: SENTRY_ACTION_IDS.listScopeUnits,
     readSelection: (draft) => {
       const decoded = decodeSentryInstanceConfiguration(draft.configuration.token);

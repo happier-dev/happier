@@ -188,17 +188,23 @@ export const GITLAB_TRIAGE_SETTINGS_ARTIFACT_ID = 'gitlab-triage-sources-native'
 const KIND_DISPLAY: Readonly<Record<GitlabKindId, Readonly<{
   workflowSubject: 'pullRequest' | 'issue';
   displayName: string;
+  displayNameKey: string;
   pluralDisplayName: string;
+  pluralDisplayNameKey: string;
 }>>> = Object.freeze({
   'merge-request': Object.freeze({
     workflowSubject: 'pullRequest',
     displayName: 'Merge request',
+    displayNameKey: 'plugins.gitlab.kind.mergeRequest',
     pluralDisplayName: 'Merge requests',
+    pluralDisplayNameKey: 'plugins.gitlab.kind.mergeRequests',
   }),
   issue: Object.freeze({
     workflowSubject: 'issue',
     displayName: 'Issue',
+    displayNameKey: 'plugins.gitlab.kind.issue',
     pluralDisplayName: 'Issues',
+    pluralDisplayNameKey: 'plugins.gitlab.kind.issues',
   }),
 });
 
@@ -218,7 +224,7 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
     settingsPageId: GITLAB_TRIAGE_SETTINGS_PAGE_ID,
     displayName: 'GitLab',
     sortFields: GITLAB_TRIAGE_SORT_FIELDS,
-    scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' },
+    scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects', pluralLabelKey: 'plugins.gitlab.kind.projects' },
     kinds: [
       {
         id: 'merge-request',

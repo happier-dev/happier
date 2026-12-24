@@ -121,8 +121,8 @@ export const LINEAR_PLUGIN = definePlugin({
   contributesTo: { [TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1]: { [TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1]: {
     [LINEAR_SOURCE_ID]: sources.contribute({
       descriptor: { v: 1, purpose: LINEAR_PURPOSE, sortFields: Array.from(LINEAR_SORT_COLUMNS.keys()), displayName: 'Linear', settingsPageId: 'triage-sources',
-        scopeUnit: { singularLabel: 'Team', pluralLabel: 'Teams' },
-        kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', pluralDisplayName: 'Issues', task: true,
+        scopeUnit: { singularLabel: 'Team', pluralLabel: 'Teams', pluralLabelKey: 'plugins.linear.kind.teams' },
+        kinds: [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', displayNameKey: 'plugins.linear.kind.issue', pluralDisplayName: 'Issues', pluralDisplayNameKey: 'plugins.linear.settings.issues', task: true,
           taskCapabilities: { completedScan: true, createFields: LINEAR_CREATE_FIELDS, editFields: LINEAR_EDIT_FIELDS },
           detailTabs: [
             // Activity is the shared timeline, which owns the panel's one scroller.

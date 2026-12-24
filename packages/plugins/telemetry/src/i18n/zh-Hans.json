@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "范围",
   "plugins.telemetry.text.show": "显示",
   "plugins.telemetry.text.requests": "请求",
-  "plugins.telemetry.text.numberFigure": "数字"
+  "plugins.telemetry.text.numberFigure": "数字",
+  "plugins.telemetry.exceptions.source": "Happier 异常",
+  "plugins.telemetry.exceptions.kind.one": "异常",
+  "plugins.telemetry.exceptions.kind.other": "异常",
+  "plugins.telemetry.exceptions.environments": "环境"
 }

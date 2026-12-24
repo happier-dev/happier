@@ -176,7 +176,7 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
   // The entry's title band, read by the same owners as the list page's pushed detail, so both pages read alike.
   const band = renderTriageDetailHeaderV1({ text, locale: context.locale, nowMs: Date.now(), pin,
     header: projectTriageDetailHeaderV1({ row, lanes: EMPTY_LANES, connectionLabel: null, linkedSessions: [], linkedSessionsHasMore: false,
-      sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source), text }) });
+      sourceDescriptor: readTriageSourceDescriptorV1(context, row.entryRef.source, text), text }) });
   // Opened by its address, the entry is its own page: on a phone the pushed detail, its way back to PRs & Issues.
   return <DetailPage title={band.title} leading={band.leading} actions={band.actions}
     {...(band.subtitle === undefined ? {} : { subtitle: band.subtitle, subtitleLeading: band.subtitleLeading })}

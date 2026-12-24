@@ -6,6 +6,7 @@ import {
   admitTriageSourceDescriptorV1,
   type TriageConfigureSourceOfferV1,
 } from '@happier-dev/triage-protocol/v1';
+import { localizeTriageSourceDescriptorV1 } from '../detail/sourceSurface.js';
 import { createTriageConfigureSourceOfferV1 } from '../../corpus/configuration/sourceSetupOffer.js';
 
 /**
@@ -42,7 +43,7 @@ const NONE: readonly TriageConfigureSourceOfferV1[] = Object.freeze([]);
 export function planTriageConfigureSourceOffersV1(
   targetedContributions: SurfaceContext['targetedContributions'],
   /** Only the sources that bring tasks, each named by its task kinds (the Tasks first run). */
-  options: Readonly<{ tasks?: boolean }> = {},
+  options: Readonly<{ tasks?: boolean; text?: Parameters<typeof localizeTriageSourceDescriptorV1>[1] }> = {},
 ): readonly TriageConfigureSourceOfferV1[] {
   if (targetedContributions === undefined) return NONE;
   const point = targetedContributions.points.find(
@@ -57,9 +58,11 @@ export function planTriageConfigureSourceOffersV1(
   for (const contribution of snapshot.contributions) {
     const admitted = admitTriageSourceDescriptorV1(contribution.descriptor);
     if (!admitted.ok || admitted.descriptor.accountDataInstance !== undefined) continue;
+    const declared = options.text === undefined ? admitted.descriptor
+      : localizeTriageSourceDescriptorV1(admitted.descriptor, options.text);
     const descriptor = options.tasks === true
-      ? { ...admitted.descriptor, kinds: admitted.descriptor.kinds.filter((kind) => kind.task === true) }
-      : admitted.descriptor;
+      ? { ...declared, kinds: declared.kinds.filter((kind) => kind.task === true) }
+      : declared;
     if (descriptor.kinds.length === 0) continue;
     const offer = createTriageConfigureSourceOfferV1(contribution.contributor.pluginId, descriptor);
     if (offer !== undefined) offers.push(offer);

@@ -68,7 +68,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
       { v: 1, displayLabel });
   },
   scopeSelection: {
-    unitLabel: 'Repositories',
+    unitLabel: 'Repositories', unitLabelKey: 'plugins.github.kind.repositories',
     listScopeUnitsLocalActionId: GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits,
     readSelection: (draft) => {
       const decoded = decodeGithubTriageConfiguration(draft.configuration.token);

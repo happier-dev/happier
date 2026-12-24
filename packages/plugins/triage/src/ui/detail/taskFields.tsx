@@ -18,7 +18,7 @@ import type { TriageListWindowSnapshotV1 } from '../../projection/listWindowStor
 import type { TriageListTaskFactsV1 } from '../list/sections.js';
 import type { TriageMountedConfiguredSourceV1 } from '../configuration/useTriageConfiguredSources.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
-import { resolveTriageSourceDescriptorV1, resolveTriageSourceTaskOperationV1 } from './sourceSurface.js';
+import { readTriageKindNameInSentenceV1, readTriageSourceDescriptorV1, resolveTriageSourceTaskOperationV1 } from './sourceSurface.js';
 import { useTriageTaskCommit, useTriageTaskWriteState } from './taskWrite.js';
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
@@ -33,6 +33,7 @@ import { taskWriteMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
 import { TaskWriteFailureDetails, TaskWriteNotice } from './TaskWriteNotice.js';
 import { renderTriageAssigneeFace, TriageStoryFactsProvider, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel, type TriageStoryFactsV1 } from '@happier-dev/triage-sources/ui';
 import { triageDetailKindHasTabsV1 } from './tabs.js';
+import { presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
 import { readTriageEntryGlyphV1 } from '../window/entryDisplay.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
@@ -68,14 +69,14 @@ export const TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1 = 'triage-task-draft-desti
  */
 function taskStatusMenu(transitions: readonly TaskTransition[],
   current: Readonly<{ label: string | null; state?: TriageEntryStateV1 }>, groupLabel: string,
-  action: (transition: TaskTransition) => PluginUiActionBinding<string>) {
+  action: (transition: TaskTransition) => PluginUiActionBinding<string>, text: ReturnType<typeof usePluginTranslation>) {
   const currentId = transitions.find(transition => (current.label !== null && transition.label === current.label)
     || (transition.state !== undefined && current.state !== undefined && pluginJsonValuesEqual(transition.state, current.state)))?.id ?? null;
   return {
     currentId,
     items: transitions.map((transition) => {
       const category = transition.state === undefined ? null : triageTaskStatusCategoryV1(transition.state);
-      return { id: transition.id, label: transition.label, kind: 'radio' as const, radioGroupId: TASK_STATUS_GROUP_ID,
+      return { id: transition.id, label: presentTriageStatusWordV1(transition.label, text), kind: 'radio' as const, radioGroupId: TASK_STATUS_GROUP_ID,
         ...(transition.id === currentId || (transition.requiredFields?.length ?? 0) > 0 ? {} : { action: action(transition) }),
         ...(category === null ? {} : { taskStatus: category }) };
     }),
@@ -93,10 +94,12 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
   const text = usePluginTranslation();
   const [selected, setSelected] = React.useState<TaskTransition | null>(null);
   const [draft, setDraft] = React.useState<Record<string, unknown>>({});
+  /** The status a move is going to, said as the menu says it. */
+  const word = (transition: TaskTransition) => presentTriageStatusWordV1(transition.label, text);
   const prepare = (transition: TaskTransition, fieldValues?: ReturnType<typeof TriageTaskTransitionFieldValuesV1Schema.parse>) => {
     if (disabled || address === null) return null;
     return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, { v: 1, ...address, transitionId: transition.id,
-      ...(fieldValues === undefined ? {} : { fieldValues }) }, { label: transition.label, state: transition.state });
+      ...(fieldValues === undefined ? {} : { fieldValues }) }, { label: word(transition), state: transition.state });
   };
   const settle = (execution: PluginUiActionControlExecution, target: string) => {
     const result = write.settle(execution);
@@ -108,31 +111,31 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
   };
   const action = <Value,>(transition: TaskTransition): PluginUiActionBinding<Value> => ({
     action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
-    prepare: () => prepare(transition), onSettled: execution => settle(execution, transition.label),
+    prepare: () => prepare(transition), onSettled: execution => settle(execution, word(transition)),
   });
   /** The same transition write as a titled `Action.Control`'s controller (a Button carries no binding). */
   const control = (transition: TaskTransition): PluginUiActionControlController => ({
-    prepare: () => prepare(transition), onSettled: execution => { settle(execution, transition.label); },
+    prepare: () => prepare(transition), onSettled: execution => { settle(execution, word(transition)); },
   });
   const fields = selected?.requiredFields ?? [];
   const unsupported = fields.some(field => field.kind === 'unsupported');
   const form = selected === null ? null : <Popover open onOpenChange={open => { if (!open && !write.busy) setSelected(null); }}
-    trigger={selected.label} triggerAccessibilityLabel={selected.label} contentAccessibilityLabel={selected.label}
-    sheet={{ title: selected.label }} floatingRole="panel">
+    trigger={word(selected)} triggerAccessibilityLabel={word(selected)} contentAccessibilityLabel={word(selected)}
+    sheet={{ title: word(selected) }} floatingRole="panel">
     {unsupported ? <Stack gap="small">
       <Banner tone="warning" title={text('plugins.triage.tasks.transition.sourceInput', 'Complete this transition at the source to provide its required fields.')} />
       {address?.lastKnownLocator.webUrl === undefined ? null : <Button variant="secondary" title={taskSourceLinkLabel(text, sourceName)}
         onPress={() => { void host.openExternalLink(address.lastKnownLocator.webUrl!); }} />}
       <Button variant="plain" title={text('plugins.triage.tasks.cancel', 'Cancel')} onPress={() => setSelected(null)} />
     </Stack> : <Form value={draft} onChange={setDraft} disabled={disabled} busy={write.busy}
-      onCancel={() => setSelected(null)} hints={{ submitLabel: selected.label, fields: fields.map((field, index): ActionFormFieldHint => ({
+      onCancel={() => setSelected(null)} hints={{ submitLabel: word(selected), fields: fields.map((field, index): ActionFormFieldHint => ({
         path: `field${index}`, title: field.label, required: true,
         widget: field.kind === 'choice' ? 'select' : field.kind === 'choices' ? 'multiselect' : field.kind === 'number' ? 'number' : 'text',
         ...(field.kind === 'choice' || field.kind === 'choices' ? { options: field.options.map(option => ({ value: option.id, label: option.label })) } : {}),
       })) }} action={{ action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, prepare: value => {
         const parsed = TriageTaskTransitionFieldValuesV1Schema.safeParse(fields.map((field, index) => ({ fieldId: field.id, value: value[`field${index}`] })));
         return parsed.success ? prepare(selected, parsed.data) : null;
-      }, onSettled: execution => settle(execution, selected.label) }} />}
+      }, onSettled: execution => settle(execution, word(selected)) }} />}
   </Popover>;
   return { form, action, control, select: (transition: TaskTransition) => {
     if (disabled) return;
@@ -146,7 +149,7 @@ export function useTriageTaskStatusLabel(entryRef: TriageEntryRefV1, statusLabel
   const text = usePluginTranslation();
   const label = write.busy ? write.progress === null ? text('plugins.triage.tasks.write.saving', 'Saving…')
     : text('plugins.triage.tasks.write.moving', 'Moving to {status}…', { status: write.progress })
-    : write.result?.kind === 'uncertain' ? text('plugins.triage.tasks.write.unconfirmed', 'Not yet confirmed') : statusLabel;
+    : write.result?.kind === 'uncertain' ? text('plugins.triage.tasks.write.unconfirmed', 'Not yet confirmed') : statusLabel === null ? null : presentTriageStatusWordV1(statusLabel, text);
   return { label, uncertain: write.result?.kind === 'uncertain' };
 }
 export function TriageTaskStatusLabel(props: Readonly<{ entryRef: TriageEntryRefV1; statusLabel: string | null }>) {
@@ -181,7 +184,8 @@ export function TriageTaskRowStatusControl(props: Readonly<{
     return task.category === null ? null : <TaskStatusGlyph category={task.category} />;
   }
   const category = task.category;
-  const statusWord = task.statusLabel ?? text(`plugins.triage.tasks.${category}`, TASK_CATEGORY_WORDS[category]);
+  const statusWord = task.statusLabel === null ? text(`plugins.triage.tasks.${category}`, TASK_CATEGORY_WORDS[category])
+    : presentTriageStatusWordV1(task.statusLabel, text);
   const completing = category === 'completed' || category === 'canceled' ? undefined : task.completingTransitionId;
   if (write.result?.kind === 'uncertain') return <Popover open={open} onOpenChange={setOpen} trigger={statusWord}
     triggerTaskStatus={category} triggerAccessibilityLabel={`${text('plugins.triage.tasks.write.checkAgain', 'Check again')}, ${statusWord}`}>
@@ -201,7 +205,7 @@ export function TriageTaskRowStatusControl(props: Readonly<{
         ? { onPress: () => workflow.select(transition) } : { action: workflow.action<void>(transition) })} />;
   }
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
-  const menu = taskStatusMenu(transitions, { label: task.statusLabel }, transitionLabel, workflow.action<string>);
+  const menu = taskStatusMenu(transitions, { label: task.statusLabel }, transitionLabel, workflow.action<string>, text);
   return <Menu open={open && !disabled} onOpenChange={(next) => setOpen(next && !disabled)} disabled={disabled}
     trigger={statusWord} triggerTaskStatus={category} triggerAccessibilityLabel={movingLabel ?? `${transitionLabel}, ${statusWord}`}
     items={menu.items} radioGroups={menu.radioGroups}
@@ -301,16 +305,16 @@ export function TriageCreateTaskFields(props: Readonly<{
   const [placeQuery, setPlaceQuery] = React.useState('');
   const sourceEntries = React.useMemo(() => props.sources.map((source) => {
     const create = resolveTriageSourceTaskOperationV1(context.targetedContributions, source.configured.instance.source, 'create');
-    return { source, create, descriptor: resolveTriageSourceDescriptorV1(context.targetedContributions, source.configured.instance.source),
+    return { source, create, descriptor: readTriageSourceDescriptorV1(context, source.configured.instance.source, text),
       places: create === undefined ? undefined : resolveTriageSourceTaskOperationV1(context.targetedContributions, source.configured.instance.source, 'listCreationPlaces') };
-  }), [props.sources, context.targetedContributions]);
+  }), [props.sources, context, text]);
   type SourceEntry = (typeof sourceEntries)[number];
   type TaskKind = NonNullable<SourceEntry['descriptor']>['kinds'][number];
   const cannotCreate = text('plugins.triage.tasks.where.cannotCreate', 'Tasks can’t be created here');
   const familyOf = (entry: SourceEntry) => entry.descriptor?.displayName ?? entry.source.displayLabel;
   const groupOf = (entry: SourceEntry, kind: TaskKind | undefined) => entry.places === undefined || kind === undefined ? familyOf(entry)
     : text('plugins.triage.tasks.where.group', '{source} {kinds}', { source: familyOf(entry),
-      kinds: (kind.pluralDisplayName ?? kind.displayName ?? kind.id).toLocaleLowerCase(context.locale) });
+      kinds: readTriageKindNameInSentenceV1(kind.pluralDisplayName ?? kind.displayName ?? kind.id, context.locale) });
   const makeChoice = (entry: SourceEntry, kind: TaskKind, place?: TriageTaskCreationPlaceV1) => {
     const supportsKind = entry.create !== undefined && kind.taskCapabilities?.createFields?.includes('title') === true;
     // A place the source refuses but can refine (a Jira project without its issue type) opens its own places instead.
@@ -920,7 +924,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const pluralCount = useTriagePluralCount();
   const executionUnavailable = useTriageTaskExecutionUnavailable();
   const selected = readTriageSelectedObservationV1(props.row);
-  const descriptor = resolveTriageSourceDescriptorV1(context.targetedContributions, props.row.entryRef.source);
+  const descriptor = readTriageSourceDescriptorV1(context, props.row.entryRef.source, text);
   const kind = descriptor?.kinds.find((kind) => kind.id === props.row.entryRef.kindId);
   const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
@@ -971,7 +975,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const stateGlyph = snapshot === undefined || kind === undefined ? null
     : readTriageEntryGlyphV1(snapshot.state.presentation, kind.workflowSubject, kind.glyph ?? null);
   const statePill = snapshot?.state.nativeLabel === undefined ? [] : [{ id: 'state',
-    label: text('plugins.triage.tasks.column.status', 'Status'), value: snapshot.state.nativeLabel,
+    label: text('plugins.triage.tasks.column.status', 'Status'), value: presentTriageStatusWordV1(snapshot.state.nativeLabel, text),
     ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
       testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }];
   if (!isTask || selected === null || snapshot === undefined) {
@@ -1020,9 +1024,9 @@ export function TriageEditTaskScope(props: Readonly<{
   const currentStatus = snapshot.state.nativeLabel ?? null;
   const currentCategory = triageTaskStatusCategoryV1(snapshot.state);
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
-  const transitionTrigger = currentStatus ?? transitionLabel;
-  const transitionAccessibilityLabel = currentStatus === null ? transitionLabel : `${transitionLabel}, ${currentStatus}`;
-  const statusMenu = taskStatusMenu(transitions, { label: currentStatus, state: snapshot.state }, transitionLabel, workflow.action<string>);
+  const transitionTrigger = currentStatus === null ? transitionLabel : presentTriageStatusWordV1(currentStatus, text);
+  const transitionAccessibilityLabel = currentStatus === null ? transitionLabel : `${transitionLabel}, ${transitionTrigger}`;
+  const statusMenu = taskStatusMenu(transitions, { label: currentStatus, state: snapshot.state }, transitionLabel, workflow.action<string>, text);
   const selectStatus = (value: string) => {
     const transition = transitions.find(candidate => candidate.id === value);
     if (transition !== undefined && value !== statusMenu.currentId) workflow.select(transition);
@@ -1109,7 +1113,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const completeTransition = currentCategory === 'completed' ? undefined : transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
   const complete = completeTransition === undefined ? null
-    : { label: completeTransition.label, action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
+    : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: workflow.control(completeTransition), disabled: statusDisabled };
   if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on

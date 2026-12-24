@@ -82,6 +82,7 @@ import {
   resolveTriageRowFactStatusToneV1,
   describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -440,7 +441,7 @@ function OverviewPanel({
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
-              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${text(`plugins.gitlab.ui.field.${field.id.replace('gitlab/', '')}`, field.label)}: ${field.value}`} />
+              <Status key={field.id} tone={resolveTriageRowFactStatusToneV1(field.tone)} label={`${text(`plugins.gitlab.ui.field.${field.id.replace('gitlab/', '')}`, field.label)}: ${presentTriageStatusWordV1(field.value, text)}`} />
             ))}
           </Row>
         )}
@@ -1137,10 +1138,10 @@ function ApprovalsSection({ controller }: Readonly<{ controller: GitlabApprovals
             entries={view.rules.rules.map((rule) => ({
               label: rule.name,
               value: rule.approved === true
-                ? 'Satisfied'
+                ? text('plugins.gitlab.ui.status.satisfied', 'Satisfied')
                 : rule.approvalsRequired === undefined
-                  ? 'Not satisfied'
-                  : `${String(rule.approvalsRequired)} required`,
+                  ? text('plugins.gitlab.ui.status.notSatisfied', 'Not satisfied')
+                  : text('plugins.gitlab.ui.status.approvalsNeeded', 'Approvals required: {count}', { count: rule.approvalsRequired }),
             }))}
           />
         )

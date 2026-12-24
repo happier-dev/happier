@@ -359,7 +359,7 @@ export function TriageDetailTabbedBody(props: Readonly<{
           const count = tab.kind === 'shared' && tab.id === 'files' && published !== null && published.instanceKey === (tab.from === 'entry' ? entryKey : fixKey)
             ? published.count : null;
           const value = count == null ? tab.summary : { kind: 'number' as const, value: count, format: 'plain' as const };
-          const summary = value === undefined ? null : readTriageDetailTabSummaryV1(value, locale);
+          const summary = value === undefined ? null : readTriageDetailTabSummaryV1(value, locale, text);
           return (
             <Tabs.Item
               key={tab.frameId}

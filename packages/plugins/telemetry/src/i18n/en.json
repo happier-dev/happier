@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "Range",
   "plugins.telemetry.text.show": "Show",
   "plugins.telemetry.text.requests": "Requests",
-  "plugins.telemetry.text.numberFigure": "Number"
+  "plugins.telemetry.text.numberFigure": "Number",
+  "plugins.telemetry.exceptions.source": "Happier exceptions",
+  "plugins.telemetry.exceptions.kind.one": "Exception",
+  "plugins.telemetry.exceptions.kind.other": "Exceptions",
+  "plugins.telemetry.exceptions.environments": "Environments"
 }

@@ -7,6 +7,8 @@ import type {
 /** Source-owned token translation; selection rendering and lifecycle stay shared. */
 export type TriageSourceSettingsScopeSelectionV1 = Readonly<{
   unitLabel: string;
+  /** The unit word in the source's own language files; `unitLabel` is its English. */
+  unitLabelKey?: string;
   listScopeUnitsLocalActionId: string;
   readSelection: (draft: TriageSourceInstanceDraftV1) => TriageSourceScopeSelectionV1 | null;
   /** Preserve the source's other configuration. Null means it cannot encode this selection. */

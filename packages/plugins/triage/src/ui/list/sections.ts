@@ -3,7 +3,7 @@ import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readTriageTaskDueV1 } from './taskDue.js';
 import type { TriageEntryLocatorV1, TriageEntryRelationsV1, TriageEntryStateV1, TriageSourceWorkflowSubjectV1, TriageTaskCapabilitiesV1,
   TriageTaskTransitionRequiredFieldV1 } from '@happier-dev/triage-protocol/v1';
-import { projectTriageDetailFieldsV1, projectTriageDetailFieldTextV1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
+import { presentTriageStatusWordV1, projectTriageDetailFieldsV1, projectTriageDetailFieldTextV1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
 import { createTriageListLensMatcherV1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
@@ -16,6 +16,7 @@ import {
   type TriageListDisplayRowV1,
   type TriageListRowProjectionOptionsV1,
 } from '../marks/pinnedRows.js';
+import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
@@ -159,19 +160,21 @@ const NO_AGENT_STATES: readonly TriageAgentStateV1[] = Object.freeze([]);
 
 type TriageSnapshotFactsV1 = NonNullable<TriageListRowV1['content']>['outcome']['snapshot']['facts'];
 
+const englishText: TriageEntryDisplayTextV1 = (_key, fallback = '') => fallback;
+
 /** The source's own primary status fact ("Regressed"): the list's Signal and the detail's lead read it here. */
-export function readTriageSourceStatusSignalV1(facts: TriageSnapshotFactsV1 | undefined): TriageListRowSignalV1 | null {
+export function readTriageSourceStatusSignalV1(facts: TriageSnapshotFactsV1 | undefined, text: TriageEntryDisplayTextV1 = englishText): TriageListRowSignalV1 | null {
   for (const fact of facts ?? []) {
     if (fact.importance === 'primary' && fact.value.kind === 'status') {
-      return { label: fact.value.value, tone: fact.value.tone };
+      return { label: presentTriageStatusWordV1(fact.value.value, text), tone: fact.value.tone };
     }
   }
   return null;
 }
 
-function readSignal(row: TriageListRowV1 | null, locale: string): TriageListRowSignalV1 | null {
+function readSignal(row: TriageListRowV1 | null, locale: string, say: TriageEntryDisplayTextV1 | undefined): TriageListRowSignalV1 | null {
   const facts = row?.content?.outcome.snapshot.facts ?? [];
-  const status = readTriageSourceStatusSignalV1(facts);
+  const status = readTriageSourceStatusSignalV1(facts, say);
   if (status !== null) return status;
   // Identity text (entry number, repository) already has its own columns. Source-declared impact and
   // supplementary text (such as labels) carry the remaining useful signal without parsing source ids.
@@ -180,7 +183,7 @@ function readSignal(row: TriageListRowV1 | null, locale: string): TriageListRowS
   if (impact?.kind === 'number') {
     const value = projectTriageDetailFieldTextV1(impact, locale, 0);
     const label = facts.find((fact) => fact.id === impact.id)?.label;
-    return { label: label === undefined ? value! : `${value} ${label}`, tone: 'neutral' };
+    return { label: label === undefined ? value! : `${value} ${say === undefined ? label : presentTriageStatusWordV1(label, say)}`, tone: 'neutral' };
   }
   const text = fields.find((field) => field.importance === 'supplementary' && field.kind === 'text');
   if (text?.kind === 'text') return { label: text.value, tone: 'neutral' };
@@ -261,7 +264,7 @@ export function planTriageListItemsV1(input: Readonly<{
       // A pin the window never walked has no facts to file it by.
       statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
-      signal: readSignal(projected, input.locale ?? 'en'),
+      signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
       ...(input.tasks === undefined ? {} : { task: readTaskFacts(projected, input.tasks.capabilitiesOf?.(pin.entryRef)) }),
@@ -278,7 +281,7 @@ export function planTriageListItemsV1(input: Readonly<{
       group: statusGroup,
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
-      signal: readSignal(windowRow, input.locale ?? 'en'),
+      signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
       agent: readTriageEntryAgentStatusV1(agentStatesOf(row.key)),
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
       ...(input.tasks === undefined ? {} : { task: readTaskFacts(windowRow, input.tasks.capabilitiesOf?.(windowRow.entryRef)) }),

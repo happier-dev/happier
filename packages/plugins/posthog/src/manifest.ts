@@ -102,12 +102,14 @@ const POSTHOG_SOURCE_DESCRIPTOR = {
     settingsPageId: POSTHOG_TRIAGE_SETTINGS_PAGE_ID,
     displayName: POSTHOG_SOURCE_DISPLAY_NAME,
     sortFields: POSTHOG_TRIAGE_SORT_FIELDS,
-    scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments' },
+    scopeUnit: { singularLabel: 'Environment', pluralLabel: 'Environments', pluralLabelKey: 'plugins.posthog.ui.settings.environments' },
     kinds: [{
         id: POSTHOG_ENTRY_KIND,
         workflowSubject: 'errorIssue' as const,
         displayName: 'Error issue',
+        displayNameKey: 'plugins.posthog.kind.errorIssue',
         pluralDisplayName: 'Error issues',
+        pluralDisplayNameKey: 'plugins.posthog.kind.errorIssues',
         // r0.42: the Triage detail frame draws these tabs and asks this source
         // for each as a panel. Files and Checks come from the linked fix PR;
         // this source's own views follow the shared tabs.

@@ -40,7 +40,7 @@
   "plugins.telemetry.exceptions.grant.retry": "重試授予團隊存取權",
   "plugins.telemetry.exceptions.groupedBy": "依類型、訊息和最上層堆疊框架 {frame} 分組",
   "plugins.telemetry.exceptions.invalidInput": "無法顯示此例外",
-  "plugins.telemetry.exceptions.invalidInput.description": "「PR 與問題」提供的詳細資料格式不受此版本的遙測功能支援。",
+  "plugins.telemetry.exceptions.invalidInput.description": "「PR 和議題」提供的詳細資料格式不受此版本的遙測功能支援。",
   "plugins.telemetry.exceptions.lastSeen": "最近出現",
   "plugins.telemetry.exceptions.latestVersion": "最新版本",
   "plugins.telemetry.exceptions.libraryFrames": "來自程式庫和 Node 的堆疊框架",
@@ -278,5 +278,9 @@
   "plugins.telemetry.text.range": "範圍",
   "plugins.telemetry.text.show": "顯示",
   "plugins.telemetry.text.requests": "請求",
-  "plugins.telemetry.text.numberFigure": "數字"
+  "plugins.telemetry.text.numberFigure": "數字",
+  "plugins.telemetry.exceptions.source": "Happier 例外狀況",
+  "plugins.telemetry.exceptions.kind.one": "例外狀況",
+  "plugins.telemetry.exceptions.kind.other": "例外狀況",
+  "plugins.telemetry.exceptions.environments": "環境"
 }

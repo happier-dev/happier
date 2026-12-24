@@ -120,7 +120,8 @@ export function buildPosthogSessionUrl(
     return parsed.toString();
 }
 
-const NO_EXCEPTION_LABEL = 'Exception details unavailable';
+type SampledTextV1 = (key: string, fallback: string) => string;
+const ENGLISH: SampledTextV1 = (_key, fallback) => fallback;
 
 function exceptionLabel(event: PosthogProjectedIssueEvent): string | null {
     const first = event.exceptions[0];
@@ -135,13 +136,14 @@ function exceptionLabel(event: PosthogProjectedIssueEvent): string | null {
 
 export function posthogOccurrenceRows(
     events: readonly PosthogProjectedIssueEvent[],
+    text: SampledTextV1 = ENGLISH,
 ): readonly PosthogOccurrenceRowV1[] {
     // Provider order is preserved: this sample carries no ranking, and reordering it
     // here would invent one.
     return events.map((event) => ({
         uuid: event.uuid,
         atMs: event.timestampMs ?? null,
-        headline: exceptionLabel(event) ?? NO_EXCEPTION_LABEL,
+        headline: exceptionLabel(event) ?? text('plugins.posthog.ui.exceptionUnavailable', 'Exception details unavailable'),
         detail: event.url ?? null,
     }));
 }
@@ -162,6 +164,7 @@ function frameLocation(
 
 export function posthogStackTrace(
     event: PosthogProjectedIssueEvent | undefined,
+    text: SampledTextV1 = ENGLISH,
 ): PosthogStackTraceV1 {
     if (event === undefined) {
         return {
@@ -182,7 +185,7 @@ export function posthogStackTrace(
             }
             frames.push({
                 id: `${String(exceptionIndex)}:${String(frameIndex)}`,
-                label: frame.function ?? frame.source ?? 'Unnamed frame',
+                label: frame.function ?? frame.source ?? text('plugins.posthog.ui.unnamedFrame', 'Unnamed frame'),
                 location: frameLocation(frame.source, frame.line, frame.column),
                 inApp,
             });

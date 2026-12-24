@@ -33,7 +33,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   configuredInstanceKeyStability: 'stable',
   DraftFields,
   scopeSelection: {
-    unitLabel: 'Teams', listScopeUnitsLocalActionId: LINEAR_ACTIONS.listScopeUnits,
+    unitLabel: 'Teams', unitLabelKey: 'plugins.linear.kind.teams', listScopeUnitsLocalActionId: LINEAR_ACTIONS.listScopeUnits,
     readSelection(draft) {
       try { return readLinearConfiguration(draft.configuration.token).teams; } catch { return null; }
     },

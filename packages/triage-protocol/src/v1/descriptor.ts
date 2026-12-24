@@ -83,7 +83,10 @@ export const TriageSourceKindDescriptorV1ProtocolSchema = defineProtocolObject({
     /** The kind's own mark where its subject's would mislead: a security alert is an `errorIssue` that wears a shield. */
     glyph: TriageSourceKindGlyphV1Schema.optional(),
     displayName: TriageTextV1ProtocolSchema,
+    /** Resolved through the source's admitted translation projection; the name beside it is the fallback. */
+    displayNameKey: TriageTextV1ProtocolSchema.optional(),
     pluralDisplayName: TriageTextV1ProtocolSchema.optional(),
+    pluralDisplayNameKey: TriageTextV1ProtocolSchema.optional(),
     task: defineProtocolLiteral(true).optional(),
     taskCapabilities: TriageTaskCapabilitiesV1Schema.optional(),
     /**
@@ -115,6 +118,8 @@ export const TriageSourceDescriptorV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     purpose: TriageIdentifierV1ProtocolSchema,
     displayName: TriageTextV1ProtocolSchema,
+    /** For a source named by words ("Reviews"); a brand name needs none. Resolved like a kind's. */
+    displayNameKey: TriageTextV1ProtocolSchema.optional(),
     kinds: defineProtocolArray(TriageSourceKindDescriptorV1ProtocolSchema, {
         minItems: 1,
     }),

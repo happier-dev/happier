@@ -341,6 +341,21 @@ describe('the PRs & Issues grouping axis', () => {
     expect(item!.signal).toEqual({ label: '2 failing', tone: 'danger' });
   });
 
+  it('says a source\'s status words in the reader\'s language and leaves a provider\'s own word alone', () => {
+    const text = (key: string, fallback = '', values?: Readonly<Record<string, string>>): string => (
+      key === 'plugins.triage.status.failingCount' ? `${values?.count} fehlgeschlagen`
+        : key === 'plugins.triage.status.approved' ? 'Genehmigt' : fallback);
+    const signals = planTriageListItemsV1({
+      rows: ['2 failing', 'Approved', 'Waiting on ops'].map((value, index) => row(`word-${index}`, {
+        facts: [{ id: 'status', importance: 'primary', value: { kind: 'status', value, tone: 'neutral' } }],
+      })),
+      pins: [],
+      workflowSubjectOf: pullRequests,
+      display: { text },
+    }).map(item => item.signal?.label);
+    expect(signals).toEqual(['2 fehlgeschlagen', 'Genehmigt', 'Waiting on ops']);
+  });
+
   it('keeps source labels and primary impact counts in Signal, with primary status taking precedence', () => {
     const items = planTriageListItemsV1({
       rows: [

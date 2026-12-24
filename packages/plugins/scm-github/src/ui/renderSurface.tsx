@@ -156,6 +156,7 @@ import {
   resolveTriageRowFactStatusToneV1,
   describeTriageSourceFailureV1 as failureDescription,
   formatTriageTimestampV1 as formatTimestamp,
+  presentTriageStatusWordV1,
   projectTriageDetailFieldTextV1 as fieldValueText,
   type TriagePullRequestOperationOfferV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -1907,12 +1908,16 @@ function githubOverviewStatusLabel(
   return overview.state ?? 'Unavailable';
 }
 
-function githubOverviewCollection(
-  values: readonly string[] | undefined,
-  empty: string,
-): string {
-  if (values === undefined) return 'Unavailable';
-  return values.length === 0 ? empty : values.join(', ');
+const GITHUB_OVERVIEW_STATE_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  Merged: 'plugins.github.ui.overview.state.merged', Draft: 'plugins.github.ui.overview.state.draft',
+  Open: 'plugins.github.ui.overview.state.open', Closed: 'plugins.github.ui.overview.state.closed',
+  Unavailable: 'plugins.github.ui.overview.fact.unavailable',
+});
+
+/** The state word in the reader's language; the English word stays what the tone is read from. */
+function githubOverviewStatusText(text: PluginTranslate, label: string): string {
+  const key = GITHUB_OVERVIEW_STATE_KEYS[label];
+  return key === undefined ? label : text(key, label);
 }
 
 function githubOverviewEntries(
@@ -1920,7 +1925,13 @@ function githubOverviewEntries(
   overview: GithubOverviewValueV1 | null,
   locale: string,
   nowMs: number,
+  text: PluginTranslate,
 ): readonly MetadataEntry[] {
+  const unread = text('plugins.github.ui.overview.fact.unread', 'Refresh to read');
+  const unavailable = text('plugins.github.ui.overview.fact.unavailable', 'Unavailable');
+  const none = text('plugins.github.ui.parity.none', 'None');
+  const collection = (values: readonly string[] | undefined): string => values === undefined
+    ? unavailable : values.length === 0 ? none : values.join(', ');
   const observedAtMs = overview?.observedAtMs ?? input.observation.observedAtMs;
   const headRevision = overview?.kindId === 'pull-request'
     ? overview.headRevision
@@ -1929,23 +1940,23 @@ function githubOverviewEntries(
       : undefined;
   const entries: MetadataEntry[] = [
     {
-      label: 'Author',
-      value: overview === null ? 'Refresh to read' : overview.author ?? 'Unavailable',
+      label: 'Author', labelKey: 'plugins.github.ui.field.author',
+      value: overview === null ? unread : overview.author ?? unavailable,
     },
     {
-      label: 'Created',
+      label: 'Created', labelKey: 'plugins.github.ui.overview.fact.created',
       value: overview === null
         ? input.observation.snapshot.createdAtMs === undefined
-          ? 'Unavailable'
+          ? unavailable
           : formatTimestamp(locale, input.observation.snapshot.createdAtMs, 'absolute', nowMs)
         : overview.createdAtMs === undefined
-          ? 'Unavailable'
+          ? unavailable
           : formatTimestamp(locale, overview.createdAtMs, 'absolute', nowMs),
     },
     {
-      label: 'Updated',
+      label: 'Updated', labelKey: 'plugins.github.ui.field.updated',
       value: overview?.updatedAtMs === undefined
-        ? overview === null ? 'Refresh to read' : 'Unavailable'
+        ? overview === null ? unread : unavailable
         : formatTimestamp(locale, overview.updatedAtMs, 'absolute', nowMs),
     },
   ];
@@ -1953,57 +1964,57 @@ function githubOverviewEntries(
     const pullRequest = overview?.kindId === 'pull-request' ? overview : null;
     entries.push(
       {
-        label: 'Branches',
+        label: 'Branches', labelKey: 'plugins.github.ui.overview.fact.branches',
         value: pullRequest === null
-          ? 'Refresh to read'
-          : `${pullRequest.headBranch ?? 'Unavailable'} → ${pullRequest.baseBranch ?? 'Unavailable'}`,
+          ? unread
+          : `${pullRequest.headBranch ?? unavailable} → ${pullRequest.baseBranch ?? unavailable}`,
       },
       {
-        label: 'Requested reviewers',
+        label: 'Requested reviewers', labelKey: 'plugins.github.ui.overview.fact.requestedReviewers',
         value: pullRequest === null
-          ? 'Refresh to read'
+          ? unread
           : pullRequest.requestedReviewers === undefined
-            ? 'Unavailable'
+            ? unavailable
             : pullRequest.requestedReviewers.length === 0
-              ? 'None'
+              ? none
               : pullRequest.requestedReviewers
                 .map((reviewer) => reviewer.kind === 'team'
-                  ? `${reviewer.subject} (team)`
+                  ? text('plugins.github.ui.overview.fact.team', '{name} (team)', { name: reviewer.subject })
                   : reviewer.subject)
                 .join(', '),
       },
       {
-        label: 'Observed head',
+        label: 'Observed head', labelKey: 'plugins.github.ui.overview.fact.observedHead',
         value: headRevision === undefined
-          ? 'Unavailable'
+          ? unavailable
           : `${headRevision.slice(0, 12)} · ${formatTimestamp(locale, observedAtMs, 'absolute', nowMs)}`,
       },
       {
-        label: 'Changes',
+        label: 'Changes', labelKey: 'plugins.github.ui.field.additions_deletions',
         value: pullRequest === null
-          ? 'Refresh to read'
+          ? unread
           : pullRequest.additions === undefined || pullRequest.deletions === undefined
-            ? 'Unavailable'
-            : githubDiffStatText(pullRequest.additions, pullRequest.deletions, locale),
+            ? unavailable
+            : githubDiffStatText(pullRequest.additions, pullRequest.deletions, locale) || none,
       },
     );
   }
   entries.push(
     {
-      label: 'Labels',
-      value: overview === null ? 'Refresh to read' : githubOverviewCollection(overview.labels, 'None'),
+      label: 'Labels', labelKey: 'plugins.github.ui.field.labels',
+      value: overview === null ? unread : collection(overview.labels),
     },
     {
-      label: 'Assignees',
-      value: overview === null ? 'Refresh to read' : githubOverviewCollection(overview.assignees, 'None'),
+      label: 'Assignees', labelKey: 'plugins.github.ui.parity.assignees',
+      value: overview === null ? unread : collection(overview.assignees),
     },
     {
-      label: 'Milestone',
+      label: 'Milestone', labelKey: 'plugins.github.ui.parity.milestone',
       value: overview === null
-        ? 'Refresh to read'
+        ? unread
         : overview.milestone === undefined
-          ? 'Unavailable'
-          : overview.milestone ?? 'None',
+          ? unavailable
+          : overview.milestone ?? none,
     },
   );
   return Object.freeze(entries);
@@ -2071,8 +2082,8 @@ function OverviewPanel({
   const exact = overview.value;
   const statusLabel = githubOverviewStatusLabel(input, exact);
   const currentEntries = React.useMemo(
-    () => githubOverviewEntries(input, exact, locale, nowMs),
-    [exact, input, locale, nowMs],
+    () => githubOverviewEntries(input, exact, locale, nowMs, text),
+    [exact, input, locale, nowMs, text],
   );
   const webUrl = exact?.webUrl ?? input.observation.locator.webUrl;
   const statusFields = body.fields.filter(
@@ -2105,17 +2116,17 @@ function OverviewPanel({
         {capabilities.kind === 'unavailable' ? <GithubReadFailureDetails failures={[capabilities.failure]} /> : null}
         <Text
           variant="heading"
-          value={exact === null ? input.observation.snapshot.title : exact.title ?? 'Unavailable'}
+          value={exact === null ? input.observation.snapshot.title : exact.title ?? text('plugins.github.ui.overview.fact.unavailable', 'Unavailable')}
         />
-        <Status tone={githubOverviewStatusToneV1(statusLabel)} label={statusLabel} />
+        <Status tone={githubOverviewStatusToneV1(statusLabel)} label={githubOverviewStatusText(text, statusLabel)} />
         <Metadata
           title={text('plugins.github.ui.overview.details', 'Current GitHub details')}
           entries={currentEntries}
         />
         <Stack gap="small">
-          <Text variant="label" value="Description" />
+          <Text variant="label" value={text('plugins.github.ui.parity.description', 'Description')} />
           {exact === null && overview.failure === null
-            ? <Text variant="micro" tone="neutral" value="Refresh to read the current description." />
+            ? <Text variant="micro" tone="neutral" value={text('plugins.github.ui.overview.descriptionUnread', 'Refresh to read the current description.')} />
             : <GithubOverviewMarkdown body={exact?.body} />}
         </Stack>
         {webUrl === undefined ? null : (
@@ -2138,7 +2149,7 @@ function OverviewPanel({
                 tone={resolveTriageRowFactStatusToneV1(field.tone)}
                 label={text('plugins.github.ui.factStatus', '{label}: {value}', {
                   label: text(githubDetailFieldLabelKey(field.id), field.label),
-                  value: field.value,
+                  value: presentTriageStatusWordV1(field.value, text),
                 })}
               />
             ))}
@@ -2461,7 +2472,7 @@ function TimelinePanel({
 /** A text-only slot's "+53 −5", by the shared diff-stat owner: a side with nothing to say is left out. */
 function githubDiffStatText(additions: number, deletions: number, locale: string): string {
   const counts = formatHappierDiffStat(additions, deletions, { locale });
-  return [counts.added, counts.removed].filter((count) => count !== null).join(' ') || 'None';
+  return [counts.added, counts.removed].filter((count) => count !== null).join(' ');
 }
 
 function checkStatusText(text: PluginTranslate, row: GithubProjectedCheckRowV1): string {
@@ -4296,7 +4307,7 @@ function GithubChecksStep(): React.ReactElement | null {
   const openChecks = useTriageDetailPanelOpener('checks');
   if (checks.state.kind !== 'ready') return (
     <Step title="Checks" titleKey="plugins.github.ui.story.checks"
-      marker={{ kind: 'state', state: 'open', label: 'Checks' }}>
+      marker={{ kind: 'state', state: 'open', label: text('plugins.github.ui.story.checks', 'Checks') }}>
       {checks.state.kind === 'unavailable' && checks.overviewFailure === true
         // The story's own read failed; its failure and Re-read are already shown above.
         ? <Status tone="muted" label={text('plugins.github.ui.checksUnavailable', 'The checks are unavailable')} />
