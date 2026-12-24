@@ -868,6 +868,7 @@ export function createDaemonMachineBootstrapRuntime(
           { createAutomationClaimClient },
           { readConfirmedRestrictedMachineInstallation },
           { resolveAutomationPollingConfig },
+          { bindRestrictedStartToCredentials },
         ] = await Promise.all([
           import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
           import('../machineIdentity/machineRegistrationStore'),
@@ -875,6 +876,7 @@ export function createDaemonMachineBootstrapRuntime(
           import('../automation/automationClaimClient'),
           import('../machineIdentity/pairedInstallationBinding'),
           import('../automation/automationScheduler'),
+          import('../workflows/restrictedWorkflowRunClaimPlaintext'),
         ]);
         const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
           && configuration.activeServerId === automationHomeId;
@@ -887,6 +889,7 @@ export function createDaemonMachineBootstrapRuntime(
           scope, token: params.credentials.token, serverId: automationHomeId,
         });
         if (!isCurrent()) return null;
+        const claimClient = createAutomationClaimClient({ token: params.credentials.token });
         const worker = createInstalledRestrictedWorkflowFirstStartWorker({
           serverId: automationHomeId, homeId: scope.homeId, accountId: automationAccountId,
           machineId: scope.machineId, installationId: scope.installationId, managedEnrollment: scope.managedEnrollment,
@@ -896,14 +899,18 @@ export function createDaemonMachineBootstrapRuntime(
             installationPublicFacts: confirmedInstallation.installationPublicFacts,
           } : { readGrant: readInstalledRestrictedRunGrant }),
           loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
-          claimRun: createAutomationClaimClient({ token: params.credentials.token }).claimRun,
+          claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun,
           canStart,
-          coordinate: async claim => {
+          coordinate: async (claim, start) => {
             if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
+            const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
+              machineId: runtimeMachineId, installationId: installation.installationId });
             const coordinate = await createCoordinator({
-              machineId: runtimeMachineId,
+              machineId: runtimeMachineId, requesterWorkAttributionV1,
               ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
-              sessionStartup: trustedSessionStartup(automationApiMachine),
+              // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
+              runCredentials: { kind: 'requester', attribution: requesterWorkAttributionV1,
+                credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) },
               machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,

@@ -12,6 +12,7 @@ import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemo
 import type { notifyDaemonSessionActivityChanged } from '@/daemon/controlClient';
 import type { logger } from '@/ui/logger';
 
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { observeAccountChanges } from '@/api/observeAccountChanges';
@@ -213,6 +214,8 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   const readDefaultBaseUrl = captureServerHttpBaseUrl();
   const readBaseUrl = () => params.serverHttpBaseUrl ?? readDefaultBaseUrl();
   const createPublisherHeader = params.createPublisherHeader ?? createDefaultPluginInstallationPublisherHeader;
+  // A sign-in that belongs to one computer proves that computer on its reads too.
+  const restrictedMachineId = readRestrictedMachineCredentialScope(params.token)?.machineId;
   const client = {
     observeChanges: (
       runId: string,
@@ -238,7 +241,7 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       try {
         const sendOperation = async (currentOperation: WorkflowRunStorageOperation) => {
           const executorOperation = isWorkflowRunExecutorStorageOperationV1(currentOperation.operation);
-          const publisherMachineId = options.publisherMachineId ?? (executorOperation ? params.machineId : undefined);
+          const publisherMachineId = options.publisherMachineId ?? (executorOperation ? params.machineId : undefined) ?? restrictedMachineId;
           if (executorOperation && !publisherMachineId) {
             throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
           }

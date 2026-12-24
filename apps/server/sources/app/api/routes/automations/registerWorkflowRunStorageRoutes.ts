@@ -230,7 +230,8 @@ export function registerWorkflowRunStorageRoutes(
             || request.externalActionEffectActionId !== WORKFLOW_RUN_START_ACTION_ID_V1)) {
             return reply.code(403).send({ error: 'run_access_denied' });
         }
-        if (!executorOperation && !externalAction && !internalCancel && isRestrictedAuthTokenKind(request.authTokenKind)) {
+        if (!executorOperation && !externalAction && !internalCancel && !request.restrictedMachineRunAdmission
+            && isRestrictedAuthTokenKind(request.authTokenKind)) {
             return reply.code(401).send(null);
         }
         let firstStartAccountId = request.userId;

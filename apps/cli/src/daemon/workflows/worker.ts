@@ -32,6 +32,8 @@ export type WorkflowClaimForCoordination = Readonly<{
     grant?: never;
     teamArmingGrantId: string;
   }>);
+  /** Restricted computer, start already accepted: beginning the Run still needs the sealed start. */
+  restrictedRunGrant?: AutomationV3WorkerClaimRequest['restrictedRunGrant'];
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */
   definitionEnvelope?: string;
   /** A frozen v1 Action materialized by the Automation worker before moving into Workflow custody. */

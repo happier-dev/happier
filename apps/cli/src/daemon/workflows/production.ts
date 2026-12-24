@@ -2234,7 +2234,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }
     const startAuthorization = restricted?.teamArmingGrantId
       ? { teamArmingGrantId: restricted.teamArmingGrantId }
-      : restricted ? { restrictedRunGrant: restricted.grant } : {};
+      : restricted ? { restrictedRunGrant: restricted.grant }
+        : claim.restrictedRunGrant ? { restrictedRunGrant: claim.restrictedRunGrant } : {};
     const initializeFreshRoot = async ({ accepted, encryption, revision, destinations, startsRunning,
       priorAlertConditionStates }: Readonly<{
         accepted: WorkflowAcceptedSnapshotV1;
@@ -2286,10 +2287,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } : undefined;
       return { checkpoint, rootRecordId, run, createdRoot };
     };
-    const runEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
+    const claimEncryption = restricted ? undefined : await params.resolveAccountEncryption(claim.signal);
     // A held Run key opens its own Run, never the Account's saved definitions or triggers.
-    const accountEncryption = runEncryption && !('heldRun' in runEncryption) ? runEncryption : undefined;
-    const accountWitness = restricted?.accountCurrentness ?? runEncryption?.witness;
+    const accountEncryption = claimEncryption && !('heldRun' in claimEncryption) ? claimEncryption : undefined;
+    const accountWitness = restricted?.accountCurrentness ?? claimEncryption?.witness;
     if (!accountWitness) return refuseWorkflowTriggerAdmission('content_unavailable');
     // The claim owns this Run/attempt, not the Account-wide change cursor.
     // Unrelated publications can advance that cursor before we open content;
@@ -3119,6 +3120,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           || exact.state !== 'claimed' || exact.revision !== admissionRevision + 1) {
           return refuse('accepted_snapshot', 'content_unavailable');
         }
+      }
+      // A teammate's armed Workflow still ends after its start: Home accepts nothing more for it from this computer.
+      if (restricted?.teamArmingGrantId) {
+        const exact = WorkflowRunSummaryV1Schema.parse(resolution.run);
         const accepted = created.snapshot;
         const destinations = deriveWorkflowDestinationsV1({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
           materializedLeaves: accepted.materializedLeaves, originSessionId: accepted.origin?.originSessionId }).leaves;
@@ -3138,7 +3143,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
       }
     }
-    if (!runEncryption) return refuseWorkflowTriggerAdmission('content_unavailable');
+    // The key the person sealed when saving opens this one Run, exactly as for a guest's Run.
+    const runEncryption = claimEncryption ?? await params.resolveAccountEncryption(claim.signal);
+    if (restricted && !('heldRun' in runEncryption)) return refuseWorkflowTriggerAdmission('content_unavailable');
     const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
       ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
       : undefined;

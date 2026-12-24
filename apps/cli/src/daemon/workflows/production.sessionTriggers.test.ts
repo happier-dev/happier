@@ -1,11 +1,12 @@
 import tweetnacl from 'tweetnacl';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { admitHeldWorkflowRunEncryptionV1, type HeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import {
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   admitAgentStartV1, AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema,
@@ -380,38 +381,34 @@ describe('scoped workflow claim admission', () => {
     })() : undefined;
     recipient.secretKey.fill(0);
     const grant = hostedGrant ?? { v: 1 as const, ...scope, sealedContent, originProof: { v: 1, accountSignature: 'Home-verified' } };
-    const resolveAccountEncryption = vi.fn(async () => { throw new Error('restricted_account_key_read'); });
-    const summary = (state: 'claimed' | 'running', revision: number) => ({
-      sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, id: runId,
-      origin: { kind: 'automation', automationId: scope.automationId }, state,
-      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
-      finishedAt: null, revision, machineId, workflowCustodyState: 'pending', originDeliveryAckRevision: null,
-      availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true,
-        inspectExecution: true, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-    });
-    const execute = vi.fn(async (operation: Parameters<NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['storage']>['execute']>[0]) => {
+    // The computer holds this Run's key and no Account key, exactly as for a guest's Run.
+    const resolveAccountEncryption = vi.fn(async () => admitHeldWorkflowRunEncryptionV1({ kind: 'retry' as const, witness }, { runId, birth: {
+      runDataKey: encodeBase64(runDataKey), dataEncryptionKey: recipientKeyEnvelopes[0].encryptedDataKey,
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } }) as HeldWorkflowRunEncryptionV1);
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
+      origin: { kind: 'automation', automationId: scope.automationId } });
+    const execute: typeof storage.execute = async (operation, options) => {
       if (operation.operation === 'initialize') {
-        expect(operation).toMatchObject({ runId, parentAttempt: 1, expectedRevision: 8,
+        expect(operation).toMatchObject({ runId, parentAttempt: 1, expectedRevision: 1,
           accountCurrentness: witness, restrictedRunGrant: grant, rootLifecycle: 'running' });
         const checkpoint = openWorkflowCheckpointStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
           binding: { v: 1, purpose: 'checkpoint', accountId, runId },
           envelope: parseWorkflowStoredContentEnvelopeV1(operation.checkpointEnvelope) });
         expect(checkpoint).toMatchObject({ kind: 'available', content: { nextSequence: '1' } });
-        return { initialization: 'created', run: summary('running', 9) };
+      } else if (operation.operation === 'accepted-snapshot.resolve') {
+        expect(operation).toMatchObject({ runId, automationId: scope.automationId, expectedAttempt: 1,
+          expectedRevision: 0, definitionEnvelope: '{"t":"encrypted","c":"admitted-definition"}', restrictedRunGrant: grant });
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
+        });
+        expect(opened).toMatchObject({ kind: 'available', content: {
+          definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId },
+          inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId },
+        } });
       }
-      if (operation.operation !== 'accepted-snapshot.resolve') throw new Error('unexpected_storage_operation');
-      expect(operation).toMatchObject({ runId, automationId: 'automation-1', expectedAttempt: 1,
-        expectedRevision: 7, definitionEnvelope: '{"t":"encrypted","c":"admitted-definition"}', restrictedRunGrant: grant });
-      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
-        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
-        envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope),
-      });
-      expect(opened).toMatchObject({ kind: 'available', content: {
-        definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId },
-        inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId },
-      } });
-      return { acceptedEnvelope: operation.acceptedEnvelope, disposition: 'created', run: summary('claimed', 8) };
-    });
+      return await storage.execute(operation, options);
+    };
     const coordinate = createProductionWorkflowRunCoordinator({
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
       token: 'restricted-machine-token', accountId, machineId,
@@ -429,14 +426,14 @@ describe('scoped workflow claim admission', () => {
       prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
         workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
       }),
-      storage: { execute, observeChanges: () => ({ dispose: async () => {} }) },
+      storage: { execute, observeChanges: storage.observeChanges },
     });
     const { createInstalledRestrictedWorkflowFirstStartWorker, runInstalledRestrictedWorkflowFirstStart } =
       await import('./runInstalledRestrictedWorkflowFirstStart');
     const loadInstallationXWingSeed = vi.fn(async () => seed.slice());
     const readGrant = vi.fn(async () => grant);
     const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, accountCurrentness: { ...witness, version: witness.version + 1 },
-      run: { id: runId, automationId: scope.automationId, attempt: 1, revision: 7, recipeKind: 'workflow-v2' as const,
+      run: { id: runId, automationId: scope.automationId, attempt: 1, revision: 0, recipeKind: 'workflow-v2' as const,
         leaseExpiresAt: Date.now() + 30_000, triggerId, causeWorkDepth: 0, cause,
         executionInputEnvelope: '{"t":"encrypted","c":"admitted-definition"}', resultDelivery: { kind: 'none' as const } },
       automation: { id: scope.automationId, name: 'Restricted fixture', enabled: true },
@@ -445,7 +442,8 @@ describe('scoped workflow claim admission', () => {
     const start = { serverId: 'server-1', homeId: scope.homeId, accountId, machineId, installationId: scope.installationId,
       managedEnrollment: { managedId: scope.managedId, requestId: runId },
       leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
-      loadInstallationXWingSeed, claimRun, coordinate };
+      loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
+      heartbeatRun: async () => Date.now() + 30_000 };
     if (hostedGrant) {
       const signature = hostedGrant.originProof.delegateSignature;
       const delegateSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -477,15 +475,12 @@ describe('scoped workflow claim admission', () => {
     expect(claimRun).not.toHaveBeenCalled();
     await worker.catchUp();
     if (!hostedGrant) {
-      expect(claimRun).not.toHaveBeenCalled();
       worker.handleServerUpdate(queued);
       worker.handleServerUpdate(queued);
     }
     await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(readsSession ? {
       state: 'failed', reason: 'placement_requires_session_machine', blockId: 'read-session', admission: 'refused',
-    } : {
-      state: 'restricted_started', run: expect.objectContaining({ id: runId, state: 'running', revision: 9 }),
-    }));
+    } : { state: 'waiting_for_review', parkRevision: expect.any(Number) }));
     await worker.stop();
     expect(error).not.toHaveBeenCalled();
     expect(claimRun).toHaveBeenCalledExactlyOnceWith({ machineId, scope: 'workflow',
@@ -493,8 +488,35 @@ describe('scoped workflow claim admission', () => {
     if (hostedGrant) expect(readGrant).not.toHaveBeenCalled();
     else expect(readGrant).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-1', homeId: scope.homeId,
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
-    expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(readsSession ? [] : ['accepted-snapshot.resolve', 'initialize']);
-    expect(resolveAccountEncryption).not.toHaveBeenCalled();
+    if (readsSession) expect(storage.operations()).toEqual([]);
+    else {
+      expect(storage.run()).toMatchObject({ state: 'waiting_for_review' });
+      expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
+    }
+    if (readsSession) expect(resolveAccountEncryption).not.toHaveBeenCalled();
+  });
+
+  it('takes the Run back after a restart, as soon as the stopped process no longer holds it', async () => {
+    const { createInstalledRestrictedWorkflowFirstStartWorker } = await import('./runInstalledRestrictedWorkflowFirstStart');
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const scope = { homeId: 'home', accountId, machineId, installationId: 'installation' };
+    const claimRun = vi.fn(async () => ({ run: null, automation: null, accountCurrentness: null }) as never);
+    const worker = createInstalledRestrictedWorkflowFirstStartWorker({ ...scope, serverId: 'server-1',
+      managedEnrollment: { managedId: 'allocation', requestId: runId }, leaseDurationMs: 30_000,
+      readGrant: async () => ({ ...scope, runId, automationRunId: runId, managedId: 'allocation' }) as never,
+      loadInstallationXWingSeed: async () => { throw new Error('no claim, no key'); }, claimRun,
+      heartbeatRun: async () => { throw new Error('no claim, no lease'); }, coordinate: async () => { throw new Error('no claim, no work'); },
+      canStart: () => true, reportResult: vi.fn(), reportError: vi.fn() });
+    await worker.catchUp();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(claimRun).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(claimRun).toHaveBeenCalledTimes(2);
+    // One look after the lease is enough; from then on Home announces the Run.
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(claimRun).toHaveBeenCalledTimes(2);
+    await worker.stop();
   });
 
   it.each(['before', 'after'] as const)('seals safe %s Action scalar values in the accepted snapshot', async phase => {

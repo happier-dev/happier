@@ -1199,7 +1199,7 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         const body = request.body;
-        if (!await resolveAutomationRunWorkerPublisher({
+        if (!request.restrictedMachineRunAdmission && !await resolveAutomationRunWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,

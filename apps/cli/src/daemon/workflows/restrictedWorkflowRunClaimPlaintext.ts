@@ -19,7 +19,8 @@ import {
   WorkflowRunRecipientCensusResponseV1Schema,
 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
-import type { StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   readWorkflowMaterializationAccountSettings,
@@ -196,4 +197,14 @@ export async function prepareRestrictedWorkflowRunClaimPlaintext(input: Readonly
   } finally {
     prepared.runCrypto.runDataKey.fill(0);
   }
+}
+
+/** The computer's own sign-in plus the one Run key its sealed start brought, exactly as a guest's Run is held. */
+export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
+  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'launchFacts'>,
+): StoredCredentials {
+  const owner = start.recipientKeyEnvelopes[0];
+  if (!owner) throw rearmRequired();
+  return bindHeldWorkflowRun({ ...credentials }, { runId, birth: {
+    runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts } });
 }

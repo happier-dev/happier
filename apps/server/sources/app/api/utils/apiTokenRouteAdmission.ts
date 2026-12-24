@@ -392,7 +392,12 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission";
+    | "invocations.record_admission" | "invocations.read_admission" | "started";
+
+const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
+/** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
+const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
+    "invocations.list", "invocations.admit", "invocations.fact", "observation.reserve", "transition", "usage.month", "usage.settle"]);
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
@@ -403,8 +408,10 @@ export type RestrictedMachineRunAdmission = Readonly<{
 function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): RestrictedMachineRunRoute | undefined {
     if (request.method !== "POST") return undefined;
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
+    if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE) return "started";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
+    if (startedRestrictedRunOperations.has(operation)) return "started";
     return operation === "accepted-snapshot.resolve" || operation === "initialize"
         || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
 }
@@ -418,6 +425,22 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const body = readRecord(request.body);
     const enrollment = scope.managedEnrollment;
     if (!body || body.teamArmedRunId !== undefined) return undefined;
+    if (route === "started") {
+        // This computer's lease on the enrolled Run is the whole right: it ends with the Run.
+        const runId = enrollment.requestId;
+        const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
+        // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease and reads.
+        const beforeBegin = heartbeat || body.operation === "get" || body.operation === "run-key.census";
+        if ((heartbeat ? readRecord(request.params)?.runId : body.runId) !== runId
+            || (heartbeat ? body.machineId : body.publisherMachineId) !== scope.machineId
+            || !await db.automationRun.findFirst({ select: { id: true }, where: { ...workflowRunIdentityWhere({ accountId: request.userId, runId }),
+                state: { in: ["claimed", "running", "pause_requested"] }, claimedByMachineId: scope.machineId, leaseExpiresAt: { gt: new Date() },
+                ...(beforeBegin ? {} : { workflowCheckpointEnvelope: { not: null } }) } })) return undefined;
+        const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, request, machineId: scope.machineId,
+            path: heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat` : WORKFLOW_RUN_STORAGE_HTTP_PATH });
+        return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
+    }
     const hostedClaim = route === "claim" && body.restrictedRunGrant === undefined ? {
         accountId: request.userId, homeId: scope.homeId, machineId: scope.machineId,
         installationId: scope.installationId, managedId: enrollment.managedId, runId: enrollment.requestId,

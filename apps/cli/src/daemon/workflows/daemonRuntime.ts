@@ -69,6 +69,8 @@ import { waitForDaemonAdmission, type DaemonAdmissionDrain } from '../lifecycle/
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { admitHeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 
@@ -155,7 +157,13 @@ export async function cancelDispatchedWorkflowOriginSessionInput(params: Readonl
 export { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 
 async function resolveAvailableEncryption(credentials: StoredCredentials, signal?: AbortSignal) {
-  const resolved = await resolveAutomationWorkerAccountEncryption({
+  const { heldWorkflowRun } = credentials;
+  const restricted = heldWorkflowRun && readRestrictedMachineCredentialScope(credentials.token);
+  // This sign-in may ask Home only about its own Run.
+  const resolved = restricted ? { kind: 'retry' as const, witness: WorkflowRunRecipientCensusResponseV1Schema.parse(
+    await createWorkflowRunStorageClient({ token: credentials.token, machineId: restricted.machineId })
+      .execute({ operation: 'run-key.census', runId: heldWorkflowRun.runId }, signal ? { signal } : {})).ownerAccountCurrentness,
+  } : await resolveAutomationWorkerAccountEncryption({
     token: credentials.token,
     credentials,
     ...(signal ? { signal } : {}),
@@ -453,8 +461,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             });
           })();
         const observed = await observe();
-        // Only this Machine's own work: another person's Run never installs software here.
-        const materialization = params.machineOwnRuntime !== true || input.teamArmedFirstStart ? observed
+        // Only this Machine's own work: another person's Run never installs software here. The Account's own
+        // sealed start runs with that start's credentials, on the computer the Home made for it.
+        const machineOwnWork = params.machineOwnRuntime === true || input.homeMadeOwnComputer === true;
+        const materialization = !machineOwnWork || input.teamArmedFirstStart ? observed
           : installMissingAgentsDuringAdmission({ materialization: observed, observeAgain: observe,
             transport: input.machineActionDirectTargetTransport,
             mayInstall: async () => input.homeMadeOwnComputer === true || input.serverIdentityId !== undefined

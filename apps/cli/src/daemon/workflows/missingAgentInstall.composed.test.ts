@@ -196,6 +196,7 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
   it.each<[string, Scenario]>([
     ['the Home record', { machines: [managedRecord()] }],
     ['an encrypted Account\'s first start, delegated by the Home', { machines: null, firstStart: 'homeDelegated' }],
+    ['the same start with its own sealed credentials', { machines: null, firstStart: 'homeDelegated', runtime: 'requester' }],
   ])('installs it once on a computer the Home made for this person, then starts (%s)', async (_name, scenario) => {
     const run = await startRun(scenario);
     await run.finished;

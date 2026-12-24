@@ -16,6 +16,9 @@ import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
+import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowClaimForCoordination } from './worker';
 import { useTeamArmedWorkflowFirstStart } from './restrictedWorkflowRunClaimPlaintext';
@@ -35,11 +38,13 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
   leaseDurationMs: number;
   loadInstallationXWingSeed: () => Promise<Uint8Array>;
   claimRun: AutomationClaimClient['claimRun'];
-  coordinate: (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult>;
+  /** `start` is what the person sealed for this Run. It carries the Run's key each time this computer takes the Run. */
+  coordinate: (claim: WorkflowClaimForCoordination, start: RestrictedWorkflowFirstStart) => Promise<WorkflowClaimCoordinationResult>;
   signal?: AbortSignal;
 }>;
 type ManagedFirstStart = Readonly<{
   managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
+  heartbeatRun: AutomationClaimClient['heartbeatRun'];
 }> & (
   | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
     installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
@@ -93,7 +98,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   if (!grant) return unavailable;
   if (!run || !automation || run.automationId === null || run.id !== runId
     || run.automationId !== grant.automationId || automation.id !== grant.automationId
-    || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope === null || run.workflowAcceptedSnapshotEnvelope !== undefined) return unavailable;
+    || run.recipeKind !== 'workflow-v2' || run.executionInputEnvelope === null) return unavailable;
 
   // Home has verified the Account proof and exact claimed attempt before the private open.
   signal?.throwIfAborted();
@@ -109,14 +114,29 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   const parsed = readRestrictedWorkflowRunClaimPlaintext(plaintext, grant);
   plaintext.fill(0);
   if (!parsed) return unavailable;
+  const lease = new AbortController();
+  const claimSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
+  const { heartbeatRun, leaseDurationMs } = input;
+  const heartbeat = startAutomationLeaseHeartbeat({
+    heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
+    onHeartbeat: (onProgress, renewalDeadlineAtMs, renewalSignal) => heartbeatRun({ protocol: 'v3', runId, machineId,
+      attempt: run.attempt, leaseDurationMs, renewalDeadlineAtMs, signal: renewalSignal, onProgress }),
+    onError: error => lease.abort(error),
+  });
   try {
     signal?.throwIfAborted();
     return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
       attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
       definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
       scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
-      restrictedFirstStart: { ...parsed, grant }, ...(signal ? { signal } : {}) });
+      // A Run whose start is already accepted goes on like any other claimed Run.
+      ...(run.workflowAcceptedSnapshotEnvelope === undefined ? { restrictedFirstStart: { ...parsed, grant } } : { restrictedRunGrant: grant,
+        acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, lastSucceededRun: run.lastSucceededRun,
+        automationEvidenceEnvelope: run.automationEvidenceEnvelope, triggerDefinitionEnvelope: run.triggerDefinitionEnvelope,
+        ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
+      }), signal: claimSignal }, parsed);
   } finally {
+    heartbeat.stop();
     parsed.runDataKey.fill(0);
   }
 }
@@ -164,7 +184,7 @@ async function runInstalledTeamArmedFirstStart(input: PrivateFirstStartTransport
           accountCurrentness: claim.accountCurrentness, definitionEnvelope: run.executionInputEnvelope ?? undefined,
           automationCause: run.cause, causeWorkDepth: run.causeWorkDepth, workflowDefinitionId: automation.workflowDefinitionId,
           restrictedFirstStart: { ...material, accountCurrentness: claim.accountCurrentness, teamArmingGrantId: grant.armingGrantId }, signal,
-        }),
+        }, material),
       });
     } finally {
       installationEd25519SecretKey.fill(0);
@@ -193,17 +213,27 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   let inFlight: Promise<void> | undefined;
   let received = false;
   let dispatchPending = false;
+  let announcedInFlight = false;
+  let retryAfterLease = false;
+  let cancelRetry: (() => void) | undefined;
   let transportUnknown = false;
   let settled = false;
   let paused = false;
   const start = () => {
     if (!received || inFlight || settled || paused || signal.aborted) return;
     dispatchPending = false;
+    announcedInFlight = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart() || paused || signal.aborted) return;
       const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal });
       transportUnknown = false;
-      if (result === null) return;
+      if (result === null) {
+        if (announcedInFlight) dispatchPending = true;
+        // After a restart the stopped process may still hold the Run, at most for one lease.
+        else if (retryAfterLease) cancelRetry = armDeadlineTimer(Date.now() + input.leaseDurationMs, start);
+        retryAfterLease = false;
+        return;
+      }
       settled = result.state !== 'waiting_for_review';
       input.reportResult(result);
     }).catch(error => {
@@ -231,14 +261,15 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     },
     stop: async () => {
       lifetime.abort();
+      cancelRetry?.();
       await inFlight;
     },
     refreshAssignments: async () => {},
     catchUp: async () => {
-      if (input.hostedDelegation) {
-        received = true;
-        dispatchPending = true;
-      }
+      received = true;
+      dispatchPending = true;
+      cancelRetry?.();
+      retryAfterLease = true;
       start();
     },
     handleServerUpdate: ({ body }) => {
@@ -246,6 +277,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         || body.targetMachineId !== input.machineId || body.runId !== runId) return;
       received = true;
       if (!inFlight || (body.attempt ?? 0) > 0) dispatchPending = true;
+      else announcedInFlight = true;
       start();
     },
     pause: () => { paused = true; },

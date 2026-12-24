@@ -884,7 +884,7 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
     const recordedInitialization = replay.requireClaim === 'initialize'
         && run.state === 'running' && run.workflowCheckpointEnvelope !== null;
     return (run.state === (replay.state ?? 'claimed') || recordedInitialization)
-        && (run.attempt === 1 || hasApprovedArmedOccurrence(run))
+        && (run.attempt === 1 || run.state === 'running' || run.workflowCheckpointEnvelope === null || hasApprovedArmedOccurrence(run))
         && run.claimedByMachineId === replay.machineId && run.leaseExpiresAt !== null && run.leaseExpiresAt > replay.now;
 }
 type TeamControllerArmedWorkflowStart = Readonly<{
@@ -935,11 +935,12 @@ export async function readArmedWorkflowStartForRunInTx(
     const row = run.automation;
     if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
     const approvedOccurrence = hasApprovedArmedOccurrence(run);
-    const expiredApprovedClaim = approvedOccurrence && replay !== undefined
+    // The computer stopped after taking the Run and before beginning it: the same computer may start it again.
+    const expiredFirstClaim = (approvedOccurrence || run.workflowCheckpointEnvelope === null) && replay !== undefined
         && run.state === 'claimed' && run.claimedByMachineId === replay.machineId
         && run.leaseExpiresAt !== null && run.leaseExpiresAt <= replay.now;
     const firstStart = !replay?.requireClaim && (
-        (run.state === 'queued' && (run.attempt === 0 || approvedOccurrence)) || expiredApprovedClaim
+        (run.state === 'queued' && (run.attempt === 0 || approvedOccurrence)) || expiredFirstClaim
     );
     const sameClaim = replay !== undefined && matchesFirstArmedWorkflowClaim(run, replay);
     if ((!firstStart && !sameClaim) || !row.enabled || row.deletedAt !== null || !run.executionInputEnvelope) {
@@ -1404,13 +1405,15 @@ export async function readHostedRestrictedWorkflowClaimGrantInTx(tx: Tx, input: 
     const presetId = run?.managedCreation?.presetId;
     if (!assignment || !run || !presetId) return null;
     if (run.errorCode === rearmRequired.status && run.attempt === 0) return rearmRequired;
-    if (run.workflowCustodyState !== 'pending' || (run.state !== 'queued' && run.state !== 'claimed'
+    // The arm decides whether a Run starts. A started Run goes on where it was bound, with the box Home verified then.
+    const started = !firstAttempt && run.workflowCheckpointEnvelope !== null;
+    if (run.workflowCustodyState !== 'pending' || (!started && run.state !== 'queued' && run.state !== 'claimed'
         && !(firstAttempt === 'initialize' && run.state === 'running'))) return null;
 
     if (firstAttempt
         && !matchesFirstArmedWorkflowClaim(run, { machineId: target.machineId, now, requireClaim: firstAttempt })) return rearmRequired;
     const parsed = HostedRestrictedRunDeliveryV2Schema.safeParse(assignment.restrictedRunGrant);
-    if (!parsed.success || !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
+    if (!parsed.success || !started && !await verifyHostedRestrictedWorkflowRunGrantInTx(tx, {
         target: { ...target, presetId }, grant: parsed.data, admittedInput: run.managedCreation?.admittedInput, now, firstAttempt,
     })) return rearmRequired;
     return parsed.data;
@@ -1443,7 +1446,7 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
             managedCreationId: grant.managedId, originKind: 'automation', workflowCustodyState: 'pending',
             ...(input.firstAttempt ? {
                 claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: now },
-                AND: [{ OR: [{ attempt: 1 }, approvedWorkflowTriggerAdmissionWhere] }],
+                AND: [{ OR: [{ attempt: 1 }, { state: 'running' }, { workflowCheckpointEnvelope: null }, approvedWorkflowTriggerAdmissionWhere] }],
                 OR: [
                     { state: 'claimed' },
                     ...(input.firstAttempt === "initialize"
@@ -1457,10 +1460,12 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
                 creationState: 'active', allocation: 'bound', archivedAt: null, enrolledMachineId: grant.machineId,
             } },
         },
-        select: { id: true, state: true, managedCreation: { select: { id: true, presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
+        select: { id: true, state: true, workflowCheckpointEnvelope: true, managedCreation: { select: { id: true, presetId: true, controllerMachineId: true, controllerInstallationId: true } } },
     });
     const allocation = run?.managedCreation;
     if (!run || !allocation?.presetId || !allocation.controllerMachineId || !allocation.controllerInstallationId) return false;
+    // Only a start asks for the current arm. A started Run goes on at the one computer it is bound to.
+    if (!input.firstAttempt && run.workflowCheckpointEnvelope !== null) return true;
     const arm = await readCurrentArmedWorkflowGrantForRunInTx(tx, {
         homeId: grant.homeId, accountId: grant.accountId, automationId: grant.automationId,
         templateVersion: grant.templateVersion, runId: grant.runId, automationRunId: grant.automationRunId,

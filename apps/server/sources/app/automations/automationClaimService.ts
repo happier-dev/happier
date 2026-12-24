@@ -559,7 +559,9 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
         AND: [eligibility, ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
             OR: [{ state: "queued" as const, attempt: 0 }, { ...approvedWorkflowTriggerAdmissionWhere,
-                workflowAcceptedSnapshotEnvelope: null, state: { in: ["queued" as const, "claimed" as const] } }] }] : [])],
+                workflowAcceptedSnapshotEnvelope: null, state: "queued" as const },
+            // A stopped computer takes its Run back once the lease has ended, also before it began.
+            { state: "claimed" as const }, { workflowCheckpointEnvelope: { not: null } }] }] : [])],
     };
     const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [
         { automation: { priority: { sort: "desc", nulls: "last" } } },
