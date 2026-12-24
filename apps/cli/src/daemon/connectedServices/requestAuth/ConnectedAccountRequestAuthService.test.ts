@@ -1448,6 +1448,31 @@ describe('ConnectedAccountRequestAuthService', () => {
         await expect(result).resolves.toEqual({ status: 'stale_context' });
     });
 
+    it('names the refused account when its pool moved on while the request ran', async () => {
+        const reports: ConnectedAccountRequestAuthResolvedBinding[] = [];
+        let current = resolved({ accountId: 'one', revision: revision1, generation: 1 });
+        const owner = createConnectedAccountRequestAuthService({
+            resolveCurrentBinding: () => current,
+            materializeHeaders: async ({ resolved: { account } }) => ({ headers: { authorization: `Bearer ${account.accountId}` }, facts: {} }),
+            refreshAfterAuthFailure: async () => ({ status: 'current_unchanged' }),
+            reportQuotaFailure: async ({ resolved: refused }) => { reports.push(refused); return { status: 'current_unchanged' }; },
+        });
+        const capability = subject(groupBinding());
+        const { credentialContext } = await owner.lookupRequestAuth({ subject: capability, purpose });
+        const report = async (context: typeof credentialContext) => await owner.reportQuotaFailure({ subject: capability,
+            request: { credentialContext: context, normalizedFailure: { class: 'quota', evidence: structuredQuotaEvidence } } });
+        current = resolved({ accountId: 'two', revision: revision2, generation: 2 });
+
+        // What the caller learns stays the same: its credential is no longer the current one.
+        await expect(report(credentialContext)).resolves.toEqual({ status: 'stale_context' });
+        expect(reports).toEqual([resolved({ accountId: 'one', revision: revision1, generation: 1 })]);
+        // Another pool, or a key this owner never handed out, proves nothing.
+        await report({ ...credentialContext, group: { groupId: 'another', generation: 1 } });
+        await report({ ...credentialContext, failingAccessTokenFingerprint: `sha256:${'0'.repeat(64)}` });
+        await report({ ...credentialContext, account: { service, accountId: 'three' } });
+        expect(reports).toHaveLength(1);
+    });
+
     it('registers every secret with the exact request subject before returning it', async () => {
         const registered: string[][] = [];
         const capability = {

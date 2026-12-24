@@ -8252,6 +8252,8 @@ describe('startDaemonSessionControlRuntime', () => {
     type RunOnPool = (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string) => Promise<unknown>;
+        /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
+        sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
         finishTurn: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
     }>) => Promise<void>;
@@ -8362,6 +8364,24 @@ describe('startDaemonSessionControlRuntime', () => {
             if (!dependencies || !controlServerInput) throw new Error('Expected the daemon request-auth and control owners');
             const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
             const control = createDaemonControlApp({ ...controlServerInput, controlToken: 'control' });
+            const poolUse = { binding: { purpose: { consumer: service, purpose: 'upstream' }, target: { kind: 'group' as const, service, groupId: 'two-keys' } },
+                use: { purpose: { consumer: service, purpose: 'upstream' }, materialization: { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] } } };
+            const readRequestSubject = async (sessionId: string) => road === 'gateway' ? await admitGatewayRequest(sessionId)
+                : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId, isCurrent: () => true, registerRedaction: () => {},
+                    resolvePurposeUse: () => poolUse, listPurposeUses: () => [poolUse] };
+            // The daemon's own request owner; only the Home's saved pool and its keys are substituted.
+            const { createConnectedAccountRequestAuthService } = await vi.importActual<
+                typeof import('../connectedServices/requestAuth/ConnectedAccountRequestAuthService')>('../connectedServices/requestAuth/ConnectedAccountRequestAuthService');
+            const requestAuth = createConnectedAccountRequestAuthService({ ...dependencies,
+                resolveCurrentBinding: () => ({ account: { service, accountId: active }, credentialRevision, group: { groupId: 'two-keys', generation } }),
+                materializeHeaders: async ({ resolved }) => ({ headers: { authorization: `Bearer key-of-${resolved.account.accountId}` }, facts: {} }) });
+            const sendRequest = async (sessionId: string) => {
+                const subject = (await readRequestSubject(sessionId))!;
+                const { credentialContext } = await requestAuth.lookupRequestAuth({ subject, purpose: subject.listPurposeUses()[0]!.binding.purpose });
+                return async () => await requestAuth.reportQuotaFailure({ subject, request: { credentialContext,
+                    normalizedFailure: { class: 'quota', evidence: { httpStatus: 403, limitCategory: 'usage_limit', quotaScope: 'unknown',
+                        providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
+            };
             /** The vendor refuses the pool's current key; the gateway reports it. */
             const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
@@ -8385,7 +8405,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 return response.json().result;
             };
             try {
-                await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn,
+                await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn, sendRequest,
                     // A new daemon finds the running Session and the saved recovery, not what it saw refused.
                     retryAfterDaemonRestart: async () => {
                         trackedSessionsByKey.set(tracked.trackingKey, { ...tracked });
@@ -8444,6 +8464,26 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(sendSessionMessageMock).toHaveBeenCalledTimes(2);
                 await vi.waitFor(() => expect(readNotices(staged).filter(([, type]) => type === 'connected-service-runtime-auth-recovery').map(([sessionId]) => sessionId))
                     .toEqual(sessions), { timeout: 5_000 });
+            });
+        });
+
+        it.each(['gateway', 'direct'] as const)('repeats a message refused on the old account after another Session moved the pool (%s)', async road => {
+            await withSessionsOnPool(road, false, async ({ staged, readActive, reportFailedTurn, sendRequest }) => {
+                const refuseFirst = await sendRequest('pool-session');
+                const refuseLate = await sendRequest('other-session');
+                await refuseFirst();
+                expect(readActive()).toBe('second');
+                await reportFailedTurn();
+                await refuseLate();
+                // The pool already is on an account this message hasn't tried, so it stays there.
+                expect(readActive()).toBe('second');
+                expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'switch_attempted' });
+                expect(sendSessionMessageMock.mock.calls).toEqual(['pool-session', 'other-session'].map(idOrPrefix => [expect.objectContaining({ idOrPrefix })]));
+                expect(readNotices(staged).filter(([, type]) => type === 'connected-service-account-switch')).toHaveLength(1);
+                // Each account is still tried once for a message.
+                await (await sendRequest('other-session'))();
+                expect(await reportFailedTurn('other-session')).toMatchObject({ status: 'pool_used_up' });
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(2);
             });
         });
 

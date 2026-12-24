@@ -419,6 +419,17 @@ function contextMatchesResolved(
         && context.group?.generation === resolved.group?.generation;
 }
 
+/** What a request was sent with, when its pool has moved to another account since. The caller still proves its key. */
+function readBindingBeforePoolMoved(
+    { account, credentialRevision, group }: ConnectedAccountAuthFailureRequestV1['credentialContext'],
+    current: ConnectedAccountRequestAuthResolvedBinding,
+): ConnectedAccountRequestAuthResolvedBinding | null {
+    return group && group.groupId === current.group?.groupId
+        && serviceKey(account.service) === serviceKey(current.account.service)
+        && !sameQualifiedConnectedAccountRef(account, current.account)
+        ? { ...current, account, credentialRevision, group } : null;
+}
+
 function isExpired(value: CachedHeadersMaterial, nowMs: number): boolean {
     return value.expiresAt !== undefined && value.expiresAt <= nowMs;
 }
@@ -756,6 +767,7 @@ export function createConnectedAccountRequestAuthService(
         context: ConnectedAccountAuthFailureRequestV1['credentialContext'],
         signal: AbortSignal,
         allowReplacedCredential = false,
+        allowMovedPool = false,
     ): Promise<Readonly<{
         purpose: QualifiedConnectedAccountPurposeV1;
         resolved: ConnectedAccountRequestAuthResolvedBinding;
@@ -776,7 +788,7 @@ export function createConnectedAccountRequestAuthService(
             ) {
                 continue;
             }
-            const resolved = await startRequestAuthOperation(
+            const current = await startRequestAuthOperation(
                 signal,
                 () => dependencies.resolveCurrentBinding({
                     subject,
@@ -785,7 +797,8 @@ export function createConnectedAccountRequestAuthService(
                 }),
             );
             if (!subject.isCurrent()) return null;
-            if (!resolved || !resolvedMatchesBinding(currentUse.binding, resolved)) continue;
+            if (!current || !resolvedMatchesBinding(currentUse.binding, current)) continue;
+            const resolved = (allowMovedPool ? readBindingBeforePoolMoved(context, current) : null) ?? current;
             if (!contextMatchesResolved(context, resolved, allowReplacedCredential)) continue;
             const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject, resolveAuthorityScopeId(subject));
             return {
@@ -1013,6 +1026,9 @@ export function createConnectedAccountRequestAuthService(
                 input.subject,
                 request.credentialContext,
                 lifetime.signal,
+                false,
+                // Several Sessions share a pool: the first refusal moves it, and the others still have to learn of theirs.
+                true,
             );
             if (!context || !validateFailureLease(context, request.credentialContext)) {
                 return { status: 'stale_context' };

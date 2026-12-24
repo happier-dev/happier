@@ -2417,7 +2417,8 @@ The Session's process can't name the account behind the pool, so it only reports
 (`modelSourceFailure`) and the computer completes the report from the refusal it recorded. Several
 Sessions can share one managed gateway: each has its own request authority there, which names the
 Session (`modelSourceSessionId`), so a refusal counts only for the Session whose request it was.
-A refusal alone repeats nothing. Runs, Team pools behind a gateway and a gateway on another computer
+When another Session has already moved the pool, a late refusal of the previous account still counts for
+its Session, which continues on the account the pool uses now. A refusal alone repeats nothing. Runs, Team pools behind a gateway and a gateway on another computer
 move to the next account but repeat nothing. A pool
 remembers a refused account and leaves it alone for its cooldown. Each account is tried once for a
 message. When none is left, nothing repeats: the Session says once that the pool is used up, with the
