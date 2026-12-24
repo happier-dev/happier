@@ -122,6 +122,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    /** The last turn failed while the Session works on (`describeSessionLastTurnFailure`); said beside the work. */
+    lastTurnFailureText?: string | null;
     sessionStatusColor: string;
     sessionStatusDotColor: string;
     sessionStatusPulsing: boolean;
@@ -280,10 +282,14 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             : input.sessionStatusResuming
                 ? input.sessionStatusText
                 : (unheldStop?.wakeOnMessageText || inactiveStatusText || machineOfflineText || input.sessionStatusText);
+    const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
+        ? input.lastTurnFailureText : null;
     return {
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
-        text: queueCountText && !restartActive && !input.sessionStatusResuming ? `${statusText} · ${queueCountText}` : statusText,
+        text: restartActive || input.sessionStatusResuming ? statusText
+            : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
+        ...(lastTurnFailureText && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.

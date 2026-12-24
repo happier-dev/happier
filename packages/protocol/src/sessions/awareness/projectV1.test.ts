@@ -701,9 +701,13 @@ describe('projectSessionAwarenessV1 — work headline', () => {
     expect(failed.operational.primary).toBe('failed');
     expect(readSessionAwarenessPresentationV1({
       ...failed, viewer: { attention: { reasons: ['failed'] } },
-    })).toBe('failed');
-    expect(readSessionAwarenessPresentationV1(failed)).not.toBe('background_active');
+    })).toBe('background_active');
+    expect(failed.operational.reasons).toContain('failed');
     expect(failed.runningWorkCount).toBe(3);
+    const failedAndSettled = projectSessionAwarenessV1({ ...lead, lifecycle: { latestTurnStatus: 'failed' }, managedSessions: null });
+    expect(readSessionAwarenessPresentationV1({
+      ...failedAndSettled, viewer: { attention: { reasons: ['failed'] } },
+    })).toBe('failed');
 
     const settled = projectSessionAwarenessV1({
       ...lead,

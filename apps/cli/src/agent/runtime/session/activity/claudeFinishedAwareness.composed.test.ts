@@ -172,7 +172,7 @@ it.each([
   }
 });
 
-it('surfaces the fake-Claude lead error while its three fake-Claude workers have open turns', async () => {
+it('shows the lead at work after its error while its three fake-Claude workers have open turns', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'claude-awareness-lead-'));
   const lead = createFakeClaude(directory, 'lead');
   const workers = ['worker-one', 'worker-two', 'worker-three'].map(name => createFakeClaude(directory, name));
@@ -198,7 +198,8 @@ it('surfaces the fake-Claude lead error while its three fake-Claude workers have
     });
     expect(readSessionAwarenessPresentationV1({
       ...awareness, viewer: { attention: { reasons: ['failed'] } },
-    })).toBe('failed');
+    })).toBe('background_active');
+    // The error stays a fact of its own, for the Session to show beside the work.
     expect(awareness.operational.primary).toBe('failed');
     expect(awareness.operational.reasons).not.toContain('ready');
     expect(awareness.runningWorkCount).toBe(3);

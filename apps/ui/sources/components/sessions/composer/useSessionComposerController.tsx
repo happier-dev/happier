@@ -64,6 +64,7 @@ import { useSessionAgentInputExtraActionChips } from "@/components/sessions/agen
 import { useSessionWorkflowRunChip } from "@/components/sessions/agents/launch/useSessionWorkflowRunChip";
 import { useSessionAccessComposerChip } from "@/components/sessions/access/useSessionAccessComposerChip";
 import { openPluginContributedAction, openPluginContributedActionSessionReference } from "@/components/plugins/actions/openPluginContributedAction";
+import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { type PluginContributedActionController, type PluginContributedActionDescriptor, type PluginContributedActionOpenOutcome } from "@/components/plugins/actions/pluginContributedActionController";
 import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch";
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
@@ -6333,6 +6334,8 @@ export function useSessionComposerController({
         React.useEffect(() => {
             if (composerNotice !== null && activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY) setActiveStatusBadgeKey(null);
         }, [activeStatusBadgeKey, composerNotice]);
+        const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
+            ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -6359,6 +6362,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
+            lastTurnFailureText,
             sessionStatusColor: sessionStatus.statusColor,
             sessionStatusDotColor: sessionStatus.statusDotColor,
             sessionStatusPulsing: sessionStatus.isPulsing === true,
@@ -6427,6 +6431,7 @@ export function useSessionComposerController({
             sessionStatusResuming,
             sessionStatus.state,
             sessionStatus.statusText,
+            lastTurnFailureText,
         ]);
         // A Session in trouble offers one contextual Ask Happier beside its status (D33); the
         // visible screen travels as safe context, and nothing starts before Send.

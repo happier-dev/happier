@@ -17,6 +17,8 @@ describe('linked Zen task session status', () => {
         [{ latestTurnStatus: 'completed' }, 'ready_for_review', 'finished'],
         // A failed turn is an idle, danger-toned Session in the canonical awareness presentation.
         [{ latestTurnStatus: 'failed' }, 'failed', 'idle'],
+        // What runs now comes before a turn that failed earlier.
+        [{ latestTurnStatus: 'failed', presence: 'online', runtimeActivityState: 'active', runtimeActivityActiveCount: 1 }, 'working', 'working'],
         [{ latestTurnStatus: 'cancelled' }, 'stopped', 'idle'],
     ] as const)('projects canonical session facts %j without deciding Done', (overrides, state, bucket) => {
         const session = createSessionListRenderableSessionFixture({ active: true, activeAt: now, ...overrides });

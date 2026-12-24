@@ -43,6 +43,14 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(status?.pendingQueueAction).toBeUndefined();
     });
 
+    it('says a failed last turn beside the work that goes on, never instead of it', () => {
+        const working = { ...baseInput, sessionStatusState: 'background_active', sessionStatusText: 'Working in background',
+            sessionStatusPulsing: true, lastTurnFailureText: 'Last turn failed: not signed in' } as const;
+        expect(resolveSessionViewConnectionStatus({ ...working, pendingQueue: { line: null, countText: '1 queued' } }))
+            .toMatchObject({ text: 'Working in background · Last turn failed: not signed in · 1 queued', isPulsing: true });
+        expect(resolveSessionViewConnectionStatus({ ...working, sessionStatusState: 'failed', sessionStatusText: 'Error' })?.text).toBe('Error');
+    });
+
     it('says a signed-out Account before any other cause, with Sign in as the one way forward', () => {
         const line = resolveSessionViewConnectionStatus({
             ...baseInput,

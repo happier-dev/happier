@@ -4054,6 +4054,8 @@ export const zhHans: TranslationStructure = {
     encryptedPreparing: "正在准备加密访问",
     encryptedRepairNeeded: "加密访问需要修复",
     awaitingUpdates: "等待更新",
+    lastTurnFailed: "上一轮失败",
+    lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一轮失败：${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新于 ${time}`,
     tryingAgain: '正在重试',
     waitingForStartupLock: '正在等待此机器上的另一个会话完成启动…',

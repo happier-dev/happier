@@ -10113,6 +10113,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     encryptedPreparing: "Подготовка доступа к зашифрованным данным",
     encryptedRepairNeeded: "Доступ к зашифрованным данным требует восстановления",
     awaitingUpdates: "Ожидание обновлений",
+    lastTurnFailed: "Последний ход не удался",
+    lastTurnFailedBecause: ({ reason }: { reason: string }) => `Последний ход не удался: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `Обновлено в ${time}`,
     tryingAgain: 'Пробуем снова',
     waitingForStartupLock: 'Ожидание завершения запуска другого сеанса на этой Машине…',

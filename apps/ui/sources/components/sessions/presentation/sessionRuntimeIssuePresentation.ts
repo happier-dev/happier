@@ -535,6 +535,14 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
 } satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
 
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
+/** The failure of the last turn beside work that goes on: "Last turn failed: Claude isn’t signed in". */
+export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | null | undefined): string {
+    const presented = presentSessionRuntimeIssue(issue);
+    const reason = presentSessionAgentAuthRequired(issue)?.title
+        ?? (presented.unexplained ? presented.transcriptSummary : presented.summary);
+    return reason ? t('status.lastTurnFailedBecause', { reason }) : t('status.lastTurnFailed');
+}
+
 export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null | undefined, context?: Readonly<{
     /** The surface's own failure text that wraps this issue (a worker's result), when it has one. */
     failureText?: string | null;

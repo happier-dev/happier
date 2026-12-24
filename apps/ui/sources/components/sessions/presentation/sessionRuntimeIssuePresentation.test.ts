@@ -12,7 +12,7 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
+import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -143,6 +143,17 @@ async function useLanguage(language: string): Promise<void> {
     await preloadTranslations(language as never);
     setPreferredLanguageFromSettings(language);
 }
+
+describe('describeSessionLastTurnFailure', () => {
+    it('names the cause in words when it is known, and never the raw output', () => {
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1 } as const;
+        expect(describeSessionLastTurnFailure({ ...issue, code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'claude' }))
+            .toBe('Last turn failed: Claude isn’t signed in');
+        expect(describeSessionLastTurnFailure({ ...issue, code: 'agent_session_error', sanitizedPreview: 'Error: ENOENT /tmp/x' }))
+            .toBe('Last turn failed');
+        expect(describeSessionLastTurnFailure(null)).toBe('Last turn failed');
+    });
+});
 
 describe('model recovery', () => {
     it.each([

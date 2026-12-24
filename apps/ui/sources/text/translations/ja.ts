@@ -4605,6 +4605,8 @@ export const ja: TranslationStructure = {
     encryptedPreparing: "暗号化アクセスを準備中",
     encryptedRepairNeeded: "暗号化アクセスの修復が必要です",
     awaitingUpdates: "更新を待機中",
+    lastTurnFailed: "前回のターンは失敗しました",
+    lastTurnFailedBecause: ({ reason }: { reason: string }) => `前回のターンは失敗しました: ${reason}`,
     updatedAtTime: ({ time }: { time: string }) => `更新 ${time}`,
     tryingAgain: '再試行中',
     waitingForStartupLock: 'このマシンで別のセッションの起動が完了するのを待っています…',

@@ -16,9 +16,9 @@ export function resolveTaskSessionStatus(input: Readonly<{
 }> | null): TaskSessionStatus | null {
     if (!input) return null;
     const presentation = resolveWorkStatusTone({ kind: 'session', facts: input.facts });
-    const state = input.facts.awareness.operational.primary === 'failed' ? 'failed'
-        : presentation.bucket === 'needs_you' ? 'needs_you'
-            : presentation.bucket === 'working' ? 'working'
+    const state = presentation.bucket === 'working' ? 'working'
+        : input.facts.awareness.operational.primary === 'failed' ? 'failed'
+            : presentation.bucket === 'needs_you' ? 'needs_you'
                 : presentation.bucket === 'finished' ? 'ready_for_review'
                     : presentation.bucket === 'idle' && input.session.latestTurnStatus === 'cancelled' ? 'stopped'
                         : null;

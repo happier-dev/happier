@@ -74,7 +74,11 @@ function classifySessionAwarenessPresentationV1(
   const primary = awareness.operational.primary;
   // The terminal usage-limit notice is the same occurrence as this specific blocking issue,
   // not a second failure. A genuinely independent primary failure retains its precedence.
-  if (personal?.includes('failed') && primary !== 'usage_limited' && !reasons?.includes('usage_limited')) return 'failed';
+  // What runs now comes first: a Session that works on after a failed turn (background work, managed
+  // Sessions, a new turn) reads as working. The failure stays a reason of its own beside it.
+  const worksOn = awareness.runtime !== 'offline' && awareness.processTerminalState !== 'stopped'
+    && (primary === 'working' || awareness.runtime === 'background_active' || reasons?.includes('background_activity') === true);
+  if (!worksOn && personal?.includes('failed') && primary !== 'usage_limited' && !reasons?.includes('usage_limited')) return 'failed';
   if (primary === 'permission_required' || reasons?.includes('permission_required') || personal?.includes('permission_required')) return 'permission_required';
   if (primary === 'action_required' || reasons?.includes('action_required') || reasons?.includes('blocked_input')
     || personal?.includes('user_action_required') || personal?.includes('pending_blocked')) return 'action_required';
@@ -97,8 +101,7 @@ function classifySessionAwarenessPresentationV1(
   // Operational evidence and runtime reachability are orthogonal: an active turn or pending
   // request stays meaningful without a presence channel, while no operational fact stays unknown.
   if (primary === 'working') return 'thinking';
-  if (primary !== 'failed' && (awareness.runtime === 'background_active'
-    || reasons?.includes('background_activity'))) return 'background_active';
+  if (awareness.runtime === 'background_active' || reasons?.includes('background_activity')) return 'background_active';
   if (personal?.includes('ready_after_read')) return 'finished_unseen';
   if (personal?.includes('mentioned')) return 'mentioned';
   if (personal?.some(reason => reason === 'unread' || reason === 'unread_discussion' || reason === 'reminder_due')) return 'unread';

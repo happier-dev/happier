@@ -80,6 +80,17 @@ describe('readSessionAwarenessWorkStatusV1', () => {
     expect(readSessionAwarenessWorkStatusV1({ awareness })).toMatchObject({ state: 'failed', bucket: 'idle', tone: 'danger' });
     expect(readSessionAwarenessPresentationV1({ ...awareness, viewer: { attention: { reasons: [] } } })).toBe('permission_required');
   });
+  it('says what runs now before an unseen failure, and the failure again once nothing runs', () => {
+    const viewer = { attention: { reasons: ['failed'] } } as const;
+    const failed = { encryption: 'plain', operational: { primary: 'failed', reasons: ['failed', 'background_activity'] }, viewer } as const;
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...failed, runtime: 'background_active' } }))
+      .toMatchObject({ state: 'background_active', bucket: 'working', tone: 'neutral' });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...failed, runtime: 'working', operational: { primary: 'working', reasons: ['working'] } } }))
+      .toMatchObject({ state: 'thinking', bucket: 'working', tone: 'neutral' });
+    expect(readSessionAwarenessPresentationV1({ ...failed, runtime: 'offline' })).toBe('failed');
+    expect(readSessionAwarenessPresentationV1({ ...failed, runtime: 'background_active', processTerminalState: 'stopped' })).toBe('failed');
+    expect(readSessionAwarenessPresentationV1({ ...failed, runtime: 'idle', operational: { primary: 'failed', reasons: ['failed'] } })).toBe('failed');
+  });
   it('admits stopped only from the process lifecycle fact and composes personal news quietly', () => {
     const awareness = { runtime: 'offline', encryption: 'plain', operational: { primary: 'none' } } as const;
     expect(readSessionAwarenessPresentationV1({ ...awareness, processTerminalState: 'stopped' })).toBe('stopped');

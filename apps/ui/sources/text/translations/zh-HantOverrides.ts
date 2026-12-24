@@ -4474,6 +4474,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         encryptedPreparing: "正在準備加密存取",
         encryptedRepairNeeded: "加密存取需要修復",
         awaitingUpdates: "等待更新",
+        lastTurnFailed: "上一輪失敗",
+        lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一輪失敗：${reason}`,
         updatedAtTime: ({ time }: { time: string }) => `更新於 ${time}`,
         tryingAgain: '正在重試',
         waitingForStartupLock: '正在等待此機器上的另一個工作階段完成啟動…',
