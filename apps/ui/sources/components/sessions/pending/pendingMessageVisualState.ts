@@ -10,7 +10,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
@@ -387,6 +387,10 @@ export function getPendingDeliveryBlockedReasonPresentation(
             queuedInputDeliverable: true }) : null;
     const refusedStart = !cause && reason === 'session_input_target_unavailable'
         ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;
+    // The Run this message waited for ended for a reason of its own; the message says it as that Run's row does.
+    const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
+        ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
+            runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
     const startNotPossible = refusedStart?.recovery === 'new_session' ? refusedStart : null;
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
@@ -396,6 +400,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
         ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
+        ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
         ...(startNotPossible ? { message: startNotPossible.message } : {}),
         ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
             : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),

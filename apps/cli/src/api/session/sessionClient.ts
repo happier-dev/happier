@@ -6141,7 +6141,8 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
-    async blockExecutionRunPendingDelivery(runId: string, localId: string): Promise<boolean> {
+    /** `cause` is why the Run ended, when that is what keeps it from taking the message. */
+    async blockExecutionRunPendingDelivery(runId: string, localId: string, cause?: SessionRuntimeIssueV1): Promise<boolean> {
         const result = await blockPendingExecutionRunDelivery({
             signal: this.socketAckAbortController.signal,
             socket: this.socket,
@@ -6149,6 +6150,7 @@ export class ApiSessionClient extends EventEmitter {
             recipient: { kind: 'execution_run', runId },
             localId,
             reason: 'session_input_target_unavailable',
+            ...(cause ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(cause) } : {}),
         });
         if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
             this.emit('metadata-updated');

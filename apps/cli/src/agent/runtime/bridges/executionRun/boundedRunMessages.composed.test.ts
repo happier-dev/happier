@@ -222,6 +222,23 @@ it('refuses an explicit steer when the working turn belongs to somebody else', {
     });
 });
 
+it('tells beside a waiting message that the limit ended the task, as the task itself does', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({}, async task => {
+        await task.send('also check the links');
+        expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'queued' } }]);
+        task.native.fail({ code: 'provider_usage_exhausted', severity: 'error', details: { runtimeAuthClassification: { kind: 'usage_limit',
+            serviceId: 'openai-codex', quotaScope: 'account', source: 'structured_provider_error', resetsAtMs: 42_000 } } });
+        await task.waitForEnd();
+        const shown = task.readRun()?.error?.runtimeIssueV1;
+        expect(shown).toMatchObject({ source: 'usage_limit', usageLimit: { resetAtMs: 42_000 } });
+        const cause = { code: shown?.code, source: shown?.source, usageLimit: { resetAtMs: 42_000 } };
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable', runtimeIssueV1: cause } }]), { timeout: 10_000 });
+        // Nothing goes out again by itself.
+        expect(task.native.inputs).toHaveLength(1);
+    });
+});
+
 it.each(['Stop', 'turn failure'] as const)('returns a refused implicit steer as not sent after %s', { timeout: 90_000 }, async end => {
     let reportRefusal!: () => void;
     const refused = new Promise<void>(resolve => { reportRefusal = resolve; });

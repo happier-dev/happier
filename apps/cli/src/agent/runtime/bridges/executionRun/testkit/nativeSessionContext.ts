@@ -33,7 +33,8 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
-    let failCurrent: (() => void) | undefined;
+    type TurnFailure = Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
+    let failCurrent: ((diagnostic: TurnFailure) => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
     let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
     return {
@@ -80,10 +81,9 @@ export function createNativeSessionBoundary(
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
-            failCurrent = () => {
+            failCurrent = diagnostic => {
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
-                listener?.({ ...base(), kind: 'turn-failed', turnId: currentInput.delivery.turnId,
-                    diagnostic: { code: 'fixture_provider_failed', severity: 'error' } });
+                listener?.({ ...base(), kind: 'turn-failed', turnId: currentInput.delivery.turnId, diagnostic });
                 currentInput = null;
             };
             endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
@@ -124,9 +124,9 @@ export function createNativeSessionBoundary(
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
         },
-        fail() {
+        fail(diagnostic: TurnFailure = { code: 'fixture_provider_failed', severity: 'error' }) {
             if (!failCurrent) throw new Error('The external Agent has not opened');
-            failCurrent();
+            failCurrent(diagnostic);
         },
         end(outcome: RuntimeEnd) {
             if (!endCurrent) throw new Error('The external Agent has not opened');

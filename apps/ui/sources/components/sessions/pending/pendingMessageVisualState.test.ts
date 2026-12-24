@@ -24,6 +24,7 @@ import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY
 import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 
 function pendingMessage(overrides: Partial<PendingMessage> = {}): PendingMessage {
     return {
@@ -403,6 +404,17 @@ describe('getPendingMessageVisualState', () => {
         }));
         expect(deliveryBlockedPresentation).toEqual({ isUnknown: false,
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.steeringUnavailable' });
+    });
+
+    it('says beside a waiting message that a limit ended the Run it was for', () => {
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, source: 'usage_limit', code: 'usage_limit',
+            usageLimit: { v: 1, resetAtMs: Date.UTC(2100, 0, 1), retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } satisfies PendingMessage['pendingDeliveryRuntimeIssue'];
+        const message = getPendingMessageVisualState(pendingMessage({ pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'session_input_target_unavailable', pendingDeliveryRuntimeIssue: issue })).deliveryBlockedPresentation?.message;
+        const onTheRun = presentExecutionRunFailureSummary({ code: 'usage_limit', runtimeIssueV1: issue });
+        expect(onTheRun).toEqual({ summary: expect.any(String), reset: expect.any(String) });
+        expect(message).toContain(onTheRun.summary);
+        expect(message).toContain(onTheRun.reset);
     });
 
     it('shows the provider authentication refusal on the exact blocked input', () => {

@@ -4319,6 +4319,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false)
       .map((entry) => entry.localId);
     if (queuedLocalIds.length === 0) return;
+    const block = async (localId: string): Promise<void> => {
+      // The sender reads the same reason beside the message as on the Run.
+      const run = this.runs.get(runId);
+      const cause = run?.status === 'running' ? undefined : run?.error?.runtimeIssueV1;
+      await host.blockExecutionRunPendingDelivery!(runId, localId, ...(cause ? [cause] : []));
+    };
 
     const isPositivelyUnavailable = (): boolean => {
       const run = this.runs.get(runId);
@@ -4350,7 +4356,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         && resolveExecutionRunLifecycle(pendingRun, this.controllers.get(runId) ?? null).projection.state === 'recoverable_with_input') {
         for (const entry of statuses) {
           if (entry.status === 'queued' && entry.requestedAction?.kind !== 'recover_execution_run') {
-            await host.blockExecutionRunPendingDelivery(runId, entry.localId);
+            await block(entry.localId);
           }
         }
         this.attachBoundedRunRecoveryInput(runId, recovery.localId, pendingRun.sidechainId);
@@ -4388,7 +4394,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
     if (!shouldBlock) return;
     for (const localId of queuedLocalIds) {
-      await host.blockExecutionRunPendingDelivery(runId, localId);
+      await block(localId);
     }
   }
 
