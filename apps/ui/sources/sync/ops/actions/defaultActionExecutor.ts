@@ -6,6 +6,7 @@ import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
 import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { openSessionAtHome } from './openSessionAtHome';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
 import { mayVoiceApproveBySpokenConsent, projectVoiceApprovalGuidance, resolveVoiceApprovalGuidance, type VoiceApprovalGuidance } from './voiceActionApprovalAuthority';
 import { supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -144,7 +145,6 @@ import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/ac
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
-import { enqueueSessionOpenRequest } from '@/sync/api/session/sessionOpenRequestApi';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, type CurrentSessionPresentationActionResultV1 } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
@@ -3696,10 +3696,13 @@ function deferActionPort<T>(create: () => T): () => T {
           // That Machine runs the Session without the person's sign-in, so the request waits for it at the Home.
           const openAtHome = async () => {
             await renewLentConnectedAccountsInContext(accountContext, messageTarget, signal);
-            const waiting = await enqueueSessionOpenRequest({ accountLifetime: accountContext.accountLifetime, sessionId });
-            if (waiting.ok && resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
-              metadata: readSessionOwnerMetadataView(session) }) === 'person') endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
-            return waiting.ok ? { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const : waiting;
+            const opened = await openSessionAtHome({ account: accountContext, sessionId, machineId,
+              onAccepted: () => {
+                if (resolveSessionResumeControlIntent({ rawSession: { id: sessionId }, actionContext: context,
+                  metadata: readSessionOwnerMetadataView(session) }) === 'person') endSessionStopHold({ accountLifetime: accountContext.accountOnlyLifetime, sessionId, seen: stopHold });
+              },
+              readActive: async () => (await readAccountSessionControlTarget(accountContext, sessionId, signal)).session.active === true, ...(signal ? { signal } : {}) });
+            return opened.ok ? { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const : opened;
           };
           if (isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) return await openAtHome();
           const execution = await executeOriginalAccountMachineAction({ account: accountContext, actionId: 'session.open',

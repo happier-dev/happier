@@ -8312,9 +8312,11 @@ describe('SessionView (direct sessions)', () => {
     } finally { canonicalDraftScope = originalDraftScope; }
   });
 
-  it.each(['session_attachment_upload_checkpoint_stale', 'action_failed'] as const)(
-    'retries the mounted own Session attachment after %s with the correct upload handle',
+  it.each(['session_attachment_upload_checkpoint_stale', 'action_failed', 'a failed start on a shared computer'] as const)(
+    'keeps the mounted own Session attachment for another try after %s',
     async failureCode => {
+      const sharedStopped = failureCode === 'a failed start on a shared computer';
+      const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
       installRunnerActiveDirectSubmitStatus();
       const originalDraftScope = canonicalDraftScope;
       const { homeServerId, serverId } = await restorePresentUserComposerHome();
@@ -8323,7 +8325,8 @@ describe('SessionView (direct sessions)', () => {
         const { createTransferRecipientKeyPair } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
         legacyAttachmentUpload = { sessionId: 's1', recipient: createTransferRecipientKeyPair(), uploads: [] };
         featureEnabledState['attachments.uploads'] = true;
-        storageState.machines['machine-1'] = transferMachine({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() });
+        storageState.machines['machine-1'] = { ...transferMachine({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() }), ...(sharedStopped ? { access } : {}) };
+        if (sharedStopped) storageState.sessions.s1 = createSessionFixture({ ...storageState.sessions.s1, active: false });
         const features = createRootLayoutFeaturesResponse({ features: { machines: transferFeatures().features.machines },
           capabilities: { serverIdentity: { serverIdentityId: 'srv_composer_ask_home' } } });
         homes.answer(homeServerId, '/v1/features', { body: features });
@@ -8341,6 +8344,7 @@ describe('SessionView (direct sessions)', () => {
           operationProtocolCapabilities: { finiteTransferRpc: { protocolVersions: [1] } },
           operationProtocolCapabilitiesRevision: 1,
           daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState),
+          ...(sharedStopped ? { access } : {}),
         };
         homes.answer(homeServerId, '/v1/machines', { body: [machine] });
         for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -8400,6 +8404,19 @@ describe('SessionView (direct sessions)', () => {
           sessionId: 's1', message,
           structuredInput: { v: 1, sessionAttachments: [{ v: 1, sessionId: 's1', id: attachmentId }] },
         });
+        if (sharedStopped) {
+          // The Session has to run before it can take the file. Its start fails, so the person keeps what they wrote and attached.
+          const sending = send(0);
+          await waitForHomeGovernance(() => expect(homes.requests.some(({ method, path }) => method === 'POST' && path === '/v2/sessions/s1/pending')).toBe(true));
+          const { storage } = await import('@/sync/domains/state/storage');
+          await act(async () => { storage.setState({ sessions: { ...storage.getState().sessions, s1: { ...storage.getState().sessions.s1!,
+            pendingActivationAuthorization: { status: 'failed', requestId: 'this-start', requestedAt: 2, failureCode: 'runtime_start_failed' } } } }); });
+          await expect(sending).resolves.toMatchObject({ ok: false });
+          expect(readComposerText(findAgentInput(screen))).toBe(message);
+          expect(findAgentInput(screen).props.hasSendableAttachments).toBe(true);
+          expect(legacyAttachmentUpload.uploads).toEqual([]);
+          return;
+        }
         await expect(send(1)).resolves.toMatchObject({ ok: false, errorCode: failureCode });
         expect(sentInputs[0]).toMatchObject(attemptedInput('legacy-target-issued-1'));
         expect(readComposerText(findAgentInput(screen))).toBe(message);

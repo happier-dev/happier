@@ -265,8 +265,8 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     // That Machine holds no sign-in of an encrypted guest, so their waiting message itself reopens the Session.
     if (mode === 'plain') await accept(execute('session.open', { sessionId, intent: 'resume' }), 'Guest Resume');
     // Sends as the message field does; the person's own setting decides whether a Session that ended starts again.
-    const compose = async (message: string) => {
-      const sent = await composeMessage(sessionId, message);
+    const compose = async (message: string, file?: Parameters<typeof composeMessage>[2]) => {
+      const sent = await composeMessage(sessionId, message, file);
       expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
     };
     const resumeAfterSending = async (value: 'when_available' | 'manual') =>
@@ -342,6 +342,20 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     await expectSameConversation(withResume);
     await expectAnswerableWork();
     await expectRunningWithNothingWaiting();
+
+    // A file for a stopped Session: Resume is done once it runs, so the file finds it there and the message names it.
+    await stopAgain();
+    await resume();
+    const withFile = 'Ninth message: read the file I attached';
+    const file = { name: 'guest-notes.txt', bytes: new TextEncoder().encode('written by the guest') };
+    await compose(withFile, file);
+    await expectSameConversation(withFile);
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(withFile) && text.includes('guest-notes.txt'));
+    const folder = join(permissionPath, '..');
+    const taken = (await readdir(folder, { recursive: true })).filter(path => path.endsWith('guest-notes.txt'));
+    expect(taken).toHaveLength(1);
+    expect(await readFile(join(folder, taken[0]), 'utf8')).toBe('written by the guest');
+    await expectAnswerableWork();
     const agentLog = await readFakeClaudeLogEvents(vendor.logPath);
     expect(new Set(agentLog.filter(({ type, mode: kind }) => type === 'invocation' && kind === 'sdk').map(({ invocationId }) => invocationId))).toEqual(seen);
     expect(JSON.stringify(agentLog)).not.toContain('open_request');

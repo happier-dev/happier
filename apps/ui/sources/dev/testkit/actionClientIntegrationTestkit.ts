@@ -483,7 +483,8 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             // An initial press lets the receiving owner supply its exact review
             // before the fixture's person confirms through the real UI executor.
             executePresented: confirmed,
-            async submitSessionMessage(sessionId: string, text: string) {
+            /** `file` goes to the Session first and the message names it, as when the person attaches one. */
+            async submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>) {
                 const [{ submitAppSessionComposerMessage }, { createSyncBackedSubmitPort },
                     { captureActiveServerAccountScopeLifetime }, { getPermissionModeOverrideForSpawn }] = await Promise.all([
                     import('@/components/sessions/transcript/source/appSessionTranscriptActions'),
@@ -499,6 +500,18 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     throw new Error('Composer Session Account unavailable');
                 }
                 const settings = storage.getState().settings;
+                const readFileMeta = async () => {
+                    if (!file) return {};
+                    const [{ uploadAttachmentDraftsToSession, buildSessionAttachmentIngressMeta }, { readAttachmentsUploadConfig }] = await Promise.all([
+                        import('@/components/sessions/attachments/uploadAttachmentDraftsToSession'),
+                        import('@/components/sessions/attachments/useAttachmentsUploadConfig'),
+                    ]);
+                    const { uploaded, messageLocalId } = await uploadAttachmentDraftsToSession({
+                        sessionId, sessionTarget: { ...accountLifetime.scope, sessionId }, config: readAttachmentsUploadConfig(),
+                        drafts: [{ id: 'file', source: { kind: 'memory', ...file }, status: 'pending' }], applyDraftPatch: () => {},
+                    });
+                    return { localId: messageLocalId, metaOverrides: buildSessionAttachmentIngressMeta(uploaded) };
+                };
                 return await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
                     sessionId, session, text, serverId, accountLifetime,
                     configuredMode: settings.sessionMessageSendMode,
@@ -507,6 +520,7 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     resumeCapabilityOptions: { accountSettings: settings },
                     permissionOverride: getPermissionModeOverrideForSpawn(session),
                     callerSurface: 'session_composer',
+                    ...await readFileMeta(),
                 });
             },
             async createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>) {

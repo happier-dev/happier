@@ -602,7 +602,7 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
-  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
+  it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';
     const isText = kind.startsWith('text') || composer;
@@ -625,7 +625,7 @@ describe('default Action executor mode and catalog contracts', () => {
     await answerSessionSendInputSchema();
     const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
-      machine: { activeAt: Date.now(), access: { ...access,
+      machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access: { ...access,
         ...(kind.endsWith('Machine list not settled') ? {} : { sessionStart: 'scoped' as const }) } } })]);
     // The Home's exact read, which the app makes before it sends anything to that Machine.
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
@@ -690,13 +690,41 @@ describe('default Action executor mode and catalog contracts', () => {
         config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
           vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1_000 } });
     }
+    const resume = async () => {
+      const show = (change: Partial<Session>) => storage.setState({ sessions: { ...storage.getState().sessions,
+        [sessionId]: { ...storage.getState().sessions[sessionId]!, ...change } } });
+      // An earlier start failed; that says nothing about this one.
+      const failed = { status: 'failed' as const, requestId: 'earlier', requestedAt: 1, failureCode: 'runtime_start_failed' as const };
+      show({ active: false, pendingActivationAuthorization: failed });
+      let settled = false;
+      const opening = execute('session.open', { sessionId, serverId, intent: 'resume' },
+        kind === 'resume by an automation' ? { ...context(), authority: 'account_automation' } : context()).finally(() => { settled = true; });
+      await vi.waitFor(() => expect(waitingInputs).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(settled, 'Resume is done once the Session runs, not once the request waits').toBe(false);
+      if (kind === 'resume, start refused') show({ pendingActivationAuthorization: { ...failed, requestId: 'this-one', requestedAt: 2 } });
+      else if (kind === 'resume, computer goes away') storage.getState().applyMachineActivityUpdates(
+        [{ id: 'machine-a', active: false, activeAt: Date.now() }], { sourceServerId: serverId, sourceAccountId: 'alice' });
+      else if (kind === 'resume, access ends') storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'alice' });
+      else if (kind === 'resume, request cancelled' || kind === 'resume, taken before the Session shows') {
+        if (kind !== 'resume, request cancelled') for (const query of ['', '?accessProjectionVersion=1']) {
+          homes.answer(serverId, `/v2/sessions/${sessionId}${query}`, { body: { session:
+            createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }) } });
+        }
+        show({ pendingActivationAuthorization: { status: 'waiting', requestId: 'this-one', requestedAt: 2 } });
+        show({ pendingActivationAuthorization: null });
+      }
+      else show({ active: true });
+      return await opening;
+    };
     const result = kind === 'delete' ? await execute('session.delete', { sessionId }, context())
-      : isResume ? await execute('session.open', { sessionId, serverId, intent: 'resume' },
-        kind === 'resume by an automation' ? { ...context(), authority: 'account_automation' } : context())
+      : isResume ? await resume()
       : await execute('session.message.send', { ...send, ...(kind === 'reply' ? { reply: 'wait', timeoutSeconds: 30 } : { reply: 'none' }),
         ...(hasFiles ? { structuredInput: { v: 1, sessionAttachments: kind === 'files in the composer' ? [handle] : [] } } : {}) }, context());
     daemonAnswer = previousAnswer;
-    expect(result, JSON.stringify(result)).toMatchObject(isText || isResume || filesWait || kind === 'delete' ? { ok: true }
+    expect(result, JSON.stringify(result)).toMatchObject(kind === 'resume, start refused' ? { ok: false, errorCode: 'runtime_start_failed' }
+      : kind === 'resume, request cancelled' || kind === 'resume, access ends' ? { ok: false, errorCode: 'target_unavailable' }
+      : isText || isResume || filesWait || kind === 'delete' ? { ok: true }
       : kind === 'files gone' ? { ok: false, errorCode: 'session_attachment_upload_checkpoint_stale' }
       : { ok: false, effectAttempted: false, failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
     if (kind === 'files after Stop' || kind === 'files gone' || kind === 'reply') {

@@ -3,13 +3,8 @@ import type { ActionExecutorContext, ActionExecuteResult } from '@happier-dev/pr
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { executeManagedMachineWakeThenRun, ManagedMachineControllerError, waitForChangeOrDeadline, type ManagedMachinePreparedRuntime, type ManagedMachineRuntimeDemandExecution } from '@happier-dev/cli-common/machines/managed';
 import { retainManagedMachineInventory, type ManagedMachineInventoryEntry } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
 import { isMachineReachable, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage } from '@/sync/domains/state/storage';
-import type { Machine } from '@/sync/domains/state/storageTypes';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { requireActionSuccess } from './frontDoorRuntimeActionExecutor';
 
@@ -39,28 +34,13 @@ export async function executeUiManagedMachineWakeThenRun<T>(input: UiManagedMach
         input.account.assertCurrent();
         let changed: (() => void) | undefined;
         const notify = () => changed?.();
-        const readGuest = () => resolveServerScopedMachine(storage.getState(), input.account.serverId, machineId);
-        let guest: Machine | null = null;
-        let stopActivity: (() => void) | undefined;
-        const observeGuest = () => {
-            const next = readGuest();
-            if (next !== guest) {
-                stopActivity?.();
-                guest = next;
-                stopActivity = next ? subscribeMachineActivity(next, notify) : undefined;
-            }
-            notify();
-        };
         let latest: ManagedMachineInventoryEntry | undefined;
         const inventory = retainManagedMachineInventory(input.account.accountLifetime, entry => { latest = entry; notify(); },
             { managedId: managed.managedId });
-        const stopGuest = subscribeMachineUpdates((serverId, ids) => {
-            if (areServerProfileIdentifiersEquivalent(serverId, input.account.serverId) && ids.includes(machineId)) observeGuest();
-        });
+        const guest = observeServerScopedMachine(input.account.serverId, machineId, notify);
         const stopReachability = subscribeMachineRequestReachability(notify, {
             scope: input.account.accountLifetime.scope, machineId,
         });
-        observeGuest();
         const waitForChange = (waiting: AbortSignal) => new Promise<void>(resolve => {
             const settle = () => {
                 changed = undefined;
@@ -81,7 +61,7 @@ export async function executeUiManagedMachineWakeThenRun<T>(input: UiManagedMach
                 if (entry?.status === 'ready') {
                     const machine = inventory.getMachine(managed.managedId);
                     if (!machine) throw new ManagedMachineControllerError('managed_not_found');
-                    const currentGuest = readGuest();
+                    const currentGuest = guest.read();
                     const runtime = resolveManagedMachineRuntimeV1(machine, input.machineRuntime.machineId, Boolean(currentGuest
                         && isMachineReachable(input.account.accountLifetime.scope, currentGuest)));
                     if (!runtime.available) throw new ManagedMachineControllerError('native_resource_unavailable');
@@ -104,7 +84,7 @@ export async function executeUiManagedMachineWakeThenRun<T>(input: UiManagedMach
                 waitUntilReady: async () => { await read(); }, run: input.run,
             });
         } finally {
-            inventory.dispose(); stopGuest(); stopReachability(); stopActivity?.();
+            inventory.dispose(); guest.stop(); stopReachability();
         }
     });
 }
