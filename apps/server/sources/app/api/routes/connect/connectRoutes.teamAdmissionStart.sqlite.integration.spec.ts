@@ -338,6 +338,38 @@ describe("external OAuth Team-admission start (sqlite integration)", () => {
         }
     });
 
+    it("starts a new person's Team sign-in from the App's own request", async () => {
+        const team = await db.team.create({
+            data: { name: `First sign-in ${crypto.randomUUID()}`, admissionMode: "jit" },
+        });
+        const { provider, connection } = await createTeamProvider(team.id);
+        const app = createTestApp();
+        connectAuthExternalRoutes(app);
+        await app.ready();
+        // The App names its new device key next to the proof that binds the attempt.
+        const query = new URLSearchParams({
+            proofHash: "a".repeat(64),
+            publicKey: PUBLIC_KEY,
+            purpose: "team_admission",
+            teamId: team.id,
+            origin: "team",
+        });
+
+        const response = await app.inject({
+            method: "GET",
+            url: `/v1/auth/external/${provider.id}/params?${query.toString()}`,
+        });
+
+        expect(response.statusCode, response.body).toBe(200);
+        const attempt = await db.repeatKey.findUniqueOrThrow({
+            where: { key: `oauth_state_${response.json().admissionReference}` },
+        });
+        expect(JSON.parse(attempt.value).securityBinding).toMatchObject({
+            purpose: "team_admission",
+            connection: { id: connection.id, revision: connection.revision },
+        });
+    });
+
     it("rejects archived-Team JIT before creating a Team-provider OAuth attempt", async () => {
         const team = await db.team.create({
             data: { name: `Archived JIT ${crypto.randomUUID()}`, admissionMode: "jit", archivedAt: new Date() },

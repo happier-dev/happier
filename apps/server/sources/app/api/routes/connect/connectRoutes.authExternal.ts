@@ -89,7 +89,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                             && !q.publicKey;
                     }
                     if (q.purpose === "team_admission") {
-                        const keyed = q.mode !== "keyless" && (Boolean(q.publicKey) !== Boolean(q.proofHash));
+                        const keyed = q.mode !== "keyless" && (Boolean(q.publicKey) || Boolean(q.proofHash));
                         const keyless = q.mode === "keyless" && Boolean(q.proofHash) && !q.publicKey;
                         return (keyed || keyless) && Boolean(q.teamId);
                     }
