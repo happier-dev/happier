@@ -1,6 +1,10 @@
+import { existsSync } from 'node:fs';
+
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
+import { readCanonicalCodexAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 import { validateCodexAcpSpawnAvailability } from '../acp/availability.js';
+import { CODEX_NATIVE_HOME } from '../nativeHome.js';
 import { resolveCodexProviderBindingRuntimeVersionV1 } from '../providerBinding/version.js';
 
 import { resolveCodexAcpSpawnPrerequisiteFailure } from './acpSpawnPrerequisites.js';
@@ -163,10 +167,24 @@ function toDaemonSpawnPrerequisiteDenial(input: ReturnType<typeof resolveCodexAc
   };
 }
 
+/**
+ * A conversation can only be continued from the home that holds it. The home a
+ * start brings along (a connected account, a guest or a Profile) goes first.
+ */
+function readRecordedCodexUserHome(event: unknown): string | null {
+  const runtimeSelection = readCodexRuntimeSelection(event);
+  if (readRecord(runtimeSelection.env)?.[CODEX_NATIVE_HOME.environmentKey]) return null;
+  const recorded = readCanonicalCodexAgentRuntimeDescriptorV1(runtimeSelection.runtimeDescriptorV1);
+  return recorded?.home === 'user' && recorded.homePath && existsSync(recorded.homePath)
+    ? recorded.homePath
+    : null;
+}
+
 export function augmentCodexDaemonSpawnEnv(event: unknown): Record<string, string> {
   const backendMode = resolveCodexDaemonBackendMode(event);
-  if (backendMode === 'acp' || backendMode === 'appServer') {
-    return { HAPPIER_CODEX_BACKEND_MODE: backendMode };
-  }
-  return {};
+  const recordedHome = readRecordedCodexUserHome(event);
+  return {
+    ...(backendMode ? { HAPPIER_CODEX_BACKEND_MODE: backendMode } : {}),
+    ...(recordedHome ? { [CODEX_NATIVE_HOME.environmentKey]: recordedHome } : {}),
+  };
 }

@@ -209,4 +209,27 @@ describe('augmentCodexDaemonSpawnEnv', () => {
       },
     })).toEqual({ HAPPIER_CODEX_BACKEND_MODE: 'appServer' });
   });
+
+  it('reopens a conversation from its recorded user home while that folder exists', async () => {
+    const recordedHome = await mkdtemp(join(tmpdir(), 'happier-codex-recorded-home-'));
+    const reopen = (agent: Readonly<Record<string, unknown>>, env?: Readonly<Record<string, string>>) =>
+      augmentCodexDaemonSpawnEnv({
+        payload: {
+          runtimeSelection: {
+            runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'thread-1', ...agent } },
+            ...(env ? { env } : {}),
+          },
+        },
+      });
+    const today = { HAPPIER_CODEX_BACKEND_MODE: 'appServer' };
+    try {
+      expect(reopen({ home: 'user', homePath: recordedHome })).toEqual({ ...today, CODEX_HOME: recordedHome });
+      // The start's own home (a connected account, a guest or a Profile) stays in charge.
+      expect(reopen({ home: 'user', homePath: recordedHome }, { CODEX_HOME: '/selected-home' })).toEqual(today);
+      expect(reopen({ home: 'connectedService', connectedServiceId: 'openai-codex', homePath: recordedHome })).toEqual(today);
+    } finally {
+      await rm(recordedHome, { recursive: true, force: true });
+    }
+    expect(reopen({ home: 'user', homePath: recordedHome })).toEqual(today);
+  });
 });
