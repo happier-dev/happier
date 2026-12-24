@@ -369,7 +369,11 @@ function groupSessionsByProject(params: Readonly<{
 
     const sortedGroups = Array.from(groups.values());
     for (const group of sortedGroups) {
-        if (group.projectKey) group.displayPath ??= readOwnSessionFolderName(group) ?? t('common.loading');
+        if (!group.projectKey || group.displayPath !== null) continue;
+        // Another person's Project never arrives in the viewer's own Project list, so it doesn't wait for a title.
+        const sharedOnly = group.sessions.every(session => session.access && session.access.role !== 'owner');
+        group.displayPath = readOwnSessionFolderName(group)
+            ?? t(sharedOnly ? 'session.collaboration.readiness.facts.sharedWithYou' : 'common.loading');
     }
     if (!params.skipSort) {
         if (sortedGroups.length > 1) {

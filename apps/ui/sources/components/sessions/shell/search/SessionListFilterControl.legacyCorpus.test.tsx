@@ -8,6 +8,7 @@ import {
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
+import { getDefaultCollectionSpaceIdV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
 import { createSessionListSpaceChromeFixture } from './sessionListSpaceChromeTestFixture';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
@@ -94,6 +95,17 @@ describe('SessionListFilterControl legacy corpus presentation', () => {
         );
         expect(screen.findByTestId('session-list-space-title')?.props.accessibilityLabel).toContain('My work');
         expect((await columnFilter({ controller: semantic })).field('attention')).toBeDefined();
+    });
+
+    it('names a Team list All until the person picks one of their own views', async () => {
+        const team = { queryEnabled: true, corpusPresentation: 'semantic_query' as const,
+            viewContext: { kind: 'team' as const, team: { serverId: 'home-a', teamId: 'team-a' }, teamDisplayName: 'Payments' } };
+        const space = (id: string, name: string) => ({ id, name, icon: null, filter: {} }) as unknown as SessionListViewFilterController['activeSpace'];
+        const title = async (activeSpace: SessionListViewFilterController['activeSpace']) => (await renderScreen(
+            <SessionListFilterControl spaceChrome={createSessionListSpaceChromeFixture()} controller={controller({ ...team, activeSpace })} />,
+        )).findByTestId('session-list-space-title')?.props.accessibilityLabel;
+        expect(await title(space(getDefaultCollectionSpaceIdV1('sessionWork'), 'My work'))).toContain(`${t('common.all')} · Payments`);
+        expect(await title(space('releases', 'Releases'))).toContain('Releases · Payments');
     });
 
     it('says the attention filter in the same words in the title menu, its token and the collapsed control', async () => {

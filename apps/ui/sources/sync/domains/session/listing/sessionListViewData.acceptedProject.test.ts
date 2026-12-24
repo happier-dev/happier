@@ -129,8 +129,8 @@ describe('accepted Project list grouping', () => {
         expect(name([own('later', '/work/shop/packages/api', 30), own('first', '/work/shop', 20), shared])).toBe('shop');
         // A managed worktree belongs to its repository, not to its branch.
         expect(name([own('topic', '/work/shop/.dev/worktree/topic', 10)])).toBe('shop');
-        // Another person's folder is never shown, nor a folder nobody proved to be the viewer's.
-        expect(name([shared])).toBe(t('common.loading'));
+        // Another person's folder is never shown: their Project says it is shared. A folder nobody proved to be the viewer's isn't shown either.
+        expect(name([shared])).toBe(t('session.collaboration.readiness.facts.sharedWithYou'));
         expect(name([{ ...shared, access: undefined, accessLevel: undefined } as never])).toBe(t('common.loading'));
         expect(name([own('first', '/work/shop', 20)], [{ id: 'anchor', serverId: 'home-a', machineId: 'laptop', rootPath: '/work/shop',
             projectKey: 'anchor', label: 'Web shop', createdAtMs: 1 }])).toBe('Web shop');

@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { getDefaultCollectionSpaceIdV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 
 import { t, usePreferredLanguage } from '@/text';
@@ -47,6 +48,8 @@ export function SessionListMissingHomesNotice(props: Readonly<{ onEdit: () => vo
         </View>
     );
 }
+
+const DEFAULT_SESSION_SPACE_ID = getDefaultCollectionSpaceIdV1('sessionWork');
 
 /** The collapsed control's name for a scope ("My work"). Shared with any surface that edits a Sessions filter. */
 export function readSessionListScopeLabel(scope: SessionListScopeV1): string {
@@ -284,7 +287,9 @@ export const SessionListFilterControl = React.memo(function SessionListFilterCon
         );
     }
     // Until the Account's spaces are admitted the title names the corpus it shows (truthfully legacy when it is).
-    const spaceLabel = controller.activeSpace?.name ?? corpusLabel;
+    // A Team list starts with everything in the Team, so the person's own default view isn't its name.
+    const spaceLabel = controller.viewContext.kind === 'team' && controller.activeSpace?.id === DEFAULT_SESSION_SPACE_ID
+        ? t('common.all') : controller.activeSpace?.name ?? corpusLabel;
     const titleLabel = controller.viewContext.kind === 'team'
         ? `${spaceLabel} · ${controller.viewContext.teamDisplayName?.trim() || controller.viewContext.team.teamId}`
         : spaceLabel;
