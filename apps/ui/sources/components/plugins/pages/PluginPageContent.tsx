@@ -645,6 +645,8 @@ export function PluginPageContent(props: Readonly<{
                     <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
                     <PluginPageCanvasChromeContext.Provider value={canvasChrome}>
                     <PluginSurfacePlacementHost
+                        // Keeps the page's name and loading frame up while the host's code arrives, as the host itself does next.
+                        codeFallback={<PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />}
                         placement={page.placement}
                         contextualExecutionTarget={props.contextualExecutionTarget}
                         projectContext={props.projectContext}

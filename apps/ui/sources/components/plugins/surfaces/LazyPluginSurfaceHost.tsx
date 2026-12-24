@@ -32,11 +32,12 @@ export function PluginSurfaceHost(
     );
 }
 
-export function PluginSurfacePlacementHost(
-    props: React.ComponentProps<typeof PluginSurfacePlacementHostImpl>,
-): React.ReactElement | null {
+export function PluginSurfacePlacementHost({ codeFallback = null, ...props }: React.ComponentProps<typeof PluginSurfacePlacementHostImpl> & Readonly<{
+    /** What a whole page shows while this host's own code loads; a pane or row stays empty for that moment. */
+    codeFallback?: React.ReactNode;
+}>): React.ReactElement | null {
     return (
-        <React.Suspense fallback={null}>
+        <React.Suspense fallback={codeFallback}>
             <LazyPluginSurfacePlacementHostComponent {...props} />
         </React.Suspense>
     );

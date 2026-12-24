@@ -175,7 +175,8 @@ beforeEach(() => {
     route.pathname = '/';
     route.fixturePluginBody = false;
     baseline = production[7].storage.getState();
-    window.history.replaceState(null, '', '/');
+    // A new entry: replacing '/' over an entry the shell admitted keeps that entry's address (the router's mirror does so).
+    window.history.pushState(null, '', '/');
     vi.mocked(production[8].Modal.alertAsync).mockClear();
 });
 afterEach(async () => {
@@ -442,9 +443,10 @@ describe('WorkspaceShell retained member layer', () => {
             perSwitch.push({ a: delta('a'), aHost: parkedHostProps() === hostBefore ? 0 : 1, b: delta('b'), c: delta('c'), commits: commits.read().commits });
         }
         stop();
-        // Programmatic activation publishes at transition priority (9389dc83e49). It takes four shell
-        // commits, with one render each for the shown and hidden bodies and zero work for the parked tab.
-        expect(perSwitch).toEqual(Array.from({ length: 4 }, () => ({ a: 0, aHost: 0, b: 1, c: 1, commits: 4 })));
+        // Programmatic activation publishes at transition priority (9389dc83e49). Three commits draw something (the press,
+        // the reveal, the freeze of the tab that left); React then retries the parked bodies in two commits that render no
+        // component. One render each for the shown and hidden bodies and zero work for the parked tab.
+        expect(perSwitch).toEqual(Array.from({ length: 4 }, () => ({ a: 0, aHost: 0, b: 1, c: 1, commits: 5 })));
     });
 
     it('paints the pressed tab before the revealed body commits, with the owner current at once', async () => {
@@ -824,7 +826,7 @@ describe('WorkspaceShell', () => {
         await settle(() => { expect(stateOf(screen).groups['group:1'].tabIds).toHaveLength(3); });
         expect(stateOf(screen).tabs[stateOf(screen).groups['group:1'].activeTabId].target.kind).toBe('newTab');
         const openedTab = stateOf(screen).groups['group:1'].activeTabId;
-        const closeKey = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, bubbles: true, cancelable: true });
+        const closeKey = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
         await act(async () => { window.dispatchEvent(closeKey); });
         expect(closeKey.defaultPrevented).toBe(true);
         await settle(() => { expect(stateOf(screen).tabs[openedTab]).toBeUndefined(); });
