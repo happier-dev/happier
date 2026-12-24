@@ -904,6 +904,27 @@ describe("review comment durable storage", () => {
         const verdict = await getRouteHandler(app, "POST", "/v1/reviews/comments/:commentId/disposition")({ userId: account.id, authAuthority: "present_user",
             headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: header }, params: { commentId: commentIds[0]! }, body }, createReplyStub());
         expect(verdict).toMatchObject({ comment: { sessionId: sessionIds[0], serverRevision: 2, dispositions: { [`workflow:${workflowRunIds[0]!}`]: "blocking" } } });
+
+        const otherAccount = await db.account.create({ data: { id: "account-detached-review-other", publicKey: "pk-detached-review-other", encryptionMode: "plain" } });
+        const otherKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(36));
+        await createTrustedMachineInstallation({ accountId: otherAccount.id, machineId: "machine-detached-review-other",
+            installationId: "installation-detached-review-other", keyPair: otherKeyPair });
+        const reply = async (sender: Readonly<{ userId: string; keyPair: typeof keyPair; machineId: string; installationId: string }>) => {
+            const { userId, ...signer } = sender;
+            const replyBody = { workspace, body: "Guarded in the last commit.", expectedParentServerRevision: 2, clientMutationId: `reply-${userId}` };
+            const response = createReplyStub();
+            const result = await getRouteHandler(app, "POST", "/v1/reviews/comments/:commentId/reply")({ userId, authAuthority: "present_user",
+                headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: createSignedPrincipalHeader({ actor, ...signer,
+                    path: `/v1/reviews/comments/${commentIds[0]!}/reply`, body: replyBody }) },
+                params: { commentId: commentIds[0]! }, body: replyBody }, response);
+            return { result, response };
+        };
+        // The Run speaks only for the Account it belongs to.
+        const foreign = await reply({ userId: otherAccount.id, keyPair: otherKeyPair, machineId: "machine-detached-review-other",
+            installationId: "installation-detached-review-other" });
+        expect(foreign.response.send).toHaveBeenCalledWith(expect.objectContaining({ error: "review_comment_permission_denied" }));
+        expect((await reply({ userId: account.id, keyPair, machineId, installationId })).result)
+            .toMatchObject({ comment: { author: actor, body: "Guarded in the last commit.", parentCommentId: commentIds[0] } });
     });
 
     it("admits originless workflow findings only on the assigned signed host and keeps moderation scope closed", async () => {

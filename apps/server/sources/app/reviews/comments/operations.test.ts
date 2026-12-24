@@ -342,6 +342,36 @@ describe("review comment operations", () => {
         expect(disposition.comment.dispositions["workflow:workflow-1"]).toBe("blocking");
     });
 
+    it("lets a Workflow Run reply and add evidence to its own finding inside its Review", async () => {
+        const { operations } = createHarness();
+        const reviewAccess = { reviewId: "review-1", ownerAccountId: "account-1", level: "edit" as const, encryptionMode: "plain" as const };
+        const workflow = { accountId: "account-1", actor: { kind: "workflow", runId: "workflow-1" } as const, reviewAccess };
+        const person = { accountId: "account-1", actor: { kind: "user", userId: "user-1" } as const, reviewAccess };
+        const findingInput = { reviewId: "review-1", projectId: "project-1", runId: "review-run", engineId: "codex", findingIdentity: "a".repeat(64),
+            anchor: { kind: "file" as const, filePath: "src/example.ts" }, snapshot: textSnapshot(["return value.name;"]),
+            body: "Guard this value", authorIntent: "open" as const, clientMutationId: "workflow-finding" };
+        const finding = (await operations.create({ ...workflow, input: findingInput, currentIntent: { v: 1,
+            kind: "review_findings_materialization", actionId: "reviews.comments.create", workflowRunId: "workflow-1", runId: "review-run",
+            callId: "call-1", agentId: "codex", projectId: "project-1", effectBodySha256Base64Url: createHash("sha256")
+                .update(stringifyReviewCommentPrincipalCanonicalJsonV1(findingInput)).digest("base64url") } })).comment;
+        const note = (await operations.create({ ...person, input: { reviewId: "review-1", projectId: "project-1", anchor: { kind: "file", filePath: "src/other.ts" },
+            snapshot: textSnapshot(["other();"]), body: "A person's note", authorIntent: "open", clientMutationId: "person-note" } })).comment;
+
+        const replied = await operations.reply({ ...workflow, input: { reviewId: "review-1", projectId: "project-1", parentCommentId: note.id, body: "Fixed in the last commit.",
+            expectedParentServerRevision: note.serverRevision, clientMutationId: "workflow-reply" } });
+        expect(replied.comment).toMatchObject({ author: workflow.actor, body: "Fixed in the last commit." });
+        const evidence = [{ kind: "reasoning" as const, message: "The guard is missing" }];
+        expect((await operations.attachEvidence({ ...workflow, input: { reviewId: "review-1", projectId: "project-1", commentId: finding.id,
+            expectedServerRevision: finding.serverRevision, evidence, clientMutationId: "workflow-evidence" } })).comment.evidence).toEqual(evidence);
+        // What a person wrote keeps its own evidence and text.
+        for (const actor of [workflow.actor, { kind: "workflow", runId: "workflow-2" } as const]) {
+            const commentId = actor === workflow.actor ? note.id : finding.id;
+            await expect(operations.attachEvidence({ ...workflow, actor, input: { reviewId: "review-1", projectId: "project-1", commentId,
+                expectedServerRevision: 2, evidence, clientMutationId: "foreign-evidence" } }))
+                .rejects.toMatchObject({ code: "review_comment_permission_denied" });
+        }
+    });
+
     it("keeps workspace-only scope through creation, CAS mutations, replies and events", async () => {
         const { operations, store } = createHarness();
         const workspace = { machineId: "machine-1", path: "/work/repo" };

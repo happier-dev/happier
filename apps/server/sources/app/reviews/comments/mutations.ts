@@ -90,12 +90,8 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
                 case "reviews.comments.edit":
                     if (principal.actor.kind === "workflow" || current.flags.redacted) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review comment edit is not permitted");
                     assertReviewCommentUserOrOriginalAuthor({ ...principal, comment: current }); break;
-                case "reviews.comments.reply":
-                    if (principal.actor.kind === "workflow") throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review authority does not include replies");
-                    break;
                 case "reviews.comments.redact": assertReviewCommentRedactionActorAllowed(principal.actor, principal.reviewAccess, current.author); break;
                 case "reviews.comments.attachEvidence":
-                    if (principal.actor.kind === "workflow") throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review authority does not include evidence writes");
                     assertReviewCommentUserOrOriginalAuthor({ ...principal, comment: current }); break;
             }
             } catch (error) {

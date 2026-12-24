@@ -212,6 +212,13 @@ your draft stays open. Run a new round for the current commit to publish its
 verdict from the same Review. GitHub and GitLab keep the prior review history
 available from the pull request.
 
+In development, a Workflow you or your Agent saved can publish a review as a
+comment, reply to review comments, and add evidence to the findings it created.
+To approve or request changes, its publish step has to ask you first, and your
+yes sends that verdict. With the question turned off, it can only comment.
+GitHub's **Submit a pending review** asks by default too, but if you turn that
+question off, it submits the verdict set in the Workflow.
+
 In development, choose **Review new commits** to review the changes between
 the previous round’s captured head and the verified head when the new round
 starts. The round keeps the Review’s original path filter. When the new

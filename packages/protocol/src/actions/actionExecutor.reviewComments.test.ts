@@ -687,6 +687,34 @@ describe('createActionExecutor (review comments)', () => {
     })));
   });
 
+  it.each([
+    ['reviews.comments.reply', { reviewId: 'review', projectId: 'project', parentCommentId: 'comment', body: 'Fixed.', expectedParentServerRevision: 1, clientMutationId: 'reply' }],
+    ['reviews.comments.attachEvidence', { reviewId: 'review', projectId: 'project', commentId: 'comment', expectedServerRevision: 1, clientMutationId: 'evidence',
+      evidence: [{ kind: 'reasoning', message: 'The guard is missing' }] }],
+  ] as const)('lets only the owner\'s own Workflow write %s', async (actionId, input) => {
+    const requests: unknown[] = [];
+    const executor = createActionExecutor(createDeps({ reviewCommentAction: async request => {
+      requests.push(request.reviewCommentPrincipal);
+      return { ok: false, errorCode: 'review_comment_not_found', error: 'review_comment_not_found' };
+    } }));
+    const authorization = { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const;
+    const automation = { automationId: 'on-push', cause: { kind: 'trigger' } } as never;
+    const own = { kind: 'workflowRun', runId: 'run', authorization, automation, stepSavedByOwner: true } as const;
+    const context = { surface: 'agent', authority: 'account_automation', serverId: 'server' } as const;
+    // The Home is the boundary here: its own answer proves the call arrived under the Workflow Run.
+    expect(await executor.execute(actionId, input, { ...context, actionCaller: own })).toMatchObject({ errorCode: 'review_comment_not_found' });
+    expect(requests.splice(0)).toEqual([{ actor: { kind: 'workflow', runId: 'run' } }]);
+    for (const caller of [
+      { actionCaller: { kind: 'workflowRun', runId: 'run', authorization, automation } },
+      { actionCaller: { kind: 'workflowRun', runId: 'run', authorization, stepSavedByOwner: true } },
+      { runtimeRunId: 'detached-agent', executionRunWorkflowRunId: 'run' },
+    ] as const) {
+      expect(await executor.execute(actionId, input, { ...context, ...caller } as never))
+        .toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+    }
+    expect(requests).toEqual([]);
+  });
+
   it('does not publish a partial all-pages result when a later page fails', async () => {
     let page = 0;
     const executor = createActionExecutor(createDeps({ reviewCommentAction: async () => ++page === 1

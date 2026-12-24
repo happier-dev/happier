@@ -25,6 +25,7 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
+import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
@@ -34,7 +35,7 @@ import type { ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1, preparedReviewTitleV1, resolveReviewComparisonSourceV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { dispatchReviewPublicationPreviewV1 } from './publicationPreview.js';
 import { collectReviewRoundOutcomes, dispatchReviewSettlementAction } from './settlement.js';
-import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
+import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
@@ -99,6 +100,22 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         const detachedWorkflowRunId = reviewCommentActionId && ctx.surface === 'agent' && ctx.runtimeRunId && !ctx.defaultSessionId
           ? ctx.executionRunWorkflowRunId : undefined;
         const workflowRunId = workflowCaller?.runId ?? detachedWorkflowRunId;
+        // The Home can't read who saved a Workflow version, so its own step is told apart here. A detached Agent isn't the step.
+        if (workflowRunId && (reviewCommentActionId === 'reviews.comments.reply' || reviewCommentActionId === 'reviews.comments.attachEvidence')
+          && !isOwnWorkflowStepV1(ctx.actionCaller)) {
+          return { ok: false, errorCode: 'review_comment_permission_denied',
+            error: 'Only a Workflow saved by the person it runs for may reply or add evidence' };
+        }
+        // A Workflow publishes in the person's name, but approving or asking for changes needs their own yes to this step.
+        // The forge publisher claims before it sends anything, and the Home sees no verdict kind, so the claim is refused here.
+        if (actionId === 'reviews.comments.claimPublicationDispatch') {
+          const { verdict } = parsed.data as AdmittedActionInputById[typeof actionId];
+          const initiating = readInitiatingActionCallerV1(ctx.actionCaller)?.kind;
+          if (verdict && verdict.kind !== 'comment' && (initiating === 'workflowRun' || initiating === 'automationRun')
+            && !readHostReviewedChildOperationV1(ctx, actionId, parsed.data)) {
+            return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+          }
+        }
         // A person's own MCP client without a Session is no Agent: it may address one named Review as the signed-in
         // Account, and Home decides what that person may read or change there. A Session that couldn't be admitted
         // stays named in the context, so it never becomes its person.

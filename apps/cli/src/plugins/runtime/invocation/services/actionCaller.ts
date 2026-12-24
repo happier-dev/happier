@@ -166,7 +166,9 @@ export function resolvePluginActionCaller(
     if (sourceCustody !== undefined && !sourceCustody.success) return null;
     const eventOrigin = pluginEventActionOrigin.getStore();
     let initiatingCaller: ActionCaller | undefined = eventOrigin ? eventOrigin.caller : seed.initiatingActionCaller;
-    if (eventOrigin === undefined && seed.caller?.kind === 'automationRun') {
+    // The plugin sees its Workflow Run's Automation occurrence; the host keeps the Run itself, with who saved the step.
+    if (eventOrigin === undefined && seed.caller?.kind === 'automationRun'
+        && !(initiatingCaller?.kind === 'workflowRun' && initiatingCaller.runId === seed.caller.runId)) {
         // SDK declarations are brand-free; canonical parsing owns the host representation.
         const cause = AutomationRunCauseSchema.safeParse(seed.caller.cause);
         if (!cause.success) return null;
