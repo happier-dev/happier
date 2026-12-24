@@ -236,7 +236,8 @@ describe('action operation store', () => {
     store.fail('worker-future', failure);
     const operation = store.get(ACCOUNT_SCOPE, 'worker-future');
     expect(ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation })).toMatchObject({ operation: {
-      state: 'failed', error: { failureCause: { kind: 'unknown', errorCode: 'unknown_failure_cause' } },
+      state: 'failed', error: { failureCause: { phase: 'project.worker.prepare', errorClass: 'Error',
+        errorCode: null, httpStatus: null } },
     } });
     expect(JSON.stringify(operation)).not.toContain('must-not-cross-the-reader');
     expect(ActionOperationSnapshotV1Schema.safeParse({ ...operation, state: 'accepted' }).success).toBe(false);
