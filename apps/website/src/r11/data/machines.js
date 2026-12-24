@@ -1196,6 +1196,10 @@ export default {
           "It depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
         ],
         [
+          'Where do I see which cloud machines are running, and stop them?',
+          'In Machines, under Cloud. Each row says who pays and, while the machine runs, when it stops by itself. Stop and Start are in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
+        ],
+        [
           'Can I spin up a cloud sandbox from my phone or browser without a laptop online?',
           `Yes for ${listNames(providerNames((p) => p.browser))}. A saved preset that your Home runs can also make a Hetzner or DigitalOcean server, unless your Account is end-to-end encrypted. Other providers that are set up over SSH, like Fly, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
         ],
