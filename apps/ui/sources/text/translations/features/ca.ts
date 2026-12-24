@@ -10418,6 +10418,8 @@ const homeIndexTranslations = { ca: {
         newRowVerb: "Mou a una fila nova",
         addWidget: "Afegeix un giny",
         reset: 'Restableix',
+        resetConfirmTitle: "Vols restablir l'inici?",
+        resetConfirmBody: "L'inici torna a ser com al principi a tots els teus dispositius. Es treuen els ginys i grups que has afegit i tornen les seccions amagades.",
         alwaysShown: 'Sempre visible',
         builtIn: 'Integrat',
         startDescription: 'Compositor i suggeriments',

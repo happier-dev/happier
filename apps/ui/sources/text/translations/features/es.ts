@@ -10313,6 +10313,8 @@ const homeIndexTranslations = { es: {
         newRowVerb: "Mover a una fila nueva",
         addWidget: "Añadir widget",
         reset: 'Restablecer',
+        resetConfirmTitle: "¿Restablecer el inicio?",
+        resetConfirmBody: "El inicio vuelve a ser como al principio en todos tus dispositivos. Se quitan los widgets y grupos que añadiste y vuelven las secciones ocultas.",
         alwaysShown: 'Siempre visible',
         builtIn: 'Integrado',
         startDescription: 'Compositor y sugerencias',

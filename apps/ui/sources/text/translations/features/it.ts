@@ -10426,6 +10426,8 @@ const homeIndexTranslations = { it: {
         newRowVerb: "Sposta in una nuova riga",
         addWidget: "Aggiungi widget",
         reset: 'Ripristina',
+        resetConfirmTitle: "Ripristinare la home?",
+        resetConfirmBody: "La home torna com'era all'inizio su tutti i tuoi dispositivi. I widget e i gruppi che hai aggiunto vengono rimossi e le sezioni nascoste ricompaiono.",
         alwaysShown: 'Sempre visibile',
         builtIn: 'Integrato',
         startDescription: 'Compositore e suggerimenti',

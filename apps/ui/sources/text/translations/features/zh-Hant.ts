@@ -10335,6 +10335,8 @@ const homeIndexTranslations = { 'zh-Hant': {
         newRowVerb: "移到新的一列",
         addWidget: "新增小工具",
         reset: '重設',
+        resetConfirmTitle: "重設首頁？",
+        resetConfirmBody: "首頁會在你的所有裝置上恢復到最初的樣子。你新增的小工具和群組會被移除，隱藏的區段會重新顯示。",
         alwaysShown: '一律顯示',
         builtIn: '內建',
         startDescription: '輸入框與建議',

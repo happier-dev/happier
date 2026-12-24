@@ -10375,6 +10375,8 @@ const homeIndexTranslations = { ja: {
         newRowVerb: "新しい行に移動",
         addWidget: "ウィジェットを追加",
         reset: 'リセット',
+        resetConfirmTitle: "ホームをリセットしますか？",
+        resetConfirmBody: "すべてのデバイスでホームが最初の状態に戻ります。追加したウィジェットとグループは削除され、非表示のセクションは再び表示されます。",
         alwaysShown: '常に表示',
         builtIn: '組み込み',
         startDescription: '入力欄と提案',

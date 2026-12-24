@@ -10451,6 +10451,8 @@ const homeIndexTranslations = { fr: {
         newRowVerb: "Déplacer vers une nouvelle ligne",
         addWidget: "Ajouter un widget",
         reset: 'Réinitialiser',
+        resetConfirmTitle: "Réinitialiser l’accueil ?",
+        resetConfirmBody: "L’accueil redevient comme au début sur tous tes appareils. Les widgets et groupes que tu as ajoutés sont retirés et les sections masquées reviennent.",
         alwaysShown: 'Toujours affiché',
         builtIn: 'Intégré',
         startDescription: 'Zone de saisie et suggestions',

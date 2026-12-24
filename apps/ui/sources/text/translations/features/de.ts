@@ -10427,6 +10427,8 @@ const homeIndexTranslations = { de: {
         newRowVerb: "In eine neue Zeile verschieben",
         addWidget: "Widget hinzufügen",
         reset: 'Zurücksetzen',
+        resetConfirmTitle: "Startseite zurücksetzen?",
+        resetConfirmBody: "Die Startseite sieht auf allen deinen Geräten wieder aus wie am Anfang. Von dir hinzugefügte Widgets und Gruppen werden entfernt, ausgeblendete Bereiche erscheinen wieder.",
         alwaysShown: 'Immer sichtbar',
         builtIn: 'Integriert',
         startDescription: 'Eingabefeld und Vorschläge',

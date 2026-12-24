@@ -22,6 +22,7 @@ import { useAppShellPluginUiProjection, type AppShellPluginUiProjectionValue } f
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';
 import { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal } from '@/modal';
 import { t, usePreferredLanguage } from '@/text';
 
 import { findHomeHubBuiltinSection } from '../homeHubSections';
@@ -152,13 +153,18 @@ export const HomeLayoutEditor = React.memo(function HomeLayoutEditor(props: Read
     }), [executeMove, placed, projectMove, scope]);
 
     // These in-place events keep failures in the mounted queue-owned error/retry controls below.
+    const confirmReset = async () => {
+        if (await Modal.confirm(t('homeIndex.resetConfirmTitle'), t('homeIndex.resetConfirmBody'), {
+            confirmText: t('homeIndex.reset'), destructive: true,
+        })) await layout.reset();
+    };
     const reset = (
         <SectionActionButton
             testID="home-layout.reset"
             title={t('homeIndex.reset')}
             icon="arrow-arc-left"
             disabled={layout.isDefault}
-            onPress={() => layout.reset().catch(() => {})}
+            onPress={() => { void confirmReset().catch(() => {}); }}
         />
     );
     const popover = props.presentation === 'popover';

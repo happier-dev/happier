@@ -115,6 +115,7 @@ const widgets = vi.hoisted(() => ({
     bodyMounts: {} as Record<string, number>,
     hubRenders: 0,
     setupRenders: 0,
+    setupMachineStopped: undefined as boolean | undefined,
     frameCommits: {} as Record<string, number>,
     composerSuggestions: [] as (string | undefined)[],
     focused: true,
@@ -233,8 +234,9 @@ vi.mock('./composer/HubComposerSection', () => ({
 }));
 vi.mock('./HubAttentionSection', () => ({ HubAttentionSection: () => 'section:attention' }));
 vi.mock('./HubSetupSection', () => ({
-    HubSetupSection: () => {
+    HubSetupSection: (props: { machineStopped?: boolean }) => {
         widgets.setupRenders += 1;
+        widgets.setupMachineStopped = props.machineStopped;
         return 'section:setup';
     },
 }));
@@ -848,11 +850,17 @@ describe('HomeHub', () => {
         expect(loading.findByTestId('home-hub.loading-composer') ?? loading.findByTestId('home-unreachable')).toBeTruthy();
         expect(loading.getTextContent()).not.toContain('guidance');
         expect(shownSections(loading.getTextContent())).toEqual([]);
-        standardCleanup();
+    });
 
+    it('stays Home, with its composer and Get set up, while a known computer is not running', async () => {
         settings.guidanceKind = 'start_daemon';
-        const stopped = await renderHome();
-        expect(stopped.getTextContent()).toContain('guidance');
+        const screen = await renderHome();
+        expect(screen.findByTestId('home-hub')).toBeTruthy();
+        expect(screen.getTextContent()).not.toContain('guidance');
+        expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']);
+        // Nothing can run a suggestion yet; Get set up says what that computer still needs.
+        expect(widgets.composerSuggestions.at(-1)).toBe('none');
+        expect(widgets.setupMachineStopped).toBe(true);
     });
 
     it('is ready for the arrival from Welcome with its own layout, whatever the Machines say later', async () => {
@@ -910,28 +918,6 @@ describe('HomeHub', () => {
         expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(false);
     });
 
-    it('asks an Account with no name on the reconnect Home, through the one Add your name block and its dismissal', async () => {
-        settings.guidanceKind = 'start_daemon';
-        const screen = await renderHome();
-        const scope = storage.getState().profileScope!;
-        const setName = async (name: string | null) => {
-            await act(async () => { storage.setState({ profile: { ...storage.getState().profile, id: scope.accountId, name } }); });
-            await flushHookEffects({ cycles: 3 });
-        };
-        await setName(null);
-        expect(screen.getTextContent()).toContain('guidance');
-        expect(screen.findByTestId('hub-setup.addName')).toBeTruthy();
-        // A name set anywhere (another device, Settings, an Action) removes it.
-        await setName('Maya Chen');
-        expect(screen.findByTestId('hub-setup.addName')).toBeNull();
-        await setName(null);
-        expect(screen.findByTestId('hub-setup.addName')).toBeTruthy();
-        // Hiding it is the Home setup step every surface shares, kept on the Account layout.
-        await act(async () => { screen.pressByTestId('hub-setup.addName.dismiss'); });
-        await flushHookEffects({ cycles: 5 });
-        expect(screen.findByTestId('hub-setup.addName')).toBeNull();
-        expect(artifact.layout().hidden).toContain('setup:addName');
-    });
     it('shows the Account\'s sections in its order, never hiding "Start a session" or "Needs your attention"', async () => {
         settings.layout = { order: ['automations', 'start'], hidden: ['setup', 'start', 'attention'] };
         const screen = await renderHome();
@@ -1029,8 +1015,17 @@ describe('HomeHub', () => {
         expect.soft(announcement('home-layout.reorder.status')).toBe('');
         expect.soft(announcement('home-hub.widget-move-live-region')).toBe('');
 
+        // One press only asks; the arranged layout goes when the person confirms.
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const arranged = artifact.layout();
         screen.pressByTestId('home-layout.reset');
         await flushHookEffects({ cycles: 2 });
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(artifact.layout()).toEqual(arranged);
+        screen.pressByTestId('home-layout.reset');
+        await flushHookEffects({ cycles: 2 });
+        confirm.mockRestore();
         expect(artifact.layout()).toEqual(getHomeHubDefaultLayoutV1());
         expect(shownSections(screen.getTextContent())).toEqual(['start', 'attention', 'automations', 'setup']);
 

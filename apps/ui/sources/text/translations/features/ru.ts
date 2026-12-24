@@ -10457,6 +10457,8 @@ const homeIndexTranslations = { ru: {
         newRowVerb: "Переместить в новый ряд",
         addWidget: "Добавить виджет",
         reset: 'Сбросить',
+        resetConfirmTitle: "Сбросить главную?",
+        resetConfirmBody: "Главная станет такой, как в начале, на всех ваших устройствах. Добавленные вами виджеты и группы исчезнут, а скрытые разделы вернутся.",
         alwaysShown: 'Всегда видно',
         builtIn: 'Встроенный',
         startDescription: 'Поле ввода и подсказки',

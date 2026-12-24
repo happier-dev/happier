@@ -10448,6 +10448,8 @@ const homeIndexTranslations = { pl: {
         newRowVerb: "Przenieś do nowego wiersza",
         addWidget: "Dodaj widżet",
         reset: 'Resetuj',
+        resetConfirmTitle: "Zresetować stronę główną?",
+        resetConfirmBody: "Strona główna wróci do początkowego wyglądu na wszystkich Twoich urządzeniach. Dodane widżety i grupy zostaną usunięte, a ukryte sekcje wrócą.",
         alwaysShown: 'Zawsze widoczne',
         builtIn: 'Wbudowane',
         startDescription: 'Pole wiadomości i sugestie',

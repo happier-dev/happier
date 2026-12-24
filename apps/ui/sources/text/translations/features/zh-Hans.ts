@@ -10315,6 +10315,8 @@ const homeIndexTranslations = { 'zh-Hans': {
         newRowVerb: "移到新的一行",
         addWidget: "添加组件",
         reset: '重置',
+        resetConfirmTitle: "重置主页？",
+        resetConfirmBody: "主页会在你的所有设备上恢复到最初的样子。你添加的小组件和分组会被移除，隐藏的部分会重新显示。",
         alwaysShown: '始终显示',
         builtIn: '内置',
         startDescription: '输入框和建议',

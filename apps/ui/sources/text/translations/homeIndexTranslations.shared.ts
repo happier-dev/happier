@@ -26,6 +26,8 @@ export type HomeIndexTranslation = Readonly<{
     newRowVerb: string;
     addWidget: string;
     reset: string;
+    resetConfirmTitle: string;
+    resetConfirmBody: string;
     alwaysShown: string;
     builtIn: string;
     startDescription: string;
@@ -62,6 +64,8 @@ export const homeIndexTranslationsEnglish = { en: {
         newRowVerb: "Move to a new row",
         addWidget: "Add widget",
         reset: 'Reset',
+        resetConfirmTitle: 'Reset Home?',
+        resetConfirmBody: 'Home goes back to how it started on all your devices. Widgets and groups you added are removed, and hidden sections come back.',
         alwaysShown: 'Always shown',
         builtIn: 'Built in',
         startDescription: 'Composer and suggestions',
