@@ -4338,6 +4338,10 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const capturePreflight = copiedAdmission ? input.targetCapturePreflight : undefined;
     const admitted = binding.accountEncryptionMode === 'e2ee' ? await resolveCliAccountContentStorageContext({
       credentials: input.credentials, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
+    }).catch(error => {
+      // The requester's sign-in holds no keys that fit this Account.
+      if (error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable') return null;
+      throw error;
     }) : undefined;
     if (binding.accountEncryptionMode === 'e2ee' && admitted?.mode !== 'e2ee') return refused('account_material_unavailable');
     const envelope = admitted?.mode === 'e2ee'
