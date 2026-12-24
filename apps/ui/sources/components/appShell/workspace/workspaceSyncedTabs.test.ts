@@ -197,6 +197,22 @@ describe('workspace synced tab intent owner', () => {
         expect(collectWorkspaceTabIntents(next, reduceWorkspaceState(next, { type: 'setFallbackTitle', tabId: 'b', title: 'Private name' }))).toEqual([]);
     });
 
+    it('shares an empty tab once it shows a page, so another tab can be opened beside it', () => {
+        const blank = (id: string) => ({ id, target: { kind: 'newTab', params: {} }, pinned: false, preview: false });
+        const shared = record('a');
+        const empty = reduceWorkspaceState(createWorkspaceState(tab('a')), { type: 'openTab', groupId: 'group:1', tab: blank('chosen') });
+        expect(collectWorkspaceTabIntents(createWorkspaceState(tab('a')), empty)).toEqual([]);
+        const choose = { type: 'setTarget', tabId: 'chosen', target: tab('session').target } as const;
+        const filled = reduceWorkspaceState(empty, choose);
+        const saved = applyWorkspaceTabIntents(shared, collectWorkspaceTabIntents(empty, filled, choose));
+        expect(saved.order).toEqual(['a', 'chosen']);
+        const beside = reduceWorkspaceState(filled, { type: 'openTab', groupId: 'group:1', tab: blank('next') });
+        expect(reconcileWorkspaceSyncedTabs(beside, saved).groups['group:1'].tabIds).toEqual(['a', 'chosen', 'next']);
+        // Moving on inside that tab stays on this device.
+        const onward = { type: 'setTarget', tabId: 'chosen', target: tab('other').target } as const;
+        expect(collectWorkspaceTabIntents(filled, reduceWorkspaceState(filled, onward), onward)).toEqual([]);
+    });
+
     it.each(['preview', 'newTab'])('keeps a reordered local %s in its saved position after reload and a shared echo', kind => {
         let local = createWorkspaceState(tab('a'));
         local = reduceWorkspaceState(local, { type: 'openTab', groupId: 'group:1', tab: tab('b') });

@@ -143,7 +143,9 @@ function sameSharedTabInputs(before: WorkspaceState, after: WorkspaceState): boo
 export function collectWorkspaceTabIntents(before: WorkspaceState, after: WorkspaceState, action?: WorkspaceAction): WorkspaceTabIntent[] {
     // Route changes belong to the device's retained instance. Both shared sync
     // and sync-off handoff consume this classification of deliberate tab edits.
-    if (action?.type === 'setTarget') return [];
+    // An empty tab that gets its first page is the exception: that page is a tab the person opened, and a tab
+    // the shared list doesn't know is retired as soon as another tab is in front.
+    if (action?.type === 'setTarget' && before.tabs[action.tabId]?.target.kind !== 'newTab') return [];
     if (before === after || sameSharedTabInputs(before, after)) return [];
     const previous = projectWorkspaceSharedTabs(before);
     const next = projectWorkspaceSharedTabs(after);
