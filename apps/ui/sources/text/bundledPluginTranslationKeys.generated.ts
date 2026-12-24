@@ -402,7 +402,119 @@ export type BundledPluginTranslationKey =
     | 'newSession.factoryCloud.title'
     | 'newSession.factoryCloud.waiting'
     | 'newSession.factoryCloud.workspaceRequired'
+    | 'plugin.analyticsViews.description'
+    | 'plugin.analyticsViews.name'
+    | 'plugin.analyticsViews.savedView'
+    | 'plugin.analyticsViews.widget'
+    | 'plugin.appContext.description'
+    | 'plugin.appContext.name'
+    | 'plugin.channelDiscord.description'
+    | 'plugin.channelDiscord.name'
+    | 'plugin.channelEmail.description'
+    | 'plugin.channelEmail.name'
+    | 'plugin.channelSlack.description'
+    | 'plugin.channelSlack.name'
+    | 'plugin.channelTelegram.description'
+    | 'plugin.channelTelegram.name'
     | 'plugin.channels.description'
+    | 'plugin.claude.description'
+    | 'plugin.cliproxyapi.description'
+    | 'plugin.codex.description'
+    | 'plugin.deployRailway.name'
+    | 'plugin.deployVercel.name'
+    | 'plugin.design.description'
+    | 'plugin.design.name'
+    | 'plugin.design.workflows.panel.title'
+    | 'plugin.design.workflows.panelImprove.title'
+    | 'plugin.devcontainer.description'
+    | 'plugin.devcontainer.name'
+    | 'plugin.documentPreviews.description'
+    | 'plugin.documentPreviews.name'
+    | 'plugin.elevenlabs.name'
+    | 'plugin.fx.description'
+    | 'plugin.google.description'
+    | 'plugin.google.name'
+    | 'plugin.inspector.description'
+    | 'plugin.jira.description'
+    | 'plugin.linear.description'
+    | 'plugin.machineAgent37.description'
+    | 'plugin.machineAgent37.name'
+    | 'plugin.machineBoat.description'
+    | 'plugin.machineBoat.name'
+    | 'plugin.machineCoder.description'
+    | 'plugin.machineCoder.name'
+    | 'plugin.machineCrabbox.description'
+    | 'plugin.machineCrabbox.name'
+    | 'plugin.machineCua.description'
+    | 'plugin.machineCua.name'
+    | 'plugin.machineDaytona.description'
+    | 'plugin.machineDaytona.name'
+    | 'plugin.machineDigitalocean.description'
+    | 'plugin.machineDigitalocean.name'
+    | 'plugin.machineDockerSandboxes.description'
+    | 'plugin.machineDockerSandboxes.name'
+    | 'plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description'
+    | 'plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title'
+    | 'plugin.machineE2b.description'
+    | 'plugin.machineE2b.name'
+    | 'plugin.machineFly.description'
+    | 'plugin.machineFly.name'
+    | 'plugin.machineFreestyle.description'
+    | 'plugin.machineFreestyle.name'
+    | 'plugin.machineHetzner.description'
+    | 'plugin.machineHetzner.name'
+    | 'plugin.machineLima.description'
+    | 'plugin.machineLima.name'
+    | 'plugin.machineLume.description'
+    | 'plugin.machineLume.name'
+    | 'plugin.machineMaritime.description'
+    | 'plugin.machineMaritime.name'
+    | 'plugin.machineModal.description'
+    | 'plugin.machineModal.name'
+    | 'plugin.machineRailway.description'
+    | 'plugin.machineRailway.name'
+    | 'plugin.machineServices.description'
+    | 'plugin.machineServices.name'
+    | 'plugin.machineSsh.description'
+    | 'plugin.machineSsh.name'
+    | 'plugin.machineSuperserve.description'
+    | 'plugin.machineSuperserve.name'
+    | 'plugin.machineUpstashBox.description'
+    | 'plugin.machineUpstashBox.name'
+    | 'plugin.machineVercel.name'
+    | 'plugin.muse.description'
+    | 'plugin.ohmypi.description'
+    | 'plugin.openai.name'
+    | 'plugin.openaiCompat.description'
+    | 'plugin.openaiCompat.name'
+    | 'plugin.posthog.description'
+    | 'plugin.scmAzureDevops.description'
+    | 'plugin.scmAzureDevops.hosting'
+    | 'plugin.scmAzureDevops.name'
+    | 'plugin.scmBitbucket.description'
+    | 'plugin.scmBitbucket.hosting'
+    | 'plugin.scmBitbucket.name'
+    | 'plugin.scmGithub.description'
+    | 'plugin.scmGithub.hosting'
+    | 'plugin.scmGithub.name'
+    | 'plugin.scmGithub.workflows.previewStatus.description'
+    | 'plugin.scmGithub.workflows.previewStatus.title'
+    | 'plugin.scmGitlab.description'
+    | 'plugin.scmGitlab.hosting'
+    | 'plugin.sentry.description'
+    | 'plugin.social.description'
+    | 'plugin.social.skills.socialPosting'
+    | 'plugin.social.workflows.publishScheduled.title'
+    | 'plugin.social.workflows.socialEvergreen.title'
+    | 'plugin.social.workflows.socialTimedAutoPlug.title'
+    | 'plugin.social.workflows.socialWeeklyLearning.title'
+    | 'plugin.telemetry.description'
+    | 'plugin.telemetry.name'
+    | 'plugin.telemetry.workflows.regressionCheck.description'
+    | 'plugin.telemetry.workflows.regressionCheck.title'
+    | 'plugin.triage.description'
+    | 'plugin.triage.name'
+    | 'plugin.xai.name'
     | 'plugins.agent.cursor.actions.cloud-environments'
     | 'plugins.analytics-views.actions.board-place'
     | 'plugins.analytics-views.actions.create'
@@ -412,6 +524,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.actions.read'
     | 'plugins.analytics-views.actions.read-series'
     | 'plugins.analytics-views.actions.update'
+    | 'plugins.analytics-views.widget.description'
     | 'plugins.appContext.annotation.note'
     | 'plugins.appContext.annotation.refused'
     | 'plugins.appContext.annotation.save'
@@ -994,6 +1107,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.session.composerChip'
     | 'plugins.channels.session.composerChipAttention'
     | 'plugins.channels.session.conversationsCount'
+    | 'plugins.channels.session.description'
     | 'plugins.channels.session.emptyDescription'
     | 'plugins.channels.session.emptyInviteLinkDescription'
     | 'plugins.channels.session.emptyInviteTitle'
@@ -1755,6 +1869,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.webhookEndpointUrl'
     | 'plugins.channels.surface.webhookEndpointUrlCopy'
     | 'plugins.channels.title'
+    | 'plugins.channels.widget.description'
     | 'plugins.channels.widget.loading'
     | 'plugins.channels.widget.noBotsAnyProvider'
     | 'plugins.channels.widget.noConversations'
@@ -2329,6 +2444,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.copyValue'
     | 'plugins.database.row.default'
     | 'plugins.database.row.delete'
+    | 'plugins.database.row.edit'
+    | 'plugins.database.row.editRow'
     | 'plugins.database.row.hideFullValue'
     | 'plugins.database.row.hideReturnedPreview'
     | 'plugins.database.row.invalidValue'
@@ -2346,6 +2463,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.referencedBy'
     | 'plugins.database.row.referencedVia'
     | 'plugins.database.row.removed'
+    | 'plugins.database.row.required'
     | 'plugins.database.row.setEmpty'
     | 'plugins.database.row.setEmptyNamed'
     | 'plugins.database.row.setNull'
@@ -2354,6 +2472,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.row.showReturnedPreview'
     | 'plugins.database.row.stage'
     | 'plugins.database.row.tooLongToEdit'
+    | 'plugins.database.row.update'
     | 'plugins.database.row.value'
     | 'plugins.database.row.valueIncomplete'
     | 'plugins.database.row.valueMode'
@@ -2534,6 +2653,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.work.read'
     | 'plugins.design.actions.work.refresh-block'
     | 'plugins.design.actions.work.update'
+    | 'plugins.design.panelCard.description'
     | 'plugins.devcontainer.actions.acquire'
     | 'plugins.devcontainer.actions.bootstrap'
     | 'plugins.devcontainer.actions.check'
@@ -2892,6 +3012,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.mutations.updateBranch.confirmation.confirmLabel'
     | 'plugins.github.mutations.updateBranch.confirmation.title'
     | 'plugins.github.overview.actions'
+    | 'plugins.github.overview.description'
     | 'plugins.github.overview.noRepository'
     | 'plugins.github.overview.release.assets'
     | 'plugins.github.overview.release.draft'
@@ -5253,6 +5374,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.internal.title'
     | 'plugins.triage.internal.turnOn'
     | 'plugins.triage.internal.unavailable'
+    | 'plugins.triage.latest.description'
     | 'plugins.triage.pageView'
     | 'plugins.triage.picker.attach'
     | 'plugins.triage.picker.attachEntryLabel'
@@ -5290,6 +5412,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prCard.branchChecks.unknown'
     | 'plugins.triage.prCard.branchHint'
     | 'plugins.triage.prCard.createdHere'
+    | 'plugins.triage.prCard.description'
     | 'plugins.triage.prCard.hint'
     | 'plugins.triage.prCard.hintNoSession'
     | 'plugins.triage.prCard.link'
@@ -6937,7 +7060,119 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "newSession.factoryCloud.title",
   "newSession.factoryCloud.waiting",
   "newSession.factoryCloud.workspaceRequired",
+  "plugin.analyticsViews.description",
+  "plugin.analyticsViews.name",
+  "plugin.analyticsViews.savedView",
+  "plugin.analyticsViews.widget",
+  "plugin.appContext.description",
+  "plugin.appContext.name",
+  "plugin.channelDiscord.description",
+  "plugin.channelDiscord.name",
+  "plugin.channelEmail.description",
+  "plugin.channelEmail.name",
+  "plugin.channelSlack.description",
+  "plugin.channelSlack.name",
+  "plugin.channelTelegram.description",
+  "plugin.channelTelegram.name",
   "plugin.channels.description",
+  "plugin.claude.description",
+  "plugin.cliproxyapi.description",
+  "plugin.codex.description",
+  "plugin.deployRailway.name",
+  "plugin.deployVercel.name",
+  "plugin.design.description",
+  "plugin.design.name",
+  "plugin.design.workflows.panel.title",
+  "plugin.design.workflows.panelImprove.title",
+  "plugin.devcontainer.description",
+  "plugin.devcontainer.name",
+  "plugin.documentPreviews.description",
+  "plugin.documentPreviews.name",
+  "plugin.elevenlabs.name",
+  "plugin.fx.description",
+  "plugin.google.description",
+  "plugin.google.name",
+  "plugin.inspector.description",
+  "plugin.jira.description",
+  "plugin.linear.description",
+  "plugin.machineAgent37.description",
+  "plugin.machineAgent37.name",
+  "plugin.machineBoat.description",
+  "plugin.machineBoat.name",
+  "plugin.machineCoder.description",
+  "plugin.machineCoder.name",
+  "plugin.machineCrabbox.description",
+  "plugin.machineCrabbox.name",
+  "plugin.machineCua.description",
+  "plugin.machineCua.name",
+  "plugin.machineDaytona.description",
+  "plugin.machineDaytona.name",
+  "plugin.machineDigitalocean.description",
+  "plugin.machineDigitalocean.name",
+  "plugin.machineDockerSandboxes.description",
+  "plugin.machineDockerSandboxes.name",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.description",
+  "plugin.machineDockerSandboxes.recipes.dockerSandboxesInstall.title",
+  "plugin.machineE2b.description",
+  "plugin.machineE2b.name",
+  "plugin.machineFly.description",
+  "plugin.machineFly.name",
+  "plugin.machineFreestyle.description",
+  "plugin.machineFreestyle.name",
+  "plugin.machineHetzner.description",
+  "plugin.machineHetzner.name",
+  "plugin.machineLima.description",
+  "plugin.machineLima.name",
+  "plugin.machineLume.description",
+  "plugin.machineLume.name",
+  "plugin.machineMaritime.description",
+  "plugin.machineMaritime.name",
+  "plugin.machineModal.description",
+  "plugin.machineModal.name",
+  "plugin.machineRailway.description",
+  "plugin.machineRailway.name",
+  "plugin.machineServices.description",
+  "plugin.machineServices.name",
+  "plugin.machineSsh.description",
+  "plugin.machineSsh.name",
+  "plugin.machineSuperserve.description",
+  "plugin.machineSuperserve.name",
+  "plugin.machineUpstashBox.description",
+  "plugin.machineUpstashBox.name",
+  "plugin.machineVercel.name",
+  "plugin.muse.description",
+  "plugin.ohmypi.description",
+  "plugin.openai.name",
+  "plugin.openaiCompat.description",
+  "plugin.openaiCompat.name",
+  "plugin.posthog.description",
+  "plugin.scmAzureDevops.description",
+  "plugin.scmAzureDevops.hosting",
+  "plugin.scmAzureDevops.name",
+  "plugin.scmBitbucket.description",
+  "plugin.scmBitbucket.hosting",
+  "plugin.scmBitbucket.name",
+  "plugin.scmGithub.description",
+  "plugin.scmGithub.hosting",
+  "plugin.scmGithub.name",
+  "plugin.scmGithub.workflows.previewStatus.description",
+  "plugin.scmGithub.workflows.previewStatus.title",
+  "plugin.scmGitlab.description",
+  "plugin.scmGitlab.hosting",
+  "plugin.sentry.description",
+  "plugin.social.description",
+  "plugin.social.skills.socialPosting",
+  "plugin.social.workflows.publishScheduled.title",
+  "plugin.social.workflows.socialEvergreen.title",
+  "plugin.social.workflows.socialTimedAutoPlug.title",
+  "plugin.social.workflows.socialWeeklyLearning.title",
+  "plugin.telemetry.description",
+  "plugin.telemetry.name",
+  "plugin.telemetry.workflows.regressionCheck.description",
+  "plugin.telemetry.workflows.regressionCheck.title",
+  "plugin.triage.description",
+  "plugin.triage.name",
+  "plugin.xai.name",
   "plugins.agent.cursor.actions.cloud-environments",
   "plugins.analytics-views.actions.board-place",
   "plugins.analytics-views.actions.create",
@@ -6947,6 +7182,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.actions.read",
   "plugins.analytics-views.actions.read-series",
   "plugins.analytics-views.actions.update",
+  "plugins.analytics-views.widget.description",
   "plugins.appContext.annotation.note",
   "plugins.appContext.annotation.refused",
   "plugins.appContext.annotation.save",
@@ -7529,6 +7765,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.session.composerChip",
   "plugins.channels.session.composerChipAttention",
   "plugins.channels.session.conversationsCount",
+  "plugins.channels.session.description",
   "plugins.channels.session.emptyDescription",
   "plugins.channels.session.emptyInviteLinkDescription",
   "plugins.channels.session.emptyInviteTitle",
@@ -8290,6 +8527,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.webhookEndpointUrl",
   "plugins.channels.surface.webhookEndpointUrlCopy",
   "plugins.channels.title",
+  "plugins.channels.widget.description",
   "plugins.channels.widget.loading",
   "plugins.channels.widget.noBotsAnyProvider",
   "plugins.channels.widget.noConversations",
@@ -8864,6 +9102,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.copyValue",
   "plugins.database.row.default",
   "plugins.database.row.delete",
+  "plugins.database.row.edit",
+  "plugins.database.row.editRow",
   "plugins.database.row.hideFullValue",
   "plugins.database.row.hideReturnedPreview",
   "plugins.database.row.invalidValue",
@@ -8881,6 +9121,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.referencedBy",
   "plugins.database.row.referencedVia",
   "plugins.database.row.removed",
+  "plugins.database.row.required",
   "plugins.database.row.setEmpty",
   "plugins.database.row.setEmptyNamed",
   "plugins.database.row.setNull",
@@ -8889,6 +9130,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.row.showReturnedPreview",
   "plugins.database.row.stage",
   "plugins.database.row.tooLongToEdit",
+  "plugins.database.row.update",
   "plugins.database.row.value",
   "plugins.database.row.valueIncomplete",
   "plugins.database.row.valueMode",
@@ -9069,6 +9311,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.work.read",
   "plugins.design.actions.work.refresh-block",
   "plugins.design.actions.work.update",
+  "plugins.design.panelCard.description",
   "plugins.devcontainer.actions.acquire",
   "plugins.devcontainer.actions.bootstrap",
   "plugins.devcontainer.actions.check",
@@ -9427,6 +9670,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.mutations.updateBranch.confirmation.confirmLabel",
   "plugins.github.mutations.updateBranch.confirmation.title",
   "plugins.github.overview.actions",
+  "plugins.github.overview.description",
   "plugins.github.overview.noRepository",
   "plugins.github.overview.release.assets",
   "plugins.github.overview.release.draft",
@@ -11788,6 +12032,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.internal.title",
   "plugins.triage.internal.turnOn",
   "plugins.triage.internal.unavailable",
+  "plugins.triage.latest.description",
   "plugins.triage.pageView",
   "plugins.triage.picker.attach",
   "plugins.triage.picker.attachEntryLabel",
@@ -11825,6 +12070,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prCard.branchChecks.unknown",
   "plugins.triage.prCard.branchHint",
   "plugins.triage.prCard.createdHere",
+  "plugins.triage.prCard.description",
   "plugins.triage.prCard.hint",
   "plugins.triage.prCard.hintNoSession",
   "plugins.triage.prCard.link",
