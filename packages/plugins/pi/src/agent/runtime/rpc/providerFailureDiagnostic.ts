@@ -278,7 +278,7 @@ export function readPiPromptRejectionDiagnostic(
 ): PiProviderFailureDiagnostic {
   const raw = value instanceof Error ? value.message : typeof value === 'string' ? value : '';
   if (PI_SIGNED_OUT_PATTERN.test(raw)) {
-    return Object.freeze({
+    return Object.freeze<PiProviderFailureDiagnostic>({
       classification: 'pi_provider_failure',
       code: 'provider_endpoint_auth_required',
       failureCause: { phase: 'authentication', failureReason: 'authentication_required' },
