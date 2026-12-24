@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { AccountNoticePushDataV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
 
@@ -53,6 +54,21 @@ describe('agent request notification presentation', () => {
     expect(content.body).not.toContain('mcp__');
   });
 
+  it.each([
+    ['open', 'A service needs attention'],
+    ['recovered', 'A service recovered'],
+  ] as const)('says that a service is %s without naming it when content is hidden', (healthPhase, title) => {
+    const subject = { kind: 'deployment' as const, machineId: 'machine', environmentId: 'environment',
+      environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' };
+    const content = buildActivityNotificationContent({
+      topic: 'service_health', type: 'blocked', healthPhase, title: 'Private shop: http needs attention', body: 'Private detail',
+      data: AccountNoticePushDataV1Schema.parse({ v: 1, topic: 'account_notice', accountId: 'owner', artifactId: 'notice', serverId: 'home',
+        source: { kind: 'host', topic: 'service_health', subject },
+        page: { kind: 'host', page: 'machine_service', machine: { serverId: 'home', machineId: 'machine' }, service: subject } }),
+    }, { readyIncludeMessageText: false, requestIncludeMessageText: false, previewBehavior: 'status_only' });
+    expect(content).toMatchObject({ title, body: 'Open it to see the details.' });
+  });
+
   it('strips plugin-authored Action buttonInputs under status_only while keeping routing metadata', () => {
     const pluginData = {
       v: 1,
@@ -73,6 +89,7 @@ describe('agent request notification presentation', () => {
       body: 'Ready to ship',
       data: pluginData,
     }, { readyIncludeMessageText: false, requestIncludeMessageText: false, previewBehavior: 'status_only' });
+    expect(statusOnly.title).toBe('You have a new notification');
     expect(statusOnly.data.pluginNotification).toEqual({
       pluginId: 'acme.tasks',
       categoryId: 'updates',

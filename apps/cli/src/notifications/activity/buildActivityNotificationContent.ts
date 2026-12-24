@@ -132,12 +132,13 @@ export function buildActivityNotificationContent(
   const allowRequestDetails = includePreview && options.requestIncludeMessageText !== false;
   if (event.topic === 'service_health') {
     const notice = ServiceHealthNoticeNotificationV1Schema.parse(event);
-    return { title: includePreview ? redactNotificationText(notice.title) : 'Happier',
-      body: allowRequestDetails ? redactNotificationText(notice.body ?? '') : '',
+    return { title: includePreview ? redactNotificationText(notice.title)
+      : notice.healthPhase === 'recovered' ? 'A service recovered' : 'A service needs attention',
+      body: allowRequestDetails ? redactNotificationText(notice.body ?? '') : includePreview ? '' : 'Open it to see the details.',
       data: stripPluginNotificationActionOperands(notice.data, allowRequestDetails) };
   }
   if (event.topic === 'plugin_notification') return {
-    title: includePreview ? redactNotificationText(event.title) : 'Happier',
+    title: includePreview ? redactNotificationText(event.title) : 'You have a new notification',
     body: allowRequestDetails ? redactNotificationText(event.body ?? '') : '',
     data: stripPluginNotificationActionOperands(event.data, allowRequestDetails),
   };
