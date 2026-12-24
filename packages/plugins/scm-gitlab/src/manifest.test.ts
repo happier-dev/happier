@@ -117,7 +117,7 @@ describe('GitLab plugin manifest', () => {
       reason: expect.any(String),
       scope: {
         serviceRefs: [GITLAB_CONNECTED_ACCOUNT_ID],
-        operations: ['use'],
+        operations: ['select', 'use'],
         materializationKinds: ['httpHeaders'],
       },
     }]));
@@ -182,6 +182,21 @@ describe('GitLab plugin manifest', () => {
     const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
     expect(Object.keys(contribution?.operations ?? {}).sort())
       .toEqual(['get', 'listInstances', 'listScopeUnits', 'prepareReviewWorkspace', 'readPullRequestStatus', 'resolveResource', 'scan', 'verifyReviewWorkspace']);
+  });
+
+  it('lets the person choose the account wherever an Action form offers one', () => {
+    // The host offers accounts only for a purpose that declares selection; without it
+    // the form is refused before it opens and the Action can never start from the App.
+    const selectable = new Set(PLUGIN_MANIFEST.hostAccess.required.flatMap((request) => (
+      request.capability === 'connectedAccounts' && request.scope.operations.includes('select') ? [request.id] : []
+    )));
+    const refused = PLUGIN_MANIFEST.contributes.actions.flatMap((action) => (
+      (action.inputHints?.fields ?? []).filter((field) => field.connectedAccountOptions === true
+        && !action.connectedAccountPurposeBindings?.some((binding) => (
+          binding.path === field.path && selectable.has(binding.purpose)
+        ))).map((field) => `${action.id}:${field.path}`)
+    ));
+    expect(refused).toEqual([]);
   });
 
   it('binds prepared-workspace materialization as the protocol-owned local write', () => {

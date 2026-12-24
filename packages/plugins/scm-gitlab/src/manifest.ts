@@ -95,10 +95,9 @@ export const GITLAB_PLUGIN = definePlugin({
       reason: 'Materialize only the exact configured GitLab Connected Account for GitLab API requests.',
       scope: {
         serviceRefs: [GITLAB_CONNECTED_ACCOUNT_ID],
-        // This source never asks the user to select a binding: it enumerates
-        // the accounts already authorized for its purpose and materializes the
-        // exact one a configured instance names.
-        operations: ['use'],
+        // `select` lets the host offer these accounts in an Action form. Reads
+        // still materialize only the exact account a configured instance names.
+        operations: ['select', 'use'],
         materializationKinds: ['httpHeaders'],
       },
     }],
