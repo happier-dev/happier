@@ -10,6 +10,7 @@ import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunL
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -383,7 +384,7 @@ it('explicit requester Refresh probes A managed source on B without B Account re
       purposeBindingOwner: requesterPurposes, requestAuthRegistry: gateway.requestAuthRegistry,
       resolveRequestAuthHttpPort: () => 43123, createRedactionLease: () => ({ add() {}, close() {} }) });
     const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
-      happyHomeDir: fixture.happyHomeDir, featureGate: { isEnabled: () => true },
+      happyHomeDir: fixture.happyHomeDir, featureGate: { isEnabled: () => true }, registry: fixture.contributes,
       getAccountSettingsSnapshot: () => { ambientReads++; return ambient; },
       managedCatalogRuntime: createProviderManagedCatalogRuntimePort({ acquireRegistryLease: async () => {
         const lease = gateway.controller.tryAcquireRuntimeRegistry();
@@ -442,6 +443,25 @@ it('explicit requester Refresh probes A managed source on B without B Account re
     await expect(access(join(gateway.directory, 'gateway-started'))).resolves.toBeUndefined();
     expect(refreshed, JSON.stringify(refreshed)).toMatchObject({ status: 'success', groups: [{ rows:
       expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: 'refreshed-a' }) })]) }] });
+    // Refresh on the Provider page and in a model list, with the one connection the requester's own device sent.
+    const selected = projectSelectedProviderConnectionV1({ machineId: fixture.machineId, connectionId: 'run-gateway',
+      snapshot: { status: 'ready', revision: 1, catalog: { ...splitProviderSettingsV1(fixture.providerSettings).catalog,
+        machineGrants: [{ v: 1, connectionId: request.sourceConnectionId, machineId: fixture.machineId, confirmedAt: 1,
+          connectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint, endpointSetFingerprint: fixture.record.endpointSetFingerprint }] } } });
+    if (!selected) throw new Error('Expected the requester connection');
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
+      selectedProviderConnection: { ...selected, credentials: [] }, serverHttpBaseUrl: 'https://requester-projection.invalid',
+      isCurrent: async () => current, machineAdmission: { actorAccountId: 'account', custodianAccountId: 'worker-b', role: 'use' } });
+    const guest = { ...context, savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot };
+    const onPage = await services.models({ machineId: fixture.machineId, connectionId: 'run-gateway' }, guest.signal,
+      { ...createProviderAccountOperationScope(guest), forceRefresh: true });
+    expect(onPage, JSON.stringify(onPage)).toMatchObject({ status: 'success', models: expect.arrayContaining([expect.objectContaining({ id: 'refreshed-a' })]) });
+    const inList = await services.projectModelsForAccount({ ...request, forceRefresh: true }, guest);
+    expect(inList, JSON.stringify(inList)).toMatchObject({ status: 'success', groups: [{ rows:
+      expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: 'refreshed-a' }) })]) }] });
+    expect(ambientReads).toBe(0);
+    expect(ambientPurposeReads).toBe(0);
+    expect(ambientCredentials).not.toHaveBeenCalled();
     const readModelProjection = createAccountScopedProviderModelProjectionReader({
       serverUrl: 'https://requester-projection.invalid',
       readCredentials: async () => credentials,

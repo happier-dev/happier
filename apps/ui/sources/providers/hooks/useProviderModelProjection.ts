@@ -205,7 +205,7 @@ export function useProviderModelProjection(input: Readonly<{
         try {
             const result = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId && !guestPersonalProjection
+                ...(forceRefresh && input.machineId
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,

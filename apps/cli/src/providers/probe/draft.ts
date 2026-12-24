@@ -11,6 +11,7 @@ import { DaemonProviderDraftProbeRequestV1Schema } from '@happier-dev/protocol/r
 import type { DaemonProviderDraftProbeRequestV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
@@ -34,6 +35,12 @@ import type {
 } from './authorization';
 import { createProviderCatalogService, type ProviderCatalogRefreshResult, type ProviderProbeEndpoint } from './catalog';
 import type { createProviderProbeHttpClient } from './client';
+
+/** Another person's test here: their own Account view, or the one connection and key they sent. */
+export type ProviderDraftProbeAccountScope = Readonly<{
+  getAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
+  savedSecretOperationContext?: SavedSecretOperationContextV1 | null;
+}>;
 
 export function createProviderDraftProbeSchedulerKey(raw: unknown, accountSettingsScopeKey: string): string {
   const request = DaemonProviderDraftProbeRequestV1Schema.parse(raw);
@@ -96,6 +103,8 @@ function selectedSecretReference(
 async function resolveDraftFacts(input: Readonly<{
   request: DaemonProviderDraftProbeRequestV1;
   snapshot: ActiveAccountSettingsSnapshot;
+  /** The requester sent this draft as their selected connection. */
+  selected: boolean;
   resolveAddresses: (hostname: string) => Promise<readonly string[]>;
   lifetime: ProviderOperationLifetime;
 }>) {
@@ -104,7 +113,7 @@ async function resolveDraftFacts(input: Readonly<{
   }
   const currentProviderSettings = readProviderSettingsForCli(input.snapshot);
   if (currentProviderSettings.diagnostics.length > 0
-    || currentProviderSettings.settings.connections.some((connection) => connection.id === input.request.draftConnectionId)) {
+    || !input.selected && currentProviderSettings.settings.connections.some((connection) => connection.id === input.request.draftConnectionId)) {
     return { ok: false as const, error: error(input.request, 'provider_probe_authorization_invalid') };
   }
   const connection = createDraftConnection(input.request);
@@ -163,8 +172,10 @@ export function createProviderDraftProbeService(input: Readonly<{
     request: DaemonProviderDraftProbeRequestV1,
     lifetime: ProviderOperationLifetime,
     snapshot: ActiveAccountSettingsSnapshot,
+    operationContext: SavedSecretOperationContextV1 | undefined,
   ) {
-    if (request.savedSecretId === null) return { ok: true as const };
+    // A selected connection brings its key; nothing is read for it here.
+    if (request.savedSecretId === null || operationContext?.selectedProviderConnection) return { ok: true as const };
     const expectedScopeKey = snapshot.scopeKey;
     if (expectedScopeKey === undefined || expectedScopeKey.length === 0) {
       return { ok: true as const };
@@ -173,6 +184,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       await refreshSavedSecretCatalogForOperation({
         expectedScopeKey,
         references: [{ ref: request.savedSecretId }],
+        ...(operationContext ? { operationContext } : {}),
         ...(lifetime.signal ? { signal: lifetime.signal } : {}),
       });
       return { ok: true as const };
@@ -188,8 +200,11 @@ export function createProviderDraftProbeService(input: Readonly<{
     request: DaemonProviderDraftProbeRequestV1,
     lifetime: ProviderOperationLifetime,
     expectedAccountSettingsScopeKey: string | undefined,
+    accountScope: ProviderDraftProbeAccountScope,
   ) {
-    const getAccountSettingsSnapshot = createAccountBoundProviderSnapshotReader(input.getAccountSettingsSnapshot);
+    const operationContext = accountScope.savedSecretOperationContext ?? undefined;
+    const getAccountSettingsSnapshot = createAccountBoundProviderSnapshotReader(
+      accountScope.getAccountSettingsSnapshot ?? input.getAccountSettingsSnapshot);
     const initialSnapshot = getAccountSettingsSnapshot();
     if (!initialSnapshot) return { ok: false as const, error: error(request, 'provider_probe_authorization_invalid') };
     if (expectedAccountSettingsScopeKey !== undefined && initialSnapshot.scopeKey !== expectedAccountSettingsScopeKey) {
@@ -198,13 +213,14 @@ export function createProviderDraftProbeService(input: Readonly<{
     if (request.template.credential?.required && request.savedSecretId === null) {
       return { ok: false as const, error: error(request, 'provider_secret_missing') };
     }
-    const admitted = await admitProbeOperation(request, lifetime, initialSnapshot);
+    const admitted = await admitProbeOperation(request, lifetime, initialSnapshot, operationContext);
     if (!admitted.ok) return admitted;
     const snapshot = getAccountSettingsSnapshot();
     if (!snapshot) return { ok: false as const, error: error(request, 'provider_authorization_changed') };
     const facts = await resolveDraftFacts({
       request,
       snapshot,
+      selected: operationContext?.selectedProviderConnection !== undefined,
       resolveAddresses: input.resolveAddresses,
       lifetime,
     });
@@ -272,6 +288,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       snapshot,
       references: request.savedSecretId ? [{ ref: request.savedSecretId }] : [],
       secretSources: input.secretSources,
+      operationContext,
       signal: lifetime.signal,
       isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === snapshot.scopeKey && !lifetime.signal?.aborted,
     });
@@ -314,6 +331,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       raw: unknown,
       lifetime?: ProviderOperationLifetime,
       expectedAccountSettingsScopeKey?: string,
+      accountScope: ProviderDraftProbeAccountScope = {},
     ): Promise<ProviderCatalogRefreshResult> => {
       const request = DaemonProviderDraftProbeRequestV1Schema.parse(raw);
       if (request.machineId !== input.machineId) {
@@ -322,7 +340,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       if (request.template.catalog.source !== 'probe') return { status: 'not_supported' };
       const operationLifetime = lifetime ?? createProviderOperationLifetime({});
       const operationScope: ProviderProbeOperationScope = { lifetime: operationLifetime };
-      const prepared = await prepare(request, operationLifetime, expectedAccountSettingsScopeKey);
+      const prepared = await prepare(request, operationLifetime, expectedAccountSettingsScopeKey, accountScope);
       if (!prepared.ok) return { status: 'error', error: prepared.error };
       if (prepared.probes.length === 0) return { status: 'not_supported' };
       const service = createProviderCatalogService({

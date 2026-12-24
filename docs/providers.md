@@ -1283,7 +1283,10 @@ model settings, and headers until the connection is on there), and every
 other operation carries the one selected connection (`selectedConnectionV1.ts`).
 `resolveProviderActionOwnershipV1` declares where each Action's input names that
 connection; the App and the terminal both read it there. Usage of a connected
-account, a draft check and a forced refresh name none and stay with the Machine's owner. An
+account names none and stays with the Machine's owner. A test before saving brings the
+connection its form describes and the one key picked in it: pressing Test for that
+Machine is the consent for that one test, and nothing is saved from it. A forced
+refresh runs with the requester's own connection and accounts, as an ordinary read does. An
 Account-wide enable covers the requester's own Machines, so another person's Machine
 needs its own Machine grant. That Machine resolves the grant and returns it; the
 requester's device saves it. Only with that grant does the device add the connection's
@@ -4419,12 +4422,11 @@ can contact the Provider. Both the connection and Agent model-picker refresh
 operands use the shared dangerous-Action approval default for agents. Explicit
 approval preferences still apply. A connection without a
 supported source refresh returns typed unavailable rather than reporting success
-from its cached metadata. A connection belongs to the Machine owner's
-Account. The Provider Action owner (`providerActionOwnershipV1`) declares Machine
-force-refresh `custodian_only`, so Home's Machine admission refuses a person using
-a shared Machine with that typed cause before it sends work to the daemon or
-opens an approval. A refresh with `scope: 'account'` runs in the person's own
-Account and is unaffected.
+from its cached metadata. On another person's Machine the refresh uses the
+requester's own connection, sealed to that installation like every other
+operation, and never the Machine owner's catalog or accounts. A connection the
+requester hasn't enabled there returns `provider_not_enabled_on_machine`. A
+refresh with `scope: 'account'` runs in the person's own Account.
 
 In 0.3 development, a saved managed Gateway can register models from its bound
 Connected Account's observed catalog. The Gateway probe carries each observed

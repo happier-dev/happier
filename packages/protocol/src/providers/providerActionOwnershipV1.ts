@@ -16,10 +16,8 @@ export function resolveProviderActionOwnershipV1(
   placements: readonly ('machine' | 'account')[];
   acceptsCatalogReadMachine?: true;
   requesterMachineRole?: 'use' | 'manage';
-  /** Only the Machine's custodian may run it there: it contacts the Provider under the connection owner's Account. */
-  custodianMachineOnly?: true;
   requesterMachineCatalog?: (input: Record<string, unknown>) => boolean;
-  /** Where the input names the one saved connection that a guest's own device brings, with its keys once enabled there. */
+  /** Where the input names the one connection that a guest's own device brings: a saved one, with its keys once enabled there, or the one under test before saving. */
   requesterConnection?: RequesterConnectionReader;
 }> {
   switch (request.actionId) {
@@ -59,13 +57,12 @@ export function resolveProviderActionOwnershipV1(
     case 'providers.binding.status': return {
       owner: request.input && 'scope' in request.input && request.input.scope === 'account' ? 'accountCatalog' : 'machine',
       placements: ['account', 'machine'],
-      // Machine Use allows catalog browsing. A forced refresh contacts the Provider under the connection owner's Account.
-      ...(request.actionId === 'providers.models.refresh' ? { custodianMachineOnly: true } : {
-        requesterMachineRole: 'use',
-        requesterMachineCatalog: request.actionId === 'providers.binding.status' ? () => true : input => 'connectionId' in input,
-        requesterConnection: request.actionId === 'providers.binding.status'
-          ? input => readRecord(readRecord(input.selection).ref).providerConnectionId : namedByConnectionId,
-      }),
+      // A guest runs these with their own connection. Usage of a connected account stays with the Machine's owner.
+      requesterMachineRole: 'use',
+      requesterMachineCatalog: request.actionId === 'providers.usage.refresh' ? input => 'connectionId' in input : () => true,
+      requesterConnection: request.actionId === 'providers.binding.status'
+        ? input => readRecord(readRecord(input.selection).ref).providerConnectionId
+        : input => input.connectionId ?? input.draftConnectionId ?? input.sourceConnectionId,
     };
     case 'providers.connections.enable_detected':
     case 'providers.connections.start_local':
@@ -77,9 +74,8 @@ export function resolveProviderActionOwnershipV1(
 
 /** The Machine admission each Provider Action declares to Home, CLI and UI. */
 export function readProviderMachineActionAdmissionV1(actionId: ProviderActionIdV1):
-  'custodian_only' | 'requester_use' | 'requester_manage' | undefined {
+  'requester_use' | 'requester_manage' | undefined {
   const ownership = resolveProviderActionOwnershipV1({ actionId });
-  if (ownership.custodianMachineOnly) return 'custodian_only';
   return ownership.requesterMachineRole === 'use' ? 'requester_use'
     : ownership.requesterMachineRole === 'manage' ? 'requester_manage' : undefined;
 }

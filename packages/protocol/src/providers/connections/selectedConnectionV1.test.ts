@@ -19,9 +19,15 @@ function select(enabledOn: readonly string[]) {
       machineGrants: enabledOn.map(machineId => ({ ...grant, machineId, endpointSetFingerprint: 'endpoints' })),
       secretBindingsByConnectionId: { pc_mine: { account: { key: keyRef } }, pc_other: { account: { key: 'other-ref' } } } }) } });
   if (!selection.ok) throw new Error(selection.error.code);
-  return selection.selectedProviderConnection;
+  return selection;
 }
-const start = (selected: ReturnType<typeof select>) => prepareRestrictedSessionStartV1({
+const template = { v: 1, name: 'Mine', catalog: { source: 'probe', manualModelPolicy: 'allowed',
+    probes: [{ endpointTemplateId: 'openai', path: '/models', parser: 'openai-models' }] },
+  credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['probe', 'runtime'],
+    destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+  endpointTemplates: [{ id: 'openai', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+    capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }] };
+const start = ({ selectedProviderConnection: selected }: ReturnType<typeof select>) => prepareRestrictedSessionStartV1({
   spawnInput: { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
     ref: { source: 'account_provider_connection', agentTargetKey: 'agent:a/b', providerConnectionId: 'pc_mine', modelId: 'model-a' } }) },
   readAgentDefinition: async () => null, readLaunchProfile: async () => null,
@@ -32,10 +38,23 @@ const start = (selected: ReturnType<typeof select>) => prepareRestrictedSessionS
 it('opens the key only for a computer where the requester enabled the Provider', async () => {
   const open = vi.fn(async (_ref: string) => 'provider-key');
   const elsewhere = select(['another-friend']);
-  expect(await openSelectedProviderCredentialsV1(elsewhere, open)).toEqual(elsewhere);
+  expect(await openSelectedProviderCredentialsV1(elsewhere, open)).toEqual(elsewhere.selectedProviderConnection);
   expect(open).not.toHaveBeenCalled();
-  expect(elsewhere.catalog).toMatchObject({ accountGrants: [], machineGrants: [] });
+  expect(elsewhere.selectedProviderConnection.catalog).toMatchObject({ accountGrants: [], machineGrants: [] });
   expect(await openSelectedProviderCredentialsV1(select(['friend']), open)).toMatchObject({ credentials: [{ ref: keyRef, value: 'provider-key' }] });
+  expect(open.mock.calls).toEqual([[keyRef]]);
+});
+
+it('brings an unsaved Provider under test with the one key picked for it', async () => {
+  const input = { kind: 'draft', draftConnectionId: 'pc_draft', machineId: 'friend', template, savedSecretId: keyRef };
+  const open = vi.fn(async (_ref: string) => 'provider-key');
+  // Nothing is saved yet, and the test does not depend on what is.
+  const selection = selectProviderConnectionForActionV1({ connectionId: 'pc_draft', machineId: 'friend', input,
+    snapshot: { status: 'ready', revision: 'absent', catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+  if (!selection.ok) throw new Error(selection.error.code);
+  expect(await openSelectedProviderCredentialsV1(selection, open)).toMatchObject({ machineId: 'friend',
+    catalog: { connections: [{ id: 'pc_draft', source: { kind: 'custom' } }], accountGrants: [], machineGrants: [] },
+    credentials: [{ ref: keyRef, value: 'provider-key' }] });
   expect(open.mock.calls).toEqual([[keyRef]]);
 });
 

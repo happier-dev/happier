@@ -13,6 +13,8 @@ import {
     ProviderConnectionsCatalogV1Schema,
     sealProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import {
     ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -545,6 +547,16 @@ describe('externalActionAccountTransport requester Provider read parallelism and
         { name: 'Batch submit', actionId: 'providers.batch.submit', input: { ...saved, batch: { operation: 'submit', endpoint: '/v1/responses', model: 'model-a',
             requests: [{ customId: 'one', body: { input: 'hi' } }] } }, result: { status: 'success', batch: { id: 'batch-1', state: 'validating',
             model: 'model-a', endpoint: '/v1/responses', requestCounts: { total: 1, completed: 0, failed: 0 } } } },
+        { name: 'model refresh', actionId: 'providers.models.refresh', input: { ...saved, forceRefresh: true },
+            result: { status: 'success', connectionId: 'pc_saved', catalogObserved: true, models: [] } },
+        // Test in the form for a new Provider sends the form's connection and the one key picked in it.
+        { name: 'a test before saving', actionId: 'providers.probe', result: { status: 'not_supported' }, input: { kind: 'draft', draftConnectionId: 'pc_saved',
+            machineId: saved.machineId, savedSecretId: formatSharedSavedSecretRefV1('mine'), template: { v: 1, name: 'Mine', catalog: { source: 'probe', manualModelPolicy: 'allowed',
+                probes: [{ endpointTemplateId: 'openai', path: '/models', parser: 'openai-models' }] },
+              credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['probe', 'runtime'],
+                destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+              endpointTemplates: [{ id: 'openai', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+                capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }] } } },
         // The computer reads which Provider this Session of the guest uses.
         { name: 'binding status of a Session', actionId: 'providers.binding.status', result: { status: 'current' },
             input: { machineId: saved.machineId, sessionId: 'own-session' } },
@@ -566,6 +578,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
         } });
+        homes.answer(serverId, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1, { body: { resources: [] } });
         let received: Readonly<{ credentials: object; invocation?: ExternalActionRequesterInvocationV1 }> | null | undefined;
         homes.answer(serverId, path, { select: (body) => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -582,8 +595,10 @@ describe('externalActionAccountTransport requester Provider read parallelism and
         })).resolves.toEqual({ ok: true, result });
         const named = !('connectedAccountSource' in input || 'sessionId' in input);
         expect(received?.invocation?.selectedProviderConnection?.catalog.connections.map(({ id }) => id)).toEqual(named ? ['pc_saved'] : undefined);
-        // Not enabled there yet, so no key travels.
-        expect(received?.invocation?.selectedProviderConnection?.credentials).toBeUndefined();
+        // Not enabled there yet, so no key travels. Testing before saving looks the picked key up; this one can't be read.
+        const unsaved = 'draftConnectionId' in input;
+        expect(received?.invocation?.selectedProviderConnection?.credentials).toEqual(unsaved ? [] : undefined);
+        expect(homes.requests.filter(({ path: asked }) => asked.startsWith(SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1))).toHaveLength(unsaved ? 1 : 0);
         expect(homes.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(named ? 1 : 0);
         expect(Object.keys(received?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
     });

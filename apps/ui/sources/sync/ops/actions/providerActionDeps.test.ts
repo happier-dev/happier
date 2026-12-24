@@ -528,7 +528,13 @@ describe('Provider Account source visibility Action', () => {
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const censusReadsBeforePicker = account.home.requests.filter(request => new URL(request.path, home.serverUrl).pathname === '/v1/machines').length;
-        for (const selectors of [{}, { currentSelection }, { sourceConnectionId: 'pc_a' }, { forceRefresh: true as const }]) {
+        // A list that names no source would show the computer owner's models, so it never leaves the App.
+        for (const selectors of [{}, { currentSelection }]) {
+            expect(await executor.execute('providers.models.projection', { machineId: machine.id, agentTargetKey, ...selectors },
+                { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId }))
+                .toMatchObject({ ok: false, errorCode: 'provider_authorization_changed' });
+        }
+        for (const selectors of [{ sourceConnectionId: 'pc_a' }, { currentSelection, sourceConnectionId: 'pc_a' }, { forceRefresh: true as const }]) {
             const actionId = 'forceRefresh' in selectors ? 'providers.models.refresh' : 'providers.models.projection';
             expect(await executor.execute(actionId, { machineId: machine.id, agentTargetKey, ...selectors },
                 { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId }))
@@ -537,11 +543,11 @@ describe('Provider Account source visibility Action', () => {
         expect(providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)).toHaveLength(0);
         expect(account.home.requests.filter(request => new URL(request.path, home.serverUrl).pathname === '/v1/machines')).toHaveLength(censusReadsBeforePicker);
         const reads = account.home.requestsFor('/v1/actions/providers.models.projection');
-        expect(reads).toHaveLength(3);
+        expect(reads).toHaveLength(2);
         expect(account.home.requestsFor('/v1/actions/providers.models.refresh')).toHaveLength(1);
         expect(reads.map(read => ExternalActionExecutionAuthorizationRequestV1Schema.parse(read.input).envelope))
-            .toMatchObject([{ input: { machineId: machine.id, agentTargetKey } },
-                { input: { currentSelection } }, { input: { sourceConnectionId: 'pc_a' } }]);
+            .toMatchObject([{ input: { machineId: machine.id, agentTargetKey, sourceConnectionId: 'pc_a' } },
+                { input: { currentSelection, sourceConnectionId: 'pc_a' } }]);
         forwardPending = true;
         const registrations: ActionApprovalContinuation[] = [];
         const { describeProviderModels } = await import('@/providers/actions/client');
@@ -589,7 +595,7 @@ describe('Provider Account source visibility Action', () => {
             return { body: { v: 1, actionId: 'providers.models.projection', requestId: request.envelope.requestId,
                 execution: { ok: false, errorCode: error.code, error: error.code, details: error } } };
         } });
-        expect(await executor.execute('providers.models.projection', { machineId: machine.id, agentTargetKey, currentSelection },
+        expect(await executor.execute('providers.models.projection', { machineId: machine.id, agentTargetKey, currentSelection, sourceConnectionId: 'pc_a' },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: accountId }))
             // The Home's refusal also names the request it settled.
             .toMatchObject({ ok: false, errorCode: error.code, error: error.code, details: error, requestId: expect.any(String) });
@@ -768,7 +774,7 @@ describe('Provider Account source visibility Action', () => {
         expect(failure).toEqual({
             ...createProviderErrorV1('agent_timeout', { machineId: machine.id }),
             requestId: expect.stringMatching(/\S/),
-            failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null },
+            failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'MACHINE_RPC_TIMEOUT', httpStatus: null },
         });
         expect(presentProviderError(failure)).toMatchObject({
             titleKey: 'settingsProviders.errors.machineTimeoutTitle', action: 'retry',

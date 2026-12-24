@@ -101,7 +101,7 @@ async function createActionRelayFixture(options: Readonly<{
 const offline = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
 const missingInstallation = { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' };
 
-it('refuses force-refresh before handing a shared Machine to the granted requester', async () => {
+it('hands a granted requester\'s model refresh to the shared Machine under their own Account', async () => {
     await withActionRelayFixture({ active: true }, async ({ account, app, token, machine, connectDaemon, delivered }) => {
         const actionId = 'providers.models.refresh';
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -129,13 +129,14 @@ it('refuses force-refresh before handing a shared Machine to the granted request
         expect(ExternalActionResponseEnvelopeV1Schema.parse(ownerRelay.json()).execution).toMatchObject({ ok: true });
 
         const requesterRequestId = crypto.randomUUID();
-        const refusedMint = await mint(requesterToken, requesterRequestId);
-        const refusedRelay = await relay(requesterToken, requesterRequestId);
-        expect.soft(refusedMint.statusCode).toBe(409);
-        // The Provider Action owner declares force-refresh custodian-only; Home's Machine admission refuses it with its typed scope cause.
-        expect.soft(refusedMint.json()).toMatchObject({ code: 'target_unavailable', requestId: requesterRequestId,
-            failureCause: { phase: 'execution_authorization', errorCode: 'custodian_only' } });
-        expect.soft(refusedRelay.json()).toMatchObject({ execution: { ok: false, failureCause: { errorCode: 'custodian_only' } } });
+        const requesterAdmission = await mint(requesterToken, requesterRequestId);
+        expect(requesterAdmission.statusCode, requesterAdmission.body).toBe(200);
+        // The refresh reads the requester's own connection, so it runs as they and never as the Machine's owner.
+        expect(ExternalActionExecutionAuthorizationV1Schema.parse(requesterAdmission.json()).binding)
+            .toMatchObject({ actionId, accountId: requester.id, custodianAccountId: account.id });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsiderToken = await auth.createToken(outsider.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        expect((await mint(outsiderToken, crypto.randomUUID())).statusCode).not.toBe(200);
         expect(delivered).toEqual([ownerRequestId]);
         expect(await db.artifact.count({ where: { accountId: requester.id, approvalState: { not: null } } })).toBe(0);
     });

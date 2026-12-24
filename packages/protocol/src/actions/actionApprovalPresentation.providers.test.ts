@@ -146,6 +146,16 @@ describe('an approval review reads values by meaning, from the real approval an 
     expect(readable).toContainEqual(expect.objectContaining({ path: 'savedSecretId', reference: { kind: 'savedSecret', id: 'saved-secret' } }));
   });
 
+  it('names the key and the computer a Test before saving would use', async () => {
+    const { readable } = await readReview('providers.probe', { kind: 'draft', draftConnectionId: 'pc_draft',
+      machineId: 'shared-computer', savedSecretId: 'own-key',
+      template: { ...template, credential: { kind: 'apiKey', transports: [{ id: 'bearer', protocols: ['openai'],
+        uses: ['probe', 'runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] } } });
+    expect(readable).toContainEqual(expect.objectContaining({ path: 'savedSecretId', reference: { kind: 'savedSecret', id: 'own-key' } }));
+    expect(readable).toContainEqual(expect.objectContaining({ path: 'machineId', reference: expect.objectContaining({ kind: 'machine', id: 'shared-computer' }) }));
+    expect(readable).toContainEqual(expect.objectContaining({ path: 'template.endpointTemplates.[].baseUrl', value: 'https://example.com/v1' }));
+  });
+
   it('reads the Saved Secret a delete names by the reference the catalog keys it with', async () => {
     const { readable } = await readReview('secrets.delete', { secretId: 'resource-1', expectedUpdatedAt: 7 });
     expect(readable).toContainEqual(expect.objectContaining({ path: 'secretId',

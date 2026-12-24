@@ -2333,12 +2333,12 @@ async function prepareOriginalAccountAction(
               signal?.throwIfAborted();
               if (!await isCurrent()) return fail('target_unavailable', 'dispatch.provider_catalog.currentness');
               const selection = selectProviderConnectionForActionV1({
-                snapshot, connectionId: sourceConnectionId, machineId: root.machineId,
+                snapshot, connectionId: sourceConnectionId, machineId: root.machineId, input: input.input,
               });
               if (!selection.ok) return { ...fail(selection.error.code), failureCause: selection.error.failureCause };
               const { readSavedSecretValueForSelectedProvider } = await import('@/providers/settings/selectedProviderCredentials');
               const selectedProviderConnection = await phase('provider_credentials', () => openSelectedProviderCredentialsV1(
-                selection.selectedProviderConnection, ref => readSavedSecretValueForSelectedProvider(ref, {
+                selection, ref => readSavedSecretValueForSelectedProvider(ref, {
                   credentials: input.credentials, serverHttpBaseUrl: homeUrl, signal })));
               signal?.throwIfAborted();
               if (!await isCurrent()) return fail('target_unavailable', 'dispatch.provider_credentials.currentness');

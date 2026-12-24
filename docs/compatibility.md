@@ -13836,12 +13836,11 @@ Home, and App readers because an earlier strict development reader rejects the
 new field. The released 0.2 App, CLI, and server at `df39da7b4599` have no
 corresponding Home Settings route or projection. Updated readers accept omission.
 
-In unreleased 0.3, Home refuses a forced Provider model refresh on a shared
-Machine through its Machine admission: a 409 `target_unavailable` whose
-failure cause is `custodian_only`, carrying the existing request ID before a
-daemon or approval is involved. The HTTP error code `provider_authorization_changed`
-stays readable but Home no longer emits it for this case. There is no stored
-format or released 0.2 transition.
+In unreleased 0.3, Home admits a forced Provider model refresh on a shared
+Machine for a person who may use that Machine, as it admits the ordinary model
+read. The daemon runs it with the requester's own connection. The HTTP error code
+`provider_authorization_changed` stays readable but Home no longer emits it for
+this case. There is no stored format or released 0.2 transition.
 
 A hosted frame that consumes intrinsic height can request the existing
 `heightChanged` report through `capabilities.intrinsicHeight: true` in the

@@ -136,7 +136,9 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
             : { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId }) };
         }
       }
-      const requesterActionRole = readRequesterProviderMachineActionRoleV1(request.actionId);
+      // Team resources bring their own sources, so reading them needs nothing of the requester's.
+      const readsTeamResources = 'teamCredentialResources' in request.input && request.input.teamCredentialResources !== undefined;
+      const requesterActionRole = readsTeamResources ? undefined : readRequesterProviderMachineActionRoleV1(request.actionId);
       const requesterModelLoad = isProviderModelLoadActionRequestV1(request);
       // A requester-role read the Provider owner does not run on the requester's catalog uses the Machine's native credentials.
       const usesNativeCredentialSource = requesterActionRole !== undefined
@@ -170,7 +172,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       }
       const requesterProjection = params.projectModelsForAccount
         && (request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh')
-        && !('connectionId' in request.input) && request.input.teamCredentialResources === undefined;
+        && !('connectionId' in request.input) && !readsTeamResources;
       const proof = context.externalActionExecutionAuthorization?.binding;
       const foreignRoot = proof && proof.accountId !== proof.custodianAccountId;
       const admittedRootEffect = proof ? resolveProviderActionRpcEffectV1(method, proof.actionId) : null;
@@ -212,7 +214,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         if (request.actionId === 'providers.binding.status' && 'selection' in request.input) {
           return params.executeProviderForAccount!({ actionId: request.actionId, input: request.input }, context);
         }
-        if (request.actionId === 'providers.probe' && !('kind' in request.input)) {
+        if (request.actionId === 'providers.probe') {
           return params.executeProviderForAccount!({ actionId: request.actionId, input: { ...request.input, machineId } }, context);
         }
         if (request.actionId === 'providers.models.refresh' && 'connectionId' in request.input) {

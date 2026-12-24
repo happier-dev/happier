@@ -22,7 +22,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import type { ProviderCatalogDeclarationV1, ProviderBoundModelRef, ProviderConnectionId, ProviderCredentialTransportV1, ProviderBrokerApplicationBindingV1, ProviderModelDescriptorV1, ProviderWireProtocol, PersistedBackendTargetRefV2, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectProviderConnectionBrokerApplication, readProviderConnectionBrokerImplementation } from '@/providers/broker/providerConnectionBrokerApplication';
 import { isRemoteProviderGatewayPlacement } from '@/providers/managed/gatewayPlacement';
-import type { DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusResponseV1, DaemonProviderModelProjectionRefreshFailureV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderProbeResponseV1, DaemonProviderTeamCredentialRequestPolicySupportV1, DaemonProviderTeamCredentialRequestPolicySupportRequestV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1, DaemonProviderModelSettingsMutationRequestV1, DaemonProviderModelSettingsMutationResponseV1, DaemonProviderTeamCredentialResourceTestCandidateRequestV1, DaemonProviderTeamCredentialResourceTestCandidateResponseV1, DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1 } from '@happier-dev/protocol/rpc/providers';
+import type { DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusResponseV1, DaemonProviderModelProjectionRefreshFailureV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderProbeRequestV1, DaemonProviderProbeResponseV1, DaemonProviderTeamCredentialRequestPolicySupportV1, DaemonProviderTeamCredentialRequestPolicySupportRequestV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1, DaemonProviderModelSettingsMutationRequestV1, DaemonProviderModelSettingsMutationResponseV1, DaemonProviderTeamCredentialResourceTestCandidateRequestV1, DaemonProviderTeamCredentialResourceTestCandidateResponseV1, DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderContributionRegistryView, ProviderEndpointDnsEvidence } from '@/providers/registry';
@@ -241,8 +241,9 @@ export type RuntimeProviderModelManagementServices = Readonly<{
   batchForAccount(request: Parameters<RuntimeProviderServices['batchForAccount']>[0],
     context: RuntimeProviderAccountModelProjectionContext): ReturnType<RuntimeProviderServices['batchForAccount']>;
   probe: RuntimeProviderServices['probe'];
+  /** A saved connection, or the one a form describes before saving. */
   probeForAccount(
-    request: Readonly<{ connectionId: string; machineId: string }>,
+    request: DaemonProviderProbeRequestV1 | Readonly<{ connectionId: string; machineId: string }>,
     context: RuntimeProviderAccountModelProjectionContext,
   ): Promise<DaemonProviderProbeResponseV1>;
   refreshUsage: RuntimeProviderServices['refreshUsage'];
@@ -2180,7 +2181,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   const batchForAccount: RuntimeProviderModelManagementServices['batchForAccount'] = (request, context) =>
     sharedRuntime.batchForAccount(request, createProviderAccountOperationScope(context), context.signal);
   const probeForAccount: RuntimeProviderModelManagementServices['probeForAccount'] = async (request, context) => {
-    const result = await sharedRuntime.probeForAccount(request, createProviderAccountOperationScope(context), { signal: context.signal });
+    const scope = createProviderAccountOperationScope(context);
+    const result = 'kind' in request ? await sharedRuntime.probeDraft(request, { signal: context.signal }, scope)
+      : await sharedRuntime.probeForAccount(request, scope, { signal: context.signal });
     return result.status === 'success' ? { ...result, models: [...result.models] } : result;
   };
   const resolveBindingStatusForAccount: RuntimeProviderModelManagementServices['resolveBindingStatusForAccount'] =
@@ -2195,7 +2198,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return projectModels({ ...request, refreshPolicy: request.forceRefresh ? undefined : 'current_only' }, context);
       }
       if (request.machineId !== selected.machineId || request.sourceConnectionId !== selected.catalog.connections[0]?.id
-        || request.forceRefresh || request.application || request.connectedAccountTarget || request.connectedServices
+        || request.application || request.connectedAccountTarget || request.connectedServices
         || request.nativeSource || request.sourceCatalog || request.teamCredentialResources
         || request.includeDirectMaterialization || request.includeTeamCredentialRequestPolicySupport) {
         return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };

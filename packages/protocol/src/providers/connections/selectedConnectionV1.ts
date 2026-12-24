@@ -1,4 +1,5 @@
 import { createProviderErrorV1 } from '../errors.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ProviderMachineIdSchema } from '../ids.js';
@@ -59,7 +60,10 @@ type SelectionInput = Readonly<{
   snapshot: ProviderConnectionsCatalogSnapshotV1;
   machineId: string;
   connectionId: string;
+  /** The Action's own operand. A test before saving carries its whole connection there. */
+  input?: unknown;
 }>;
+type Selection = Readonly<{ selectedProviderConnection: SelectedProviderConnectionV1; unsaved?: true }>;
 
 /** The saved keys the addressed Machine uses for this connection. */
 export function listSelectedProviderCredentialRefsV1({ catalog, machineId }: SelectedProviderConnectionV1): readonly string[] {
@@ -68,11 +72,11 @@ export function listSelectedProviderCredentialRefsV1({ catalog, machineId }: Sel
   return [...new Set([...slotIds].flatMap(slotId => resolveSavedSecretSlotBindingIdV1(slots, machineId, slotId) ?? []))];
 }
 
-/** The requester's device opens the connection's keys, only for a Machine where the requester enabled it.
- * One it can't open stays out, and the Machine refuses its use as unavailable. */
-export async function openSelectedProviderCredentialsV1(selected: SelectedProviderConnectionV1,
+/** The requester's device opens the connection's keys, only for a Machine where the requester enabled it
+ * or is testing it before saving. One it can't open stays out, and the Machine refuses its use as unavailable. */
+export async function openSelectedProviderCredentialsV1({ selectedProviderConnection: selected, unsaved }: Selection,
   open: (ref: string) => Promise<string | null>): Promise<SelectedProviderConnectionV1> {
-  if (!selected.catalog.machineGrants.length) return selected;
+  if (!unsaved && !selected.catalog.machineGrants.length) return selected;
   const opened = await Promise.all(listSelectedProviderCredentialRefsV1(selected).map(async ref => ({ ref, value: await open(ref) })));
   return { ...selected, credentials: opened.flatMap(({ ref, value }) => value ? [{ ref, value }] : []) };
 }
@@ -87,9 +91,27 @@ export function projectSelectedProviderConnectionV1(input: SelectionInput): Sele
   return result.ok ? result.selectedProviderConnection : null;
 }
 
+/** The connection a form describes before it is saved, bound to the one key picked in it. */
+function selectUnsavedProviderConnection(draft: Readonly<Record<string, unknown>>, identity: Readonly<{ connectionId: string; machineId: string }>) {
+  const { template, savedSecretId } = draft;
+  const { name, credential } = readRecord(template);
+  const { slotId } = readRecord(credential);
+  const { connectionId, machineId } = identity;
+  const parsed = SelectedProviderConnectionV1Schema.safeParse({ machineId, revision: 0, catalog: { v: 1,
+    connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named', displayName: name, displayNameMode: 'custom',
+      revision: 0, createdAt: 0, updatedAt: 0 }],
+    accountGrants: [], machineGrants: [], manualModelsByConnectionId: {}, modelVisibilityByRef: {}, experimentalBindingConfirmations: [],
+    secretBindingsByConnectionId: typeof slotId === 'string' && savedSecretId ? { [connectionId]: { account: { [slotId]: savedSecretId } } } : {},
+  } });
+  return parsed.success ? { ok: true as const, selectedProviderConnection: parsed.data, unsaved: true as const }
+    : { ok: false as const, error: createProviderErrorV1('provider_settings_invalid', identity) };
+}
+
 export function selectProviderConnectionForActionV1(input: SelectionInput) {
   const { snapshot, connectionId, machineId } = input;
   const identity = { connectionId, machineId };
+  const operand = readRecord(input.input);
+  if (operand.kind === 'draft') return selectUnsavedProviderConnection(operand, identity);
   if (snapshot.status !== 'ready') return { ok: false as const, error: createProviderCatalogAdmissionError(snapshot, identity) };
   const { catalog } = snapshot;
   const connection = catalog.connections.find(row => row.id === connectionId);

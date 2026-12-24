@@ -13,14 +13,18 @@ it('names the one saved connection in every Provider Action that a guest runs wi
   expect(read('providers.usage.refresh', { machineId: 'friend', connectionId: 'pc_mine' })).toBe('pc_mine');
   expect(read('providers.batch.results', { machineId: 'friend', connectionId: 'pc_mine', batch: {} })).toBe('pc_mine');
   expect(read('providers.models.projection', { sourceConnectionId: 'pc_mine' })).toBe('pc_mine');
+  // Testing a Provider before saving it brings the one being set up.
+  expect(read('providers.probe', { kind: 'draft', draftConnectionId: 'pc_draft', machineId: 'friend' })).toBe('pc_draft');
+  // Refreshing models from the Provider page and from a model list.
+  expect(read('providers.models.refresh', { machineId: 'friend', connectionId: 'pc_mine', forceRefresh: true })).toBe('pc_mine');
+  expect(read('providers.models.refresh', { machineId: 'friend', sourceConnectionId: 'pc_mine', forceRefresh: true })).toBe('pc_mine');
   expect(read('providers.binding.status', { machineId: 'friend', selection: { v: 1, updatedAt: 1,
     ref: { agentTargetKey: 'agent:a/b', providerConnectionId: 'pc_mine', modelId: 'model-a' } } })).toBe('pc_mine');
 });
 
 it('names no connection for what stays with the computer\'s owner or has none', () => {
-  expect(requesterProviderConnectionReaderV1('providers.models.refresh')).toBeUndefined();
+  expect(requesterProviderConnectionReaderV1('providers.connections.start_local')).toBeUndefined();
   expect(requesterProviderConnectionReaderV1('session.send')).toBeUndefined();
   expect(read('providers.usage.refresh', { machineId: 'friend', connectedAccountSource: {} })).toBeUndefined();
-  expect(read('providers.probe', { kind: 'draft', draftConnectionId: 'pc_draft' })).toBeUndefined();
   expect(read('providers.binding.status', { machineId: 'friend', sessionId: 'session' })).toBeUndefined();
 });

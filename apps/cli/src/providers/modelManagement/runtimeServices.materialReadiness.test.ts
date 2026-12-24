@@ -1,7 +1,11 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, formatSharedSavedSecretRefV1,
   sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
+import { openSelectedProviderCredentialsV1, projectSelectedProviderConnectionV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createProviderProbeHttpClient } from '@/providers/probe/client';
+import { logger } from '@/ui/logger';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -17,7 +21,7 @@ import {
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
-afterEach(() => resetActiveAccountSettingsSnapshotForTests());
+afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); });
 
 it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-binding', 'no-grant', 'withheld'] as const)(
   'projects picker material readiness from its admitted %s snapshot instead of ambient Settings identity',
@@ -116,10 +120,11 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
           machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' },
         });
         if (state === 'no-grant' || state === 'withheld') {
-          const result = await services.models({ machineId: fixture.machineId, connectionId }, account.signal, createProviderAccountOperationScope({
+          const scope = createProviderAccountOperationScope({
             ...account, savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
-          }));
-          expect(result).toMatchObject({ status: 'error', error: state === 'no-grant'
+          });
+          for (const read of [scope, { ...scope, forceRefresh: true as const }]) expect(await services.models(
+            { machineId: fixture.machineId, connectionId }, account.signal, read)).toMatchObject({ status: 'error', error: state === 'no-grant'
             ? { code: 'provider_not_enabled_on_machine' }
             : { code: 'provider_secret_unavailable', savedSecretReason: 'reference_unavailable' } });
           return;
@@ -158,3 +163,49 @@ it.each(['ready', 'temporarily_unavailable', 'selected-requester', 'missing-bind
     }
   },
 );
+
+it('tests a guest\'s unsaved Provider with the connection and key they sent, reading nothing of the computer\'s owner', async () => {
+  const connectionId = ProviderConnectionIdSchema.parse('pc_unsaved');
+  const savedSecretId = formatSharedSavedSecretRefV1('guest-key');
+  const input = { kind: 'draft' as const, draftConnectionId: connectionId, machineId: 'friend', savedSecretId,
+    template: normalizeCustomProviderTemplateV1({ name: 'Mine', protocol: 'openai-chat', baseUrl: 'https://gateway.example/v1', credentialStyle: 'bearer', catalog: 'probe' }) };
+  const selection = selectProviderConnectionForActionV1({ connectionId, machineId: 'friend', input,
+    snapshot: { status: 'ready', revision: 'absent', catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+  if (!selection.ok) throw new Error(selection.error.code);
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected effect'); };
+  const authorizations: unknown[] = [];
+  let respond = (_authorization: unknown): { status: number; body: unknown } => ({ status: 200, body: { data: [{ id: 'model-a' }] } });
+  const services = createRuntimeProviderModelManagementServices({ machineId: 'friend', featureGate: { isEnabled: () => true },
+    getAccountSettingsSnapshot: () => { throw new Error('Read the owner\'s Account'); },
+    acquireRuntimeLease: unexpected, modelSettingsMutation: unexpected, resolveAddresses: async () => ['1.1.1.1'],
+    client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async request => {
+      authorizations.push(request.headers.authorization);
+      const { status, body } = respond(request.headers.authorization);
+      return { status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(body)) };
+    } }) });
+  const test = async (value: string | null) => {
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: 'guest', encryption: null }, snapshot: null, settingsWithheld: true,
+      selectedProviderConnection: await openSelectedProviderCredentialsV1(selection, async () => value),
+      serverHttpBaseUrl: 'https://requester.invalid', isCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use' } });
+    return services.probeForAccount(input, { savedSecretOperationContext: operation, getAccountSettingsSnapshot: operation.readSnapshot,
+      resolveManagedPurposeBindingIntent: unexpected, isCurrent: () => true, signal: new AbortController().signal });
+  };
+  await expect(test('guest-value')).resolves.toMatchObject({ status: 'success', models: [{ id: 'model-a' }] });
+  expect(authorizations).toEqual(['Bearer guest-value']);
+  await expect(test(null)).resolves.toMatchObject({ status: 'error', error: { code: 'provider_secret_missing' } });
+  expect(authorizations).toHaveLength(1);
+  // A model server that repeats the key, or a transport error that names it, leaves it in no answer and no log.
+  const logs = (['debug', 'info', 'warn', 'warnLocalFile'] as const).map(level => vi.spyOn(logger, level));
+  const refusals = [(key: unknown) => ({ status: 401, body: { error: { message: `Incorrect key ${key}` } } }),
+    (key: unknown): never => { throw new Error(`connect failed for ${key}`); }];
+  for (const refuse of refusals) {
+    respond = refuse;
+    const failed = await test('guest-value');
+    expect(failed).toMatchObject({ status: 'error' });
+    expect(JSON.stringify(failed)).not.toContain('guest-value');
+  }
+  expect(authorizations).toHaveLength(3);
+  expect(JSON.stringify(logs.map(log => log.mock.calls.map(call => call.map(entry => entry instanceof Error ? `${entry.message} ${entry.stack}` : entry)))))
+    .not.toContain('guest-value');
+});

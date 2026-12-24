@@ -221,6 +221,13 @@ describe('provider error presentation', () => {
         }));
     });
 
+    it('says that only the owner can do it when the computer keeps an operation to its owner', () => {
+        const refused = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'pc_work', machineId: 'machine-a',
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 } });
+        expect(presentProviderError(refused)).toMatchObject({ descriptionKey: 'errors.custodianOnly', action: null, severity: 'warning' });
+        expect(presentProviderRecoveryAction(refused, { retry: true })).toBeNull();
+    });
+
     it('uses danger severity for credential and invalid-connection failures', () => {
         expect(presentProviderError(createProviderErrorV1('provider_endpoint_unauthorized')).severity).toBe('danger');
         expect(presentProviderError(createProviderErrorV1('provider_connection_invalid')).severity).toBe('danger');

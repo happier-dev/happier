@@ -955,10 +955,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const catalogOutcome = await providerCatalogPromise;
         if (!catalogOutcome.ok) throw catalogOutcome.error;
         const providerSelection = selectProviderConnectionForActionV1({
-            connectionId: sourceConnectionId!, machineId: receivingMachineId!, snapshot: catalogOutcome.value,
+            connectionId: sourceConnectionId!, machineId: receivingMachineId!, snapshot: catalogOutcome.value, input,
         });
         if (!providerSelection.ok) return { ...failure(providerSelection.error.code), failureCause: providerSelection.error.failureCause };
-        selectedProviderConnection = await openSelectedProviderCredentialsV1(providerSelection.selectedProviderConnection, async ref => {
+        selectedProviderConnection = await openSelectedProviderCredentialsV1(providerSelection, async ref => {
             const material = await readSavedSecretReferenceInContext(account, ref, params.signal);
             return material.ok ? material.value : null;
         });

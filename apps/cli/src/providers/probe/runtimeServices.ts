@@ -103,6 +103,7 @@ import {
 import {
   createProviderDraftProbeSchedulerKey,
   createProviderDraftProbeService,
+  type ProviderDraftProbeAccountScope,
 } from './draft';
 import { createProviderHealthProbeService } from './health';
 import { selectProviderConnectionRuntimeSummary } from '@/providers/connections/runtimeSummary';
@@ -245,6 +246,7 @@ export type RuntimeProviderServices = Readonly<{
   probeDraft(
     request: DaemonProviderDraftProbeRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
+    accountScope?: ProviderDraftProbeAccountScope,
   ): Promise<ProviderCatalogRefreshResult>;
   models(rawInput: unknown, signal?: AbortSignal, scope?: Omit<RuntimeProviderOperationScope, 'lifetime'>): Promise<ProviderSavedModelsRpcResult>;
   summary(input: RuntimeProviderSummaryInput, scope?: Omit<RuntimeProviderOperationScope, 'lifetime'>): Promise<
@@ -1900,12 +1902,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
       const selected = operationScope.savedSecretOperationContext?.selectedProviderConnection;
-      if (selected && (operationScope.forceRefresh || selected.machineId !== identity.machineId
+      if (selected && (selected.machineId !== identity.machineId
         || selected.catalog.connections[0]?.id !== identity.connectionId)) {
         return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity) };
       }
       // Where the requester hasn't enabled it, their connection only shows the models saved with it.
-      if (selected && !selected.credentials) {
+      if (selected && !selected.credentials && !operationScope.forceRefresh) {
         const resolved = await resolveConnectionContext(identity, operationScope);
         if (!resolved.ok) return { status: 'error', error: resolved.error };
         const { connection, snapshot: admitted } = resolved.value;
@@ -1974,11 +1976,12 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
   const probeDraft = (
     request: DaemonProviderDraftProbeRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
-    now: () => number = Date.now,
+    accountScope: ProviderDraftProbeAccountScope = {},
   ) => {
+    const readSnapshot = accountScope.getAccountSettingsSnapshot ?? getSnapshot;
     const identity = { connectionId: request.draftConnectionId, machineId: request.machineId };
     if (!isProviderFeatureEnabled()) return Promise.resolve(providerFeatureDisabled(identity));
-    const accountSettingsScopeKey = getSnapshot()?.scopeKey;
+    const accountSettingsScopeKey = readSnapshot()?.scopeKey;
     if (!accountSettingsScopeKey) return Promise.resolve(providerProbeUnavailable(identity));
     return scheduler.runCatalog(
       createProviderDraftProbeSchedulerKey(request, accountSettingsScopeKey),
@@ -1987,19 +1990,20 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       // shared between waiters, so the slot carries the deadline only.
       async (signal): Promise<ProviderCatalogRefreshResult> => {
         const lifetime = createProviderOperationLifetime({ signal });
-        const snapshot = getSnapshot();
+        const snapshot = readSnapshot();
         if (snapshot?.scopeKey !== accountSettingsScopeKey) return {
           status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity),
         };
         try {
           const catalog = snapshot.providerConnectionsCatalog?.status === 'ready'
             ? snapshot.providerConnectionsCatalog
-            : await awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: snapshot.scopeKey }), lifetime);
+            : await awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: snapshot.scopeKey,
+              ...(accountScope.savedSecretOperationContext ? { operationContext: accountScope.savedSecretOperationContext } : {}) }), lifetime);
           if (catalog.status !== 'ready') return providerProbeUnavailable({
             connectionId: request.draftConnectionId, machineId: request.machineId,
             failureCause: catalogAdmissionError(catalog).failureCause,
           });
-          return draftProbeService.probe(request, lifetime, accountSettingsScopeKey);
+          return draftProbeService.probe(request, lifetime, accountSettingsScopeKey, accountScope);
         } catch (error) {
           if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') return providerProbeUnavailable({ connectionId: request.draftConnectionId, machineId: request.machineId });
           throw error;

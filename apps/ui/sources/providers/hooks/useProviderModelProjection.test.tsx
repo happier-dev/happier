@@ -1,4 +1,6 @@
 import { act } from 'react-test-renderer';
+import nacl from 'tweetnacl';
+import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -25,6 +27,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
+import { encodeBase64 } from '@/encryption/base64';
 import { observeProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
@@ -117,6 +120,30 @@ describe('useProviderModelProjection', () => {
         edited = source;
         await publishEdit();
         await vi.waitFor(() => expect(projectionRequests).toHaveLength(initialReadCount + 1));
+    });
+
+    it('refreshes the person\'s own Provider on somebody else\'s computer', async () => {
+        await account.reset();
+        const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
+            access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.box.keyPair().publicKey) });
+        rpc.state.machines.splice(0, rpc.state.machines.length, shared);
+        const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
+            baseUrl: 'https://models.example/v1', requiresApiKey: false });
+        const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
+            serverIdentityId: 'srv_provider_refresh_guest', machines: [shared],
+            catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
+                role: 'named', displayName: 'Mine', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] } });
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
+            serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex',
+            sourceConnectionId: connectionId }));
+        const asked = (actionId: 'providers.models.projection' | 'providers.models.refresh') =>
+            account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId)).length;
+        await waitForHomeGovernance(() => expect(asked('providers.models.projection'), JSON.stringify([hook.getCurrent().status, hook.getCurrent().error])).toBeGreaterThan(0));
+        expect(asked('providers.models.refresh')).toBe(0);
+        await act(async () => { await hook.getCurrent().refresh(); });
+        expect(asked('providers.models.refresh')).toBe(1);
     });
 
     it('leaves broad picker discovery disabled on a shared Machine with selected managed bindings', async () => {

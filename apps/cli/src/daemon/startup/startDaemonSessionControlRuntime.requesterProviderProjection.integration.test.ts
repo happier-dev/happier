@@ -18,6 +18,7 @@ import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocation
   sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSavedSecretValueForSelectedProvider } from '@/providers/settings/selectedProviderCredentials';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { openSelectedProviderCredentialsV1, projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '@/providers/probe/client';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -66,6 +67,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccoun
 it.each([
   ['providers.models.projection', 'requester'],
   ['providers.models.refresh', 'requester'],
+  ['providers.models.refresh', 'requester naming no connection'],
   ['providers.connections.describe', 'requester'],
   ['providers.connections.describe', 'Machine draft'],
   ['providers.connections.describe', 'Machine draft with withheld Settings'],
@@ -83,6 +85,7 @@ it.each([
   ['providers.models.list', 'custodian only'],
   ['providers.probe', 'requester'],
   ['providers.probe', 'custodian only'],
+  ['providers.probe', 'requester before saving'],
   ['providers.models.load', 'requester'],
   ['providers.models.load', 'switched E2EE Agent Session Load and Cancel'],
   ['providers.models.load', 'Agent Session Load Ask sealed to the requester Account'],
@@ -124,6 +127,8 @@ it.each([
   const withheld = switchedModelLoad || catalogOwner === 'Machine draft with withheld Settings'
     || catalogOwner === 'saved Machine connection with withheld Settings';
   const exactRestart = actionId === 'session.runtime.refresh';
+  // Test in the form for a new Provider: nothing is saved, the form names the requester's key.
+  const unsaved = catalogOwner === 'requester before saving';
   const inventory = actionId === 'sessions.spawn.connected_services.list';
   const enable = actionId === 'providers.connections.enabled.set';
   const bindingStatus = actionId === 'providers.binding.status';
@@ -301,6 +306,12 @@ it.each([
     }
     if (path === '/v1/account/saved-secrets/resources/materials') {
       requesterSecretMaterialReads++;
+      if (unsaved) return { status: 200, data: { resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+          content: { v: 1, kind: 'apiKey', name: 'Model load', value: secretValue } }),
+        entry: { ref: resourceRef, name: 'Model load', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
+          ownerAccountId: 'requester-a', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] } };
       if (!(switchedModelLoad && encryptedRequester)) return { status: 200, data: { resources: [] } };
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       expect(options?.params).toEqual({ resourceIds: [resourceId] });
@@ -423,7 +434,7 @@ it.each([
       try { return resolveProviderContributionRegistryView(lease.registry.contributes,
         lease.registry.generation, lease.registry.readPluginOccurrenceId); }
       finally { await lease.release(); }
-    }, ...(switchedModelLoad ? { resolveAddresses: async () => ['93.184.216.34'],
+    }, ...(switchedModelLoad || unsaved ? { resolveAddresses: async () => ['93.184.216.34'],
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['93.184.216.34'], transport: async request => {
         providerTransportVisits.push(`${request.method} ${new URL(request.url).pathname}`);
         expect(request.headers.authorization).toBe(`Bearer ${secretValue}`);
@@ -431,7 +442,7 @@ it.each([
           postStarted.resolve(request);
           await releasePost.promise;
         }
-        return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ models: [{ id: 'model-a' }],
+        return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(unsaved ? { data: [{ id: 'model-a' }] } : { models: [{ id: 'model-a' }],
           loadStates: [{ modelId: 'model-a', loadState: 'unloaded' }] })) };
       } }),
     } : {}), modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected model mutation'); },
@@ -550,7 +561,7 @@ it.each([
       if (!selected) throw new Error('Expected selected requester connection');
       // The requester's own computer opens the key where they enabled the Provider, as its sender does.
       const selectedProviderConnection = loadAsk ? { ...selected, credentials: [{ ref: resourceRef, value: secretValue }] }
-        : await openSelectedProviderCredentialsV1(selected, ref => readSavedSecretValueForSelectedProvider(ref,
+        : await openSelectedProviderCredentialsV1({ selectedProviderConnection: selected }, ref => readSavedSecretValueForSelectedProvider(ref,
           { credentials: encryptedRequester, serverHttpBaseUrl: endpoint }));
       const dispatch = async (operation: 'load' | 'cancel',
         requesterCredentials = sealedRequesterCredentials!, requestSuffix = '') => {
@@ -838,12 +849,18 @@ it.each([
           agentTargetKey: fixture.agentTargetKey, modelId: 'example' }, binding: { purpose,
           target: { kind: 'account', account: { service: { pluginId: fixture.gateway!.pluginId, localId: 'accounts' },
             accountId: 'upstream-account' } } } } } : inventory ? { machineId: fixture.machineId, agentId: fixture.agentId, includeDefaults: true }
-        : actionId === 'providers.models.refresh' ? { ...input, forceRefresh: true as const }
+        // Without a named connection the refresh covers the requester's own list, never the Machine owner's.
+        : actionId === 'providers.models.refresh' ? { machineId: input.machineId, agentTargetKey: input.agentTargetKey, mode: input.mode,
+          forceRefresh: true as const, ...(catalogOwner === 'requester naming no connection' ? {} : { sourceConnectionId: input.sourceConnectionId }) }
         : enable ? { action: 'setEnabled', enabled: true, scope: 'machine', machineId: fixture.machineId, connectionId: 'run-gateway' }
         : bindingStatus ? { machineId: fixture.machineId, sessionId: 'binding-session' }
         : modelLoad ? { machineId: fixture.machineId, connectionId: 'run-gateway', modelId: 'example',
           action: actionId === 'providers.models.load' ? 'load' : 'cancel' }
-        : actionId === 'providers.models.projection' ? input : { machineId: fixture.machineId, connectionId: 'run-gateway' };
+        : actionId === 'providers.models.projection' ? input
+        : unsaved ? { kind: 'draft', draftConnectionId: 'pc_unsaved', machineId: fixture.machineId, savedSecretId: resourceRef,
+          template: normalizeCustomProviderTemplateV1({ name: 'Mine', protocol: 'openai-chat', baseUrl: 'https://gateway.example/v1',
+            credentialStyle: 'bearer', catalog: 'probe' }) }
+        : { machineId: fixture.machineId, connectionId: 'run-gateway' };
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: actionId, target, input: actionInput });
       const sessionActionOrigin = sessionCaller ? SessionActionRpcOriginV1Schema.parse({
         v: 1, caller: { kind: 'session', sessionId: sessionCaller.sessionId, starterDepth: 0, turnDepth: 0 },
@@ -936,12 +953,13 @@ it.each([
             grants: { enabledMachineIds: [fixture.machineId], machineState: 'valid' } } }
           : actionId === 'providers.models.list' ? { connectionId: 'run-gateway', models: [{ id: 'example', source: 'static' }],
             sourceCatalogs: [{ purpose: 'upstream', catalogObserved: false, models: [] }] }
+          : unsaved ? { models: [{ id: 'model-a' }] }
           : actionId === 'providers.probe' ? {}
           : bindingStatus ? {}
           : { groups: [{ connectionName: 'Gateway', rows: [{ descriptor: { id: 'example' } }] }] };
         expect(result, JSON.stringify({ actionId, result })).toMatchObject({ ok: true,
           result: { ...(inventory ? {} : { status: bindingStatus ? 'current'
-            : actionId === 'providers.probe' ? 'not_supported' : 'success' }), ...expected } });
+            : actionId === 'providers.probe' && !unsaved ? 'not_supported' : 'success' }), ...expected } });
         if (!result.ok) throw new Error('Expected successful Provider Action');
         if (actionId === 'providers.models.projection' || actionId === 'providers.models.refresh') {
           DaemonProviderModelProjectionResponseV1Schema.parse(result.result);

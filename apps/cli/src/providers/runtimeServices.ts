@@ -35,7 +35,7 @@ export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV
   { actionId: import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderBatchActionIdV1
     | import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderModelLoadActionIdV1
     | 'providers.connections.describe' | 'providers.connections.enabled.set' | 'providers.models.list' }>
-  | Readonly<{ actionId: 'providers.probe'; input: Extract<DaemonProviderProbeRequestV1, { connectionId: string }> }>
+  | Readonly<{ actionId: 'providers.probe'; input: DaemonProviderProbeRequestV1 }>
   | Readonly<{ actionId: typeof PROVIDER_USAGE_REFRESH_ACTION_ID_V1; input: Extract<DaemonProviderUsageRefreshRequestV1, { connectionId: string }> }>
   | Readonly<{ actionId: 'providers.binding.status'; input: DaemonProviderBindingStatusRequestV1 }>
   | Readonly<{ actionId: 'providers.models.refresh'; input: Extract<

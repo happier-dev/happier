@@ -926,12 +926,22 @@ const requesterProviderActions = [
     input: { action: 'setEnabled', scope: 'machine', enabled: true } },
   { name: 'model list', actionId: 'providers.models.list', input: {},
     result: { status: 'success', connectionId: 'pc_saved', catalogObserved: false, models: [] } },
+  { name: 'model refresh', actionId: 'providers.models.refresh', input: { forceRefresh: true },
+    result: { status: 'success', connectionId: 'pc_saved', catalogObserved: true, models: [] } },
   { name: 'model load', actionId: 'providers.models.load', input: { action: 'load', modelId: 'model-a' }, result: { status: 'loaded', source: 'requested' } },
   { name: 'Probe', actionId: 'providers.probe', input: {}, result: { status: 'not_supported' } },
 ] as const;
+/** Test in the form for a new Provider: the form itself is the whole connection. */
+const unsavedProbe = { name: 'Probe before saving', actionId: 'providers.probe', result: { status: 'not_supported' }, input: {
+  kind: 'draft', draftConnectionId: 'pc_unsaved', savedSecretId: formatSharedSavedSecretRefV1('guest-key'), template: { v: 1, name: 'Mine', catalog: { source: 'probe', manualModelPolicy: 'allowed',
+        probes: [{ endpointTemplateId: 'openai', path: '/models', parser: 'openai-models' }] },
+      credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['openai-chat'], uses: ['probe', 'runtime'],
+        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+      endpointTemplates: [{ id: 'openai', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }] } } } as const;
 
-it.each(requesterProviderActions.flatMap(action => (['before enabling', 'enabled', 'enabled with an unreadable key', 'plain Account'] as const)
-  .map(state => ({ ...action, state }))))('brings the guest’s own connection for $name on another person’s computer: $state', async ({ actionId, input: operand, result, state }) => {
+it.each([...requesterProviderActions.flatMap(action => (['before enabling', 'enabled', 'enabled with an unreadable key', 'plain Account'] as const)
+  .map(state => ({ ...action, state }))), { ...unsavedProbe, state: 'before enabling' as const }, { ...unsavedProbe, state: 'plain Account' as const }])('brings the guest’s own connection for $name on another person’s computer: $state', async ({ actionId, input: operand, result, state }) => {
   const keyValue = 'guest-only-provider-key';
   const mode = state === 'plain Account' ? 'plain' as const : 'e2ee' as const;
   const { default: nacl } = await import('tweetnacl');
@@ -960,7 +970,8 @@ it.each(requesterProviderActions.flatMap(action => (['before enabling', 'enabled
         kind: 'apiKey' as const, ownerAccountId: 'bob', revision: 1, materialStatus: 'ready' as const,
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
   }) };
-  const input = { machineId: 'alice-machine', ...(actionId === 'providers.binding.status' ? {} : { connectionId: 'pc_saved' }), ...operand };
+  const unsaved = 'draftConnectionId' in operand;
+  const input = { machineId: 'alice-machine', ...(actionId === 'providers.binding.status' || unsaved ? {} : { connectionId: 'pc_saved' }), ...operand };
   const events: string[] = [];
   const logs = [vi.spyOn(logger, 'warnLocalFile'), vi.spyOn(logger, 'debug'), vi.spyOn(logger, 'warn')];
   const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input,
@@ -993,11 +1004,13 @@ it.each(requesterProviderActions.flatMap(action => (['before enabling', 'enabled
     expect(selected).toBeUndefined();
     expect(reads.filter(event => event !== 'home-authorized')).toEqual([]);
   } else {
-    expect(selected?.catalog.connections.map(({ id }) => id)).toEqual(['pc_saved']);
+    // Pressing Test for that computer is the consent an unsaved Provider needs.
+    const keyTravels = unsaved || state === 'enabled';
+    expect(selected?.catalog.connections.map(({ id }) => id)).toEqual([unsaved ? 'pc_unsaved' : 'pc_saved']);
     expect(selected?.catalog.accountGrants).toEqual([]);
-    expect(selected?.credentials).toEqual(state === 'before enabling' ? undefined : state === 'enabled'
+    expect(selected?.credentials).toEqual(state === 'before enabling' && !unsaved ? undefined : keyTravels
       ? [{ ref: formatSharedSavedSecretRefV1('guest-key'), value: keyValue }] : []);
-    expect(reads).toEqual(['home-authorized', 'provider-read', ...(state === 'before enabling' ? [] : ['key-read:guest-key'])]);
+    expect(reads).toEqual(['home-authorized', 'provider-read', ...(state === 'before enabling' && !unsaved ? [] : ['key-read:guest-key'])]);
   }
   // Home relays a sealed packet: the key is in no readable part of it, no result and no log.
   for (const readable of [JSON.stringify(delivered), JSON.stringify(dispatched), logged]) {
