@@ -284,19 +284,20 @@ describe('canonical Session creation admission', () => {
     });
   });
 
-  it.each(['explicit', 'implicit'] as const)('retries failed target preparation with the retained %s copy source', async source => {
+  it.each(['explicit', 'explicit, folder not recorded', 'implicit'] as const)('retries failed target preparation with the retained %s copy source', async source => {
     const managedCreation = { homeId: 'home', managedId: 'retained-after-preparation-failure',
       controller: { machineId: 'machine-1', installationId: 'installation' } };
     const projectFilesSource = { target: { serverId: 'server-1', machineId: 'original-machine' }, directory: '/original/project' };
     const sourceWorkspace = { serverId: 'server-1', machineId: 'original-machine', workspaceId: 'source-workspace', rootPath: '/original/project' };
-    const recipeSource = source === 'explicit' ? { projectFilesSource } : {};
-    const placementSource = source === 'explicit' ? { projectFilesSource, projectFilesSourceWorkspace: sourceWorkspace } : {};
+    const recipeSource = source !== 'implicit' ? { projectFilesSource } : {};
+    const placementSource = source !== 'implicit' ? { projectFilesSource, projectFilesSourceWorkspace: sourceWorkspace } : {};
     const correspondence = { ...sessionCreationCorrespondence, recipe: { ...sessionCreationCorrespondence.recipe,
       managedCreation, managedCreationOrigin: 'machine_policy' as const,
       ...recipeSource,
-      projectFilesOrigin: { sourceWorkspace, targetWorkspace: { v: 2 as const, kind: 'managed' as const,
+      // A copy that failed never recorded which folder it had opened.
+      ...(source === 'explicit, folder not recorded' ? {} : { projectFilesOrigin: { sourceWorkspace, targetWorkspace: { v: 2 as const, kind: 'managed' as const,
         serverId: 'server-1', workspaceId: 'target-workspace', managedId: managedCreation.managedId,
-        controller: managedCreation.controller, rootPath: '/target/project' } },
+        controller: managedCreation.controller, rootPath: '/target/project' } } }),
       projectFiles: { kind: 'copy_once' as const } } };
     const envelopes = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: params.credentials,
       accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
@@ -336,7 +337,7 @@ describe('canonical Session creation admission', () => {
       return { type: 'success', sessionId: unstarted.id };
     });
     fetchSessionById.mockResolvedValue({ ...unstarted, active: true, archivedAt: null, runtimeActivityRevision: 1 });
-    const request = { ...params, prepareSessionIsolation: async () => {
+    const request = { ...params, openProjectFilesSource: async () => sourceWorkspace, prepareSessionIsolation: async () => {
       allocations += 1;
       return { sessionCreationCorrespondence: correspondence,
         managedTargetPlacement: { managedId: managedCreation.managedId, workspaceRoot: '/repo',

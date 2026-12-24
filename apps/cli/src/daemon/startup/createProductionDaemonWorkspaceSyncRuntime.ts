@@ -3426,6 +3426,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           const actionPhase = `workspace_sync.copy_once.${phase}`;
           const cause = projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: true });
           const sourceCode = cause.errorCode;
+          // The result carries codes only, so an error without one would leave no trace of its reason.
+          if (!sourceCode) factories.warn(`Managed Project copy failed during ${phase}`, error);
           const code = context.signal.aborted ? 'cancelled'
             : sourceCode && sourceCode !== 'indeterminate' && !isActionOutcomeUnknownErrorCodeV1(sourceCode) ? sourceCode
             : `workspace_copy_${phase}_unconfirmed`;

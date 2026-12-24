@@ -1414,6 +1414,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const correspondence = signedActionBinding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         ? { ...baseCorrespondence, externalActionRequestDigest: signedActionBinding.requestEnvelopeDigest }
         : baseCorrespondence;
+      /** The folder this computer copies into a sandbox, opened now. */
+      const openProjectFilesSource = async () => {
+        if (!sessionPlacement || !projectFilesSource) return undefined;
+        const opened = await prepareSessionProjectFilesSource({ placement: sessionPlacement,
+          invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}) });
+        if (!opened.ok) throw createActionExecuteFailureError(opened);
+        return isManagedWorkspaceRefV2(opened.sourceWorkspace) ? undefined : opened.sourceWorkspace;
+      };
       const prepareSessionIsolation: Parameters<typeof createSpawnedSession>[0]['prepareSessionIsolation'] = async () => {
         if (!isolationDecision.ok) throw isolationDecision.error;
         const isolation = isolationDecision.value;
@@ -1485,11 +1493,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         }) : undefined;
         if (resolvedProjectFiles && !resolvedProjectFiles.ok) throw createActionExecuteFailureError(resolvedProjectFiles);
         const concreteProjectFiles = resolvedProjectFiles?.projectFiles;
-        const openedSource = acquired && sessionPlacement && projectFilesSource && concreteProjectFiles?.kind !== 'git_clone'
-          ? await prepareSessionProjectFilesSource({ placement: sessionPlacement,
-              invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}) })
-          : undefined;
-        if (openedSource && !openedSource.ok) throw createActionExecuteFailureError(openedSource);
+        const projectFilesSourceWorkspace = acquired && concreteProjectFiles?.kind !== 'git_clone'
+          ? await openProjectFilesSource() : undefined;
         const nativeSandbox = acquired ? acquired.nativeSandbox : resolveNativeSandbox();
         // The sandbox replaces a target the start named, so only the sandbox is kept as the Session's place.
         const { managedTargetPlacement: _named, ...recipeWithoutNamedTarget } = correspondence.recipe;
@@ -1510,8 +1515,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(acquired ? { managedTargetPlacement: {
             managedId: acquired.managedCreation.managedId, workspaceRoot: normalizedDirectory,
             ...(projectFilesSource ? { projectFilesSource } : {}),
-            ...(openedSource?.ok && !isManagedWorkspaceRefV2(openedSource.sourceWorkspace)
-              ? { projectFilesSourceWorkspace: openedSource.sourceWorkspace } : {}),
+            ...(projectFilesSourceWorkspace ? { projectFilesSourceWorkspace } : {}),
             ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}) } } : {}),
           ...(nativeSandbox !== undefined ? { nativeSandbox } : {}),
         };
@@ -1654,6 +1658,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(requestedConfigurationSnapshot?.nativeSandbox !== undefined
             ? { authoredNativeSandbox: requestedConfigurationSnapshot.nativeSandbox } : {}),
           prepareSessionIsolation,
+          openProjectFilesSource,
           organizationPlacement: normalizedPlacement,
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
           ...(managedTargetPlacement ? { managedTargetPlacement } : {}),

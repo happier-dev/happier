@@ -175,6 +175,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
     managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
     nativeSandbox?: 'on' | 'off';
   }> | undefined>;
+  /** Opens the folder a sandbox copies from; a retry needs it when the first copy failed before recording it. */
+  openProjectFilesSource?: () => Promise<import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1 | undefined>;
   /** Retain only the admitted creator's read capability; never resume launch or input. */
   observeSessionBirth?: NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['operationAcceptance']>['observeSessionBirth'];
   /** Informational origin persisted only by the fresh canonical creator. */
@@ -1293,6 +1295,10 @@ async function createSpawnedSessionInTransportScope(
           const projectFilesSource = recipe.projectFilesSource ?? retained.data.recipe.projectFilesSource;
           const projectFilesOrigin = retained.data.recipe.projectFilesOrigin;
           const projectFiles = inheritedProjectFiles ?? recipe.projectFiles ?? retained.data.recipe.projectFiles;
+          const restoredPlacement = restorePlacement && managedCreation && params.directory !== undefined ? placementFromManagedCreation(
+            { managedCreation, projectFilesSource, projectFilesOrigin, projectFiles }, params.directory) : undefined;
+          const reopenedSource = restoredPlacement?.projectFilesSource && !projectFilesOrigin && projectFiles?.kind !== 'git_clone'
+            ? await params.openProjectFilesSource?.() : undefined;
           applyIsolation({
             sessionCreationCorrespondence: { ...params.sessionCreationCorrespondence, recipe: {
               ...recipe,
@@ -1304,8 +1310,8 @@ async function createSpawnedSessionInTransportScope(
               ...(restoreNativeSandbox ? { nativeSandboxOrigin: retained.data.recipe.nativeSandboxOrigin,
                 configuration: withSessionNativeSandbox(recipe.configuration, nativeSandbox) ?? null } : {}),
             } },
-            ...(restorePlacement && managedCreation && params.directory !== undefined ? { managedTargetPlacement: placementFromManagedCreation(
-              { managedCreation, projectFilesSource, projectFilesOrigin, projectFiles }, params.directory) } : {}),
+            ...(restoredPlacement ? { managedTargetPlacement: { ...restoredPlacement,
+              ...(reopenedSource ? { projectFilesSourceWorkspace: reopenedSource } : {}) } } : {}),
             ...(restoreNativeSandbox && nativeSandbox !== undefined ? { nativeSandbox } : {}),
           });
         }
