@@ -33,6 +33,10 @@ async function createConfiguredAcpBackend(params: Readonly<{
   await expect(params.page.getByTestId(resumeSupportId)).not.toBeChecked();
   await params.page.getByTestId(resumeSupportId).click();
   await expect(params.page.getByTestId(resumeSupportId)).toBeChecked();
+  const steerSupportId = 'settings.acpCatalog.backendEditor.supportsInFlightSteer';
+  await expect(params.page.getByTestId(steerSupportId)).not.toBeChecked();
+  await params.page.getByTestId(steerSupportId).click();
+  await expect(params.page.getByTestId(steerSupportId)).toBeChecked();
   const saveButton = params.page.getByTestId('settings.acpCatalog.backendEditor.save');
   await expect(saveButton).toBeEnabled();
   await saveButton.click();
@@ -40,11 +44,15 @@ async function createConfiguredAcpBackend(params: Readonly<{
   await expect(params.page.getByTestId(`settings.acpCatalog.backend.${params.backendId}`)).toHaveCount(1, { timeout: 60_000 });
   await params.page.getByTestId(`settings.acpCatalog.backend.${params.backendId}`).click();
   await expect(params.page.getByTestId(resumeSupportId)).toBeChecked();
+  await expect(params.page.getByTestId(steerSupportId)).toBeChecked();
   await params.page.getByTestId(resumeSupportId).click();
   await expect(params.page.getByTestId(resumeSupportId)).not.toBeChecked();
+  await params.page.getByTestId(steerSupportId).click();
+  await expect(params.page.getByTestId(steerSupportId)).not.toBeChecked();
   await params.page.getByTestId('settings.acpCatalog.backendEditor.save').click();
   await params.page.getByTestId(`settings.acpCatalog.backend.${params.backendId}`).click();
   await expect(params.page.getByTestId(resumeSupportId)).not.toBeChecked();
+  await expect(params.page.getByTestId(steerSupportId)).not.toBeChecked();
   await params.page.getByTestId(resumeSupportId).click();
   await params.page.getByTestId('settings.acpCatalog.backendEditor.save').click();
 }
