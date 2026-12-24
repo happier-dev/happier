@@ -50,8 +50,6 @@ export type ConnectedServicesMaterialization = Readonly<{
   sessionConnectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
   unsetEnvKeys?: readonly string[];
   targetMaterializedRoot?: string | null;
-  /** The Agent declares none of the files it keeps in `targetMaterializedRoot`. */
-  nativeHomeContentsUndeclared?: true;
   requestAuthMaterializedRoot?: string | null;
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
   cleanupOnFailure: (() => void | Promise<void>) | null;

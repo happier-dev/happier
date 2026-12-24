@@ -163,6 +163,8 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
   pendingSessionStartup?: PendingSessionStartup;
   requiredWorkspaceDirectory?: string;
   onAlreadyRunning?: (sessionId: string) => Promise<ExistingSessionAlreadyRunningDecision | void>;
+  /** Its runner is proven gone and a new one starts: ends what a killed runner couldn't end itself. */
+  onRunnerAbsent?: (sessionId: string) => Promise<void>;
 }>): Promise<ResolveExistingSessionSpawnPreGateResult> {
   const params = input.scopedSessionReopen ? { ...input, existingSessionId: input.scopedSessionReopen.sessionId,
     pendingSessionStartup: undefined, onAlreadyRunning: undefined } : input;
@@ -244,6 +246,14 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
       return { state: 'runner_unknown', reason: 'runner_presence_unproven' };
     }
   };
+  const admitNewRunner = async (): Promise<ResolveExistingSessionSpawnPreGateResult> => {
+    try {
+      await params.onRunnerAbsent?.(normalizedExistingSessionId);
+    } catch (error) {
+      params.logWarn('[DAEMON RUN] Failed to end what the last session runner left behind; starting anyway', { error });
+    }
+    return { shortCircuitResult: null };
+  };
   const hasUnboundPendingStartup = (): boolean => {
     for (const tracked of params.trackedSessionsByKey.values()) {
       if (isUnboundPendingStartup(tracked, params)) return true;
@@ -264,7 +274,7 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
     }
   }
   if (initialPresence.state === 'runner_unknown') return refuseUnknownPresence();
-  if (initialPresence.state === 'runner_absent') return { shortCircuitResult: null };
+  if (initialPresence.state === 'runner_absent') return await admitNewRunner();
   let pendingAccepted = false;
   let hasStopRequestedTracked = false;
   for (const tracked of params.trackedSessionsByKey.values()) {
@@ -303,7 +313,7 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
     }
     const presenceAfterStopWait = await probeExistingSessionPresence();
     if (presenceAfterStopWait.state === 'runner_unknown') return refuseUnknownPresence();
-    if (presenceAfterStopWait.state === 'runner_absent') return { shortCircuitResult: null };
+    if (presenceAfterStopWait.state === 'runner_absent') return await admitNewRunner();
   }
 
   params.logDebug('[DAEMON RUN] Resume target is already running');
@@ -317,7 +327,7 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
     ));
     const currentPresence = await probeExistingSessionPresence();
     if (currentPresence.state === 'runner_unknown') return refuseUnknownPresence();
-    if (currentPresence.state === 'runner_absent') return { shortCircuitResult: null };
+    if (currentPresence.state === 'runner_absent') return await admitNewRunner();
     decision = await params.onAlreadyRunning?.(normalizedExistingSessionId);
   }
   if (decision?.action === 'wait_for_exit') {

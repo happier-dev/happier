@@ -889,7 +889,8 @@ export async function applyConnectedServiceStateSharingDescriptor(
       }
       if (descriptorEntry.requiresRealDirectory) {
         const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
-        if (sourceStat) await copyConnectedServiceHomeEntry(sourcePath, destinationPath);
+        // What this home already has is newer than the shared source.
+        if (sourceStat) await copyConnectedServiceHomeEntry(sourcePath, destinationPath, { keepExistingFiles: true });
         else await mkdir(destinationPath, { recursive: true, mode: 0o700 });
         // Native private-state readers verify the copied root without repairing it.
         // Restrict only the materialized entry, never the source or its descendants.

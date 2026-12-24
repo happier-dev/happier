@@ -1405,8 +1405,17 @@ into a durable native home reuse the existing account/group home resolver and
 update managed files in place under the existing serialization owner. A group
 declaration may instead select its active member's account home. Refresh, failed
 launch and cancellation must not replace or recursively remove that durable
-home. Other materializers and discovery probes retain their temporary/staged
-lifecycle; probes do not import into durable or shared history.
+home. A home that belongs to one Session or Run is staged and renamed into
+place once. Every later start and refresh renews the accounts and settings in
+that home and leaves everything else as the Agent left it, including files no
+descriptor names, such as a database's write-ahead log after a crash. A start
+that fails or is cancelled leaves such a home in place too. A login the person
+makes inside the Agent stays in the Session's home until the Session is
+deleted. A probe does not import into durable or shared history.
+
+Before a Session gets a new runner, `resolveExistingSessionSpawnPreGate` has
+proven the last runner gone. It then ends the managed servers that runner left
+behind, so that two servers never write one conversation.
 
 Codex's descriptor declares `CODEX_SQLITE_HOME` as its state-root environment
 key for materialized homes. The canonical descriptor application selects

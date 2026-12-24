@@ -730,7 +730,6 @@
     "src/utils/fs/moveFileWithCrossDeviceFallback.ts",
     "src/utils/fs/protectedLocalState.ts",
     "src/utils/fs/renameForPublicationSync.ts",
-    "src/utils/fs/replaceDirectoryAtomically.ts",
     "src/utils/fs/sameFileRevision.ts",
     "src/utils/fs/unixPathAccess.ts",
     "src/utils/fs/unixPinnedPath.ts",

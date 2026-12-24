@@ -3546,6 +3546,21 @@ export async function startDaemonSessionControlRuntime(
   // Assigned once the managed-service durability owner exists; exits before that retire at startup.
   let retireEndedRunnerOwnedState: RetireRunnerOwnedState = async () => {};
   let endedRunnerStateRetirement: Promise<void> = Promise.resolve();
+  const retireSessionRunnerOwnedManagedServices = async (sessionId: string): Promise<void> => {
+    const retiredPids =
+      await managedServiceDurabilityOwner?.retireSessionRunnerOwnedProjections(
+        { sessionId },
+      );
+    if (retiredPids?.length) {
+      logger.debug(
+        '[DAEMON RUN] Retired managed services orphaned by an ended Session runner',
+        {
+          sessionId,
+          retiredPids,
+        },
+      );
+    }
+  };
   let releaseExecutionRunAuthorityForRunnerExit: (
     input: Readonly<{
       runnerPid: number;
@@ -4893,6 +4908,7 @@ export async function startDaemonSessionControlRuntime(
                 configuration.daemonSpawnExistingSessionWaitForExitPollIntervalMs,
               logDebug: (message, payload) => logger.debug(message, payload),
               logWarn: (message, payload) => logger.infoFile(message, payload),
+              onRunnerAbsent: retireSessionRunnerOwnedManagedServices,
               onAlreadyRunning: async (sessionId) => {
                 const serviceability =
                   await probeAlreadyRunningExistingSessionServiceability({
@@ -8393,21 +8409,7 @@ export async function startDaemonSessionControlRuntime(
         }
       }
     },
-    retireSessionRunnerOwnedManagedServices: async ({ sessionId }) => {
-      const retiredPids =
-        await managedServiceDurabilityOwner?.retireSessionRunnerOwnedProjections(
-          { sessionId },
-        );
-      if (retiredPids?.length) {
-        logger.debug(
-          '[DAEMON RUN] Retired managed services orphaned by an exited Session runner',
-          {
-            sessionId,
-            retiredPids,
-          },
-        );
-      }
-    },
+    retireSessionRunnerOwnedManagedServices: async ({ sessionId }) => await retireSessionRunnerOwnedManagedServices(sessionId),
     onUnexpectedExit: handleRunnerUnexpectedExit,
     isExitUnexpectedOverride: (tracked) => {
       if (!params.connectedServicesRestartRequestedSessions.has(tracked.trackingKey)) {

@@ -112,7 +112,7 @@ export async function isConnectedServiceHomeEntryLinkedToSource(
 export async function copyConnectedServiceHomeEntry(
   sourcePath: string,
   destinationPath: string,
-  options?: Readonly<{ localStateOnly?: boolean; removeMissingDestinationEntries?: boolean }>,
+  options?: Readonly<{ localStateOnly?: boolean; removeMissingDestinationEntries?: boolean; keepExistingFiles?: boolean }>,
 ): Promise<void> {
   if (options?.localStateOnly && (await tryLstatConnectedServiceHomeEntry(sourcePath))?.isSymbolicLink()) return;
   const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
@@ -147,6 +147,7 @@ export async function copyConnectedServiceHomeEntry(
     );
     return;
   }
+  if (destinationStat?.isFile() && options?.keepExistingFiles) return;
   if (destinationStat?.isFile() && destinationStat.size === sourceStat.size) {
     const [sourceContent, destinationContent] = await Promise.all([readFile(sourcePath), readFile(destinationPath)]);
     if (sourceContent.equals(destinationContent)) return;

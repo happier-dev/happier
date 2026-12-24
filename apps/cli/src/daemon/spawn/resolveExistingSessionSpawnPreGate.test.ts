@@ -1,9 +1,14 @@
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { hashProcessCommand } from '@happier-dev/cli-common/processInstance';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setTimeout } from 'node:timers';
 
+import { createManagedServiceDurabilityOwner, observeManagedServiceProcessStartIdentity } from '@/plugins/runtime/invocation/services/managedServiceDurability';
 import { probeSessionRunnerPresence as readRunnerPresence } from '../sessions/isSessionRunnerActive';
 
 import { readProcessIdentityByPid } from '../processIdentity';
@@ -55,6 +60,36 @@ function serializeLogCalls(calls: readonly unknown[][]): string {
 }
 
 describe('resolveExistingSessionSpawnPreGate', () => {
+  it.each([false, true])('ends the server a killed runner left before a new runner starts (runner still there: %s)', async (present) => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'left-behind-server-'));
+    const server = spawn(process.execPath, ['-e', "process.stdout.write('up'); setInterval(() => {}, 1000)"],
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const exited = once(server, 'exit');
+    onTestFinished(async () => { server.kill('SIGKILL'); await exited; await rm(rootDir, { recursive: true, force: true }); });
+    await once(server.stdout, 'data');
+    const owner = createManagedServiceDurabilityOwner({ rootDir, observeProcessStartIdentity: observeManagedServiceProcessStartIdentity });
+    await owner.publishEndpointProjection({
+      sessionId: 'sess-crashed', pluginId: 'opencode', contributionId: 'opencode/agent', serverId: 'opencode-server',
+      instanceId: 'left-behind', sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-a', installSource: 'npm' },
+      custodyOwner: 'sessionRunner', mode: 'managedSpawn',
+      endpoint: { baseUrl: 'http://127.0.0.1:4096', host: '127.0.0.1', port: 4096 },
+      process: { pid: server.pid!, startIdentity: (await observeManagedServiceProcessStartIdentity(server.pid!))! }, createdAtMs: 1,
+    });
+
+    const { shortCircuitResult } = await resolveExistingSessionSpawnPreGate({
+      existingSessionId: 'sess-crashed', trackedSessionsByKey: new Map(),
+      probeSessionRunnerPresence: async sessionId => await observeRunnerPresence(sessionId, present),
+      waitForExitTimeoutMs: 0, waitForExitPollIntervalMs: 1, logDebug: () => {}, logWarn: () => {},
+      onAlreadyRunning: async () => ({ action: 'use_existing' }),
+      onRunnerAbsent: async (sessionId) => { await owner.retireSessionRunnerOwnedProjections({ sessionId }); },
+    });
+
+    expect(shortCircuitResult?.type).toBe(present ? 'success' : undefined);
+    // Two servers would write one conversation.
+    if (present) expect(server.signalCode ?? server.exitCode).toBeNull();
+    else await vi.waitFor(() => expect(server.signalCode ?? server.exitCode).not.toBeNull());
+  });
+
   it('fences a restart survivor before activity probing and admits one replacement after retirement', async () => {
     const probeSessionRunnerPresence = vi.fn(async (sessionId: string) => await observeRunnerPresence(sessionId, false));
     const onAlreadyRunning = vi.fn(async () => ({ action: 'use_existing' as const }));

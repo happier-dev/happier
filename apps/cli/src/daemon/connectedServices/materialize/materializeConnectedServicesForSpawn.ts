@@ -9,8 +9,8 @@ import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } fro
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { AGENT_LAUNCH_NATIVE_HOME_RELATIVE_PATH, resolveAgentLaunchNativeHome } from '@/daemon/agentIsolation/agentLaunchNativeHome';
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
-import { lstat, realpath, rm } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, realpath, rename, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import {
@@ -62,7 +62,6 @@ import { copyConnectedServiceHomeEntry } from '../stateSharing/connectedServiceH
 import { readConnectedServiceStateSharingManifest, writeConnectedServiceStateSharingManifest, type TeamCredentialNativeHomeDelivery } from '../stateSharing/connectedServiceStateSharingManifest';
 import { importConnectedServiceSessionFiles, withPreparedConnectedServiceSessionImports, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
-import { replaceDirectoryAtomically } from '@/utils/fs/replaceDirectoryAtomically';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
@@ -77,7 +76,6 @@ import { resolveConnectedServiceNativeHomeTarget, resolveConnectedServiceNativeH
 import { observeConnectedServiceMaterializationPhase, startConnectedServiceMaterializationPhase } from './materializationPhase';
 import { ensurePrivateConnectedServiceMaterializedRoot, isCanonicalConnectedServiceMaterializedRoot } from './privateMaterializedRoot';
 import { assertQualifiedConnectedAccountLaunchUsesProduced, materializeQualifiedConnectedAccountLaunchUses } from './materializeQualifiedConnectedAccountLaunchUses';
-import { preserveConnectedAccountRequestAuthCapabilityDuringRootReplacement } from '../requestAuth/capabilityFile';
 import {
   createExactV021ConnectedServiceMaterializationOwner,
   materializeExactV021AgentLaunchProjection,
@@ -501,7 +499,15 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       // always gets its own home, even when its sign-in is only an environment key.
       const requesterOwnedHome = params.allowNativeAccountState === false;
       const durableNativeHome = nativeRoot !== params.rootDir;
-      const prepareNativeHome = async (existingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined) => {
+      // A Session's own home stays; the accounts in it are chosen anew at every start.
+      const dropUnselectedAccounts = async (selected: Readonly<Record<string, Uint8Array>> = {}) => {
+        if (durableNativeHome || params.rootDir !== params.previousMaterializedRoot) return;
+        await writeArtifacts(() => removeConnectedServiceNativeHomeCredentials({
+          targetRoot: nativeRoot,
+          declaredSecretEntries: stateSharingDescriptor.authIsolation.secretEntries.filter(entry => !Object.hasOwn(selected, entry)),
+        }));
+      };
+      const prepareNativeHome = async (existingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>>) => {
         signalController.signal.throwIfAborted();
         const allowNativeState = params.allowNativeAccountState !== false;
         const sourceEnvironment = Object.freeze(Object.fromEntries(
@@ -676,7 +682,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             previousMaterializedRoot: durableNativeHome ? nativeRoot : params.previousMaterializedRoot ?? null,
             existingManifest,
             configMode: allowNativeState ? policy.configMode : 'isolated',
-            requestedStateMode: params.probePurpose === 'probe' ? 'isolated' : policy.stateMode,
+            requestedStateMode: params.probePurpose === 'probe' || !allowNativeState ? 'isolated' : policy.stateMode,
             effectiveStateMode,
             sessionImportRoots: durableNativeHome && effectiveStateMode === 'shared'
               ? [...sourceRoots].map(sourceRoot => ({
@@ -718,7 +724,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             await observeConnectedServiceMaterializationPhase(params, 'native_home_import', () => importConnectedServiceSessionFiles({
               roots: preparedImportRoots,
             }));
-          } else if (params.previousMaterializedRoot && params.probePurpose !== 'probe') {
+          } else if (params.previousMaterializedRoot && durableNativeHome && params.probePurpose !== 'probe') {
             signalController.signal.throwIfAborted();
             await observeConnectedServiceMaterializationPhase(params, 'native_home_import', async () => {
               for (const entry of stateSharingDescriptor.state.entries) {
@@ -758,6 +764,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(scope.purpose)));
         if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget && !params.legacyV021 && !projectionOnly
           && !requesterOwnedHome) {
+          await dropUnselectedAccounts();
           return;
         }
         const existingHome = await lstat(nativeRoot).catch((error: unknown) => {
@@ -809,7 +816,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         try {
           // Credential producers merge against this invocation's copied configuration.
           lastPreparedStateSharingManifest = undefined;
-          const applyNativeHome = await prepareNativeHome(existingHome ? (durableNativeHome ? previousManifest : undefined) : emptyManifest);
+          const applyNativeHome = await prepareNativeHome(previousManifest);
           await writeArtifacts(applyNativeHome);
           const preparedCredentialFiles: Readonly<Record<string, Uint8Array>> = nativePurposes.length > 0
             ? await readConnectedServiceNativeHomeCredentialFiles({
@@ -901,6 +908,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           if (Object.keys(nativeHomeFiles).length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget
             && !params.legacyV021 && !projectionOnly && !requesterOwnedHome) {
             await restoreCredentials();
+            await dropUnselectedAccounts();
             for (const key of Object.keys(env)) delete env[key];
             Object.assign(env, previousEnvironment);
             diagnostics.length = previousDiagnosticsLength;
@@ -909,6 +917,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           }
 
           targetMaterializedRoot = nativeRoot;
+          await dropUnselectedAccounts(nativeHomeFiles);
           await observeConnectedServiceMaterializationPhase(params, 'native_home_credential_write', () => writeArtifacts(async () => {
             await materializeConnectedServiceNativeHomeCredentials({
               targetRoot: nativeRoot,
@@ -999,10 +1008,6 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
         : {}),
       ...(launchEnvironment.unsetEnvKeys.length > 0 ? { unsetEnvKeys: launchEnvironment.unsetEnvKeys } : {}),
       targetMaterializedRoot,
-      ...(targetMaterializedRoot === params.rootDir && stateSharingDescriptor
-        && stateSharingDescriptor.config.entries.length === 0 && stateSharingDescriptor.state.entries.length === 0
-        && stateSharingDescriptor.authIsolation.secretEntries.length === 0 && !catalogEntry?.applyAccountSettings
-        ? { nativeHomeContentsUndeclared: true as const } : {}),
       requestAuthMaterializedRoot:
         params.requestAuthRequired ? params.rootDir : null,
       ...(bindingIsCurrent && materializedStateObservationBinding ? { materializedStateObservationBinding } : {}),
@@ -1108,6 +1113,9 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   // Qualified Agent ids contain '/'; staging has one owned root per attempt.
   const attemptRoot = join(params.baseDir, '.attempts', randomUUID());
   const attemptId = attemptRoot;
+  // Only the first start builds the home elsewhere and moves it into place. After that it is the
+  // only copy of what the Agent wrote, perhaps still open in a process that outlived its Session.
+  let preparedRoot = attemptRoot;
   activeMaterializationAttemptByRootDir.set(rootDir, attemptId);
   const cleanupAttemptRoot = createBestEffortCleanupDirectory(attemptRoot, undefined,
     params.retainCleanup ? { failureMode: 'reject' } : undefined);
@@ -1140,6 +1148,16 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       if (artifactWrite === pending) artifactWrite = undefined;
     }
   };
+  const removeRoot = createBestEffortCleanupDirectory(rootDir, undefined, { failureMode: 'reject' });
+  // Resumable native state remains under the existing home reclamation owner, and a start that
+  // failed never removes a home it found: that is the only copy of the earlier starts' work.
+  const settleRoot = async (failed: boolean): Promise<void> => {
+    if (!await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) return;
+    await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
+      homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
+      probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession || (failed && preparedRoot === rootDir),
+      remove: removeRoot });
+  };
   if (params.retainCleanup) {
     await params.retainCleanup(async () => {
       disposed = true;
@@ -1148,14 +1166,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       try { await artifactWrite; } catch (error) { failures.push(error); }
       try { await cleanupAttemptRoot(); } catch (error) { failures.push(error); }
       if (promoted) {
-        try {
-          if (await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) {
-            await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
-              homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
-              probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession,
-              remove: createBestEffortCleanupDirectory(rootDir, undefined, { failureMode: 'reject' }) });
-          }
-        } catch (error) { failures.push(error); }
+        try { await settleRoot(true); } catch (error) { failures.push(error); }
       }
       forgetActiveAttemptIfCurrent(rootDir, attemptId);
       if (failures.length > 0) throw new AggregateError(failures, 'Connected Account materialization artifact cleanup failed');
@@ -1200,7 +1211,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
     && (exactPurposeBindingSubjectId || purposeBindingSessionId)
     ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({
         ...params,
-        rootDir: attemptRoot,
+        rootDir: preparedRoot,
         writeArtifacts,
         waitForArtifactWrite: async () => { await artifactWrite; },
         previousMaterializedRoot: rootDir,
@@ -1218,7 +1229,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
     : legacyV021Authority
       ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({
           ...params,
-          rootDir: attemptRoot,
+          rootDir: preparedRoot,
           writeArtifacts,
           waitForArtifactWrite: async () => { await artifactWrite; },
           previousMaterializedRoot: rootDir,
@@ -1229,7 +1240,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
         })
       : nativeHomeOnly
         ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({ ...params,
-            rootDir: attemptRoot, writeArtifacts, waitForArtifactWrite: async () => { await artifactWrite; },
+            rootDir: preparedRoot, writeArtifacts, waitForArtifactWrite: async () => { await artifactWrite; },
             previousMaterializedRoot: rootDir, nativeHomeOnly: true, requestAuthRequired: false })
         : null;
   if (!materializer) {
@@ -1243,8 +1254,9 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       || !await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir: attemptRoot, allowMissing: true })) {
       throw new Error('connected_service_materialization_root_unsafe');
     }
+    if (await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) preparedRoot = rootDir;
     await observeConnectedServiceMaterializationPhase(params, 'materialization_root_prepare',
-      () => writeArtifacts(() => ensurePrivateConnectedServiceMaterializedRoot(attemptRoot)));
+      () => writeArtifacts(() => ensurePrivateConnectedServiceMaterializedRoot(preparedRoot)));
     materialized = await materializer();
   } catch (error) {
     dropAttemptRoot();
@@ -1290,24 +1302,14 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       targetMaterializedEnv: materializedEnv,
     })
     ?? (materialized.cleanupOnFailure ? rootDir : null);
-  const cleanupFinalRoot = createBestEffortCleanupDirectory(
-    rootDir, undefined, { failureMode: 'reject' },
-  );
   // Unretained promoted roots are custody: cleanup awaits real removal and
-  // surfaces failures alongside credential retirement. Resumable native
-  // state remains under the existing home reclamation owner.
+  // surfaces failures alongside credential retirement.
   const runPromotedRootCleanup = async (
+    failed: boolean,
     cleanupCredentials: (() => void | Promise<void>) | null | undefined,
   ): Promise<void> => {
     let rootRemovalError: unknown;
-    const rootRemoval = (async () => {
-      if (!await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) return;
-      // Native rollouts may be the only resume state. Credential/runtime
-      // retirement still runs; the existing orphan sweep owns later reclamation.
-      await settleStoppedConnectedServiceMaterializedHome({ agentId: params.agentId, materializationKey: params.materializationKey,
-        homeRoot: rootDir, identityRoot: join(params.baseDir, normalizeMaterializationKeyForPath(params.materializationKey)), containmentRoot: resolveMaterializedStoreRoot(params.baseDir),
-        probe: params.probePurpose === 'probe', retainedForSession: params.retainedForSession, remove: cleanupFinalRoot });
-    })().catch((error: unknown) => {
+    const rootRemoval = settleRoot(failed).catch((error: unknown) => {
       rootRemovalError = error;
     });
     let credentialCleanupError: unknown;
@@ -1335,7 +1337,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       assertOpen();
       assertActiveAttempt({ rootDir, attemptId, cleanupRoot: dropAttemptRoot });
       await observeConnectedServiceMaterializationPhase(params, 'materialization_root_finalize', async () => {
-        await ensurePrivateConnectedServiceMaterializedRoot(attemptRoot);
+        await ensurePrivateConnectedServiceMaterializedRoot(preparedRoot);
         if (targetMaterializedRoot && resolve(targetMaterializedRoot) !== resolve(rootDir)) {
           await ensurePrivateConnectedServiceMaterializedRoot(targetMaterializedRoot);
         }
@@ -1354,25 +1356,12 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
           promoted = true;
         }
         await cleanupAttemptRoot();
-      } else if (materialized.nativeHomeContentsUndeclared && !requestAuthMaterializedRoot
-        && await isCanonicalConnectedServiceMaterializedRoot({ baseDir: params.baseDir, rootDir })) {
-        // The Agent declares none of its files, so there is nothing to carry over or
-        // replace: its existing home is the only copy and stays as the Agent left it.
-        await cleanupAttemptRoot();
       } else {
-        const replaceRoot = () => replaceDirectoryAtomically({
-          stagedDir: attemptRoot,
-          targetDir: rootDir,
-          afterPromote: () => {
-            promoted = true;
-            assertActiveAttempt({ rootDir, attemptId, cleanupRoot: dropAttemptRoot });
-          },
-        });
-        if (requestAuthMaterializedRoot) {
-          await preserveConnectedAccountRequestAuthCapabilityDuringRootReplacement({
-            materializedRootDir: rootDir, stagedRootDir: attemptRoot, replaceRoot,
-          });
-        } else await replaceRoot();
+        if (preparedRoot === attemptRoot) {
+          await mkdir(dirname(rootDir), { recursive: true });
+          await rename(attemptRoot, rootDir);
+        }
+        promoted = true;
       }
       assertActiveAttempt({ rootDir, attemptId, cleanupRoot: dropAttemptRoot });
     }), params.signal));
@@ -1380,12 +1369,12 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
 
     const cleanupOnFailure = materialized.cleanupOnFailure
       ? async () => {
-          await runPromotedRootCleanup(materialized.cleanupOnFailure);
+          await runPromotedRootCleanup(true, materialized.cleanupOnFailure);
         }
       : materialized.cleanupOnFailure;
     const cleanupOnExit = materialized.cleanupOnExit
       ? async () => {
-          await runPromotedRootCleanup(materialized.cleanupOnExit);
+          await runPromotedRootCleanup(false, materialized.cleanupOnExit);
         }
       : materialized.cleanupOnExit;
     const capturedBinding = materialized.materializedStateObservationBinding;
@@ -1436,7 +1425,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
       },
     };
   } catch (error) {
-    if (promoted) await runPromotedRootCleanup(cleanupMaterialized);
+    if (promoted) await runPromotedRootCleanup(true, cleanupMaterialized);
     else await cleanupMaterialized();
     dropAttemptRoot();
     throw error;

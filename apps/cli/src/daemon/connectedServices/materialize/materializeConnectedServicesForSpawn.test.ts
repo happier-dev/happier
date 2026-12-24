@@ -2252,7 +2252,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       const shared = join(root, 'shared-native-sessions');
       await mkdir(shared);
       await writeFile(join(shared, 'another-session.jsonl'), 'another account');
-      await symlink(shared, join(home, 'sessions', 'shared'), 'dir');
+      await symlink(shared, join(home, 'archived_sessions'), 'dir');
       // Restart loses all tracked processes. The custodian's complete Session
       // scan cannot reference a foreign requester's Session. Age the namespace
       // beyond the production orphan TTL, independently of the rollout's age.
@@ -2279,7 +2279,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       expect(second!.env.CODEX_HOME).toBe(home);
       await second!.cleanupOnExit!();
       expect(await readFile(join(home, 'sessions', 'rollout.jsonl'), 'utf8')).toContain('session-thread');
-      await expect(lstat(join(home, 'sessions', 'shared'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(lstat(join(home, 'archived_sessions'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       envScope.restore(); reloadConfiguration(); await rm(root, { recursive: true, force: true });
     }
